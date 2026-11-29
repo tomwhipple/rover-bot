@@ -34,7 +34,14 @@ the command path passes `make hw-check` (2026-11-28). `roverd` and `rovercam` ru
   Its `rover snap` still works: it takes the picture from `rovercam` when that is running.
 - `pi/rovercam.cpp` is `rovercam`, the live camera: it runs `rpicam-vid` and serves its frames as MJPEG
   over HTTP (port 8080; `/snap.jpg` gives one frame), which `roverd` announces to the console as the
-  `mast` camera. It holds the camera while it runs.
+  `mast` camera. It holds the camera while it runs. Each frame carries `X-Timestamp` (when it reached
+  `rovercam`, s UTC) and `X-Timestamp-Ns`: its capture time, the start of its exposure in ns UTC on
+  the Pi's wall clock, the clock `roverd` stamps telemetry with. That is the sensor timestamp from
+  `rpicam-vid`'s per-frame metadata (`--metadata` on a pipe, `pi/capture_stamps.hpp`) mapped from
+  the boot clock; a frame without a believable one goes out without the header (the recorder then
+  stamps it on receipt), as do all frames with an `rpicam-vid` lacking `--metadata-format` or
+  `stream_capture_times = 0` in `/etc/rover.conf`. robo-control's session recorder records the stream
+  with these times (its `docs/recording.md`, Video).
 - `/etc/rover.conf` on the Pi holds the camera settings for both (rotation, sizes, frame rate, port);
   `pi/rover.conf` is the copy `make deploy` installs when the Pi has none. `pi/roverd.service` and
   `pi/rovercam.service` start `roverd` and `rovercam` at boot.
@@ -89,7 +96,8 @@ any failed:
    host test (`-Wall -Wextra -Werror`), `roverd` (`-Wall -Wextra -Wshadow -Wconversion -Werror`). The
    Arduino sketch too, if `arduino-cli` is on PATH; otherwise it prints `skipped: arduino-cli not
    installed` (the sketch builds on the Pi).
-2. Tests: `make test` (the firmware core's host test, the twin, `roverd`, the Pi programs); the
+2. Tests: `make test` (the firmware core's host test, the twin, `roverd`, the Pi programs, `rovercam`
+   against a stand-in `rpicam-vid` and its capture-time logic under ASan/UBSan); the
    Python suites run in `PYTEST_WORKERS` pytest-xdist workers (default 8, 0 = one process).
 3. Static analysis: `cppcheck` (warning and portability findings, `firmware/` and `pi/`), `clang-tidy`
    (`bugprone-*` and narrowing conversions, set in `.clang-tidy`), and `mypy` over `sim/`,

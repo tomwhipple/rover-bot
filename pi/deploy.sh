@@ -41,7 +41,7 @@ if stale "$src/rover" "$src/rover.cpp" "$src/rover_conf.hpp"; then
   g++ $CXXFLAGS -o "$src/rover.new" "$src/rover.cpp"
   mv "$src/rover.new" "$src/rover"
 fi
-if stale "$src/rovercam" "$src/rovercam.cpp" "$src/rover_conf.hpp"; then
+if stale "$src/rovercam" "$src/rovercam.cpp" "$src/capture_stamps.hpp" "$src/rover_conf.hpp"; then
   echo "deploy: building rovercam"
   # shellcheck disable=SC2086
   g++ $CXXFLAGS -pthread -o "$src/rovercam.new" "$src/rovercam.cpp"

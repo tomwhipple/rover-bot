@@ -12,5 +12,10 @@ pi: pi/rover pi/rovercam ## build pi/rover and pi/rovercam locally (a compile ch
 pi/rover: pi/rover.cpp pi/rover_conf.hpp
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -o $@ $<
 
-pi/rovercam: pi/rovercam.cpp pi/rover_conf.hpp
+pi/rovercam: pi/rovercam.cpp pi/capture_stamps.hpp pi/rover_conf.hpp
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -pthread -o $@ $<
+
+# rovercam's capture-time logic on its own, under ASan/UBSan (pi-test runs it).
+build/test/test_capture_stamps: pi/test_capture_stamps.cpp pi/capture_stamps.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $<

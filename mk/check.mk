@@ -6,7 +6,8 @@ CLANG_TIDY ?= clang-tidy
 TIDY_STD   := -std=c++17 -Wall -Wextra
 
 CPP_DIRS      := firmware pi
-CPP_TIDY_PLAIN:= firmware/rover/rover_core.cpp firmware/host/test_rover_core.cpp pi/rover.cpp pi/rovercam.cpp
+CPP_TIDY_PLAIN:= firmware/rover/rover_core.cpp firmware/host/test_rover_core.cpp pi/rover.cpp pi/rovercam.cpp \
+                 pi/test_capture_stamps.cpp
 CPP_TIDY_ROVERD := pi/roverd/src/clock_map.cpp pi/roverd/src/main.cpp pi/roverd/src/protocol.cpp \
                    pi/roverd/src/roverd.cpp pi/roverd/src/serial_port.cpp pi/roverd/tests/test_units.cpp
 PY_CHECKED    := sim pi/roverd/tests tools/hw_check.py $(wildcard firmware/pan_cal/*.py)
@@ -42,6 +43,7 @@ tidy: _roverd_units ## clang-tidy (.clang-tidy) over the firmware core, pi/ and 
 	$(CLANG_TIDY) -quiet firmware/rover/rover_core.cpp firmware/host/test_rover_core.cpp -- -std=c++11 -Wall -Wextra
 	$(CLANG_TIDY) -quiet pi/rover.cpp -- $(TIDY_STD)
 	$(CLANG_TIDY) -quiet pi/rovercam.cpp -- $(TIDY_STD) -pthread
+	$(CLANG_TIDY) -quiet pi/test_capture_stamps.cpp -- $(TIDY_STD)
 	$(CLANG_TIDY) -quiet -p $(ROVERD_BUILD) $(CPP_TIDY_ROVERD)
 
 # hw_check imports the console side (robo.bus, robo.controller) from the robo-control checkout: MYPYPATH.

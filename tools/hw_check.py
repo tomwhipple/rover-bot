@@ -5,8 +5,8 @@ unpowered: the firmware must report LOW_PACK.
 Talks to roverd on the default bus namespace as an agent controller and checks, from the messages on
 the wire: the adapter's Info and the rest state; take; pan moves and their rate; a range scan across
 the pan; that a drive command is refused for low pack; HOME; a Stop from another identity; lease
-expiry; State timing and the Pi's clock against this one; the mast camera; and (--restart) a restart
-of the roverd service. It ends with HOME and a release, and leaves no publisher behind.
+expiry; State timing and the Pi's clock against this one; the mast camera and its frames' capture
+times; and (--restart) a restart of the roverd service. It ends with HOME and a release, and leaves no publisher behind.
 
 Safety: it refuses to start unless the rover reports LOW_PACK with the pack under 10.5 V, and aborts
 (motion zero, Stop, release) the moment a State arrives without LOW_PACK. The only motion it sends is
@@ -510,12 +510,30 @@ class Check:
             r.note(f"X-Timestamp (s, UTC) on every part: {len(stamps) == len(frames)}; by it "
                    f"{(len(stamps) - 1) / (stamps[-1] - stamps[0]):.1f} fps; arrival here - X-Timestamp median "
                    f"{statistics.median(lag) * 1e3:+.0f} ms")
+        # Capture times (X-Timestamp-Ns, the exposure's start on the Pi's wall clock): on nearly every part,
+        # and before the frame reached rovercam (X-Timestamp) by the camera's pipeline delay.
+        caps = [(t, float(h["X-Timestamp"]), int(h["X-Timestamp-Ns"]) / 1e9) for t, h, _ in frames
+                if "X-Timestamp-Ns" in h and "X-Timestamp" in h]
+        capture_ok = len(caps) >= 0.9 * len(frames)
+        if caps:
+            pi_delay = [(rx - cap) * 1e3 for _, rx, cap in caps]
+            here = [(t - cap) * 1e3 for t, _, cap in caps]
+            increasing = all(later[2] > earlier[2] for earlier, later in zip(caps, caps[1:]))
+            capture_ok = capture_ok and increasing and 0 < statistics.median(pi_delay) < 500
+            r.note(f"X-Timestamp-Ns (capture) on {len(caps)}/{len(frames)} parts, increasing: {increasing}; "
+                   f"on the Pi, X-Timestamp - capture median {statistics.median(pi_delay):.0f} ms "
+                   f"(min {min(pi_delay):.0f}, max {max(pi_delay):.0f}); arrival here - capture median "
+                   f"{statistics.median(here):+.0f} ms")
+        else:
+            r.note("no part has X-Timestamp-Ns: rovercam sends no capture times (its log says why: "
+                   "journalctl -u rovercam)")
         out = Path(self.args.frame)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(frames[len(frames) // 2][2])
         r.note(f"saved {out}")
-        r.data = {"frames": len(frames), "sizes": sorted(sizes), "headers": sorted(frames[0][1])}
-        r.status = "PASS" if frames and sizes else "FAIL"
+        r.data = {"frames": len(frames), "sizes": sorted(sizes), "headers": sorted(frames[0][1]),
+                  "capture_stamped": len(caps)}
+        r.status = "PASS" if frames and sizes and capture_ok else "FAIL"
 
     def check_restart(self) -> None:
         r = self.result(11, "restart roverd with a subscriber running")

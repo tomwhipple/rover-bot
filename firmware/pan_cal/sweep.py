@@ -28,10 +28,11 @@ def snap(us):
     p = f"{D}/{us}.jpg"; open(p, "wb").write(ssh("rover snap 2>/dev/null", binary=True))
     global W, H, F0
     img = cv2.imread(p, cv2.IMREAD_GRAYSCALE)
+    assert img is not None, f"cannot read {p}"
     H, W = img.shape
     F0 = (W / 2) / math.tan(math.radians(HFOV_DEG / 2))
     return img
-sift = cv2.SIFT_create(3000)
+sift = getattr(cv2, "SIFT_create")(3000)  # not in every opencv's type stubs (5.0's lack it)
 def homography(a, b):
     ka, da = sift.detectAndCompute(a, None); kb, db = sift.detectAndCompute(b, None)
     m = cv2.BFMatcher().knnMatch(da, db, k=2)

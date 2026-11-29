@@ -21,7 +21,8 @@ inline Conf defaults() {
           {"stream_width", "648"},
           {"stream_height", "486"},
           {"stream_fps", "15"},
-          {"stream_port", "8080"}};
+          {"stream_port", "8080"},
+          {"stream_capture_times", "1"}};  // 1: frames carry their capture time (rovercam), 0: they do not
 }
 
 inline std::string trim(const std::string& s) {
@@ -56,6 +57,7 @@ inline Conf read(const char* prog) {
               val.find_first_not_of("0123456789") == std::string::npos;
     if (ok && key == "camera_rotation") ok = val == "0" || val == "180";
     if (ok && key == "stream_fps") ok = val != "0";
+    if (ok && key == "stream_capture_times") ok = val == "0" || val == "1";
     if (!ok) {
       fprintf(stderr, "%s: %s:%d: bad setting: %s\n", prog, path.c_str(), n, line.c_str());
       exit(1);
