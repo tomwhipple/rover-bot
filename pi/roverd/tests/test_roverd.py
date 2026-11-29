@@ -618,24 +618,65 @@ def _host_clock_synced() -> bool:
     return rc != 5 if rc >= 0 else os.path.exists("/run/systemd/timesync/synchronized")
 
 
+def _wall_minus_mono_ns() -> int:
+    """time.time_ns() - time.monotonic_ns(), from the most tightly bracketed of many readings: a thread
+    switch inside one bracket skews that reading only."""
+    best = (2**63, 0)
+    for _ in range(200):
+        a = time.monotonic_ns()
+        w = time.time_ns()
+        b = time.monotonic_ns()
+        best = min(best, (b - a, w - (a + b) // 2))
+    return best[1]
+
+
 def test_source_time(rig_factory):
-    # Start near the 32-bit wrap of millis(): it wraps about 1.5 s in.
-    rig = rig_factory(fake={"millis_start": 2**32 - 1500})
+    """A State's source time is when the firmware stamped its T line, on the host clock: millis()
+    unwrapped across its 32-bit wrap and started over when the firmware reboots. Each State is held to
+    the fake firmware's own record of when it stamped that line, so how late a loaded machine delivers
+    lines and States changes how many there are, never whether the times are right."""
+    wrap = 2**32
+    rig = rig_factory(fake={"millis_start": 1_000_000})  # boot 0: up a while when roverd starts
     bus, fake = rig.bus, rig.fake
-    time.sleep(3.0)
-    t = time.monotonic()
-    fake.reboot()  # millis() starts over
-    time.sleep(1.5)
+
+    def fw_ms(m) -> int:  # the line's millis(), unwrapped by roverd (sim_time_ns, as --simulated)
+        return m.header.sim_time_ns // 1_000_000
+
+    def wait_fw(lo: int, hi: int) -> None:
+        bus.wait("state", lambda m: m.mode != "NO_LINK" and lo <= fw_ms(m) < hi, timeout=30)
+
+    wait_fw(1_000_500, wrap)
+    fake.reboot(millis_start=wrap - 1500)  # boot 1: millis() wraps 1.5 s in
+    wait_fw(wrap + 1000, 2 * wrap)
+    fake.reboot()  # boot 2: millis() starts over
+    wait_fw(1000, 1_000_000)
+    off = _wall_minus_mono_ns()
+    with fake.lock:
+        stamped = dict(fake.t_stamped)
+
     rx = [r for r in bus.got("state") if r.msg.mode != "NO_LINK"]
     stamps = [r.msg.header.source_time_ns for r in rx]
     assert all(b > a for a, b in zip(stamps, stamps[1:])), "strictly increasing"
+    errs: dict[int, list[tuple[int, float]]] = {}  # boot -> (millis, ms after the line was stamped)
     for r in rx:
         lag_ms = (r.wall_ns - r.msg.header.source_time_ns) / 1e6
-        assert -2 < lag_ms < 150, lag_ms
-    # Consecutive States 50 ms apart in firmware time are about 50 ms apart on the host clock.
-    steady = [r.msg.header.source_time_ns for r in rx if r.mono < t - 0.5]
-    gaps = [(b - a) / 1e6 for a, b in zip(steady, steady[1:])]
-    assert all(30 < g < 80 for g in gaps[5:]), gaps
+        assert lag_ms > -2, f"a State's time is after it arrived: {lag_ms} ms"
+        ms = fw_ms(r.msg)
+        assert ms in stamped, f"millis() {ms} was never sent: unwrapped wrong ({sorted(errs)})"
+        boot, mono_ns = stamped[ms]
+        assert boot >= max(errs, default=0), f"a State of boot {boot} after boot {max(errs)}"
+        errs.setdefault(boot, []).append((ms, (r.msg.header.source_time_ns - mono_ns - off) / 1e6))
+    assert sorted(errs) == [0, 1, 2], sorted(errs)
+    assert any(ms >= wrap for ms, _ in errs[1]), "boot 1 crossed the wrap"
+    for boot, e in errs.items():
+        first = e[0][0]
+        # The offset (host - firmware) is the minimum over a 10 s window, so it follows the
+        # least-delayed line: a time is never before the line was stamped, and within the window it
+        # only gets closer. Consecutive States are as far apart as in firmware time less what the
+        # estimate improved by: arrival jitter never widens a gap. Under 1 ms is millis() rounding.
+        assert all(err > -2 for _, err in e), (boot, e)
+        assert all(b < a + 1 for (_, a), (ms, b) in zip(e, e[1:]) if ms - first < 9000), (boot, e)
+        assert e[-1][1] < 150, f"boot {boot}: {e[-1][1]:.1f} ms after the line was stamped"
     assert rx[-1].msg.header.synced is _host_clock_synced(), "Header.synced is this host's clock state"
 
 
