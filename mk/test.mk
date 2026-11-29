@@ -30,7 +30,8 @@ roverd-test: _roverd_units $(_roverd_py)/robo_v1_pb2.py ## build roverd and run 
 	$(call run_pytest,ROVERD_BIN=$(abspath $(ROVERD_BIN)) PYTHONPATH=$(abspath $(_roverd_py)) PYTHONDONTWRITEBYTECODE=1,pi/roverd/tests)
 
 # Exit codes without hardware: 2 = usage error.
-pi-test: pi/rover pi/rovercam ## pi/rover's argument and config handling and pi/rovercam's, without hardware
+pi-test: pi/rover pi/rovercam build/test/test_capture_stamps ## pi/rover's argument and config handling and pi/rovercam's (its capture times from a stand-in camera), without hardware
+	@build/test/test_capture_stamps
 	@./pi/rover >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: no args should exit 2"; exit 1; }
 	@./pi/rover bogus >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: unknown command should exit 2"; exit 1; }
 	@./pi/rover 2>&1 | grep -q '^usage: rover' || { echo "FAIL: usage text missing"; exit 1; }
