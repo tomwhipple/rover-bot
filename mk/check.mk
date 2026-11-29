@@ -44,6 +44,7 @@ tidy: _roverd_units ## clang-tidy (.clang-tidy) over the firmware core, pi/ and 
 	$(CLANG_TIDY) -quiet pi/rovercam.cpp -- $(TIDY_STD) -pthread
 	$(CLANG_TIDY) -quiet -p $(ROVERD_BUILD) $(CPP_TIDY_ROVERD)
 
+# hw_check imports the console side (robo.bus, robo.controller) from the robo-control checkout: MYPYPATH.
 mypy: ## mypy over sim/, roverd's tests and firmware/pan_cal (needs mypy in PY's environment)
 	@$(PY) -m mypy --version >/dev/null 2>&1 || { echo "mypy is not installed for $(PY): install it in the robo-control venv"; exit 1; }
-	$(PY) -m mypy --cache-dir build/mypy $(PY_CHECKED)
+	MYPYPATH=$(abspath $(ROBO_CONTROL_DIR)):$(abspath $(ROBO_CONTROL_DIR))/build/gen/py $(PY) -m mypy --cache-dir build/mypy $(PY_CHECKED)

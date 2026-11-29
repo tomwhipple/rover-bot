@@ -607,6 +607,19 @@ def test_firmware_error_event(rig):
     assert ev.text == "7 pan out of range"
 
 
+def _host_clock_synced() -> set[bool]:
+    """What robo::bus::clock_synced() may answer here. robo-control#44 moved it from systemd-timesyncd's
+    marker file to the kernel's NTP flag (adjtimex, read only: what chrony and timesyncd both keep);
+    either rule passes until both repos carry it."""
+    marker = os.path.exists("/run/systemd/timesync/synchronized")
+    try:
+        import ctypes
+        rc = ctypes.CDLL(None).adjtimex(ctypes.create_string_buffer(512))
+    except (OSError, AttributeError):
+        rc = -1
+    return {marker, rc != 5} if rc >= 0 else {marker}
+
+
 def test_source_time(rig_factory):
     # Start near the 32-bit wrap of millis(): it wraps about 1.5 s in.
     rig = rig_factory(fake={"millis_start": 2**32 - 1500})
@@ -625,7 +638,7 @@ def test_source_time(rig_factory):
     steady = [r.msg.header.source_time_ns for r in rx if r.mono < t - 0.5]
     gaps = [(b - a) / 1e6 for a, b in zip(steady, steady[1:])]
     assert all(30 < g < 80 for g in gaps[5:]), gaps
-    assert rx[-1].msg.header.synced is False or os.path.exists("/run/systemd/timesync/synchronized")
+    assert rx[-1].msg.header.synced in _host_clock_synced(), "Header.synced is this host's clock state"
 
 
 def test_serial_reopen(rig):

@@ -98,8 +98,7 @@ public:
           session_(std::move(bus.session)),
           listen_(std::move(bus.listen)),
           hostname_(robo::bus::host_name()),
-          serial_(opts.serial),
-          synced_(robo::bus::clock_synced()) {
+          serial_(opts.serial) {
         if (::pipe(wake_) != 0) throw std::runtime_error(std::string("pipe: ") + std::strerror(errno));
         for (int fd : wake_) {
             ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
@@ -223,7 +222,7 @@ private:
 
     void stamp(pb::Header* h, uint64_t& seq, int64_t t_ns, int64_t sim_ns = 0) {
         h->set_source_time_ns(static_cast<uint64_t>(t_ns));
-        h->set_synced(synced_);
+        h->set_synced(robo::bus::clock_synced());  // per message: the clock may sync after roverd starts
         h->set_seq(++seq);
         h->set_sim_time_ns(static_cast<uint64_t>(sim_ns));
     }
@@ -654,7 +653,6 @@ private:
     LineAssembler lines_;
     ClockMap clock_;
     robo::ControlLease lease_;
-    bool synced_;
     int wake_[2] = {-1, -1};
 
     std::mutex inbox_mu_;
