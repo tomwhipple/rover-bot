@@ -60,9 +60,11 @@ land and only what they feed rebuilds.
   (from `deployed.env`) as `--description-commit`, which `Info.description_commit` carries, and the
   description's home as `--home pan=0`. The Pi needs `cmake`, `g++`, `libprotobuf-dev`,
   `protobuf-compiler` and the zenoh-c and zenoh-cpp Debian packages of the version robo-control uses
-  (1.10.2); `deploy` names any that are missing.
+  (1.10.2); `deploy` names any that are missing. It also points the Pi's clock at the lab server
+  (`pi/timesyncd-lab.conf`, a systemd-timesyncd drop-in: mira on the LAN, then on the Tailnet;
+  robo-control#44), once mira answers with synchronised time.
 - `make deployed` prints what the Pi runs: the record, `roverd --version` and its arguments, the
-  firmware's last hello and the services' states.
+  firmware's last hello, the services' states and whether the clock is synchronised, and to what.
 - `make upload` compiles the sketch with `arduino-cli` and flashes the aLaMode, with `roverd`, which
   owns the serial port, stopped meanwhile (run `make firmware-deps` once first). Arduino's avr-gcc
   runs on the Pi's arm64 but has no Apple Silicon build.

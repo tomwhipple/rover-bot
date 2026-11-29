@@ -3,9 +3,9 @@
 # ~/$PI_DIR and robo-control's core/ and schemas/ in ~/$RC_DIR.
 #
 # Builds pi/rover, pi/rovercam and roverd where their sources changed (roverd with CMake, Release);
-# installs each program, unit file and the deployed record only where it differs from what is
-# installed; restarts a service only when its program, unit or record changed. A failed build stops
-# here and leaves the installed programs as they were.
+# installs each program, unit file, the time-source drop-in and the deployed record only where it
+# differs from what is installed; restarts a service only when its program, unit or record changed. A
+# failed build stops here and leaves the installed programs as they were.
 #
 # Environment: PI_DIR, RC_DIR (under ~), PREFIX, CONF, CXXFLAGS, ROVER_COMMIT, ROVER_DIRTY,
 # RC_COMMIT, RC_DIRTY (0 or 1).
@@ -71,6 +71,30 @@ if put "$build/roverd" "$PREFIX/bin/roverd" 755; then roverd_changed=1; fi
 if put "$src/roverd.service" "$units/roverd.service" 644; then roverd_changed=1; units_changed=1; fi
 if put "$src/rovercam.service" "$units/rovercam.service" 644; then rovercam_changed=1; units_changed=1; fi
 test -e "$CONF" || sudo install -m 644 "$src/rover.conf" "$CONF"
+
+# Time from the lab server (robo-control#44), through systemd-timesyncd, Raspberry Pi OS's own client,
+# once the lab server answers with synchronised time (SNTP: leap indicator not 3, stratum 1-15): a Pi
+# pointed at a server that does not serve would have no time source. A Pi running another NTP client
+# (chrony, ntpd) is left alone. Either way it says so.
+lab_ntp=192.168.2.5
+serves_time() {
+  python3 -c 'import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(2)
+try:
+    s.sendto(b"\x23" + 47 * b"\0", (sys.argv[1], 123))
+    d = s.recvfrom(48)[0]
+except OSError:
+    sys.exit(1)
+sys.exit(0 if len(d) >= 48 and d[0] >> 6 != 3 and 1 <= d[1] <= 15 else 1)' "$1"
+}
+if ! systemctl is-enabled --quiet systemd-timesyncd 2>/dev/null; then
+  echo "deploy: systemd-timesyncd is not this Pi's NTP client; point its client at $lab_ntp by hand" >&2
+elif ! serves_time "$lab_ntp"; then
+  echo "deploy: $lab_ntp does not serve synchronised time yet; the Pi keeps its NTP servers" >&2
+elif put "$src/timesyncd-lab.conf" /etc/systemd/timesyncd.conf.d/50-lab.conf 644; then
+  sudo systemctl restart systemd-timesyncd
+fi
 
 # The record. description_commit is the short hash, as a simulated run's; "-dirty" when the deployed
 # sources differed from it.

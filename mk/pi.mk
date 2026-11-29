@@ -23,14 +23,15 @@ deploy: sync ## build rover, rovercam and roverd on PI_HOST, install what change
 	  RC_COMMIT=$$(git -C $(ROBO_CONTROL_DIR) rev-parse HEAD) RC_DIRTY=$(call _git_dirty,$(ROBO_CONTROL_DIR),core schemas) \
 	  sh -s" < pi/deploy.sh
 
-deployed: ## what PI_HOST runs: the deployed record, roverd's version and arguments, the firmware's hello, the services
+deployed: ## what PI_HOST runs: the deployed record, roverd's version and arguments, the firmware's hello, the services, the clock
 	@ssh $(PI_HOST) 'cat $(PI_PREFIX)/share/rover/deployed.json 2>/dev/null || echo "no deployed record"; \
 	  $(PI_PREFIX)/bin/roverd --version; \
 	  echo "running: $$(ps -o args= -C roverd)"; \
 	  echo "firmware: $$(journalctl -u roverd --no-pager -o cat | grep "FIRMWARE_HELLO" | tail -1)"; \
 	  for s in roverd rovercam; do \
 	    echo "$$s: $$(systemctl is-active $$s), $$(systemctl is-enabled $$s), since $$(systemctl show -P ActiveEnterTimestamp $$s)"; \
-	  done'
+	  done; \
+	  echo "clock: synchronised $$(timedatectl show -P NTPSynchronized), server $$(timedatectl show-timesync -P ServerName 2>/dev/null)"'
 
 # Against the real rover on the default bus namespace. It moves the pan; it refuses to send motion
 # unless the firmware reports LOW_PACK (the drive motors unpowered).
