@@ -41,7 +41,9 @@ class FakeFirmware:
     """Answers `?` with H, applies V/P/S with the firmware's limits and emits T every 50 ms.
 
     Everything it received is kept in `rx` as (monotonic time, payload); lines with a bad
-    checksum in `rx_bad`. `t_sent` holds the millis() of every T line sent.
+    checksum in `rx_bad`. `t_sent` holds the millis() of every T line sent; `t_stamped` maps
+    the unwrapped millis() of every T line to (boot, the host's monotonic time in ns when it was
+    stamped: the line's true time); `boots` counts reboot() calls.
     """
 
     PERIOD_S = 0.05
@@ -59,6 +61,8 @@ class FakeFirmware:
         self.rx: list[tuple[float, str]] = []
         self.rx_bad: list[bytes] = []
         self.t_sent: list[int] = []
+        self.t_stamped: dict[int, tuple[int, int]] = {}
+        self.boots = 0
         # Sensor inputs and test controls.
         self.mv = 11100
         self.cm = 200
@@ -68,7 +72,7 @@ class FakeFirmware:
         self.answer_hello = True
         self.hold_pan = False  # a pan that never reaches its target: P is received but not applied
         # Firmware state.
-        self._boot = time.monotonic()
+        self._boot_ns = time.monotonic_ns()
         self._millis_start = millis_start
         self._cmd = (0, 0)
         self._seq = 0
@@ -117,11 +121,16 @@ class FakeFirmware:
     # ---- test controls ----
 
     def millis(self) -> int:
-        return (self._millis_start + int((time.monotonic() - self._boot) * 1000)) & 0xFFFFFFFF
+        return self._raw_millis(time.monotonic_ns()) & 0xFFFFFFFF
+
+    def _raw_millis(self, mono_ns: int) -> int:
+        """millis() at host monotonic time mono_ns, before the 32-bit wrap."""
+        return self._millis_start + (mono_ns - self._boot_ns) // 1_000_000
 
     def reboot(self, millis_start: int = 0) -> None:
         with self.lock:
-            self._boot = time.monotonic()
+            self.boots += 1
+            self._boot_ns = time.monotonic_ns()
             self._millis_start = millis_start
             self._cmd = (0, 0)
             self._seq = 0
@@ -224,8 +233,13 @@ class FakeFirmware:
             flags |= BAD_LINE
             self._bad_since_t = False
         flags |= self.extra_flags
-        ms = self.millis()
+        # One clock reading stamps the line and records when: a thread switch between two
+        # readings would make the record disagree with the stamp.
+        mono_ns = time.monotonic_ns()
+        raw = self._raw_millis(mono_ns)
+        ms = raw & 0xFFFFFFFF
         self.t_sent.append(ms)
+        self.t_stamped[raw] = (self.boots, mono_ns)
         self._send(f"T {ms} {self.mv} {self.cm} {left} {right} {self._pan} {flags} {self.loop_us} {self._seq}")
 
     def _run(self) -> None:
