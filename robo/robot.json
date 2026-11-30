@@ -45,7 +45,7 @@
       {
         "name": "adapter",
         "bus": "listen",
-        "cmd": ["{repo}/build/roverd/roverd", "--serial", "{run_dir}/rover-tty", "--robot-id", "{robot_id}",
+        "cmd": ["{repo}/pi/roverd/local.sh", "--serial", "{run_dir}/rover-tty", "--robot-id", "{robot_id}",
                 "--simulated", "--description-commit", "{commit}", "--home", "pan={home:pan}",
                 "--camera", "mast=http://127.0.0.1:{port:camera}/mast.mjpg",
                 "--camera", "overview=http://127.0.0.1:{port:camera}/overview.mjpg"]

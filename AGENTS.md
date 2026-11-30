@@ -94,7 +94,10 @@ The rover: firmware for the aLaMode (`firmware/`), `roverd`, `rovercam` and the 
 The adapter builds against robo-control's `core/` and `schemas/`, and the Python checks run in
 robo-control's venv, from the checkout `ROBO_CONTROL_DIR` names (default `../robo-control`). Work that
 needs both repos follows each repo's own rules. robo-control's gate builds the rover checkout beside
-it (its `robots.json`) with `make robo-control` and runs its `make test`.
+it (its `robots.json`) with `make robo-control` and runs its `make test`, both with `ROBO_CONTROL_BUILD`
+naming a build directory of its own checkout: gates in several robo-control worktrees run from this
+checkout at once. So what builds against robo-control goes under `ROBO_CONTROL_BUILD`, what does not is
+renamed into place when rebuilt, and a test's scratch files are its own (README, Use).
 
 ## Gate
 

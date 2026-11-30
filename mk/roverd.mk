@@ -1,16 +1,20 @@
 # roverd: the rover's bus adapter (pi/roverd), built with CMake against robo-control's core/ and
 # schemas/. ROBO_CONTROL_DIR is the robo-control checkout; PY a Python with eclipse-zenoh,
-# protobuf, pytest and pytest-timeout. ROVERD_SANITIZE=1 builds with ASan/UBSan into
-# build/roverd-asan. Both are RelWithDebInfo: protobuf's generated code must agree with the
-# installed (release) libprotobuf on NDEBUG.
+# protobuf, pytest and pytest-timeout. ROBO_CONTROL_BUILD is where what builds against that
+# checkout goes (default build): roverd into $(ROBO_CONTROL_BUILD)/roverd. robo-control passes a
+# directory of its own checkout, so each of its checkouts (the main one, each worktree) has its own
+# roverd and their gates run side by side (robo-control#67). ROVERD_SANITIZE=1 builds with ASan/UBSan
+# into $(ROBO_CONTROL_BUILD)/roverd-asan. Both are RelWithDebInfo: protobuf's generated code must agree
+# with the installed (release) libprotobuf on NDEBUG.
 _roverd_prev_goal := $(.DEFAULT_GOAL)
 
 ROBO_CONTROL_DIR ?= ../robo-control
 PY               ?= $(ROBO_CONTROL_DIR)/.venv/bin/python
+ROBO_CONTROL_BUILD ?= build
 ROVERD_SANITIZE  ?= 0
 
 _roverd_asan  := $(filter 1,$(ROVERD_SANITIZE))
-ROVERD_BUILD  := build/roverd$(if $(_roverd_asan),-asan)
+ROVERD_BUILD  := $(ROBO_CONTROL_BUILD)/roverd$(if $(_roverd_asan),-asan)
 ROVERD_BIN    := $(ROVERD_BUILD)/roverd
 _roverd_rc    := $(abspath $(ROBO_CONTROL_DIR))
 _roverd_flags := -DROBO_CONTROL_DIR=$(_roverd_rc) -DROBO_SANITIZE=$(if $(_roverd_asan),ON,OFF) \
@@ -38,7 +42,7 @@ $(ROVERD_BIN): $(_roverd_deps) $(ROVERD_BUILD)/.vars
 _roverd_units: $(ROVERD_BIN)
 	cmake --build $(ROVERD_BUILD) --parallel --target roverd_units
 
-roverd: $(ROVERD_BIN) ## build pi/roverd (the rover's bus adapter) into build/roverd
+roverd: $(ROVERD_BIN) ## build pi/roverd (the rover's bus adapter) into build/roverd (ROBO_CONTROL_BUILD=dir: dir/roverd)
 
 $(_roverd_py)/robo_v1_pb2.py: $(_roverd_proto)
 	@mkdir -p $(@D)

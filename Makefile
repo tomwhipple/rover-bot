@@ -11,10 +11,11 @@
 ## SIM=0|1        console: 1 (default) opens the console on the local simulation, 0 on the real rover
 ## ARGS="..."     more arguments for the program behind the target (console, hw-check)
 ## ROBO_CONTROL_DIR=dir  the robo-control checkout (default ../robo-control): roverd, console, tests, deploy, hw-check
+## ROBO_CONTROL_BUILD=dir  where roverd builds for that checkout (default build): dir/roverd; robo-control passes one of its own
 ## PY=path        the Python interpreter (default: robo-control's .venv): sim-test, roverd-test, mypy, hw-check
 ## PYTEST_WORKERS=n  pytest-xdist workers for sim-test and roverd-test (default 8, a capped count; 0 = one process)
 ## PREPUSH_SERIAL=1  prepush: run the gates one at a time, not side by side
-## ROVERD_SANITIZE=1  build roverd with ASan/UBSan into build/roverd-asan (roverd, roverd-test)
+## ROVERD_SANITIZE=1  build roverd with ASan/UBSan into build/roverd-asan, beside build/roverd (roverd, roverd-test)
 
 # Everything for the rover is built on the Pi, in ~/$(PI_DIR) there.
 PI_HOST   ?= rover.local
