@@ -19,6 +19,7 @@ ROVERD_BIN    := $(ROVERD_BUILD)/roverd
 _roverd_rc    := $(abspath $(ROBO_CONTROL_DIR))
 _roverd_flags := -DROBO_CONTROL_DIR=$(_roverd_rc) -DROBO_SANITIZE=$(if $(_roverd_asan),ON,OFF) \
                  -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+_roverd_src   := $(CURDIR)/pi/roverd
 _roverd_proto := $(_roverd_rc)/schemas/robo_v1.proto
 _roverd_py    := $(ROVERD_BUILD)/py
 _roverd_deps  := $(wildcard pi/roverd/CMakeLists.txt pi/roverd/src/*.cpp pi/roverd/src/*.hpp \
@@ -27,12 +28,17 @@ _roverd_deps  := $(wildcard pi/roverd/CMakeLists.txt pi/roverd/src/*.cpp pi/rove
 
 .PHONY: roverd _roverd_units _roverd_force
 
-# Rewritten only when the CMake flags change, so changing them reconfigures.
+# Rewritten only when the CMake flags or the rover checkout building it change, so changing them
+# reconfigures. A ROBO_CONTROL_BUILD lives in a robo-control checkout, which may build it from another
+# rover checkout next time (ROBO_ROBOT_PATH_ROVER, a rover worktree): then the build starts afresh, as
+# CMake keeps one source directory per build directory.
 $(ROVERD_BUILD)/.vars: _roverd_force
 	@mkdir -p $(@D)
-	@echo '$(_roverd_flags)' | cmp -s - $@ || echo '$(_roverd_flags)' > $@
+	@echo '$(_roverd_src) $(_roverd_flags)' | cmp -s - $@ || echo '$(_roverd_src) $(_roverd_flags)' > $@
 
 $(ROVERD_BIN): $(_roverd_deps) $(ROVERD_BUILD)/.vars
+	@grep -qsxF 'CMAKE_HOME_DIRECTORY:INTERNAL=$(_roverd_src)' $(ROVERD_BUILD)/CMakeCache.txt || \
+	  rm -rf $(ROVERD_BUILD)/CMakeCache.txt $(ROVERD_BUILD)/CMakeFiles
 	cmake -S pi/roverd -B $(ROVERD_BUILD) $(_roverd_flags) >/dev/null
 	cmake --build $(ROVERD_BUILD) --parallel --target roverd
 	@touch $@
