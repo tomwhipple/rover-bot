@@ -12,7 +12,7 @@ CPP_TIDY_ROVERD := pi/roverd/src/clock_map.cpp pi/roverd/src/main.cpp pi/roverd/
                    pi/roverd/src/roverd.cpp pi/roverd/src/serial_port.cpp pi/roverd/tests/test_units.cpp
 PY_CHECKED    := sim pi/roverd/tests tools/hw_check.py $(wildcard firmware/pan_cal/*.py)
 
-.PHONY: hooks prepush lint cppcheck tidy mypy sketch-compile
+.PHONY: hooks prepush common-rules lint cppcheck tidy mypy sketch-compile
 
 # core.hooksPath is relative, so it holds in every worktree of the clone.
 hooks: ## enable the pre-push hook for every worktree of this clone (git config core.hooksPath .githooks)
@@ -22,8 +22,11 @@ hooks: ## enable the pre-push hook for every worktree of this clone (git config 
 # tools/prepush.sh is the body: `make generated`, then the gates (host, sim-test, roverd-test,
 # pi-test, cppcheck, tidy, mypy; `make test` and `make lint` are the same ones) side by side, each
 # with its own log, the skip switches (ROVER_HOOK_SKIP) and a missing-tool report.
-prepush: ## every gate the pre-push hook runs, in its order: compile, test, cppcheck, tidy, mypy (tools/prepush.sh)
+prepush: ## every gate the pre-push hook runs, in its order: common-rules, compile, test, cppcheck, tidy, mypy (tools/prepush.sh)
 	sh tools/prepush.sh
+
+common-rules: ## AGENTS.md's common rules are the ones all three robot repos share (tools/check_common_rules.sh)
+	@sh tools/check_common_rules.sh
 
 lint: cppcheck tidy mypy ## all static analysis: cppcheck, tidy and mypy
 

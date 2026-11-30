@@ -1,7 +1,8 @@
 #!/bin/sh
 # Everything that can be checked off the robot: the pre-push hook's work (`make prepush`).
 #
-# First, one after another and alone, what every gate reads: `make generated` (the Pi programs, the
+# First, that AGENTS.md's common rules are the ones the robot repos share (tools/check_common_rules.sh).
+# Then, one after another and alone, what every gate reads: `make generated` (the Pi programs, the
 # firmware core library, roverd and its unit-test binary) and the firmware core's host test binary.
 # Then the gates, which share nothing, at the same time: host, sim-test, roverd-test, pi-test,
 # cppcheck, tidy, mypy, and sketch-compile where arduino-cli is installed. Each gate is `make <gate>`
@@ -68,6 +69,7 @@ step() {
   fi
 }
 
+step "common rules: AGENTS.md's shared section (tools/check_common_rules.sh)" sh tools/check_common_rules.sh
 step "generated: pi/rover, pi/rovercam, firmware core host library, roverd" $MAKE_CMD generated
 step "compile: firmware core host test" $MAKE_CMD firmware-host-build
 
