@@ -29,15 +29,20 @@ roverd-test: _roverd_units $(_roverd_py)/robo_v1_pb2.py ## build roverd and run 
 	$(ROVERD_BUILD)/roverd_units
 	$(call run_pytest,ROVERD_BIN=$(abspath $(ROVERD_BIN)) PYTHONPATH=$(abspath $(_roverd_py)) PYTHONDONTWRITEBYTECODE=1,pi/roverd/tests)
 
-# Exit codes without hardware: 2 = usage error.
+# Exit codes without hardware: 2 = usage error. The stand-in rpicam-still and the configurations are
+# in a directory of this run's own: pi-test runs side by side with itself (robo-control#67), and a
+# script cannot be rewritten while another run executes it.
 pi-test: pi/rover pi/rovercam build/test/test_capture_stamps ## pi/rover's argument and config handling and pi/rovercam's (its capture times from a stand-in camera), without hardware
 	@build/test/test_capture_stamps
 	@./pi/rover >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: no args should exit 2"; exit 1; }
 	@./pi/rover bogus >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: unknown command should exit 2"; exit 1; }
 	@./pi/rover 2>&1 | grep -q '^usage: rover' || { echo "FAIL: usage text missing"; exit 1; }
-	@mkdir -p build/test/bin && printf '#!/bin/sh\necho "$$@"\n' > build/test/bin/rpicam-still && chmod +x build/test/bin/rpicam-still
-	@PATH="build/test/bin:$$PATH" ROVER_CONF=pi/rover.conf ./pi/rover snap | grep -q -- '-t 500 --width 1296 --height 972 --rotation 180$$' || { echo "FAIL: snap does not pass pi/rover.conf"; exit 1; }
+	@mkdir -p build/test && t=$$(mktemp -d build/test/pi-test.XXXXXX) && trap 'rm -rf "$$t"' EXIT && \
+	  mkdir "$$t/bin" && printf '#!/bin/sh\necho "$$@"\n' > "$$t/bin/rpicam-still" && chmod +x "$$t/bin/rpicam-still" && \
+	  { PATH="$$t/bin:$$PATH" ROVER_CONF=pi/rover.conf ./pi/rover snap | grep -q -- '-t 500 --width 1296 --height 972 --rotation 180$$' || { echo "FAIL: snap does not pass pi/rover.conf"; exit 1; }; } && \
+	  printf 'camera_rotation = 90\n' > "$$t/bad.conf" && \
+	  { PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/bad.conf" ./pi/rover snap >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: a bad setting should exit 1"; exit 1; }; } && \
+	  printf 'camera_rotatoin = 180\n' > "$$t/bad.conf" && \
+	  { PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/bad.conf" ./pi/rover snap >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: an unknown key should exit 1"; exit 1; }; }
 	@sh pi/test_rovercam.sh
-	@printf 'camera_rotation = 90\n' > build/test/bad.conf; PATH="build/test/bin:$$PATH" ROVER_CONF=build/test/bad.conf ./pi/rover snap >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: a bad setting should exit 1"; exit 1; }
-	@printf 'camera_rotatoin = 180\n' > build/test/bad.conf; PATH="build/test/bin:$$PATH" ROVER_CONF=build/test/bad.conf ./pi/rover snap >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: an unknown key should exit 1"; exit 1; }
 	@echo "pi/rover: ok"

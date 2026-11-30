@@ -9,13 +9,18 @@ robo-control: rover-core-lib roverd ## what the robo-control console needs: the 
 
 pi: pi/rover pi/rovercam ## build pi/rover and pi/rovercam locally (a compile check off the Pi)
 
+# Several robo-control checkouts' gates build and run from this checkout at once (robo-control#67).
+# What does not depend on their checkout (pi/rover, pi/rovercam, the firmware core's library and host
+# test, the test binaries) is compiled beside its place, then renamed in: a process still running or
+# loading the old file keeps it, and nobody runs half a file.
 pi/rover: pi/rover.cpp pi/rover_conf.hpp
-	$(CXX) $(CXXFLAGS) $(PI_WARN) -o $@ $<
+	$(CXX) $(CXXFLAGS) $(PI_WARN) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
 pi/rovercam: pi/rovercam.cpp pi/capture_stamps.hpp pi/rover_conf.hpp
-	$(CXX) $(CXXFLAGS) $(PI_WARN) -pthread -o $@ $<
+	$(CXX) $(CXXFLAGS) $(PI_WARN) -pthread -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
 # rovercam's capture-time logic on its own, under ASan/UBSan (pi-test runs it).
 build/test/test_capture_stamps: pi/test_capture_stamps.cpp pi/capture_stamps.hpp
 	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $<
+	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -o $@.tmp$$$$ $< && \
+	  mv -f $@.tmp$$$$ $@
