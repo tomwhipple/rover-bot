@@ -106,3 +106,6 @@ builds and runs every check that can run off the rover: compile, tests, cppcheck
 the README's "Pre-push hook" section has the steps, the logs and the switches. `make hooks` turns on
 the pre-push hook that runs it. `ROVER_HOOK_SKIP` skips a step for one push and says so loudly: name
 the skipped step in the pull request.
+On the lab server (host mira) the hook runs the gate only through `~/code/claude-runs/bin/rover-gate`
+(a private network namespace, ESP-IDF's cmake, robo-gate's slots; `ROVER_GATE` names another wrapper)
+and refuses the push if the wrapper is missing; run a gate by hand with `rover-gate -C <checkout>`.
