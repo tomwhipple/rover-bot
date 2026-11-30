@@ -110,7 +110,16 @@ any failed:
 `ROBO_CONTROL_DIR` and `PY` are as for `make test`. `ROVER_HOOK_SKIP=cppcheck,clang-tidy,mypy,arduino
 git push` skips those steps for one push and says so loudly. `ROVER_CHECK_WRAP='cmd args'` runs the whole
 check under a wrapper command (a lock, a sandbox: the bus tests open zenoh sessions on the network).
-`git push --no-verify` skips the hook. `make lint` runs all the analysis; `make cppcheck`, `make tidy` and `make mypy` run one each.
+`git push --no-verify` skips the hook.
+
+On the lab server (host mira) the hook runs the gate only through `~/code/claude-runs/bin/rover-gate`
+(or the wrapper `ROVER_GATE` names, which is also how to use the sandbox elsewhere) and refuses the
+push if it is missing. The wrapper runs `make prepush` in a private network namespace (loopback only,
+with loopback multicast so zenoh scouting works), with ESP-IDF's cmake on PATH, `CMAKE_PREFIX_PATH`
+set to the reviewed native prefix, `CI=1`, Qt offscreen and CPU only, and takes one of robo-gate's
+slots, so rover and robo-control gates together never exceed two. Python checks use robo-control's
+reviewed venv (`ROBO_CONTROL_DIR`, default `../robo-control`); nothing here installs into it. Run a
+gate by hand with `rover-gate -C <checkout>`. `make lint` runs all the analysis; `make cppcheck`, `make tidy` and `make mypy` run one each.
 
 ## Pins (aLaMode)
 
