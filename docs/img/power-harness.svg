@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 560" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <title>Rover power harness: pack, fuse, switch, 5 V buck, motor shield, A0 divider</title>
+  <rect width="980" height="560" fill="#ffffff"/>
+  <style>
+    .box { fill: #f4f4f4; stroke: #333; stroke-width: 1.5; }
+    .pos { stroke: #c62828; stroke-width: 3; fill: none; }
+    .neg { stroke: #111; stroke-width: 3; fill: none; }
+    .v5 { stroke: #e07b00; stroke-width: 3; fill: none; }
+    .sig { stroke: #1565c0; stroke-width: 2; fill: none; }
+    .t { fill: #111; }
+    .s { fill: #444; font-size: 12px; }
+    .h { fill: #111; font-weight: bold; }
+    .dot { fill: #c62828; }
+    .gdot { fill: #111; }
+  </style>
+
+  <!-- pack -->
+  <rect class="box" x="20" y="90" width="120" height="150" rx="6"/>
+  <text class="h" x="80" y="150" text-anchor="middle">3S LiPo</text>
+  <text class="s" x="80" y="170" text-anchor="middle">10.5–12.6 V</text>
+  <text class="s" x="80" y="188" text-anchor="middle">XT60</text>
+  <text class="t" x="128" y="115" text-anchor="end">+</text>
+  <text class="t" x="128" y="225" text-anchor="end">−</text>
+
+  <!-- positive: pack -> fuse -> switch -> VBAT -->
+  <path class="pos" d="M140 110 H190"/>
+  <rect class="box" x="190" y="92" width="90" height="36" rx="4"/>
+  <text class="t" x="235" y="115" text-anchor="middle">5 A fuse</text>
+  <path class="pos" d="M280 110 H320"/>
+  <rect class="box" x="320" y="92" width="90" height="36" rx="4"/>
+  <text class="t" x="365" y="115" text-anchor="middle">switch</text>
+  <path class="pos" d="M410 110 H900"/>
+  <text class="h" x="455" y="98" fill="#c62828">VBAT (pack after fuse and switch)</text>
+
+  <!-- negative rail -->
+  <path class="neg" d="M140 220 H170 V500 H900"/>
+  <text class="h" x="455" y="520">GND (pack negative)</text>
+
+  <!-- buck -->
+  <circle class="dot" cx="470" cy="110" r="5"/>
+  <path class="pos" d="M470 110 V250 H500"/>
+  <rect class="box" x="500" y="225" width="170" height="110" rx="6"/>
+  <text class="h" x="585" y="273" text-anchor="middle">5 V buck</text>
+  <text class="s" x="585" y="291" text-anchor="middle">AKEYSRC module</text>
+  <text class="t" x="508" y="255">IN+</text>
+  <text class="t" x="508" y="315">IN−</text>
+  <text class="t" x="662" y="255" text-anchor="end">OUT+</text>
+  <text class="t" x="662" y="315" text-anchor="end">OUT−</text>
+  <path class="neg" d="M500 310 H470 V500"/>
+  <circle class="gdot" cx="470" cy="500" r="5"/>
+
+  <!-- buck out -> USB cable -> Pi -->
+  <path class="v5" d="M670 250 H790"/>
+  <path class="neg" d="M670 310 H790"/>
+  <text class="s" x="730" y="242" text-anchor="middle">red, +5 V</text>
+  <text class="s" x="730" y="328" text-anchor="middle">black, GND</text>
+  <rect class="box" x="790" y="225" width="170" height="110" rx="6"/>
+  <text class="h" x="875" y="268" text-anchor="middle">Raspberry Pi 4</text>
+  <text class="s" x="875" y="288" text-anchor="middle">USB-C power port,</text>
+  <text class="s" x="875" y="304" text-anchor="middle">cut USB-A-to-C cable</text>
+
+  <!-- shield EXT_PWR -->
+  <circle class="dot" cx="900" cy="110" r="5"/>
+  <rect class="box" x="790" y="140" width="170" height="60" rx="6"/>
+  <text class="h" x="875" y="166" text-anchor="middle">Motor shield EXT_PWR</text>
+  <text class="s" x="875" y="186" text-anchor="middle">+M and GND, PWR jumper off</text>
+  <path class="pos" d="M900 110 V140"/>
+  <path class="neg" d="M930 200 V214 H972 V500 H900"/>
+
+  <!-- divider -->
+  <circle class="dot" cx="440" cy="110" r="5"/>
+  <path class="pos" d="M440 110 V360 H300 V380" stroke-width="2"/>
+  <rect class="box" x="270" y="380" width="60" height="30" rx="3"/>
+  <text class="t" x="300" y="400" text-anchor="middle">10 k</text>
+  <path class="sig" d="M300 410 V430"/>
+  <circle cx="300" cy="430" r="4" fill="#1565c0"/>
+  <path class="sig" d="M300 430 H210"/>
+  <text class="t" x="204" y="435" text-anchor="end" fill="#1565c0">A0</text>
+  <path class="sig" d="M300 430 V450"/>
+  <rect class="box" x="270" y="450" width="60" height="30" rx="3"/>
+  <text class="t" x="300" y="470" text-anchor="middle">3.3 k</text>
+  <path class="neg" d="M300 480 V500" stroke-width="2"/>
+  <circle class="gdot" cx="300" cy="500" r="5"/>
+  <text class="s" x="340" y="434">3.1 V at 12.6 V</text>
+
+  <text class="s" x="20" y="40">Red: pack voltage. Orange: regulated 5 V. Black: ground. Blue: signal.</text>
+  <text class="s" x="20" y="58">The Pi passes 5 V on to the aLaMode, the shield's logic and the pan servo through the stacked headers.</text>
+</svg>
