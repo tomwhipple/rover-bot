@@ -87,15 +87,16 @@ Soldering iron, multimeter, wire strippers.
    - VBAT to GND at the EXT\_PWR wires: the pack voltage, 10.5 to 12.6 V, red positive.
    - Buck `OUT+` to `OUT-`, no load: 4.9 to 5.1 V (the listing gives ±0.1 V).
    - Divider joint to GND: 0.248 × the pack voltage. 12.6 V gives 3.13 V, 11.1 V gives 2.75 V,
-     10.5 V gives 2.61 V. It must be below 3.3 V.
+     10.5 V gives 2.61 V.
 
 7. **Check the buck under load.** Connect the 4.7 Ω resistor across `OUT+` and `OUT-` for a minute.
    The output must stay between 4.75 and 5.25 V. The resistor gets hot. The Pi flags under-voltage
    below 4.63 V, so a module that sags under 4.75 V here is not used: take a spare. Switch off.
 
 8. **Connect.** Switch off, pack unplugged.
-   - Wrap the buck in heat-shrink or tape so no pad can touch the chassis, and fix it on the lower
-     deck.
+   - Cover the buck's underside and its four pads with insulating tape so nothing can touch the
+     chassis, leave the component side open to the air (the listing says it cools by air alone), and
+     fix it on the lower deck.
    - On the motor shield, check that the PWR jumper is **removed**, then screw the VBAT branch into
      EXT\_PWR `+M` and the GND branch into EXT\_PWR `GND`.
    - Plug the divider's wire into A0.
