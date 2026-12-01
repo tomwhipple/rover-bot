@@ -86,7 +86,7 @@ The first draft's 6 V motor rail was a mistake, not just a cost. The L293D drops
 
 From the switch:
 
-- **5 V 3 A buck, [AKEYSRC module](https://www.amazon.com/dp/B0GYJDP96Q)** (4–30 V in per the listing bullets, 5–30 V per its title; fixed 5 V; 3 A continuous, 4 A peak; soft-start, undervoltage lockout and thermal shutdown). The listing does not name the regulator chip or give an output tolerance, so meter the output under load before connecting the Pi. It is a bare 22×17 mm module: solder wires for VBAT/GND in and for the cut USB-A-to-C cable out (A end cut off), which goes to the Pi 4's USB-C port. The aLaMode, the shield's logic and the pan servo take 5 V from the Pi through the stacked headers.
+- **5 V 3 A buck, [AKEYSRC module](https://www.amazon.com/dp/B0GYJDP96Q)** (4–30 V in per the listing bullets, 5–30 V per its title; fixed 5 V ±0.1 V; 3 A maximum, 1.6–1.8 A recommended without a heatsink; soft-start, undervoltage lockout and thermal shutdown). The listing's photos show two different regulator chips and it has no datasheet, so meter the output under load before connecting the Pi. It is a bare 17.6×12.3 mm module with four pads, `IN+`, `IN-`, `OUT+` and `OUT-`: solder wires for VBAT/GND in and for the cut USB-A-to-C cable out (A end cut off), which goes to the Pi 4's USB-C port. [assembly.md](assembly.md) has the steps. The aLaMode, the shield's logic and the pan servo take 5 V from the Pi through the stacked headers.
 - **Shield EXT\_PWR, PWR jumper removed:** straight from VBAT. The shield runs motors on 4.5–25 V ([Adafruit](https://www.adafruit.com/product/81)).
 - **A0 divider:** 10 k over 3.3 k, 3.1 V at a full pack.
 
@@ -96,7 +96,7 @@ Run the EXT\_PWR GND and the buck's IN− straight to the pack negative, in wire
 
 **Fuse.** 5 A, not 3 A: a stalled motor is about 4 Ω (6 V / 1.5 A), so on 10 V pulses two stalled motors could trip a 3 A fuse during an ordinary bump. 5 A still protects the wiring from a pack short. Use 20 AWG or heavier from the pack to the switch.
 
-**Servo.** The shield's servo header runs on its 5 V logic rail, not the motor supply ([Adafruit FAQ](https://learn.adafruit.com/adafruit-motor-shield/faq)). The Parallax servo takes 4–6 V and "can briefly increase to 500 mA or more" ([Parallax guide](https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/5728/900-00005_Guide.pdf)). That shares the buck's 3 A with the Pi's typical 600 mA ([Raspberry Pi docs](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html)). If the Pi reports under-voltage (below 4.63 V) when the servo moves, give the servo its own 5 V supply.
+**Servo.** The shield's servo header runs on its 5 V logic rail, not the motor supply ([Adafruit FAQ](https://learn.adafruit.com/adafruit-motor-shield/faq)). The Parallax servo takes 4–6 V and "can briefly increase to 500 mA or more" ([Parallax guide](https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/5728/900-00005_Guide.pdf)). That shares the buck's recommended 1.6–1.8 A with the Pi's typical 600 mA ([Raspberry Pi docs](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html)). If the Pi reports under-voltage (below 4.63 V) when the servo moves, give the servo its own 5 V supply.
 
 **Load.** The Pi's typical 0.6 A at 5 V is about 0.3 A from the pack at 90 % buck efficiency, so a 4200 mAh pack idles for over 10 hours. Driving and camera use shorten that; it has not been measured.
 
@@ -183,7 +183,7 @@ Each step has one check before moving on.
 
 1. **Pi and camera alone.** Flash the OS, connect the camera. Check: `rpicam-still -o test.jpg` gives a picture.
 2. **aLaMode on the Pi, no shield.** Enable the UART, turn the serial console off, flash a blink sketch. Check: the D13 LED blinks.
-3. **Power.** Pack, fuse, switch and the 5 V buck, nothing connected downstream. Check: 4.75 to 5.25 V at the buck output, measured with a load of about 1 A (e.g. a power resistor) because the listing gives no tolerance (the Pi flags under-voltage below 4.63 V), and pack voltage at the EXT\_PWR leads, on a meter.
+3. **Power.** Pack, fuse, switch and the 5 V buck, nothing connected downstream. Check: 4.75 to 5.25 V at the buck output, measured with a load of about 1 A (e.g. a power resistor) because the module has no datasheet (the Pi flags under-voltage below 4.63 V), and pack voltage at the EXT\_PWR leads, on a meter. Steps: [assembly.md](assembly.md).
 4. **Shield and motors, wheels off the ground.** Check: `M 120 120 1000` turns both wheels forward for one second, then stops.
 5. **Servo.** Check: `P 90` centres it.
 6. **The rover tool.** Check: a snapshot and a move from the laptop with `ssh`.

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 300" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <title>AKEYSRC 5 V buck module, underside: pad labels</title>
+  <rect width="520" height="300" fill="#ffffff"/>
+  <rect x="130" y="60" width="260" height="180" rx="6" fill="#1b1b1b" stroke="#000"/>
+  <g fill="#cfcfcf" stroke="#888">
+    <circle cx="150" cy="80" r="11"/><circle cx="150" cy="220" r="11"/>
+    <circle cx="370" cy="80" r="11"/><circle cx="370" cy="220" r="11"/>
+  </g>
+  <g fill="#ffffff" font-weight="bold" font-size="18">
+    <text x="172" y="96">IN+</text>
+    <text x="172" y="216">IN−</text>
+    <text x="348" y="96" text-anchor="end">OUT+</text>
+    <text x="348" y="216" text-anchor="end">OUT−</text>
+  </g>
+  <path d="M215 150 H295" stroke="#ffffff" stroke-width="5"/>
+  <path d="M290 138 L312 150 L290 162 Z" fill="#ffffff"/>
+  <g fill="#111">
+    <text x="118" y="85" text-anchor="end" fill="#c62828">VBAT</text>
+    <text x="118" y="225" text-anchor="end">pack negative</text>
+    <text x="402" y="85" fill="#e07b00">+5 V, red</text>
+    <text x="402" y="225">GND, black</text>
+    <text x="260" y="30" text-anchor="middle" font-weight="bold">Underside (the side without components)</text>
+    <text x="260" y="275" text-anchor="middle" font-size="12" fill="#444">Drawn from the listing's underside photos. The silk on the board in hand decides.</text>
+  </g>
+</svg>

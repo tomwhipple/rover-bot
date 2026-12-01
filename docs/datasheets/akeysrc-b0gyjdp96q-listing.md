@@ -22,3 +22,45 @@
 - Output voltage tolerance
 - Short-circuit or over-current protection
 - Input range is inconsistent: bullets say 4-30 V, title says 5-30 V
+
+## Listing photos (captured 2026-12-01)
+
+Text and markings read from the listing's seven product photos
+(`https://m.media-amazon.com/images/I/<id>._AC_SL1254_.jpg`).
+
+"Product Details" photo (`71KRzyhplEL`):
+
+| | |
+|---|---|
+| Input voltage | 5 V–30 V (must be higher than output; ≤28 V recommended) |
+| Output voltage | 5 V |
+| Output current | 3 A max; 1.6~1.8 A recommended |
+| Conversion efficiency | Up to 96% |
+| Ripple | <30 mV |
+| Accuracy | ±0.1 V |
+| No-load current | <1 mA |
+| Operating temperature | −40 °C to +85 °C |
+| PCB layers | 2 |
+| Shutdown | Not supported |
+| Cooling | Natural cooling |
+| Installation | Wired connection |
+| Isolation | Non-isolated |
+| Board outline (dimensioned in the photo) | 17.6 mm × 12.3 mm |
+| Service life | 30,000 hours (within rated output current) |
+
+"Product Information" photo (`71dfDhwUnJL`): "IN−: Input Power Negative, IN+: Input Power Positive,
+OUT−: Output Power Negative, OUT+: Output Power Positive"; "Input voltage recommended below 28V";
+"Normal current 1.6~1.8A; add a heatsink if exceeded".
+
+Pads: four plated holes at the corners. The underside silk reads `+IN`, `-IN`, `OUT+`, `OUT-` with an
+arrow from input to output (`61AVKZaUIUL`, `61R5jBttLUL`). The component side carries only ⊕ and ⊖
+marks by the output pads.
+
+Inconsistencies between the photos:
+
+- Regulator marking: `MP1584EN` in two photos (`61R5jBttLUL`, `71KRzyhplEL`), an XLSEMI-marked part in
+  the others. The chip on a delivered board has not been read.
+- Polarity seen from the component side: "Product Information" puts the positive pads on the edge
+  away from the SS34 diode; "Usage Display" (`61R5jBttLUL`) draws the red wires on the diode's edge.
+  The underside silk is the reference.
+- Size: 17.6 × 12.3 mm in the dimensioned photo, 22 × 17 mm in the bullets.
