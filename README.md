@@ -150,8 +150,8 @@ alone. `make` lists every target.
 robo-control builds `roverd` once per robo-control checkout (the main one, each worktree), into a
 directory of that checkout it passes as `ROBO_CONTROL_BUILD` (`make robo-control` and `make test`; the
 default is `build/`), so gates in two of its worktrees run from this checkout at the same time. The
-adapter in `robo/robot.json`'s simulated stack is `pi/roverd/local.sh`, which runs the `roverd` of the
-build its launcher names. What does not depend on the robo-control checkout (the firmware core library,
+adapter in `robo/robot.json`'s simulated stack is `{build}/roverd/roverd`: the `roverd` of the build
+its launcher names. What does not depend on the robo-control checkout (the firmware core library,
 `pi/rover`, `pi/rovercam`, the test binaries) is shared, and renamed into place when it is rebuilt.
 
 ## Limits (in firmware)
