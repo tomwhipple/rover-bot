@@ -88,6 +88,17 @@ land and only what they feed rebuilds.
   across `--pan-min`..`--pan-max` (default -60..+60, inside the firmware's 75 degree edges). The
   drive motors must be unpowered: it sends nothing unless the firmware reports `LOW_PACK`, aborts if
   that clears, and ends with HOME and a release.
+- `make drive-check` (`tools/drive_check.py`) is its powered counterpart, for the rover with its wheels off
+  the ground and a person watching them: `make drive-check ARGS=--wheels-up` (it sends nothing without
+  that flag). The drive motors must be powered: it refuses when a human or anyone holds control, the
+  firmware reports `NO_LINK` or `LOW_PACK`, or the pack is outside 10.5..12.9 V, and aborts if `LOW_PACK`
+  or `NO_LINK` appears or a wheel is applied while zero was commanded. It sweeps the head 0, -60, +60, 0
+  (`--no-pan` skips it), then drives forward, reverse, spin left and spin right for `--seconds` (1.5) at
+  `--level` (0.3, 0.1..1.0) with `--pause` (1.0) between, comparing the PWM the firmware applied with
+  what roverd's mix gives, and ends with HOME and a release. A forward move the stand-off refuses is
+  reported BLOCKED, not failed: point the head at open space. It cannot see the wheels: the person
+  watching confirms each wheel's direction and the head's sweep. The result is in
+  `build/drive-check/result.json`.
 
 ## Pre-push hook
 

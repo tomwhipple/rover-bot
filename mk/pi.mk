@@ -1,5 +1,5 @@
 ##@ On the Pi: these act on PI_HOST over ssh; the sources are copied to ~/PI_DIR first
-.PHONY: sync deploy deployed hw-check firmware firmware-deps fw-send upload
+.PHONY: sync deploy deployed hw-check drive-check firmware firmware-deps fw-send upload
 
 # By checksum, without the times: a file whose content changed lands newer than the last build on
 # the Pi, whatever its time here, and an unchanged one keeps its time, so nothing rebuilds.
@@ -38,6 +38,12 @@ deployed: ## what PI_HOST runs: the deployed record, roverd's version and argume
 hw-check: ## the on-hardware command-path check; motors must be unpowered (tools/hw_check.py, ARGS: its options)
 	PYTHONPATH=$(abspath $(ROBO_CONTROL_DIR)):$(abspath $(ROBO_CONTROL_DIR))/build/gen/py \
 	  $(PY) tools/hw_check.py $(ARGS)
+
+# Against the real rover on the default bus namespace. It turns the wheels: ARGS must include
+# --wheels-up (the wheels off the ground, a person watching them), or it sends nothing.
+drive-check: ## the powered drive check; wheels off the ground, motors powered (tools/drive_check.py, ARGS=--wheels-up ...)
+	PYTHONPATH=$(abspath $(ROBO_CONTROL_DIR)):$(abspath $(ROBO_CONTROL_DIR))/build/gen/py \
+	  $(PY) tools/drive_check.py $(ARGS)
 
 firmware: sync ## compile firmware/rover on PI_HOST into ~/rover-cam/build/firmware
 	ssh $(PI_HOST) 'arduino-cli compile --fqbn $(FQBN) --output-dir $(FW_BUILD) $(PI_DIR)/firmware/rover'

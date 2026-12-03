@@ -81,7 +81,7 @@ The rover: firmware for the aLaMode (`firmware/`), `roverd`, `rovercam` and the 
 
 ## The rover on hardware
 
-- `make deploy`, `make deployed`, `make upload`, `make firmware-deps`, `make hw-check`, `make console
+- `make deploy`, `make deployed`, `make upload`, `make firmware-deps`, `make hw-check`, `make drive-check`, `make console
   SIM=0` and anything over ssh to `rover.local` reach the real rover: hardware, under the common rules
   above. Everything else builds and runs on this machine, against the twin.
 - On the Pi, everything of the rover's that keeps running (`roverd`, `rovercam`, any later service) runs
@@ -91,6 +91,8 @@ The rover: firmware for the aLaMode (`firmware/`), `roverd`, `rovercam` and the 
   in `firmware/rover/rover_core.cpp`, which the twin runs too; nothing on the bus overrides them.
   `make hw-check` needs the drive motors unpowered (it sends nothing unless the firmware reports
   `LOW_PACK`) and pans the head across `--pan-min`..`--pan-max` (default -60..+60).
+  `make drive-check` needs them powered and the wheels off the ground with a person watching: it sends nothing
+  without `--wheels-up`, and turns the wheels.
 
 ## robo-control beside this checkout
 
