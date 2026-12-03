@@ -1,5 +1,5 @@
 ##@ On the Pi: these act on PI_HOST over ssh; the sources are copied to ~/PI_DIR first
-.PHONY: sync deploy deployed hw-check firmware firmware-deps upload
+.PHONY: sync deploy deployed hw-check firmware firmware-deps fw-send upload
 
 # By checksum, without the times: a file whose content changed lands newer than the last build on
 # the Pi, whatever its time here, and an unchanged one keeps its time, so nothing rebuilds.
@@ -46,7 +46,14 @@ firmware-deps: ## install arduino-cli, the AVR core, AFMotor and Servo on PI_HOS
 	ssh $(PI_HOST) 'command -v arduino-cli >/dev/null || { curl -fsSL $(CLI_URL) | tar -xz -C /tmp arduino-cli && sudo install -m 755 /tmp/arduino-cli /usr/local/bin/; }'
 	ssh $(PI_HOST) 'arduino-cli core update-index && arduino-cli core install arduino:avr && arduino-cli lib install "Adafruit Motor Shield library" Servo'
 
-upload: firmware ## compile on PI_HOST, then flash the aLaMode from there; roverd, which shares the port, is stopped meanwhile
+# The hex compiled here, without network (FW_OFFLINE: the reviewed install on the lab server must
+# never fetch anything, #24), then sent to where `firmware` would have left it on the Pi.
+fw-send:
+	$(FW_OFFLINE) $(MAKE) --no-print-directory sketch-compile
+	ssh $(PI_HOST) mkdir -p $(FW_BUILD)
+	scp -q build/firmware/rover.ino.hex $(PI_HOST):$(FW_BUILD)/rover.ino.hex
+
+upload: $(if $(filter 1,$(FW_HERE)),fw-send,firmware) ## compile (here with FW_HERE=1, else on PI_HOST), then flash the aLaMode from PI_HOST; roverd, which shares the port, is stopped meanwhile
 	ssh $(PI_HOST) 'a=$$(systemctl is-active roverd); [ "$$a" != active ] || sudo systemctl stop roverd; \
 	  SERIAL=$(PI_SERIAL) sh -s $(FW_BUILD)/rover.ino.hex; st=$$?; \
 	  [ "$$a" != active ] || sudo systemctl start roverd; exit $$st' < pi/flash-alamode.sh

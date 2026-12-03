@@ -109,7 +109,7 @@ run_gate() {   # leaves <gate>.log, <gate>.secs and (last) <gate>.rc
   mv "$dir/$1.rc.tmp" "$dir/$1.rc"
 }
 
-# The sketch needs arduino-cli and the AVR core; most machines have neither (it builds on the Pi).
+# The sketch needs arduino-cli and the AVR core: the lab server (mira) has both (#24); a Mac has neither.
 case "$skip" in
   *,arduino,*) echo; echo "sketch-compile: SKIPPED by ROVER_HOOK_SKIP"; skipped="$skipped arduino" ;;
   *)
