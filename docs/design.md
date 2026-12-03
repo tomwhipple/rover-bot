@@ -1,10 +1,10 @@
-# Rover camera for watching the biped — design
+# Rover camera — design
 
 Nov 22, 2026 · @Tom Whipple
 
 ## Summary
 
-A floor rover built almost entirely from the old kit: the Pi 4 runs the camera and a small command-line tool, the aLaMode runs the motors and pan servo, and Claude drives it with short move, pan and snapshot commands sent over SSH from your laptop. The priority is getting it running quickly, so there is no custom service and no custom power board.
+A floor rover built almost entirely from an old kit: the Pi 4 runs the camera and a small command-line tool, the aLaMode runs the motors and pan servo, and Claude drives it with short move, pan and snapshot commands sent over SSH from your laptop. The priority is getting it running quickly, so there is no custom service and no custom power board.
 
 The Pi never touches the motors directly. It sends one-line commands over serial to the aLaMode, which enforces time limits and a stand-off distance on its own. If the Pi, Wi-Fi or Claude stalls, the rover stops.
 
@@ -21,16 +21,15 @@ Video stays on your network. Any frame Claude looks at is sent to Anthropic, sam
 
 Identified from your three photos. Only the camera still needs a look before wiring.
 
-| Part | What it is | Job on the rover |
-| --- | --- | --- |
-| Raspberry Pi 4 (with heatsinks) | Linux computer, Wi-Fi, camera port | Camera, HTTP service, serial link to the aLaMode |
-| WyoLum aLaMode | Arduino-Uno-compatible ATmega328P board that plugs onto the Pi's first 26 GPIO pins; has an RTC and microSD | Real-time motor and servo control, safety limits |
-| Adafruit Motor Shield v1 | Two L293D drivers behind a 74HC595 latch, two servo headers | Drives the two wheel motors |
-| Round two-deck chassis | Two yellow TT gearmotors, caster, toggle switch | The base |
-| Parallax servo on the metal bracket | **Standard type, per its label** | Camera pan |
-| Raspberry Pi Camera Board (element14 box) | **Check:** most likely the original 5 MP v1 with a 15-pin ribbon | The eye |
-| OVONIC 3S 4200 mAh LiPo, XT60 | 11.1 V nominal, 12.6 V full, from the biped's stock | Power |
-| Power-lite board | The biped's protection and distribution board | Not used: there is no spare BMS, so a fused pigtail replaces it |
+| Part                                      | What it is                                                                                                  | Job on the rover                                 |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| Raspberry Pi 4 (with heatsinks)           | Linux computer, Wi-Fi, camera port                                                                          | Camera, HTTP service, serial link to the aLaMode |
+| WyoLum aLaMode                            | Arduino-Uno-compatible ATmega328P board that plugs onto the Pi's first 26 GPIO pins; has an RTC and microSD | Real-time motor and servo control, safety limits |
+| Adafruit Motor Shield v1                  | Two L293D drivers behind a 74HC595 latch, two servo headers                                                 | Drives the two wheel motors                      |
+| Round two-deck chassis                    | Two yellow TT gearmotors, caster, toggle switch                                                             | The base                                         |
+| Parallax servo on the metal bracket       | **Standard type, per its label**                                                                            | Camera pan                                       |
+| Raspberry Pi Camera Board (element14 box) | **Check:** most likely the original 5 MP v1 with a 15-pin ribbon                                            | The eye                                          |
+| OVONIC 3S 4200 mAh LiPo, XT60             | 11.1 V nominal, 12.6 V full, from the biped's stock                                                         | Power                                            |
 
 ## Architecture
 
@@ -62,17 +61,17 @@ The schematic is the KiCad project `hardware/rover-cam.kicad_sch`. Regenerate th
 
 The wheel motors go on the shield's M3 and M4 terminals, which keeps D11 free and leaves only one pin shared with the aLaMode's SPI lines.
 
-| Signal | Pin | Notes |
-| --- | --- | --- |
-| Pi to aLaMode serial | Pi header 8 and 10 to ATmega D0 and D1 | 115200 baud; also used to flash firmware. The aLaMode level-shifts these lines through its U6 translator (datasheet p. 6), enabled by the U6\_OE jumper |
-| aLaMode reset | Pi header 12 | Lets the Pi reset the ATmega for flashing |
-| aLaMode power | 5V-LINK jumper ON | aLaMode logic runs from the Pi's 5 V |
-| Shield latch | D4, D7, D8, D12 | D12 is also SPI MISO, so the aLaMode microSD stays unused and Pi SPI stays off |
-| Left and right motor PWM | D5, D6 (M3, M4) | Speed capped in firmware |
-| Pan servo | Shield SERVO 1 header (D9) | The header's power is the shield's 5 V logic rail (the Pi's 5 V), not EXT\_PWR |
-| Pack voltage | A0 | 10 k over 3.3 k divider from VBAT (pack after fuse and switch), 3.1 V at a full pack |
-| Front ultrasonic sensor (on hand) | A1 trigger, A2 echo | Fixed to the chassis, facing forward. A 3-pin Ping))) uses A1 alone. Power it from the 5 V row of the aLaMode's A3–A5 header; the A0–A2 row is 3.3 V |
-| Camera | Pi CSI port | Ribbon exits from under the stack to the mast |
+| Signal                            | Pin                                    | Notes                                                                                                                                                   |
+| --------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pi to aLaMode serial              | Pi header 8 and 10 to ATmega D0 and D1 | 115200 baud; also used to flash firmware. The aLaMode level-shifts these lines through its U6 translator (datasheet p. 6), enabled by the U6\_OE jumper |
+| aLaMode reset                     | Pi header 12                           | Lets the Pi reset the ATmega for flashing                                                                                                               |
+| aLaMode power                     | 5V-LINK jumper ON                      | aLaMode logic runs from the Pi's 5 V                                                                                                                    |
+| Shield latch                      | D4, D7, D8, D12                        | D12 is also SPI MISO, so the aLaMode microSD stays unused and Pi SPI stays off                                                                          |
+| Left and right motor PWM          | D5, D6 (M3, M4)                        | Speed capped in firmware                                                                                                                                |
+| Pan servo                         | Shield SERVO 1 header (D9)             | The header's power is the shield's 5 V logic rail (the Pi's 5 V), not EXT\_PWR                                                                          |
+| Pack voltage                      | A0                                     | 10 k over 3.3 k divider from VBAT (pack after fuse and switch), 3.1 V at a full pack                                                                    |
+| Front ultrasonic sensor (on hand) | A1 trigger, A2 echo                    | Fixed to the chassis, facing forward. A 3-pin Ping))) uses A1 alone. Power it from the 5 V row of the aLaMode's A3–A5 header; the A0–A2 row is 3.3 V    |
+| Camera                            | Pi CSI port                            | Ribbon exits from under the stack to the mast                                                                                                           |
 
 On the shield, pull the PWR jumper so motor power comes only from the EXT\_PWR terminals, which connect straight to VBAT.
 
@@ -113,22 +112,22 @@ Two small programs: an Arduino sketch on the aLaMode and `rover`, a C++ command-
 
 Firmware serial commands, one per line:
 
-| Command | Meaning |
-| --- | --- |
+| Command           | Meaning                                                      |
+| ----------------- | ------------------------------------------------------------ |
 | `M left right ms` | Run the motors at -255 to 255 for at most 2000 ms, then stop |
-| `P deg` | Pan the camera to 0 to 180 degrees |
-| `S` | Stop now |
-| `?` | Report pack millivolts and front range in cm |
+| `P deg`           | Pan the camera to 0 to 180 degrees                           |
+| `S`               | Stop now                                                     |
+| `?`               | Report pack millivolts and front range in cm                 |
 
 Pi commands:
 
-| Command | Does |
-| --- | --- |
-| `rover snap` | One JPEG on stdout |
-| `rover move L R MS` | Timed move |
-| `rover pan DEG` | Pan |
-| `rover stop` | Stop |
-| `rover status` | Pack voltage and range |
+| Command             | Does                   |
+| ------------------- | ---------------------- |
+| `rover snap`        | One JPEG on stdout     |
+| `rover move L R MS` | Timed move             |
+| `rover pan DEG`     | Pan                    |
+| `rover stop`        | Stop                   |
+| `rover status`      | Pack voltage and range |
 
 There is no HTTP service. SSH already authenticates, runs commands and returns pictures, so nothing extra has to be written, secured or kept running. Pi-side logic is C++ from the start, with no dependencies beyond the standard library, so the later stages extend this tool. Snapshots shell out to the stock `rpicam-still` for now.
 
@@ -168,14 +167,14 @@ The limits sit in the aLaMode firmware, so nothing sent from the Pi can override
 
 About $14 ($8.99 + $3 + $2), or $21 with both optional items. The AKEYSRC price was checked on 2026-11-24, with free shipping; the rest are approximate, from memory.
 
-| Item | Why | Approx. |
-| --- | --- | --- |
-| [AKEYSRC 5 V 3 A buck, 6-pack](https://www.amazon.com/dp/B0GYJDP96Q) (Amazon B0GYJDP96Q) | Pi 4 supply from the pack; five spares | $8.99 |
-| Inline blade fuse holder with a 5 A fuse | Short-circuit protection for the pack | $3 |
-| XT60 male pigtail | Pack to fuse, if not already on hand | $2 |
-| USB-A-to-C cable to cut, 10 k and 3.3 k resistors | Pi power lead, A0 divider; likely on hand | — |
-| 26-pin stacking header | Only if the aLaMode fouls the Pi 4's heatsinks or jacks | $3 |
-| 30 cm camera ribbon | Only if the stock ribbon will not reach the mast | $4 |
+| Item                                                                                     | Why                                                     | Approx. |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------- | ------- |
+| [AKEYSRC 5 V 3 A buck, 6-pack](https://www.amazon.com/dp/B0GYJDP96Q) (Amazon B0GYJDP96Q) | Pi 4 supply from the pack; five spares                  | $8.99   |
+| Inline blade fuse holder with a 5 A fuse                                                 | Short-circuit protection for the pack                   | $3      |
+| XT60 male pigtail                                                                        | Pack to fuse, if not already on hand                    | $2      |
+| USB-A-to-C cable to cut, 10 k and 3.3 k resistors                                        | Pi power lead, A0 divider; likely on hand               | —       |
+| 26-pin stacking header                                                                   | Only if the aLaMode fouls the Pi 4's heatsinks or jacks | $3      |
+| 30 cm camera ribbon                                                                      | Only if the stock ribbon will not reach the mast        | $4      |
 
 ## Build order
 
