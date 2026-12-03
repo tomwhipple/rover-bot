@@ -76,7 +76,20 @@ Soldering iron, multimeter, wire strippers.
    insulate each one on its own.
 
 5. **Divider.** Join the 10 k and 3.3 k resistors in series: VBAT to the 10 k, the 3.3 k to GND. Run a
-   wire from the joint between them to A0 on the aLaMode. Leave the A0 end unplugged for now.
+   wire from the joint between them to A0. Leave the A0 end unconnected for now.
+
+   A0 passes through the motor shield. The shield's analog header pins plug into the aLaMode's analog
+   sockets, so the shield covers the aLaMode's own A0 pins. Land the wire on the shield instead. In the
+   shield's bottom-right corner, just above its analog header pins, is a block of 3 × 6 holes. Its
+   rows are marked `Gnd`, `+5` and `A0-5` from the top. A0 is the left end of the `A0-5` row, the end
+   nearest the `5V Gnd 9V` power pins. Solder a single header pin into that hole so the wire can plug
+   on with a crimped socket, or solder the wire in directly.
+
+   ![A0 on the motor shield](img/a0-on-shield.svg)
+
+   Leave the `Gnd` and `+5` holes alone. The 3.3 k returns to the pack negative with the other GND
+   branches (step 2). The firmware reads A0 against the ATmega's 5 V supply, so the aLaMode's AREF
+   header (`3V3`, `AREF`, `5V0`; datasheet p. 8) takes no jumper or the one to `5V0`, never `3V3`.
 
 6. **Check the harness with nothing connected.** Fuse still out, switch off, pack unplugged.
    - Meter continuity from the XT60's `+` pin to the fuse holder's near contact, and from its `-` pin
@@ -99,7 +112,7 @@ Soldering iron, multimeter, wire strippers.
      fix it on the lower deck.
    - On the motor shield, check that the PWR jumper is **removed**, then screw the VBAT branch into
      EXT\_PWR `+M` and the GND branch into EXT\_PWR `GND`.
-   - Plug the divider's wire into A0.
+   - Connect the divider's wire to A0 on the shield (step 5).
    - Unplug the Pi's wall supply and plug the buck's USB-C lead into the Pi's power port. Route it
      clear of the pan head.
 

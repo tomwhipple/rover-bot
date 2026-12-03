@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 520" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <title>Where the A0 wire lands: the motor shield's analog breakout, and A0's path down the stack</title>
+  <rect width="980" height="520" fill="#ffffff"/>
+  <style>
+    .box { fill: #f4f4f4; stroke: #333; stroke-width: 1.5; }
+    .pcb { fill: #e8efe8; stroke: #333; stroke-width: 1.5; }
+    .hole { fill: #ffffff; stroke: #777; stroke-width: 2; }
+    .pin { fill: #b0b0b0; stroke: #555; stroke-width: 1; }
+    .sig { stroke: #1565c0; stroke-width: 3; fill: none; }
+    .t { fill: #111; }
+    .s { fill: #444; font-size: 12px; }
+    .h { fill: #111; font-weight: bold; }
+    .blue { fill: #1565c0; }
+  </style>
+
+  <!-- ===== Left: shield, top view, bottom-right corner ===== -->
+  <text class="h" x="20" y="30">Motor shield v1, top view: bottom-right corner</text>
+  <text class="s" x="20" y="48">Board oriented as in Adafruit's photos: EXT_PWR and the reset button at the left, M3/M4 at the right.</text>
+
+  <!-- board edge -->
+  <path class="pcb" d="M20 70 H560 V440 H20 Z"/>
+
+  <!-- M3/M4 terminal block, for orientation -->
+  <rect class="box" x="470" y="80" width="70" height="120" rx="3"/>
+  <text class="t" x="505" y="135" text-anchor="middle">M3</text>
+  <text class="t" x="505" y="155" text-anchor="middle">M4</text>
+  <text class="s" x="505" y="190" text-anchor="middle">terminals</text>
+
+  <!-- 5V Gnd 9V power pins, for orientation -->
+  <g>
+    <circle class="hole" cx="70" cy="300" r="7"/>
+    <circle class="hole" cx="100" cy="300" r="7"/>
+    <circle class="hole" cx="130" cy="300" r="7"/>
+    <text class="s" x="100" y="280" text-anchor="middle">5V  Gnd  9V</text>
+    <text class="s" x="100" y="325" text-anchor="middle">(power pins)</text>
+  </g>
+
+  <!-- 3 x 6 analog breakout -->
+  <g>
+    <!-- Gnd row -->
+    <circle class="hole" cx="230" cy="250" r="9"/><circle class="hole" cx="270" cy="250" r="9"/>
+    <circle class="hole" cx="310" cy="250" r="9"/><circle class="hole" cx="350" cy="250" r="9"/>
+    <circle class="hole" cx="390" cy="250" r="9"/><circle class="hole" cx="430" cy="250" r="9"/>
+    <!-- +5 row -->
+    <circle class="hole" cx="230" cy="290" r="9"/><circle class="hole" cx="270" cy="290" r="9"/>
+    <circle class="hole" cx="310" cy="290" r="9"/><circle class="hole" cx="350" cy="290" r="9"/>
+    <circle class="hole" cx="390" cy="290" r="9"/><circle class="hole" cx="430" cy="290" r="9"/>
+    <!-- A0-5 row; A0 highlighted -->
+    <circle cx="230" cy="330" r="11" fill="#1565c0"/>
+    <circle class="hole" cx="270" cy="330" r="9"/>
+    <circle class="hole" cx="310" cy="330" r="9"/><circle class="hole" cx="350" cy="330" r="9"/>
+    <circle class="hole" cx="390" cy="330" r="9"/><circle class="hole" cx="430" cy="330" r="9"/>
+    <!-- silk row labels, as printed -->
+    <text class="t" x="452" y="255">Gnd</text>
+    <text class="t" x="452" y="295">+5</text>
+    <text class="t" x="452" y="335">A0-5</text>
+    <!-- column names (not printed on the board) -->
+    <text class="s" x="230" y="362" text-anchor="middle" fill="#1565c0" font-weight="bold">A0</text>
+    <text class="s" x="270" y="362" text-anchor="middle">A1</text>
+    <text class="s" x="310" y="362" text-anchor="middle">A2</text>
+    <text class="s" x="350" y="362" text-anchor="middle">A3</text>
+    <text class="s" x="390" y="362" text-anchor="middle">A4</text>
+    <text class="s" x="430" y="362" text-anchor="middle">A5</text>
+  </g>
+
+  <!-- analog header pins at the board edge -->
+  <g>
+    <rect class="pin" x="222" y="400" width="16" height="16"/><rect class="pin" x="262" y="400" width="16" height="16"/>
+    <rect class="pin" x="302" y="400" width="16" height="16"/><rect class="pin" x="342" y="400" width="16" height="16"/>
+    <rect class="pin" x="382" y="400" width="16" height="16"/><rect class="pin" x="422" y="400" width="16" height="16"/>
+    <text class="s" x="452" y="413">analog header</text>
+    <text class="s" x="452" y="428">(into the aLaMode)</text>
+  </g>
+
+  <!-- divider wire arriving at A0 -->
+  <path class="sig" d="M230 330 V380 H160 V470"/>
+  <text class="t" x="168" y="490" fill="#1565c0">from the divider joint (step 5)</text>
+  <text class="s" x="168" y="507">10 k to VBAT above it, 3.3 k to GND below it</text>
+
+  <!-- ===== Right: side view of the stack ===== -->
+  <text class="h" x="600" y="30">Side view: A0 passes straight down</text>
+
+  <!-- shield -->
+  <rect class="pcb" x="600" y="90" width="360" height="22"/>
+  <text class="t" x="610" y="80">Motor shield</text>
+  <circle cx="900" cy="101" r="6" fill="#1565c0"/>
+  <text class="s" x="955" y="80" text-anchor="end">A0 hole, wire soldered here</text>
+
+  <!-- header pin through shield into aLaMode socket -->
+  <rect class="pin" x="893" y="112" width="14" height="48"/>
+  <rect x="884" y="160" width="32" height="34" fill="#222"/>
+  <text class="s" x="875" y="140" text-anchor="end">shield's A0 header pin</text>
+  <text class="s" x="875" y="182" text-anchor="end">aLaMode analog socket</text>
+
+  <!-- aLaMode -->
+  <rect class="box" x="600" y="194" width="360" height="22"/>
+  <text class="t" x="610" y="236">aLaMode</text>
+  <rect x="610" y="170" width="110" height="24" fill="#333"/>
+  <text x="665" y="187" text-anchor="middle" fill="#fff" font-size="12">ATmega328P</text>
+  <path class="sig" d="M900 101 V205 H665 V194"/>
+  <text class="s" x="665" y="160" text-anchor="middle">ADC0 (PC0)</text>
+
+  <!-- Pi -->
+  <rect class="box" x="600" y="290" width="360" height="22"/>
+  <text class="t" x="610" y="332">Raspberry Pi 4</text>
+  <rect class="pin" x="780" y="216" width="14" height="74"/>
+  <text class="s" x="802" y="262">GPIO 1–26</text>
+
+  <!-- notes -->
+  <text class="s" x="600" y="372">The aLaMode's own analog header has two more rows beside the</text>
+  <text class="s" x="600" y="388">sockets (3V3 or 5V0, and GND). The shield covers them, so</text>
+  <text class="s" x="600" y="404">use the shield's breakout instead.</text>
+  <text class="s" x="600" y="436">The shield's +5 and Gnd rows are the Pi's 5 V and logic ground.</text>
+  <text class="s" x="600" y="452">The divider's 3.3 k still returns to the pack negative (step 2).</text>
+  <text class="s" x="600" y="490">Drawn from Adafruit's v1 shield photos and the aLaMode v1</text>
+  <text class="s" x="600" y="506">datasheet, pp. 7–8. The silk on the board in hand decides.</text>
+</svg>
