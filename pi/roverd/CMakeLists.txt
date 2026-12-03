@@ -67,6 +67,7 @@ target_include_directories(roverd_lib PUBLIC src)
 target_compile_options(roverd_lib PRIVATE ${_warn})
 
 add_executable(roverd src/main.cpp src/roverd.cpp)
+target_include_directories(roverd PRIVATE "${_rover_root}/pi")
 target_compile_definitions(roverd PRIVATE ROVERD_VERSION="${PROJECT_VERSION}")
 target_compile_options(roverd PRIVATE ${_warn})
 target_link_libraries(roverd PRIVATE roverd_lib robo_core robo_bus robo_v1_proto)

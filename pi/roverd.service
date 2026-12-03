@@ -11,6 +11,7 @@ User=robot
 # ROVER_DESCRIPTION_COMMIT, the rover repo commit `make deploy` installed, goes out in Info.
 EnvironmentFile=-/usr/local/share/rover/deployed.env
 # %H is this host's name: the console reaches the stream by mDNS. The port is stream_port in rover.conf.
+# drive_trim, the wheel trim, comes from /etc/rover.conf (pi/rover.conf).
 # --home is robo/robot.json's "home".
 ExecStart=/usr/local/bin/roverd --serial /dev/serial0 --robot-id rover --home pan=0 --description-commit ${ROVER_DESCRIPTION_COMMIT} --camera mast=http://%H.local:8080/mast.mjpg
 Restart=always

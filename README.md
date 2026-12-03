@@ -43,8 +43,13 @@ the command path passes `make hw-check` (2026-11-28). `roverd` and `rovercam` ru
   stamps it on receipt), as do all frames with an `rpicam-vid` lacking `--metadata-format` or
   `stream_capture_times = 0` in `/etc/rover.conf`. robo-control's session recorder records the stream
   with these times (its `docs/recording.md`, Video).
-- `/etc/rover.conf` on the Pi holds the camera settings for both (rotation, sizes, frame rate, port);
-  `pi/rover.conf` is the copy `make deploy` installs when the Pi has none. `pi/roverd.service` and
+- `/etc/rover.conf` on the Pi holds the camera settings for both (rotation, sizes, frame rate, port)
+  and `roverd`'s `drive_trim`; `pi/rover.conf` is the copy `make deploy` installs when the Pi has none,
+  so an existing Pi's file lacks any key added since, and a missing key keeps its default.
+  `drive_trim` is the wheel trim that makes the rover drive straight: tenths of a percent,
+  -300..300, default 0; positive slows the left wheel, negative the right. Edit it on the Pi and
+  `sudo systemctl restart roverd`; no rebuild or deploy. How to set it:
+  [docs/serial-protocol.md](docs/serial-protocol.md#wheel-trim). `pi/roverd.service` and
   `pi/rovercam.service` start `roverd` and `rovercam` at boot, as `robot`: the Pi's service account,
   which cannot log in and has no sudo. The lab's Pi flashing script and its Ansible play
   `robot-pi.yml` create it (in the serial, camera and GPIO groups); `make deploy` refuses a Pi without

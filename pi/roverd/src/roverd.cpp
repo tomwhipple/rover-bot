@@ -131,7 +131,8 @@ public:
 
         start_ms_ = mono_ms();
         log(std::string("version ") + version() + ", robot " + opts_.robot_id + ", serial " +
-            opts_.serial + ", home pan " + std::to_string(opts_.home_pan) + ", ns " + robo::bus::ns() +
+            opts_.serial + ", home pan " + std::to_string(opts_.home_pan) + ", drive trim " +
+            std::to_string(opts_.drive_trim) + ", ns " + robo::bus::ns() +
             ", listening on " + listen_);
         publish_info();
         publish_control();
@@ -262,6 +263,7 @@ private:
         if (hello_) {
             for (const auto& [k, v] : hello_->limits) (*m.mutable_limits())[k] = v;
         }
+        (*m.mutable_limits())["drive_trim"] = std::to_string(opts_.drive_trim);
         m.set_hostname(hostname_);
         for (const auto& e : robo::bus::advertised_endpoints(listen_, robo::bus::local_ipv4_addresses())) {
             m.add_endpoints(e);
@@ -527,7 +529,7 @@ private:
             if (auto deg = pan_degrees(it->second)) pan_cmd_ = deg;
         }
         const int pwm_max = hello_ ? hello_->pwm_max : DEFAULT_PWM_MAX;
-        const Wheels w = mix(get("linear"), get("angular"), pwm_max);
+        const Wheels w = trim(mix(get("linear"), get("angular"), pwm_max), opts_.drive_trim);
         v_seq_ = v_seq_ == 0xFFFF ? 1 : v_seq_ + 1;
         send(cmd_drive(w.left, w.right, v_seq_));
         if (pan_cmd_ && pan_cmd_ != pan_sent_ && serial_.is_open()) {

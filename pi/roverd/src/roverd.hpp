@@ -12,6 +12,7 @@ struct Options {
     std::map<std::string, std::string> cameras;
     bool simulated = false;
     std::string description_commit;
+    int drive_trim = 0;  // tenths of a percent, -300..300: positive slows the left wheel, negative the right
     int home_pan = 0;  // the pan, in degrees (0 straight ahead, + left), of the rover's HOME state
 };
 

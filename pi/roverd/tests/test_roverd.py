@@ -83,7 +83,8 @@ def test_info(rig_factory):
     assert info.description_commit == "abc123"
     assert info.simulated is True
     assert dict(info.cameras) == {"mast": "http://127.0.0.1:8081/stream", "overview": "http://127.0.0.1:8082/x"}
-    assert dict(info.limits) == {"pwm_max": "120", "standoff_cm": "80", "min_mv": "10500", "timeout_ms": "250"}
+    assert dict(info.limits) == {"pwm_max": "120", "standoff_cm": "80", "min_mv": "10500", "timeout_ms": "250",
+                                 "drive_trim": "0"}
     assert info.header.seq >= 1 and info.header.source_time_ns > 0
     # Every 2 s.
     time.sleep(4.3)
@@ -321,6 +322,50 @@ def test_exactly_one_v_per_intent(rig):
     assert len(fake.received("V", t)) == n
     s = bus.wait("state", since=time.monotonic())
     assert s.last_intent_seq == bus._seq["cmd/intent"]
+
+
+def trimmed(wheels: tuple[int, int], trim: int) -> tuple[int, int]:
+    left, right = wheels
+    t = abs(trim)
+    slow = lambda v: 0 if v == 0 else int(math.copysign(max(1, (abs(v) * (1000 - t) * 2 + 1000) // 2000), v))
+    return (slow(left), right) if trim > 0 else (left, slow(right)) if trim < 0 else (left, right)
+
+
+@pytest.mark.parametrize("trim", [150, -150])
+def test_drive_trim(rig_factory, trim):
+    rig = rig_factory(conf=f"drive_trim = {trim}\n")
+    bus, fake = rig.bus, rig.fake
+    assert f"drive trim {trim}" in rig.log_text()
+    info = bus.wait("info", lambda m: m.firmware_version != "")
+    assert info.limits["drive_trim"] == str(trim)
+    assert info.limits["pwm_max"] == "150", "the firmware's limits are still there"
+    bus.take_and_wait("console")
+    for lin, ang in [(1.0, 0.0), (-0.5, 0.0), (0.0, 1.0), (0.3, -0.2)]:
+        t = time.monotonic()
+        bus.intent("console", linear=lin, angular=ang)
+        (v,) = fake.wait_received("V", since=t)
+        left, right, _ = (int(x) for x in v.split()[1:])
+        assert (left, right) == trimmed(expected_wheels(lin, ang, 150), trim)
+    # State reports what was sent: the trimmed values.
+    t = time.monotonic()
+    bus.intent("console", linear=1.0, angular=0.0)
+    state = bus.wait("state", lambda s: actuator(s, "left_wheel").commanded != 0, since=t)
+    want = trimmed((150, 150), trim)
+    assert (actuator(state, "left_wheel").commanded, actuator(state, "right_wheel").commanded) == want
+
+
+def test_drive_trim_default_is_zero(rig):
+    assert "drive trim 0" in rig.log_text()
+    assert rig.bus.wait("info", lambda m: m.firmware_version != "").limits["drive_trim"] == "0"
+
+
+def test_bad_drive_trim_refuses_to_start(tmp_path):
+    conf = tmp_path / "bad.conf"
+    for bad in ("301", "-301", "1.5", "x"):
+        conf.write_text(f"drive_trim = {bad}\n")
+        out = subprocess.run([str(ROVERD_BIN), "--serial", "x"], capture_output=True, text=True,
+                             env=dict(os.environ, ROVER_CONF=str(conf)))
+        assert out.returncode == 1 and "bad setting" in out.stderr, bad
 
 
 def test_mixing_uses_hello_pwm_max(rig_factory):

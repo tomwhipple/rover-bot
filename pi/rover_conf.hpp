@@ -22,7 +22,8 @@ inline Conf defaults() {
           {"stream_height", "486"},
           {"stream_fps", "15"},
           {"stream_port", "8080"},
-          {"stream_capture_times", "1"}};  // 1: frames carry their capture time (rovercam), 0: they do not
+          {"stream_capture_times", "1"},  // 1: frames carry their capture time (rovercam), 0: they do not
+          {"drive_trim", "0"}};  // roverd: tenths of a percent, -300..300 (the only signed setting)
 }
 
 inline std::string trim(const std::string& s) {
@@ -53,9 +54,11 @@ inline Conf read(const char* prog) {
     size_t eq = line.find('=');
     std::string key = trim(line.substr(0, eq));
     std::string val = eq == std::string::npos ? "" : trim(line.substr(eq + 1));
-    bool ok = conf.count(key) && !val.empty() && val.size() <= 5 &&
-              val.find_first_not_of("0123456789") == std::string::npos;
+    const std::string digits = key == "drive_trim" && val[0] == '-' ? val.substr(1) : val;
+    bool ok = conf.count(key) && !digits.empty() && val.size() <= 5 &&
+              digits.find_first_not_of("0123456789") == std::string::npos;
     if (ok && key == "camera_rotation") ok = val == "0" || val == "180";
+    if (ok && key == "drive_trim") ok = std::abs(std::stoi(val)) <= 300;
     if (ok && key == "stream_fps") ok = val != "0";
     if (ok && key == "stream_capture_times") ok = val == "0" || val == "1";
     if (!ok) {

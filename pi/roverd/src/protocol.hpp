@@ -115,6 +115,12 @@ struct Wheels {
 // left = (linear - angular) * pwm_max, right = (linear + angular) * pwm_max, both scaled down
 // together when either exceeds pwm_max. Inputs are clamped to [-1, 1]; NaN counts as 0.
 Wheels mix(double linear, double angular, int pwm_max);
+constexpr int MAX_DRIVE_TRIM = 300;
+
+// The static wheel trim, in tenths of a percent (clamped to +-MAX_DRIVE_TRIM): positive slows the
+// left wheel, negative the right, by |drive_trim| / 1000; the other wheel is untouched. Rounds to
+// nearest, and a nonzero wheel stays nonzero.
+Wheels trim(Wheels w, int drive_trim);
 // Clamp to [0, 180] and round; NaN gives nullopt.
 std::optional<int> pan_degrees(double value);
 

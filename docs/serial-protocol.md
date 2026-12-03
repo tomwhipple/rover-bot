@@ -53,6 +53,31 @@ Flags (bit mask):
 Error codes: 1 unknown command, 2 bad arguments, 3 blocked by the stand-off, 4 refused for low pack.
 Codes 3 and 4 are sent once when a refusal begins, not on every `V`.
 
+## Wheel trim
+
+The motors rarely turn at the same rate, and the rover has no encoders to notice. `roverd` mixes an
+intent into `left = (linear - angular) * pwm_max`, `right = (linear + angular) * pwm_max` (both scaled
+down together when either exceeds `pwm_max`), then applies the static trim `drive_trim` from
+`/etc/rover.conf` and sends the result in `V`; the `commanded` values it publishes for `left_wheel`
+and `right_wheel` are the trimmed ones.
+
+- `drive_trim` is a whole number in tenths of a percent, -300..300, default 0 (a missing key is 0).
+- Positive slows the left wheel, negative the right, by `|drive_trim| / 1000`: that wheel's value is
+  multiplied by `1 - |drive_trim| / 1000` and rounded to nearest (a nonzero value stays nonzero); the
+  other wheel is untouched. A trim only slows a wheel, so no output exceeds what the mix produced and
+  `pwm_max` still holds.
+- It applies to that wheel in both directions and to pivots. One factor is a first-order
+  correction: a motor pair can need a different trim forward and in reverse, and the setting does not
+  distinguish them.
+- `roverd` reads it at start, logs `drive trim N` in its first line and reports it in Info's
+  `limits` as `drive_trim`.
+
+To set it: drive straight for a fixed time at a fixed level (for example 2 s at `linear = 0.5`) on
+the floor the rover will use. Curving left means the left wheel is the slower, so slow the right:
+negative trim. Curving right: positive trim. Set `drive_trim` in `/etc/rover.conf` on the Pi, run
+`sudo systemctl restart roverd`, and repeat with the same drive until it holds a line. Start with
+about 50 (5 %) and change it in steps of 10 to 20.
+
 ## Limits
 
 Enforced in the firmware; nothing upstream can override them.

@@ -189,7 +189,8 @@ class Rig:
 
 
 def start_roverd(tmp_path: Path, fake_kwargs: dict | None = None, args: list[str] | None = None,
-                 port: int | None = None, listen: bool = True, name: str = "roverd"):
+                 port: int | None = None, listen: bool = True, name: str = "roverd",
+                 conf: str = ""):
     """listen=False leaves ROBO_ZENOH_LISTEN unset (the adapter's default); then `port` is where it is
     expected to listen."""
     ns = "t" + uuid.uuid4().hex[:12]
@@ -201,6 +202,10 @@ def start_roverd(tmp_path: Path, fake_kwargs: dict | None = None, args: list[str
     else:
         env.pop("ROBO_ZENOH_LISTEN", None)
     env.pop("ROBO_ZENOH_CONNECT", None)
+    # A conf file of its own: the test host's /etc/rover.conf must not reach roverd.
+    conf_path = tmp_path / f"{name}.conf"
+    conf_path.write_text(conf)
+    env["ROVER_CONF"] = str(conf_path)
     log = tmp_path / f"{name}.log"
     cmd = [str(ROVERD_BIN), "--serial", str(tmp_path / f"{name}-tty"),
            "--camera", "mast=http://127.0.0.1:8081/stream", "--camera", "overview=http://127.0.0.1:8082/x",
@@ -243,7 +248,7 @@ def rig_factory(tmp_path):
     rigs: list[Rig] = []
 
     def make(**kw) -> Rig:
-        rig = start_roverd(tmp_path, kw.get("fake"), kw.get("args"))
+        rig = start_roverd(tmp_path, kw.get("fake"), kw.get("args"), conf=kw.get("conf", ""))
         rigs.append(rig)
         return rig
 

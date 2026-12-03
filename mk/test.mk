@@ -43,6 +43,10 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps ## pi/rover's argum
 	  printf 'camera_rotation = 90\n' > "$$t/bad.conf" && \
 	  { PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/bad.conf" ./pi/rover snap >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: a bad setting should exit 1"; exit 1; }; } && \
 	  printf 'camera_rotatoin = 180\n' > "$$t/bad.conf" && \
-	  { PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/bad.conf" ./pi/rover snap >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: an unknown key should exit 1"; exit 1; }; }
+	  { PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/bad.conf" ./pi/rover snap >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: an unknown key should exit 1"; exit 1; }; } && \
+	  for v in 301 -301 +5 - 1.5; do printf 'drive_trim = %s\n' "$$v" > "$$t/bad.conf"; \
+	    PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/bad.conf" ./pi/rover snap >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: drive_trim = $$v should exit 1"; exit 1; }; done && \
+	  for v in 0 300 -300 -25; do printf 'drive_trim = %s\n' "$$v" > "$$t/ok.conf"; \
+	    PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/ok.conf" ./pi/rover snap >/dev/null 2>&1 || { echo "FAIL: drive_trim = $$v should load"; exit 1; }; done
 	@sh pi/test_rovercam.sh
 	@echo "pi/rover: ok"

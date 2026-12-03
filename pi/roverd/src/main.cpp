@@ -4,6 +4,7 @@
 #include <cstring>
 #include <string>
 
+#include "rover_conf.hpp"
 #include "roverd.hpp"
 
 namespace {
@@ -16,6 +17,8 @@ void usage(FILE* out) {
                  "Bus settings come from ROBO_NS, ROBO_ZENOH_MODE, ROBO_ZENOH_LISTEN,\n"
                  "ROBO_ZENOH_CONNECT and ROBO_ZENOH_SCOUTING. Without ROBO_ZENOH_LISTEN it listens on\n"
                  "tcp/[::]:7447 (a free port if that one is taken).\n"
+                 "drive_trim in /etc/rover.conf (tenths of a percent, -300..300) slows the left wheel when positive,\n"
+                 "the right when negative.\n"
                  "--home names a position channel's home value; the rover has pan (-90..90, default 0).\n");
 }
 
@@ -88,5 +91,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "roverd: bad --robot-id '%s'\n", opts.robot_id.c_str());
         return 2;
     }
+    // Settings the service reads at start: /etc/rover.conf, or the file $ROVER_CONF names.
+    opts.drive_trim = std::stoi(rover_conf::read("roverd").at("drive_trim"));
     return roverd::run(opts);
 }

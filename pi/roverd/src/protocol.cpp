@@ -169,6 +169,18 @@ Wheels mix(double linear, double angular, int pwm_max) {
     return {static_cast<int>(std::lround(l)), static_cast<int>(std::lround(r))};
 }
 
+Wheels trim(Wheels w, int drive_trim) {
+    const int t = std::clamp(drive_trim, -MAX_DRIVE_TRIM, MAX_DRIVE_TRIM);
+    auto slow = [](int v, int permille) {
+        if (v == 0) return 0;
+        const int a = (std::abs(v) * (1000 - permille) * 2 + 1000) / 2000;
+        return v < 0 ? -std::max(a, 1) : std::max(a, 1);
+    };
+    if (t > 0) w.left = slow(w.left, t);
+    if (t < 0) w.right = slow(w.right, -t);
+    return w;
+}
+
 std::optional<int> pan_degrees(double value) {
     if (std::isnan(value)) return std::nullopt;
     return static_cast<int>(std::lround(std::clamp(value, -90.0, 90.0)));

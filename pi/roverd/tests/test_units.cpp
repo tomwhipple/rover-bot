@@ -1,4 +1,4 @@
-// Unit tests of roverd's pure parts: framing, parsing, the mixer and the clock map.
+// Unit tests of roverd's pure parts: framing, parsing, the mixer, the wheel trim and the clock map.
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -90,6 +90,56 @@ static void test_parse_telemetry() {
     CHECK(!parse_telemetry("T -1 2 3 4 5 6 7 8 9"));
     CHECK(!parse_telemetry("T 4294967296 2 3 4 5 6 7 8 9"));
     CHECK(!parse_telemetry("T 1 2 3 4 5 6 7 8 99999999999999999999999"));
+}
+
+static void test_trim() {
+    const Wheels fwd{100, 100};
+    auto w = trim(fwd, 0);
+    CHECK(w.left == 100 && w.right == 100);
+    w = trim(fwd, 100);  // positive slows the left wheel only
+    CHECK(w.left == 90 && w.right == 100);
+    w = trim(fwd, -100);  // negative slows the right wheel only
+    CHECK(w.left == 100 && w.right == 90);
+    w = trim({-100, -100}, 100);  // reverse: the same wheel, toward zero
+    CHECK(w.left == -90 && w.right == -100);
+    w = trim({-100, -100}, -250);
+    CHECK(w.left == -100 && w.right == -75);
+    w = trim({150, 150}, 300);
+    CHECK(w.left == 105 && w.right == 150);
+    w = trim({150, 150}, -300);
+    CHECK(w.left == 150 && w.right == 105);
+    w = trim({150, 150}, 301);  // clamped to the range
+    CHECK(w.left == 105);
+    w = trim({150, 150}, -1000);
+    CHECK(w.right == 105);
+    w = trim({25, 0}, 10);  // 24.75 -> 25
+    CHECK(w.left == 25);
+    w = trim({25, 0}, 20);  // 24.5 rounds away from zero
+    CHECK(w.left == 25);
+    w = trim({-25, 0}, 30);  // 24.25 -> 24
+    CHECK(w.left == -24);
+    w = trim({1, -1}, 300);  // 0.7 stays nonzero
+    CHECK(w.left == 1 && w.right == -1);
+    w = trim({1, -1}, -300);
+    CHECK(w.left == 1 && w.right == -1);
+    w = trim({0, 0}, 300);  // zero stays zero
+    CHECK(w.left == 0 && w.right == 0);
+    w = trim({-150, 150}, 300);  // spin left: the left wheel reverses, slowed
+    CHECK(w.left == -105 && w.right == 150);
+    w = trim({-150, 150}, -300);
+    CHECK(w.left == -150 && w.right == 105);
+    w = trim({150, -150}, 300);  // spin right
+    CHECK(w.left == 105 && w.right == -150);
+    // Never above the cap, and never above the untrimmed value, over every wheel value and trim.
+    for (int t = -300; t <= 300; ++t) {
+        for (int v = -150; v <= 150; ++v) {
+            const Wheels o = trim({v, v}, t);
+            CHECK(std::abs(o.left) <= std::abs(v) && std::abs(o.right) <= std::abs(v));
+            CHECK(std::abs(o.left) <= 150 && std::abs(o.right) <= 150);
+            CHECK((v == 0) == (o.left == 0) && (v == 0) == (o.right == 0));
+            CHECK((o.left > 0) == (v > 0) && (o.right > 0) == (v > 0));
+        }
+    }
 }
 
 static void test_parse_error() {
@@ -191,6 +241,7 @@ int main() {
     test_parse_telemetry();
     test_parse_error();
     test_mix();
+    test_trim();
     test_flag_names();
     test_clock_basic();
     test_clock_window();
