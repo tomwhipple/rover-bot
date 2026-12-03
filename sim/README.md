@@ -10,7 +10,9 @@ the twin only moves bytes and applies the outputs.
   The twin keeps its own slave descriptor open, so the adapter may close and reopen it.
 - **Physics** (`rover.xml`): differential drive, two driven wheels and a rear skid caster; a DC motor
   model per wheel (PWM to `(pack_v - 2.6 V) * |pwm|/255`, no-load speed proportional to voltage,
-  torque linear in speed); pan servo joint, 90 degrees = straight ahead, above 90 = left.
+  torque linear in speed), the wheels matched unless `--wheel-mismatch M` makes the right wheel's gain
+  `(1 - M)` of the left's (default 0; the real rover curves right, rover-bot#29); pan servo joint,
+  90 degrees = straight ahead, above 90 = left.
 - **Range**: a ray from the `range` site on the pan head, along the pan direction, in cm, 999 beyond
   4 m, refreshed every 60 ms.
 - **Cameras**: `mast` (on the pan joint, 0.28 m above the floor) and `overview` (fixed, room corner),
@@ -25,6 +27,7 @@ the twin only moves bytes and applies the outputs.
 
     rover_twin.py [--pty-link PATH] [--http-port N] [--pack-mv 11800] [--no-render]
                   [--start X Y YAW_DEG] [--dump-pose-file PATH] [--pose-period S] [--lib PATH] [--model XML]
+                  [--wheel-mismatch M]
 
 `--dump-pose-file` rewrites a JSON file (pose, pan, range, the applied PWM, wheel speeds) every 0.1 s
 of sim time, or every `--pose-period`.
@@ -41,3 +44,7 @@ With these, a forward command at 0.4 / 0.6 / 0.8 / 1.0 of PWM_MAX drives the twi
 firmware's 300 ms timeout included); `tests/test_twin.py::test_slows_and_creeps_into_the_wall_allows_reverse`
 prints both per level. The real rover, one floor run: about 0.21 m/s at level 0.6 and about 0.07 m of
 travel after the command ended.
+
+With the right wheel 8 % weaker (`--wheel-mismatch 0.08`, the test's value, not measured), a straight
+command at PWM 100 drifts about 31 degrees right over 2 m of path; with matched wheels it holds its
+heading (`tests/test_twin.py::test_wheel_mismatch_curves_right`).

@@ -39,6 +39,9 @@ RANGE_MAX_CM = 400
 RANGE_NONE_CM = 999
 RANGE_PERIOD_S = 0.060
 POSE_PERIOD_S = 0.1         # sim time between pose dumps
+# The right wheel's motor gain is (1 - WHEEL_MISMATCH) of the left's: matched wheels by default. The
+# real rover curves right (rover-bot#29); the twin's mismatch is set per run with --wheel-mismatch.
+WHEEL_MISMATCH = 0.0
 LOOP_US = 300                 # nominal firmware loop time reported to the core
 STEP_S = 0.001
 RENDER_FPS = 15
@@ -151,7 +154,12 @@ def main():
                     help="seconds of sim time between pose dumps (default: %(default)s)")
     ap.add_argument("--lib", help="firmware core host library")
     ap.add_argument("--model", default=str(HERE / "rover.xml"))
+    ap.add_argument("--wheel-mismatch", type=float, default=WHEEL_MISMATCH, metavar="M",
+                    help="the right wheel's motor gain as a fraction below the left's; 0 = matched "
+                         "(default), positive curves right (default: %(default)s)")
     args = ap.parse_args()
+    if not -1 < args.wheel_mismatch < 1:
+        ap.error("--wheel-mismatch must be in -1..1: both wheels keep a gain")
 
     libpath = args.lib
     if not libpath:
@@ -225,6 +233,7 @@ def main():
     next_dump = 0.0
     kv, kt = MOTOR_RAD_S_PER_V, MOTOR_STALL_NM_PER_V
     act_l, act_r, act_pan = 0, 1, 2
+    right_gain = 1.0 - args.wheel_mismatch
 
     def measure_range():
         mat = data.site_xmat[site_id].reshape(3, 3)
@@ -273,11 +282,12 @@ def main():
                     next_range = sim_t + RANGE_PERIOD_S
                 core.rc_host_tick(rc, int(sim_t * 1000) & 0xFFFFFFFF, args.pack_mv, range_cm, LOOP_US,
                                   ctypes.byref(left), ctypes.byref(right), ctypes.byref(pan))
-                for side, act, pwm in (("wheel_l", act_l, left.value), ("wheel_r", act_r, right.value)):
+                for side, act, pwm, gain in (("wheel_l", act_l, left.value, 1.0),
+                                             ("wheel_r", act_r, right.value, right_gain)):
                     if pwm == 0:
                         tau = 0.0
                     else:
-                        v = math.copysign(abs(pwm) / 255.0 * v_motor, pwm)
+                        v = math.copysign(abs(pwm) / 255.0 * v_motor * gain, pwm)
                         tau = kt * (v - data.qvel[vadr[side]] / kv)
                     data.ctrl[act] = tau
                 data.ctrl[act_pan] = math.radians(max(-90, min(pan.value, 90)))
