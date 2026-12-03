@@ -90,7 +90,7 @@ The rover: firmware for the aLaMode (`firmware/`), `roverd`, `rovercam` and the 
 - The rover's limits (PWM cap, drive timeout, stand-off, low-pack refusal) are enforced in the firmware,
   in `firmware/rover/rover_core.cpp`, which the twin runs too; nothing on the bus overrides them.
   `make hw-check` needs the drive motors unpowered (it sends nothing unless the firmware reports
-  `LOW_PACK`) and pans no further right than `--pan-min`.
+  `LOW_PACK`) and pans the head across `--pan-min`..`--pan-max` (default -60..+60).
 
 ## robo-control beside this checkout
 
