@@ -6,7 +6,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=tw
+# The Pi's service account: no login, no sudo. Nothing of the rover's runs as a login account.
+User=robot
 # ROVER_DESCRIPTION_COMMIT, the rover repo commit `make deploy` installed, goes out in Info.
 EnvironmentFile=-/usr/local/share/rover/deployed.env
 # %H is this host's name: the console reaches the stream by mDNS. The port is stream_port in rover.conf.

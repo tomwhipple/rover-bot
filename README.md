@@ -45,7 +45,10 @@ the command path passes `make hw-check` (2026-11-28). `roverd` and `rovercam` ru
   with these times (its `docs/recording.md`, Video).
 - `/etc/rover.conf` on the Pi holds the camera settings for both (rotation, sizes, frame rate, port);
   `pi/rover.conf` is the copy `make deploy` installs when the Pi has none. `pi/roverd.service` and
-  `pi/rovercam.service` start `roverd` and `rovercam` at boot.
+  `pi/rovercam.service` start `roverd` and `rovercam` at boot, as `robot`: the Pi's service account,
+  which cannot log in and has no sudo. The lab's Pi flashing script and its Ansible play
+  `robot-pi.yml` create it (in the serial, camera and GPIO groups); `make deploy` refuses a Pi without
+  it. The login accounts build and deploy; nothing of the rover's runs as one.
 - `pi/flash-alamode.sh` flashes the aLaMode from the Pi: it pulses the reset on
   GPIO18 (header pin 12), then runs `avrdude` over `/dev/serial0`. The Pi needs
   `avrdude` and `pinctrl`.
