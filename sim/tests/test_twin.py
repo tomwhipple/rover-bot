@@ -382,6 +382,44 @@ def test_wheel_mismatch_curves_right(make_twin, mismatch):
         assert abs(drift) < MATCHED_DRIFT_DEG
 
 
+# The kerb of models/kerb.xml: 3 cm high, its near face at x = 0.57 m, below the range site.
+KERB_MODEL = HERE / "models" / "kerb.xml"
+KERB_FACE_M = 0.57
+
+
+def test_low_kerb_stops_the_body_unseen(make_twin):
+    """The rover is driven into a kerb the range sensor cannot see: the body stops at it, the range
+    reading is the free distance to the wall behind, and the wheels are still driven. The test asserts
+    what the stack does today, so a later stuck check has something to turn green; none is written
+    here. On the floor the rover ran onto the edge of a board and its wheels turned against it for
+    3 s with the range reading unchanged."""
+    twin = make_twin("--model", str(KERB_MODEL), "--pose-period", "0.05")
+    log = PoseLog(twin)
+
+    def stalled():
+        poses = log.poses
+        return len(poses) > 20 and poses[-1]["x"] > 0.3 and abs(poses[-1]["x"] - poses[-11]["x"]) < 0.001
+
+    assert twin.drive_for(100, 100, 20, until=stalled), "the rover did not stop at the kerb"
+    twin.drive_for(100, 100, 1.0)
+    poses = log.stop()
+    p = poses[-1]
+    assert 0.45 < p["x"] < KERB_FACE_M - 0.03 + 0.01, "the body is at the kerb"
+    assert abs(poses[-1]["x"] - poses[-21]["x"]) < 0.002, "still moving with the wheels driven"
+    assert abs(p["y"]) < 0.02 and abs(p["yaw_deg"]) < 2
+    # the range is what the empty room gives, the wall 2.5 m ahead less the sensor's 0.135 m offset,
+    # and it does not move while the rover is stuck
+    free_cm = (2.5 - p["x"] - 0.135) * 100
+    assert abs(p["range_cm"] - free_cm) < 2 and p["range_cm"] > 150
+    assert max(q["range_cm"] for q in poses[-21:]) - min(q["range_cm"] for q in poses[-21:]) <= 1
+    # wheels driven: the firmware applies the command, nothing flags a stall
+    st = twin.last_t()
+    assert st is not None and st["left"] == 100 and st["right"] == 100
+    assert st["flags"] & 1 and not st["flags"] & (4 | 8 | 16 | 32)
+    print("kerb: body at x %.3f m, range %d cm (free %d), wheels driven at %d/%d, turning at %.1f/%.1f rad/s"
+          % (p["x"], p["range_cm"], free_cm, st["left"], st["right"], p["wheel_l"], p["wheel_r"]))
+
+
 def test_pivot_directions(twin):
     p0 = twin.wait_pose()
     # right wheel faster = positive angular = turn left = yaw increases
