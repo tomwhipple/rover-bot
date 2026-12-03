@@ -5,7 +5,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=tw
+User=robot
 ExecStart=/usr/local/bin/rovercam
 Restart=always
 RestartSec=2

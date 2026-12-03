@@ -7,6 +7,8 @@
 # differs from what is installed; restarts a service only when its program, unit or record changed. A
 # failed build stops here and leaves the installed programs as they were.
 #
+# The services run as the Pi's `robot` account, which must exist; whoever deploys needs sudo.
+#
 # Environment: PI_DIR, RC_DIR (under ~), PREFIX, CONF, CXXFLAGS, ROVER_COMMIT, ROVER_DIRTY,
 # RC_COMMIT, RC_DIRTY (0 or 1).
 set -eu
@@ -25,6 +27,10 @@ for p in cmake g++ libprotobuf-dev protobuf-compiler libzenohc-dev libzenohcpp-d
 done
 if [ -n "$missing" ]; then
   echo "deploy: the Pi lacks$missing (zenoh-c and zenoh-cpp: the Debian packages of the version robo-control uses)" >&2
+  exit 1
+fi
+if ! id -u robot >/dev/null 2>&1; then
+  echo "deploy: the Pi has no robot account, which the services run as (the lab's Ansible play robot-pi.yml creates it)" >&2
   exit 1
 fi
 
