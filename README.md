@@ -76,9 +76,11 @@ land and only what they feed rebuilds.
   robo-control#44), once mira answers with synchronised time.
 - `make deployed` prints what the Pi runs: the record, `roverd --version` and its arguments, the
   firmware's last hello, the services' states and whether the clock is synchronised, and to what.
-- `make upload` compiles the sketch with `arduino-cli` and flashes the aLaMode, with `roverd`, which
-  owns the serial port, stopped meanwhile (run `make firmware-deps` once first). Arduino's avr-gcc
-  runs on the Pi's arm64 but has no Apple Silicon build.
+- `make upload` compiles the sketch with `arduino-cli` and flashes the aLaMode from the Pi, with
+  `roverd`, which owns the serial port, stopped meanwhile. Where `arduino-cli` is on PATH (the lab
+  server, mira: #24) it compiles here and copies the hex to the Pi, which then needs only `avrdude`
+  and `pinctrl`; elsewhere (`FW_HERE=0`) it compiles on the Pi (run `make firmware-deps` once
+  first). Arduino's avr-gcc runs on Linux (x86_64 and the Pi's arm64) but has no Apple Silicon build.
 - `make hw-check` (`tools/hw_check.py`) checks the command path on the real rover from this machine,
   over the bus, as an agent: Info, take, pan moves and their rate, a range scan across the pan, the
   low-pack refusal of a drive command, HOME, a Stop from another identity, lease expiry, State timing
@@ -99,7 +101,7 @@ any failed:
 1. Compile: `pi/rover` and `pi/rovercam` (`-Wall -Wextra -Werror`), the firmware core host library and
    host test (`-Wall -Wextra -Werror`), `roverd` (`-Wall -Wextra -Wshadow -Wconversion -Werror`). The
    Arduino sketch too, if `arduino-cli` is on PATH; otherwise it prints `skipped: arduino-cli not
-   installed` (the sketch builds on the Pi).
+   installed` (mira has it, #24; on a Mac the sketch builds on the Pi).
 2. Tests: `make test` (the firmware core's host test, the twin, `roverd`, the Pi programs, `rovercam`
    against a stand-in `rpicam-vid` and its capture-time logic under ASan/UBSan); the
    Python suites run in `PYTEST_WORKERS` pytest-xdist workers (default 8, 0 = one process).

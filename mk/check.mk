@@ -30,8 +30,8 @@ common-rules: ## AGENTS.md's common rules are the ones all three robot repos sha
 
 lint: cppcheck tidy mypy ## all static analysis: cppcheck, tidy and mypy
 
-# The sketch, where arduino-cli and the AVR core are installed (the Pi; make firmware-deps).
-sketch-compile: ## compile the Arduino sketch here (needs arduino-cli and the AVR core: the Pi has them)
+# The sketch, where arduino-cli and the AVR core are installed (the lab server, #24; the Pi, make firmware-deps).
+sketch-compile: ## compile the Arduino sketch here (needs arduino-cli and the AVR core: the lab server and the Pi have them)
 	arduino-cli compile --fqbn $(FQBN) --output-dir build/firmware firmware/rover
 
 # Warnings and portability findings fail. rover.ino is Arduino C++ (setup/loop, no main): cppcheck

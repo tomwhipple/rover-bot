@@ -6,6 +6,7 @@
 
 ##@ Variables
 ## PI_HOST=host   the Pi's ssh name (default rover.local): deploy, deployed, firmware-deps, firmware, upload
+## FW_HERE=0|1    upload: 1 compiles the sketch here and sends the hex, 0 compiles on PI_HOST (default: 1 where arduino-cli is on PATH)
 ## PI_DIR=dir     the checkout's directory on the Pi, under ~ (default rover-cam)
 ## PI_RC_DIR=dir  where deploy puts robo-control's core/ and schemas/ on the Pi, under ~ (default robo-control)
 ## SIM=0|1        console: 1 (default) opens the console on the local simulation, 0 on the real rover
@@ -30,9 +31,13 @@ CXXFLAGS  ?= -std=c++17 -O2 -Wall
 # so a newer compiler on the Pi cannot break a deploy over a new warning.
 PI_WARN   ?= -Wextra -Werror
 
-# Firmware: aLaMode = Arduino Uno. Arduino ships avr-gcc for the Pi (arm64)
-# but only for Intel Macs, so it compiles on the Pi too.
+# Firmware: aLaMode = Arduino Uno. Arduino ships avr-gcc for Linux (x86_64, arm64) but only for
+# Intel Macs, so `make upload` compiles here where arduino-cli is installed (the lab server, #24)
+# and on the Pi otherwise.
 FQBN     ?= arduino:avr:uno
+FW_HERE  ?= $(if $(shell command -v arduino-cli 2>/dev/null),1,0)
+# The compile for upload runs in a network namespace of its own: loopback only.
+FW_OFFLINE ?= unshare -rn
 FW_BUILD := $(PI_DIR)/build/firmware
 CLI_URL  := https://downloads.arduino.cc/arduino-cli/arduino-cli_latest_Linux_ARM64.tar.gz
 
