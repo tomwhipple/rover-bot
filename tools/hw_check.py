@@ -11,7 +11,7 @@ times; and (--restart) a restart of the roverd service. It ends with HOME and a 
 Safety: it refuses to start unless the rover reports LOW_PACK with the pack under 10.5 V, and aborts
 (motion zero, Stop, release) the moment a State arrives without LOW_PACK. The only motion it sends is
 the low-pack refusal step's, under that guard. The pan stays within --pan-min..--pan-max (default
--15..+60, the head's free travel), never beyond +-60 degrees. A human holding control makes it stop
+-60..+60), never beyond +-60 degrees. A human holding control makes it stop
 before it sends anything.
 
 Needs robo-control on PYTHONPATH (its root and build/gen/py); the Makefile sets it.
@@ -632,10 +632,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--restart", action="store_true", help="also restart the roverd service (ssh PI_HOST, sudo)")
     ap.add_argument("--pi-host", default=os.environ.get("PI_HOST", "rover.local"))
-    # The rover's head is stopped about 16 degrees right of centre by the Pi's power cable (camera
-    # frames, 2026-11-28); the firmware's edge is -75, so the check keeps right of that itself.
-    ap.add_argument("--pan-min", type=float, default=-15.0,
-                    help="the rightmost pan the check commands (default -15: the head's free travel)")
+    ap.add_argument("--pan-min", type=float, default=-PAN_LIMIT, help="the rightmost pan the check commands")
     ap.add_argument("--pan-max", type=float, default=60.0, help="the leftmost pan the check commands")
     ap.add_argument("--dwell", type=float, default=0.8, help="seconds of range samples per scan step")
     ap.add_argument("--camera-s", type=float, default=3.0, help="seconds of camera stream to read")
