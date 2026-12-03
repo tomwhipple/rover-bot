@@ -13,8 +13,11 @@ the twin only moves bytes and applies the outputs.
   torque linear in speed), the wheels matched unless `--wheel-mismatch M` makes the right wheel's gain
   `(1 - M)` of the left's (default 0; the real rover curves right, rover-bot#29); pan servo joint,
   90 degrees = straight ahead, above 90 = left.
-- **Range**: a ray from the `range` site on the pan head, along the pan direction, in cm, 999 beyond
-  4 m, refreshed every 60 ms.
+- **Range**: a fan of rays from the `range` site on the pan head, across the pan direction out to
+  `--beam-half-angle` each side (default 15 degrees, provisional: not measured) in 1 degree steps, the
+  nearest hit wins, in cm, 999 beyond 4 m, refreshed every 60 ms; `--beam-half-angle 0` is one ray along
+  the pan. The real PING))) reported one object across 15-35 degrees of head travel and showed a real
+  opening as a 10 degree window (robo-control#89).
 - **Cameras**: `mast` (on the pan joint, 0.28 m above the floor) and `overview` (fixed, room corner),
   640x480 JPEG, about 15 fps, MJPEG on `http://127.0.0.1:<port>/mast.mjpg` and `/overview.mjpg`, each part
   with `X-Timestamp-Ns` (capture time, UTC ns). A camera renders only while a client is connected.
@@ -27,7 +30,7 @@ the twin only moves bytes and applies the outputs.
 
     rover_twin.py [--pty-link PATH] [--http-port N] [--pack-mv 11800] [--no-render]
                   [--start X Y YAW_DEG] [--dump-pose-file PATH] [--pose-period S] [--lib PATH] [--model XML]
-                  [--wheel-mismatch M]
+                  [--beam-half-angle DEG] [--wheel-mismatch M]
 
 `--dump-pose-file` rewrites a JSON file (pose, pan, range, the applied PWM, wheel speeds) every 0.1 s
 of sim time, or every `--pose-period`.
@@ -40,6 +43,10 @@ each used by the one test that drives into it. `kerb.xml`: a kerb across the rov
 1 m wide (the edge of a board on the carpet; nominal), below the range site. Driven into it, the twin's
 wheels stop against its face with the range reading the free distance to the wall behind and the PWM
 still applied; nothing in the stack notices (`tests/test_twin.py::test_low_kerb_stops_the_body_unseen`).
+`posts.xml`: two posts with a gap of 0.30 m between their inner faces, 0.6 m tall, approached straight
+from 2 m. With the default beam the gap reads as the posts from afar and as the wall 1.5 m behind only
+within about 0.54 m of them, where the outermost ray stops reaching a post's inner face; with one ray it
+reads as the wall behind all the way in (`tests/test_twin.py::test_wide_beam_reads_a_gap_as_blocked_until_close`).
 
 ## Nominal numbers (not measured)
 
@@ -56,3 +63,6 @@ travel after the command ended.
 With the right wheel 8 % weaker (`--wheel-mismatch 0.08`, the test's value, not measured), a straight
 command at PWM 100 drifts about 31 degrees right over 2 m of path; with matched wheels it holds its
 heading (`tests/test_twin.py::test_wheel_mismatch_curves_right`).
+
+The range beam's half-angle, 15 degrees, is provisional: the sensor's beam was never measured, only
+its effect on head travel observed (robo-control#89).

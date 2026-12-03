@@ -420,6 +420,49 @@ def test_low_kerb_stops_the_body_unseen(make_twin):
           % (p["x"], p["range_cm"], free_cm, st["left"], st["right"], p["wheel_l"], p["wheel_r"]))
 
 
+# Two posts at x = 1 m with a gap of 0.30 m between their inner faces (models/posts.xml), more than the
+# body's 0.20 m: approached straight, the rover fits through. With the default beam the gap reads as the
+# posts from afar and opens only inside this distance of them (nominally 0.54 m: where the outermost
+# ray's 15 degrees no longer reaches a post's inner face); with one ray it reads as the wall behind
+# all the way in.
+POSTS_MODEL = HERE / "models" / "posts.xml"
+POSTS_X_M = 1.0
+POSTS_OPENS_WITHIN_M = (0.4, 0.7)
+
+
+@pytest.mark.parametrize("half_angle", [None, "0"], ids=["beam-15deg", "one-ray"])
+def test_wide_beam_reads_a_gap_as_blocked_until_close(make_twin, half_angle):
+    """The range sensor's wide beam: a gap the rover fits through reads as blocked from far and opens
+    only close in with the fan of rays; with a single ray it reads open all the way. What the wander
+    does with that reading is robo-control#89's, not this test."""
+    beam = [] if half_angle is None else ["--beam-half-angle", half_angle]
+    twin = make_twin("--model", str(POSTS_MODEL), "--start", "-1.0", "0", "0", "--pose-period", "0.05", *beam)
+    log = PoseLog(twin)
+
+    def near():
+        return twin.pose()["x"] + 0.135 >= POSTS_X_M - 0.3
+
+    assert twin.drive_for(80, 80, 30, until=near)
+    poses = log.stop()
+    # (distance from the sensor to the posts, the reading), in metres; the wall behind is 1.5 m beyond
+    reads = [(POSTS_X_M - p["x"] - 0.135, p["range_cm"] / 100.0) for p in poses]
+    assert reads[-1][0] <= 0.3 and reads[0][0] > 1.8
+    if half_angle is not None:
+        assert all(abs(r - d - 1.5) < 0.05 for d, r in reads), "one ray reads the wall behind all the way"
+        print("one ray: the gap reads as the wall behind from %.2f m in to %.2f m" % (reads[0][0], reads[-1][0]))
+        return
+    blocked = [(d, r) for d, r in reads if r < d + 0.2]
+    open_ = [(d, r) for d, r in reads if r > d + 0.5]
+    assert blocked and all(abs(r - d) < 0.05 for d, r in blocked), "from afar the gap reads as the posts"
+    assert open_ and all(abs(r - d - 1.5) < 0.05 for d, r in open_), "close in, as the wall behind"
+    assert len(blocked) + len(open_) == len(reads), "no reading in between"
+    d_blocked, d_open = min(d for d, _ in blocked), max(d for d, _ in open_)
+    print("beam: the gap reads as the posts from %.2f m out, as the wall behind from %.2f m in"
+          % (d_blocked, d_open))
+    assert POSTS_OPENS_WITHIN_M[0] <= d_blocked <= POSTS_OPENS_WITHIN_M[1]
+    assert POSTS_OPENS_WITHIN_M[0] <= d_open <= POSTS_OPENS_WITHIN_M[1]
+
+
 def test_pivot_directions(twin):
     p0 = twin.wait_pose()
     # right wheel faster = positive angular = turn left = yaw increases
