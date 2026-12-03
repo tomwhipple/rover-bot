@@ -24,9 +24,10 @@ the twin only moves bytes and applies the outputs.
     make sim-test                  # tests (use ROVER_CORE_LIB=path to pick another library)
 
     rover_twin.py [--pty-link PATH] [--http-port N] [--pack-mv 11800] [--no-render]
-                  [--start X Y YAW_DEG] [--dump-pose-file PATH] [--lib PATH] [--model XML]
+                  [--start X Y YAW_DEG] [--dump-pose-file PATH] [--pose-period S] [--lib PATH] [--model XML]
 
-`--dump-pose-file` rewrites a JSON file (pose, pan, range, PWM, wheel speeds) every 0.1 s of sim time.
+`--dump-pose-file` rewrites a JSON file (pose, pan, range, the applied PWM, wheel speeds) every 0.1 s
+of sim time, or every `--pose-period`.
 The tests use the firmware library if it is built, else a test double in `tests/stub/`.
 
 ## Nominal numbers (not measured)
@@ -34,3 +35,9 @@ The tests use the firmware library if it is built, else a test double in `tests/
 Wheel radius 0.033 m, track 0.18 m, body radius 0.10 m, mass 1.2 kg, motor 3.5 rad/s per volt and
 0.025 N m per volt stall, mast camera 0.08 m ahead of the centre at 0.28 m, range sensor on the pan head, 0.135 m ahead
 of the centre at 0.28 m, room 5 m x 5 m.
+
+With these, a forward command at 0.4 / 0.6 / 0.8 / 1.0 of PWM_MAX drives the twin at about 0.11 / 0.21 /
+0.31 / 0.40 m/s, and it travels about 0.04 / 0.08 / 0.12 / 0.17 m after the command stream ends (the
+firmware's 300 ms timeout included); `tests/test_twin.py::test_slows_and_creeps_into_the_wall_allows_reverse`
+prints both per level. The real rover, one floor run: about 0.21 m/s at level 0.6 and about 0.07 m of
+travel after the command ended.
