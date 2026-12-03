@@ -1,0 +1,11 @@
+<!-- A scenario model of sim/tests/test_twin.py: the room of rover.xml with two posts at x = 1 m, their
+     inner faces 0.30 m apart (y = +-0.15), 0.6 m tall: a gap the rover fits through (body radius
+     0.10 m), approached straight from x = -1 m. They stand in for what the real range sensor saw
+     (robo-control#89); nothing here is measured. -->
+<mujoco model="rover-posts">
+  <include file="../../rover.xml"/>
+  <worldbody>
+    <geom name="post_l" type="box" pos="1.0 0.17 0.3" size="0.02 0.02 0.3" material="crate"/>
+    <geom name="post_r" type="box" pos="1.0 -0.17 0.3" size="0.02 0.02 0.3" material="crate"/>
+  </worldbody>
+</mujoco>

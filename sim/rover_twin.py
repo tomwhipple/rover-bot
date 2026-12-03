@@ -39,6 +39,12 @@ RANGE_MAX_CM = 400
 RANGE_NONE_CM = 999
 RANGE_PERIOD_S = 0.060
 POSE_PERIOD_S = 0.1         # sim time between pose dumps
+# The range sensor's beam: a fan of rays across the pan direction out to the half-angle, one ray every
+# BEAM_RAY_STEP_DEG, nearest hit wins. The real PING))) reported one object across 15-35 degrees of
+# head travel and showed a real opening as a 10 degree window (robo-control#89); the half-angle is
+# provisional, not measured, and 0 is one ray along the pan.
+BEAM_HALF_ANGLE_DEG = 15.0
+BEAM_RAY_STEP_DEG = 1.0
 # The right wheel's motor gain is (1 - WHEEL_MISMATCH) of the left's: matched wheels by default. The
 # real rover curves right (rover-bot#29); the twin's mismatch is set per run with --wheel-mismatch.
 WHEEL_MISMATCH = 0.0
@@ -154,10 +160,15 @@ def main():
                     help="seconds of sim time between pose dumps (default: %(default)s)")
     ap.add_argument("--lib", help="firmware core host library")
     ap.add_argument("--model", default=str(HERE / "rover.xml"))
+    ap.add_argument("--beam-half-angle", type=float, default=BEAM_HALF_ANGLE_DEG, metavar="DEG",
+                    help="half-angle of the range sensor's fan of rays around the pan direction; "
+                         "0 = one ray (default: %(default)s, provisional)")
     ap.add_argument("--wheel-mismatch", type=float, default=WHEEL_MISMATCH, metavar="M",
                     help="the right wheel's motor gain as a fraction below the left's; 0 = matched "
                          "(default), positive curves right (default: %(default)s)")
     args = ap.parse_args()
+    if not 0 <= args.beam_half_angle < 90:
+        ap.error("--beam-half-angle must be in 0..89 degrees")
     if not -1 < args.wheel_mismatch < 1:
         ap.error("--wheel-mismatch must be in -1..1: both wheels keep a gain")
 
@@ -234,16 +245,25 @@ def main():
     kv, kt = MOTOR_RAD_S_PER_V, MOTOR_STALL_NM_PER_V
     act_l, act_r, act_pan = 0, 1, 2
     right_gain = 1.0 - args.wheel_mismatch
+    # the fan's angles across the pan, in the head's frame: the pan ray and, each side of it, rays out
+    # to the half-angle, the half-angle included; one ray at 0
+    n_rays = int(round(args.beam_half_angle / BEAM_RAY_STEP_DEG))
+    beam_deg = [i * args.beam_half_angle / n_rays for i in range(-n_rays, n_rays + 1)] if n_rays else [0.0]
+    beam_cos_sin = [(math.cos(math.radians(a)), math.sin(math.radians(a))) for a in beam_deg]
 
     def measure_range():
         mat = data.site_xmat[site_id].reshape(3, 3)
-        d = np.ascontiguousarray(mat[:, 0])
+        origin = data.site_xpos[site_id].copy()
         gid = np.zeros(1, dtype=np.int32)
-        dist = mujoco.mj_ray(model, data, data.site_xpos[site_id].copy(), d, None, True,
-                             rover_bid, gid)
-        if dist < 0 or dist * 100 > RANGE_MAX_CM:
+        nearest = -1.0
+        for c, s in beam_cos_sin:  # across the pan, level with it; the nearest hit wins
+            d = np.ascontiguousarray(c * mat[:, 0] + s * mat[:, 1])
+            dist = mujoco.mj_ray(model, data, origin, d, None, True, rover_bid, gid)
+            if dist >= 0 and (nearest < 0 or dist < nearest):
+                nearest = dist
+        if nearest < 0 or nearest * 100 > RANGE_MAX_CM:
             return RANGE_NONE_CM
-        return int(round(dist * 100))
+        return int(round(nearest * 100))
 
     def dump(t_sim):
         q = data.qpos
