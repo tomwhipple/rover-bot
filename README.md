@@ -177,6 +177,6 @@ its launcher names. What does not depend on the robo-control checkout (the firmw
 
 ## Limits (in firmware)
 
-PWM is capped at 150, a drive command lasts 300 ms unless refreshed, forward motion is refused inside
-80 cm, and nothing drives below 10.5 V on the pack. With no divider on A0 the pack check fails, so wire
+PWM is capped at 150, a drive command lasts 300 ms unless refreshed, forward speed falls from 150 at 80 cm to 60 at 20 cm
+and forward motion is refused inside 20 cm (unless the drive command asks to creep), and nothing drives below 10.5 V on the pack. With no divider on A0 the pack check fails, so wire
 it (or lower `MIN_PACK_MV`) for bench tests.

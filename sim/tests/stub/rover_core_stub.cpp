@@ -7,14 +7,14 @@
 #include <string>
 
 namespace {
-constexpr int PWM_MAX = 150, STANDOFF_CM = 80, MIN_MV = 10500, TIMEOUT_MS = 300;
+constexpr int PWM_MAX = 150, STOP_CM = 20, SLOW_CM = 80, CREEP_PWM = 60, MIN_MV = 10500, TIMEOUT_MS = 300;
 
 struct Core {
   std::string rx, tx;
   int16_t l = 0, r = 0;
   uint8_t pan = 90;
   uint32_t now = 0, last_v = 0, last_t = 0, seq = 0, loop_max = 0;
-  bool have_v = false, timeout = false, blocked = false, low = false, bad = false, started = false;
+  bool have_v = false, timeout = false, blocked = false, slowed = false, override_on = false, low = false, bad = false, started = false;
   int16_t cmd_l = 0, cmd_r = 0;
 };
 
@@ -26,7 +26,7 @@ void send(Core* c, const std::string& p) {
   c->tx += "$" + p + tail;
 }
 
-void hello(Core* c) { send(c, "H rover stub pwm_max=150 standoff_cm=80 min_mv=10500 timeout_ms=300"); }
+void hello(Core* c) { send(c, "H rover stub pwm_max=150 stop_cm=20 slow_cm=80 creep_pwm=60 min_mv=10500 timeout_ms=300"); }
 
 int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -38,9 +38,10 @@ void line(Core* c, const std::string& s, uint32_t now) {
   char want[4];
   snprintf(want, sizeof want, "%02X", x);
   if (s.compare(s.size() - 2, 2, want) != 0) { c->bad = true; return; }
-  int a, b;
+  int a, b, o = 0;
   unsigned q;
-  if (sscanf(p.c_str(), "V %d %d %u", &a, &b, &q) == 3) {
+  if (sscanf(p.c_str(), "V %d %d %u %d", &a, &b, &q, &o) >= 3) {
+    c->override_on = o == 1;
     c->cmd_l = (int16_t)clampi(a, -PWM_MAX, PWM_MAX);
     c->cmd_r = (int16_t)clampi(b, -PWM_MAX, PWM_MAX);
     c->seq = q; c->last_v = now; c->have_v = true; c->timeout = false;
@@ -75,12 +76,21 @@ void rc_host_tick(void* rc, uint32_t now, uint16_t mv, uint16_t cm, uint32_t loo
   int16_t l = c->cmd_l, r = c->cmd_r;
   c->low = mv < MIN_MV;
   if (c->low) l = r = 0;
-  c->blocked = cm < STANDOFF_CM && l + r > 0;
-  if (c->blocked) l = r = 0;
+  const bool fwd = l + r > 0;
+  c->blocked = fwd && cm < STOP_CM && !c->override_on;
+  bool ov = fwd && cm < STOP_CM && c->override_on;
+  c->slowed = false;
+  if (c->blocked) {
+    l = r = 0;
+  } else if (fwd && cm < SLOW_CM) {
+    int cap = cm < STOP_CM ? CREEP_PWM : CREEP_PWM + (PWM_MAX - CREEP_PWM) * (cm - STOP_CM) / (SLOW_CM - STOP_CM);
+    int big = abs(l) > abs(r) ? abs(l) : abs(r);
+    if (big > cap) { l = (int16_t)(l * cap / big); r = (int16_t)(r * cap / big); c->slowed = true; }
+  }
   c->l = l; c->r = r;
   if (now - c->last_t >= 50) {
     c->last_t = now;
-    int flags = ((l || r) ? 1 : 0) | (c->blocked ? 2 : 0) | (c->low ? 4 : 0) | (c->timeout ? 8 : 0) | (c->bad ? 16 : 0);
+    int flags = ((l || r) ? 1 : 0) | (c->blocked ? 2 : 0) | (c->low ? 4 : 0) | (c->timeout ? 8 : 0) | (c->bad ? 16 : 0) | (c->slowed ? 32 : 0) | (ov ? 64 : 0);
     char buf[128];
     snprintf(buf, sizeof buf, "T %u %u %u %d %d %u %d %u %u", now, mv, cm, l, r, c->pan, flags, c->loop_max, c->seq);
     send(c, buf);

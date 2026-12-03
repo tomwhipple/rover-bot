@@ -70,7 +70,7 @@ struct Rig {
     char hh[8];
     std::snprintf(hh, sizeof hh, "%02X", x);
     CHECK(l.substr(l.size() - 2) == hh);
-    CHECK(l.size() < 80);
+    CHECK(l.size() < 100);
     Line ln;
     ln.payload = l.substr(1, l.size() - 4);
     ln.f = split(ln.payload);
@@ -100,7 +100,7 @@ static void test_hello_and_state_line() {
   Rig r;
   auto h = r.take('H');
   EXPECT(h.size() == 1);
-  EXPECT(h[0].payload == "H rover 2.1.0 pwm_max=150 standoff_cm=80 min_mv=10500 timeout_ms=300");
+  EXPECT(h[0].payload == "H rover 2.1.0 pwm_max=150 stop_cm=20 slow_cm=80 creep_pwm=60 min_mv=10500 timeout_ms=300");
   r.send("?");
   r.drain();
   h = r.take('H');
@@ -234,9 +234,9 @@ static void test_timeout_and_refresh() {
   EXPECT(!(num(q.lastT(), 7) & F_CMD_TIMEOUT));
 }
 
-static void test_standoff() {
+static void test_stop() {
   Rig r;
-  r.cm = 79;
+  r.cm = 19;
   r.send("V 100 100 1");
   r.step();
   EXPECT(r.out.left == 0 && r.out.right == 0);
@@ -258,17 +258,164 @@ static void test_standoff() {
   EXPECT(r.out.left == 100 && r.out.right == -100);
   r.run(60);
   EXPECT(!(num(r.lastT(), 7) & F_BLOCKED));
-  // forward with a slight turn still blocked; 80 cm exactly is clear
+  // forward with a slight turn is blocked; STOP_CM exactly is clear (capped at CREEP_PWM)
   r.send("V 100 -50 5");
   r.step();
   EXPECT(r.out.left == 0);
+  r.cm = 20;
+  r.step();
+  EXPECT(r.out.left == 60 && r.out.right == -30);
+  // range 0 (sensor blinded) refuses forward
+  r.cm = 0;
+  r.step();
+  EXPECT(r.out.left == 0 && r.out.right == 0);
+}
+
+static void test_cap_far_and_no_echo() {
+  Rig r;
+  r.send("V 150 150 1");
   r.cm = 80;
   r.step();
-  EXPECT(r.out.left == 100);
-  // 999 = no echo = clear
+  EXPECT(r.out.left == 150 && r.out.right == 150);
+  r.run(60);
+  EXPECT(num(r.lastT(), 7) == F_MOVING);
   r.cm = 999;
   r.step();
-  EXPECT(r.out.left == 100);
+  EXPECT(r.out.left == 150);
+  r.run(60);
+  EXPECT(num(r.lastT(), 7) == F_MOVING);
+}
+
+static void test_cap_between() {
+  Rig r;
+  r.send("V 150 150 1");
+  struct Row { uint16_t cm; int cap; };
+  const Row rows[] = {{20, 60}, {21, 61}, {25, 67}, {30, 75}, {40, 90}, {50, 105}, {60, 120}, {70, 135}, {79, 148}};
+  for (const Row &w : rows) {
+    r.cm = w.cm;
+    r.step();
+    EXPECT(r.out.left == w.cap && r.out.right == w.cap);
+  }
+  r.run(60);
+  EXPECT(num(r.lastT(), 7) == (F_MOVING | F_SLOWED));
+  // both wheels scale by the same factor; the turn ratio is kept (truncated toward zero)
+  r.send("V 100 50 2");
+  r.cm = 30;  // cap 75: 100 -> 75, 50 -> 37
+  r.step();
+  EXPECT(r.out.left == 75 && r.out.right == 37);
+  r.send("V 100 -50 3");
+  r.cm = 20;  // cap 60: 100 -> 60, -50 -> -30
+  r.step();
+  EXPECT(r.out.left == 60 && r.out.right == -30);
+  r.send("V -50 100 4");
+  r.step();
+  EXPECT(r.out.left == -30 && r.out.right == 60);
+  // under the cap: untouched, and not flagged
+  r.send("V 50 40 5");
+  r.step();
+  EXPECT(r.out.left == 50 && r.out.right == 40);
+  r.run(60);
+  EXPECT(num(r.lastT(), 7) == F_MOVING);
+  // reverse and pivots are not capped at any range
+  r.cm = 21;
+  r.send("V -150 -150 6");
+  r.step();
+  EXPECT(r.out.left == -150 && r.out.right == -150);
+  r.send("V 150 -150 7");
+  r.step();
+  EXPECT(r.out.left == 150 && r.out.right == -150);
+  r.send("V -150 150 8");
+  r.step();
+  EXPECT(r.out.left == -150 && r.out.right == 150);
+  r.run(60);
+  EXPECT(!(num(r.lastT(), 7) & (F_SLOWED | F_BLOCKED)));
+}
+
+static void test_override() {
+  Rig r;
+  r.cm = 15;
+  r.send("V 100 50 1 1");
+  r.step();
+  EXPECT(r.out.left == 60 && r.out.right == 30);
+  EXPECT(r.take('E').empty());
+  r.run(60);
+  EXPECT(num(r.lastT(), 7) == (F_MOVING | F_SLOWED | F_OVERRIDE));
+  r.cm = 0;
+  r.step();
+  EXPECT(r.out.left == 60 && r.out.right == 30);
+  // commands already slower than CREEP_PWM are untouched
+  r.send("V 40 40 2 1");
+  r.step();
+  EXPECT(r.out.left == 40 && r.out.right == 40);
+  r.run(60);
+  EXPECT(num(r.lastT(), 7) == (F_MOVING | F_OVERRIDE));
+  // above STOP_CM the override changes nothing
+  r.send("V 150 150 3 1");
+  r.cm = 40;
+  r.step();
+  EXPECT(r.out.left == 90);
+  r.run(60);
+  EXPECT(num(r.lastT(), 7) == (F_MOVING | F_SLOWED));
+  // override 0, or absent, refuses again
+  r.cm = 15;
+  r.send("V 100 100 4 0");
+  r.step();
+  EXPECT(r.out.left == 0);
+  r.send("V 100 100 5");
+  r.step();
+  EXPECT(r.out.left == 0);
+  // the override is not latched: it ends with the command's timeout
+  r.send("V 100 100 6 1");
+  r.step();
+  EXPECT(r.out.left == 60);
+  r.run(CMD_TIMEOUT_MS + 5);
+  EXPECT(r.out.left == 0 && r.out.right == 0);
+  r.send("V 100 100 7");
+  r.step();
+  EXPECT(r.out.left == 0);
+  // and with S
+  r.send("V 100 100 8 1");
+  r.step();
+  EXPECT(r.out.left == 60);
+  r.send("S");
+  r.step();
+  EXPECT(r.out.left == 0);
+  // refreshed commands keep it asserted; pivots and reverse do not report it
+  Rig q;
+  q.cm = 10;
+  for (int i = 0; i < 5; i++) {
+    q.send("V 100 100 " + std::to_string(1 + i) + " 1");
+    q.run(100);
+    EXPECT(q.out.left == 60);
+  }
+  q.send("V -100 100 9 1");
+  q.run(60);
+  EXPECT(q.out.left == -100 && q.out.right == 100);
+  EXPECT(!(num(q.lastT(), 7) & F_OVERRIDE));
+}
+
+static void test_v_override_field() {
+  Rig r;
+  r.take('E');
+  r.send("V 10 10 1 1");
+  r.send("V 10 10 2 0");
+  r.send("V 10 10 3");
+  r.step();
+  EXPECT(r.take('E').empty());
+  for (const char *bad : {"V 10 10 4 2", "V 10 10 4 -1", "V 10 10 4 x", "V 10 10 4 1 1", "V 10 10 4 ",
+                          "V 10 10 4 01x"}) {
+    r.send(bad);
+    r.step();
+    auto e = r.take('E');
+    EXPECT(e.size() == 1 && e[0].f[1] == "2");
+  }
+  // a rejected V leaves the previous command alone
+  r.send("V 20 20 5 1");
+  r.send("V 30 30 6 7");
+  r.take('E');
+  r.cm = 10;
+  r.step();
+  EXPECT(r.out.left == 20 && r.out.right == 20);
 }
 
 static void test_drive_into_range() {
@@ -278,7 +425,7 @@ static void test_drive_into_range() {
   r.step();
   EXPECT(r.out.left == 120);
   r.take('T');
-  r.cm = 79;
+  r.cm = 19;
   r.step();
   EXPECT(r.out.left == 0 && r.out.right == 0);
   r.run(60);
@@ -453,7 +600,11 @@ int main() {
   test_checksum();
   test_clamp_and_directions();
   test_timeout_and_refresh();
-  test_standoff();
+  test_stop();
+  test_cap_far_and_no_echo();
+  test_cap_between();
+  test_override();
+  test_v_override_field();
   test_drive_into_range();
   test_low_pack();
   test_pan_and_stop();

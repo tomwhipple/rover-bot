@@ -87,7 +87,7 @@ The rover: firmware for the aLaMode (`firmware/`), `roverd`, `rovercam` and the 
 - On the Pi, everything of the rover's that keeps running (`roverd`, `rovercam`, any later service) runs
   as `robot`, the service account: no login, no sudo, only the hardware groups. Never as a login
   account (`tw`, `claw`); those build and deploy.
-- The rover's limits (PWM cap, drive timeout, stand-off, low-pack refusal) are enforced in the firmware,
+- The rover's limits (PWM cap, drive timeout, approach limit, low-pack refusal) are enforced in the firmware,
   in `firmware/rover/rover_core.cpp`, which the twin runs too; nothing on the bus overrides them.
   `make hw-check` needs the drive motors unpowered (it sends nothing unless the firmware reports
   `LOW_PACK`) and pans the head across `--pan-min`..`--pan-max` (default -60..+60).

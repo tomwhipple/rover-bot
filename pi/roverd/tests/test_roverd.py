@@ -83,8 +83,8 @@ def test_info(rig_factory):
     assert info.description_commit == "abc123"
     assert info.simulated is True
     assert dict(info.cameras) == {"mast": "http://127.0.0.1:8081/stream", "overview": "http://127.0.0.1:8082/x"}
-    assert dict(info.limits) == {"pwm_max": "120", "standoff_cm": "80", "min_mv": "10500", "timeout_ms": "250",
-                                 "drive_trim": "0"}
+    assert dict(info.limits) == {"pwm_max": "120", "stop_cm": "20", "slow_cm": "80", "creep_pwm": "60", "min_mv": "10500",
+                                 "timeout_ms": "250", "drive_trim": "0"}
     assert info.header.seq >= 1 and info.header.source_time_ns > 0
     # Every 2 s.
     time.sleep(4.3)
@@ -176,7 +176,7 @@ def test_mode_priority_and_flags(rig):
 def test_commanded_vs_applied(rig):
     fake, bus = rig.fake, rig.bus
     bus.take_and_wait("console")
-    fake.cm = 50  # inside the stand-off: forward is refused
+    fake.cm = 10  # inside STOP_CM: forward is refused
     t = time.monotonic()
     for _ in range(10):
         bus.intent("console", linear=0.5, angular=0.0)
@@ -195,6 +195,48 @@ def test_commanded_vs_applied(rig):
     s = bus.wait("state", lambda m: m.mode == "MOVING" and actuator(m, "left_wheel").applied == -75, since=t)
     assert actuator(s, "left_wheel").applied == -75 and actuator(s, "left_wheel").active
     assert actuator(s, "left_wheel").commanded == -75
+
+
+def test_slowed_by_range_is_a_flag_not_an_event(rig):
+    fake, bus = rig.fake, rig.bus
+    bus.take_and_wait("console")
+    fake.cm = 30  # cap 75 at 30 cm
+    t = time.monotonic()
+    for _ in range(10):
+        bus.intent("console", linear=1.0, angular=0.0)
+        time.sleep(0.05)
+    s = bus.wait("state", lambda m: "SLOWED" in m.flags, since=t)
+    assert s.mode == "MOVING"
+    assert actuator(s, "left_wheel").commanded == 150 and actuator(s, "left_wheel").applied == 75
+    assert bus.events("SLOWED", since=t) == [] and bus.events("OVERRIDE", since=t) == []
+
+
+def test_creep_channel_rides_on_the_drive_command(rig):
+    fake, bus = rig.fake, rig.bus
+    bus.take_and_wait("console")
+    fake.cm = 10
+    t = time.monotonic()
+    for _ in range(6):
+        bus.intent("console", linear=0.5, angular=0.0)
+        time.sleep(0.05)
+    assert bus.wait("state", lambda m: m.mode == "BLOCKED", since=t)
+    assert all(len(p.split(" ")) == 4 for p in fake.received("V", since=t))
+    t = time.monotonic()
+    for _ in range(6):
+        bus.intent("console", linear=1.0, angular=0.0, creep=1.0)
+        time.sleep(0.05)
+    s = bus.wait("state", lambda m: "OVERRIDE" in m.flags, since=t)
+    assert s.mode == "MOVING" and "BLOCKED" not in s.flags
+    assert actuator(s, "left_wheel").applied == 60 and actuator(s, "right_wheel").applied == 60
+    assert all(p.endswith(" 1") for p in fake.received("V", since=t))
+    assert bus.events("OVERRIDE", since=t) == []
+    # creep at 0.5 or below is not asserted; the next drive command drops it
+    t = time.monotonic()
+    for _ in range(6):
+        bus.intent("console", linear=1.0, angular=0.0, creep=0.5)
+        time.sleep(0.05)
+    assert all(len(p.split(" ")) == 4 for p in fake.received("V", since=t))
+    bus.wait("state", lambda m: m.mode == "BLOCKED", since=t)
 
 
 def test_no_link_when_firmware_silent(rig):

@@ -6,6 +6,7 @@
   "intent_channels": [
     {"name": "linear", "min": -1, "max": 1, "default": 0, "hold": false, "label": "forward"},
     {"name": "angular", "min": -1, "max": 1, "default": 0, "hold": false, "label": "turn (+ = left)"},
+    {"name": "creep", "min": 0, "max": 1, "default": 0, "hold": false, "label": "creep past the stop (hold)"},
     {"name": "pan", "min": -90, "max": 90, "default": 0, "hold": true, "unit": "deg", "label": "camera pan (+ = left)"}
   ],
   "home": {"pan": 0},
@@ -30,7 +31,7 @@
     "range_on": "pan",
     "range_sensor_x_m": 0.02,
     "range_max_cm": 400,
-    "standoff_cm": 80,
+    "standoff_cm": 20,
     "pan_zero_deg": 0
   },
   "model": "sim/rover.xml",

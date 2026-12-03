@@ -82,8 +82,10 @@ def refusal_codes(events: list[str]) -> set[int]:
 def verdict(expected: tuple[int, int], applied: list[tuple[float, float]], flags: set[str],
             events: list[str]) -> str:
     """PASS: the applied PWM matched the expectation for both wheels at some point and nothing was
-    refused. BLOCKED: the firmware refused forward motion at the stand-off (flag BLOCKED or error 3);
-    only a command that drives forward (left + right > 0) can be. Anything else FAIL."""
+    refused. BLOCKED: the firmware refused forward motion inside the stop distance (flag BLOCKED or
+    error 3); only a command that drives forward (left + right > 0) can be. SLOWED: a forward command
+    the firmware scaled down for range (flag SLOWED), so the applied PWM is under the expectation.
+    Anything else FAIL."""
     codes = refusal_codes(events)
     forward = expected[0] + expected[1] > 0
     if 4 in codes or "LOW_PACK" in flags:
@@ -91,7 +93,9 @@ def verdict(expected: tuple[int, int], applied: list[tuple[float, float]], flags
     if 3 in codes or "BLOCKED" in flags:
         return "BLOCKED" if forward else "FAIL"
     matched = any(abs(l - expected[0]) <= TOL and abs(r - expected[1]) <= TOL for l, r in applied)
-    return "PASS" if matched else "FAIL"
+    if matched:
+        return "PASS"
+    return "SLOWED" if forward and "SLOWED" in flags else "FAIL"
 
 
 class DriveRecorder(Recorder):
@@ -237,6 +241,9 @@ class DriveCheck(ControllerCheck):
         v = verdict(exp, app, set(flags), evs)
         moving = [a for a in app if a != (0.0, 0.0)]
         shown = max(moving, key=lambda a: abs(a[0]) + abs(a[1])) if moving else (0.0, 0.0)
+        if v == "SLOWED":
+            r.note("SLOWED: the firmware capped forward speed because the range sensor reads inside the slow "
+                   "distance. Point the head at open space or clear the area in front of the rover, then run again.")
         if v == "BLOCKED":
             r.note("BLOCKED: the firmware refused forward motion because the range sensor reads inside the "
                    f"{int(self._standoff())} cm stand-off. Point the head at open space (the pan is at 0) or "

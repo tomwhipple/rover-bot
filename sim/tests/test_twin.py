@@ -90,9 +90,9 @@ class Twin:
     def send(self, payload):
         os.write(self.fd, frame(payload))
 
-    def drive(self, left, right):
+    def drive(self, left, right, override=None):
         self.seq += 1
-        self.send("V %d %d %d" % (left, right, self.seq))
+        self.send("V %d %d %d" % (left, right, self.seq) + ("" if override is None else " %d" % override))
 
     def pose(self):
         return json.loads(self.pose_file.read_text())
@@ -105,10 +105,10 @@ class Twin:
                 time.sleep(0.05)
         raise TimeoutError
 
-    def drive_for(self, left, right, seconds, until=None):
+    def drive_for(self, left, right, seconds, until=None, override=None):
         end = time.monotonic() + seconds
         while time.monotonic() < end:
-            self.drive(left, right)
+            self.drive(left, right, override)
             time.sleep(0.05)
             if until and until():
                 return True
@@ -147,7 +147,7 @@ def test_hello(twin):
     with twin.lock:
         hs = [p for _, p, ok in twin.lines if p.startswith("H rover") and ok]
     assert hs
-    assert "pwm_max=150" in hs[-1] and "standoff_cm=80" in hs[-1]
+    assert "pwm_max=150" in hs[-1] and "stop_cm=20" in hs[-1] and "slow_cm=80" in hs[-1]
 
 
 def test_state_lines(twin):
@@ -180,21 +180,40 @@ def test_forward_and_timeout(twin):
     assert st["left"] == 0 and st["right"] == 0 and st["flags"] & 8
 
 
-def test_stand_off_blocks_forward_allows_reverse(twin):
-    twin.drive_for(120, 120, 8, until=lambda: (twin.last_t() or {}).get("flags", 0) & 2)
+def test_slows_then_stops_at_stop_cm_allows_reverse(twin):
+    twin.drive_for(120, 120, 20, until=lambda: (twin.last_t() or {}).get("flags", 0) & 2)
     st = twin.last_t()
     assert st["flags"] & 2, st
     time.sleep(0.8)
     twin.drive_for(120, 120, 0.3)
     p = twin.wait_pose()
-    # wall inner face at 2.5 m, sensor on the head 0.135 m ahead of centre, body radius 0.10
-    assert p["x"] < 2.5 - 0.10 - 0.3
-    assert 0 < st["cm"] < 80 or twin.last_t()["cm"] < 80
+    # wall inner face at 2.5 m, sensor on the head 0.135 m ahead of centre
     x_blocked = p["x"]
+    assert x_blocked < 2.5 - 0.135 - 0.10
+    assert twin.last_t()["cm"] < 20
     twin.drive_for(-100, -100, 1.0)
     p2 = twin.wait_pose()
     # About 0.2 m in a second of wall-clock time; the margin allows for a loaded machine.
     assert p2["x"] < x_blocked - 0.1
+
+
+def test_override_creeps_inside_stop_cm(twin):
+    seen = []
+
+    def creeping():
+        t = twin.last_t() or {}
+        seen.append(t)
+        return t.get("cm", 999) <= 10 and t.get("flags", 0) & 64
+
+    assert twin.drive_for(120, 120, 25, until=creeping, override=1)
+    twin.send("S")
+    time.sleep(0.4)
+    # slowed on the way in, then held at CREEP_PWM, never refused
+    assert any(t.get("flags", 0) & 32 for t in seen)
+    assert not any(t.get("flags", 0) & 2 for t in seen)
+    inside = [t for t in seen if t.get("cm", 999) < 20 and t.get("left")]
+    assert inside and all(t["left"] == 60 and t["right"] == 60 for t in inside)
+    assert twin.wait_pose()["x"] + 0.135 < 2.5
 
 
 def test_pivot_directions(twin):

@@ -90,6 +90,8 @@ def test_verdicts():
     assert v(fwd, [(0.0, 0.0)], set(), ["FIRMWARE_ERROR: 3 blocked"]) == "BLOCKED"
     assert v(fwd, [(45.0, 45.0)], {"BLOCKED"}, []) == "BLOCKED"  # a refusal, even if it drove for a while
     assert v(spin, [(-45.0, 45.0)], {"BLOCKED"}, []) == "FAIL"   # a spin is never blocked by the stand-off
+    assert v((90, 90), [(75.0, 75.0)], {"SLOWED"}, []) == "SLOWED"  # capped for range, not a fault
+    assert v((-90, 90), [(-75.0, 75.0)], {"SLOWED"}, []) == "FAIL"  # a spin is never slowed
     assert v(spin, [(-45.0, 45.0)], set(), []) == "PASS"
 
 
@@ -167,7 +169,7 @@ def test_no_pan_skips_the_sweep(rig, tmp_path):
 
 
 def test_forward_inside_the_standoff_is_blocked(rig, tmp_path):
-    rig.fake.cm = 40
+    rig.fake.cm = 10
     rc, out = finish(run_tool(rig, tmp_path, "--wheels-up", "--no-pan", "--seconds", "0.5", "--pause", "0.4"), 60)
     assert rc == 1, out
     assert "BLOCKED" in out and "open space" in out

@@ -6,7 +6,7 @@ Nov 22, 2026 · @Tom Whipple
 
 A floor rover built almost entirely from an old kit: the Pi 4 runs the camera and a small command-line tool, the aLaMode runs the motors and pan servo, and Claude drives it with short move, pan and snapshot commands sent over SSH from your laptop. The priority is getting it running quickly, so there is no custom service and no custom power board.
 
-The Pi never touches the motors directly. It sends one-line commands over serial to the aLaMode, which enforces time limits and a stand-off distance on its own. If the Pi, Wi-Fi or Claude stalls, the rover stops.
+The Pi never touches the motors directly. It sends one-line commands over serial to the aLaMode, which enforces time limits and a range-dependent speed limit on its own. If the Pi, Wi-Fi or Claude stalls, the rover stops.
 
 Choices and assumptions, two of them mine because the question went unanswered:
 
@@ -158,7 +158,7 @@ The limits sit in the aLaMode firmware, so nothing sent from the Pi can override
 
 - **Timed moves only.** Every move ends by itself within 2 seconds. A stalled Pi, dropped Wi-Fi or slow Claude means a stopped rover.
 - **Speed cap.** PWM is limited to about 60 percent.
-- **Stand-off.** Forward motion is refused when the front sensor reads under 80 cm. The biped is 56 cm to the top of its head (robot repo, DESIGN.md), so a fall cannot reach the rover.
+- **Approach limit.** Forward speed is capped by the front sensor's range: no cap from 80 cm out, falling linearly to a creep (PWM 60) at 20 cm, and forward motion is refused inside 20 cm unless the drive command asserts the creep override, which holds the creep speed. The values are provisional until measured. The biped is 56 cm to the top of its head (robot repo, DESIGN.md), so a fall cannot reach the rover.
 - **No self-driving in stage 1.** The rover moves only on an explicit command.
 - **Low pack.** No driving below 10.5 V.
 - **Hard off.** The main switch cuts everything.
@@ -187,7 +187,7 @@ Each step has one check before moving on.
 5. **Servo.** Check: `P 90` centres it.
 6. **The rover tool.** Check: a snapshot and a move from the laptop with `ssh`.
 7. **Claude in the loop.** Check: Claude pulls a snapshot through the laptop and describes the room.
-8. **Distance sensor and stand-off.** Check: the rover refuses to drive at a wall inside 80 cm.
+8. **Distance sensor and approach limit.** Check: the rover slows approaching a wall and refuses to drive at it inside 20 cm.
 9. **Floor test with the biped powered off**, then on.
 10. **Stage 2:** tag tracking and recording.
 

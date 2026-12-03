@@ -137,9 +137,9 @@ class Check(ControllerCheck):
         r.status = "PASS" if len(rows) == len(steps) and all(row["n"] > 0 for row in rows) else "FAIL"
 
     def check_refusal(self) -> None:
-        """Forward 0.3, then reverse 0.3, 2 s each. Forward inside the stand-off is refused as blocked
+        """Forward 0.3, then reverse 0.3, 2 s each. Forward inside STOP_CM is refused as blocked
         first (the firmware reports one refusal code, blocked before low pack); reverse is not subject to
-        the stand-off, so only the low-pack limit can refuse it."""
+        the approach limit, so only the low-pack limit can refuse it."""
         r = self.result(5, "drive refused for low pack (linear +0.3, then -0.3, 2 s each)")
         ok = True
         for linear in (0.3, -0.3):
