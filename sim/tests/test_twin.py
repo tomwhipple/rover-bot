@@ -114,14 +114,24 @@ class Twin:
                 return True
         return False
 
-    def last_t(self):
+    def t_lines(self, start=0):
+        """The firmware's state lines with a good checksum, from line `start` of the log, parsed."""
         with self.lock:
-            for _, p, ok in reversed(self.lines):
-                if p.startswith("T ") and ok:
-                    f = p.split()
-                    return dict(ms=int(f[1]), mv=int(f[2]), cm=int(f[3]), left=int(f[4]), right=int(f[5]),
-                                pan=int(f[6]), flags=int(f[7]), loop_us=int(f[8]), seq=int(f[9]))
-        return None
+            lines = self.lines[start:]
+        return [parse_t(p) for _, p, ok in lines if p.startswith("T ") and ok]
+
+    def last_t(self):
+        ts = self.t_lines()
+        return ts[-1] if ts else None
+
+    def hello(self):
+        """The firmware's hello line as a dict of its numbers: pwm_max, slow_cm, creep_cm, ..."""
+        self.send("?")
+        time.sleep(0.3)
+        with self.lock:
+            hs = [p for _, p, ok in self.lines if p.startswith("H ") and ok]
+        assert hs, "no hello line"
+        return {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", hs[-1])}
 
     def close(self):
         self.alive = False
@@ -133,12 +143,76 @@ class Twin:
         os.close(self.fd)
 
 
+def parse_t(payload):
+    f = payload.split()
+    return dict(ms=int(f[1]), mv=int(f[2]), cm=int(f[3]), left=int(f[4]), right=int(f[5]),
+                pan=int(f[6]), flags=int(f[7]), loop_us=int(f[8]), seq=int(f[9]))
+
+
+class PoseLog(threading.Thread):
+    """Every distinct pose dump of a twin, in sim-time order, read as the twin writes them."""
+
+    def __init__(self, twin):
+        super().__init__(daemon=True)
+        self.twin = twin
+        self.poses = []
+        self.alive = True
+        self.start()
+
+    def run(self):
+        while self.alive:
+            try:
+                p = self.twin.pose()
+            except (OSError, ValueError):
+                p = None
+            if p is not None and (not self.poses or p["t"] != self.poses[-1]["t"]):
+                self.poses.append(p)
+            time.sleep(0.005)
+
+    def stop(self):
+        self.alive = False
+        self.join()
+        return self.poses
+
+
+def x_at(poses, t):
+    """x at sim time t, linear between the dumps either side."""
+    for a, b in zip(poses, poses[1:]):
+        if a["t"] <= t <= b["t"]:
+            return a["x"] + (b["x"] - a["x"]) * (t - a["t"]) / (b["t"] - a["t"])
+    raise AssertionError("no dumps around t=%r" % t)
+
+
+def t_at_x(poses, x):
+    """Sim time at which the log passes x (x increasing), linear between the dumps either side."""
+    for a, b in zip(poses, poses[1:]):
+        if a["x"] < x <= b["x"]:
+            return a["t"] + (b["t"] - a["t"]) * (x - a["x"]) / (b["x"] - a["x"])
+    raise AssertionError("x never passed %r" % x)
+
+
 @pytest.fixture
 def twin(lib, tmp_path):
     t = Twin(lib, tmp_path)
     t.wait_pose()
     yield t
     t.close()
+
+
+@pytest.fixture
+def make_twin(lib, tmp_path):
+    """A twin with extra command-line arguments, closed with the test."""
+    made = []
+
+    def make(*extra):
+        t = Twin(lib, tmp_path, *extra)
+        t.wait_pose()
+        made.append(t)
+        return t
+
+    yield make
+    for t in made:
+        t.close()
 
 
 def test_hello(twin):
@@ -180,30 +254,90 @@ def test_forward_and_timeout(twin):
     assert st["left"] == 0 and st["right"] == 0 and st["flags"] & 8
 
 
-def test_slows_and_creeps_into_the_wall_allows_reverse(twin):
-    seen = []
+# Approach speed is read over this span of x. At every level the range there is above SLOW_CM (80 cm):
+# the wall's inner face is at 2.5 m and the sensor 0.135 m ahead of the centre, so at x = 1.1 the range
+# is 1.265 m, and the cap does not bind.
+SPEED_SPAN_M = (0.6, 1.1)
+# Loose bounds only: the twin's motor and geometry constants are nominal, not measured (README).
+SPEED_BOUNDS_M_S = (0.05, 1.0)
+STOP_BOUNDS_M = (0.0, 0.5)
+
+
+@pytest.mark.parametrize("level", [0.4, 0.6, 0.8, 1.0])
+def test_slows_and_creeps_into_the_wall_allows_reverse(make_twin, level):
+    """Forward at `level` of PWM_MAX into the wall: the applied PWM follows the firmware's cap on
+    the way in and is CREEP_PWM inside CREEP_CM, the rover reaches the wall and reverse still works.
+    The twin's speed at this level, and its travel after the command stream ends, are printed for
+    comparison with the real rover (one floor run: about 0.21 m/s at level 0.6, about 0.07 m)."""
+    twin = make_twin("--pose-period", "0.02")
+    h = twin.hello()
+    pwm_max, slow_cm, creep_cm, creep_pwm = h["pwm_max"], h["slow_cm"], h["creep_cm"], h["creep_pwm"]
+    cmd = int(level * pwm_max)
+
+    def cap(cm):  # the firmware's cap on the larger wheel (firmware/rover/rover_core.h)
+        if cm >= slow_cm:
+            return pwm_max
+        if cm < creep_cm:
+            return creep_pwm
+        return creep_pwm + (pwm_max - creep_pwm) * (cm - creep_cm) // (slow_cm - creep_cm)
+
+    # in the open: the speed over the span, then the command stream ends and the rover coasts to rest
+    log = PoseLog(twin)
+    assert twin.drive_for(cmd, cmd, 30, until=lambda: twin.pose()["x"] >= SPEED_SPAN_M[1])
+    time.sleep(1.5)
+    poses = log.stop()
+    t_pass = t_at_x(poses, SPEED_SPAN_M[1])
+    speed = (SPEED_SPAN_M[1] - SPEED_SPAN_M[0]) / (t_pass - t_at_x(poses, SPEED_SPAN_M[0]))
+    assert abs(poses[-1]["x"] - poses[-6]["x"]) < 0.002, "still moving 1.5 s after the command ended"
+    # The stream ended one timeout before the wheels were first dumped undriven. That dump is up to
+    # one pose period late, so the travel is short by at most 20 ms of the level's speed (1 cm).
+    t_zero = next(p["t"] for p in poses if p["t"] > t_pass and p["left_pwm"] == 0)
+    travel = poses[-1]["x"] - x_at(poses, t_zero - h["timeout_ms"] / 1000.0)
+    print("approach level %.1f (PWM %d): %.3f m/s over x %.1f..%.1f m; %.3f m of travel after the "
+          "command ended" % (level, cmd, speed, SPEED_SPAN_M[0], SPEED_SPAN_M[1], travel))
+    assert SPEED_BOUNDS_M_S[0] < speed < SPEED_BOUNDS_M_S[1]
+    assert STOP_BOUNDS_M[0] < travel < STOP_BOUNDS_M[1]
+
+    # the way in: every state line carries the cap for the range it reports
+    n0 = len(twin.lines)
 
     def at_the_wall():
-        t = twin.last_t() or {}
-        seen.append(t)
-        return t.get("cm", 999) <= 3
+        t = twin.last_t()
+        return t is not None and t["cm"] <= 3
 
-    assert twin.drive_for(120, 120, 30, until=at_the_wall)
-    # slowed on the way in, then held at CREEP_PWM inside CREEP_CM; nothing is refused or stopped
-    assert any(t.get("flags", 0) & 32 for t in seen)
-    assert not any(t.get("flags", 0) & 2 for t in seen)
-    inside = [t for t in seen if t.get("cm", 999) < 10 and t.get("left")]
-    assert inside and all(t["left"] == 60 and t["right"] == 60 and t["flags"] & 32 for t in inside)
-    twin.drive_for(120, 120, 1.0)
+    assert twin.drive_for(cmd, cmd, 40, until=at_the_wall)
+    twin.drive_for(cmd, cmd, 1.0)
     twin.send("S")
     time.sleep(0.4)
     p = twin.wait_pose()
     # wall inner face at 2.5 m, sensor on the head 0.135 m ahead of centre
     assert p["x"] > 2.5 - 0.135 - 0.10
+    driven = [t for t in twin.t_lines(n0) if t["left"] or t["right"]]
+    assert driven
+    for t in driven:
+        c = cap(t["cm"])
+        assert t["left"] == t["right"] == min(cmd, c), t
+        assert bool(t["flags"] & 32) == (cmd > c), t
+        assert not t["flags"] & 2
+    inside = [t for t in driven if t["cm"] < creep_cm]
+    assert inside and all(t["left"] == creep_pwm and t["right"] == creep_pwm for t in inside)
+    assert any(t["flags"] & 32 for t in driven) == (cmd > creep_pwm)
+
+    # reverse is not capped
     twin.drive_for(-100, -100, 1.0)
     p2 = twin.wait_pose()
     # About 0.2 m in a second of wall-clock time; the margin allows for a loaded machine.
     assert p2["x"] < p["x"] - 0.1
+
+    # the cap scales both wheels by one factor: the larger wheel gets the cap, the other follows
+    n1 = len(twin.lines)
+    twin.drive_for(pwm_max, int(0.8 * pwm_max), 0.5)
+    capped = [t for t in twin.t_lines(n1) if (t["left"] or t["right"]) and cap(t["cm"]) < pwm_max]
+    assert capped
+    for t in capped:
+        c = cap(t["cm"])
+        assert t["left"] == c and t["right"] == int(0.8 * pwm_max) * c // pwm_max, t
+        assert t["flags"] & 32
 
 
 def test_pivot_directions(twin):

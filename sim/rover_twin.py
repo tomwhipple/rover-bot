@@ -38,6 +38,7 @@ MOTOR_STALL_NM_PER_V = 0.025  # stall torque per volt at the wheel
 RANGE_MAX_CM = 400
 RANGE_NONE_CM = 999
 RANGE_PERIOD_S = 0.060
+POSE_PERIOD_S = 0.1         # sim time between pose dumps
 LOOP_US = 300                 # nominal firmware loop time reported to the core
 STEP_S = 0.001
 RENDER_FPS = 15
@@ -145,7 +146,9 @@ def main():
     ap.add_argument("--pack-mv", type=int, default=11800)
     ap.add_argument("--no-render", action="store_true")
     ap.add_argument("--start", nargs=3, type=float, metavar=("X", "Y", "YAW_DEG"), default=[0, 0, 0])
-    ap.add_argument("--dump-pose-file", help="JSON state file, rewritten ~5 times per second")
+    ap.add_argument("--dump-pose-file", help="JSON state file, rewritten every --pose-period of sim time")
+    ap.add_argument("--pose-period", type=float, default=POSE_PERIOD_S, metavar="S",
+                    help="seconds of sim time between pose dumps (default: %(default)s)")
     ap.add_argument("--lib", help="firmware core host library")
     ap.add_argument("--model", default=str(HERE / "rover.xml"))
     args = ap.parse_args()
@@ -300,7 +303,7 @@ def main():
                         renderer.update_scene(data, camera=cams[path])
                         encoder.q.put((path, renderer.render().copy(), time.time_ns()))
             if args.dump_pose_file and sim_t >= next_dump:
-                next_dump = sim_t + 0.1
+                next_dump = sim_t + args.pose_period
                 dump(sim_t)
             time.sleep(0.001)
     finally:
