@@ -401,7 +401,7 @@ for ref, val, a, b in (("M1", "left TT motor", "12", "13"), ("M2", "right TT mot
 r1 = (X_DIV, 156.21)
 place(RES, "R1", "10k", r1, ref_pos=(r1[0] + 2.54, r1[1] - 1.27), val_pos=(r1[0] + 2.54, r1[1] + 1.27), ref_just="left", val_just="left")
 r2 = (X_DIV, 168.91)
-place(RES, "R2", "3.3k", r2, ref_pos=(r2[0] + 2.54, r2[1] - 1.27), val_pos=(r2[0] + 2.54, r2[1] + 1.27), ref_just="left", val_just="left")
+place(RES, "R2", "4.7k", r2, ref_pos=(r2[0] + 2.54, r2[1] - 1.27), val_pos=(r2[0] + 2.54, r2[1] + 1.27), ref_just="left", val_just="left")
 mid, low = pin_at(r1, 0, RES, "2"), pin_at(r2, 0, RES, "1")
 jm = (X_DIV, (mid[1] + low[1]) / 2)
 wire(mid, jm, low)

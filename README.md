@@ -131,7 +131,7 @@ gate by hand with `rover-gate -C <checkout>`. `make lint` runs all the analysis;
 | D5, D6 | PWM for M3 (left) and M4 (right) |
 | D9 | pan servo signal (shield header S2) |
 | D10 | Ping))) ultrasonic sensor, trigger and echo on one pin (shield header S1) |
-| A0 | pack voltage, 10k over 3.3k divider |
+| A0 | pack voltage, 10k over 4.7k divider |
 | D2, D3 | reserved for wheel encoders (odometry, for self-driving and SLAM later) |
 | A1 / A2 | free (a 4-pin HC-SR04 would use them: trigger / echo) |
 

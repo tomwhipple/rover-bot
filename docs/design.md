@@ -69,7 +69,7 @@ The wheel motors go on the shield's M3 and M4 terminals, which keeps D11 free an
 | Shield latch                      | D4, D7, D8, D12                        | D12 is also SPI MISO, so the aLaMode microSD stays unused and Pi SPI stays off                                                                          |
 | Left and right motor PWM          | D5, D6 (M3, M4)                        | Speed capped in firmware                                                                                                                                |
 | Pan servo                         | Shield SERVO 1 header (D9)             | The header's power is the shield's 5 V logic rail (the Pi's 5 V), not EXT\_PWR                                                                          |
-| Pack voltage                      | A0                                     | 10 k over 3.3 k divider from VBAT (pack after fuse and switch), 3.1 V at a full pack                                                                    |
+| Pack voltage                      | A0                                     | 10 k over 4.7 k divider from VBAT (pack after fuse and switch), 4.0 V at a full pack                                                                    |
 | Front ultrasonic sensor (on hand) | A1 trigger, A2 echo                    | Fixed to the chassis, facing forward. A 3-pin Ping))) uses A1 alone. Power it from the 5 V row of the aLaMode's A3–A5 header; the A0–A2 row is 3.3 V    |
 | Camera                            | Pi CSI port                            | Ribbon exits from under the stack to the mast                                                                                                           |
 
@@ -87,7 +87,7 @@ From the switch:
 
 - **5 V 3 A buck, [AKEYSRC module](https://www.amazon.com/dp/B0GYJDP96Q)** (4–30 V in per the listing bullets, 5–30 V per its title; fixed 5 V ±0.1 V; 3 A maximum, 1.6–1.8 A recommended without a heatsink; soft-start, undervoltage lockout and thermal shutdown). The listing's photos show two different regulator chips and it has no datasheet, so meter the output under load before connecting the Pi. It is a bare 17.6×12.3 mm module with four pads, `IN+`, `IN-`, `OUT+` and `OUT-`: solder wires for VBAT/GND in and for the cut USB-A-to-C cable out (A end cut off), which goes to the Pi 4's USB-C port. [assembly.md](assembly.md) has the steps. The aLaMode, the shield's logic and the pan servo take 5 V from the Pi through the stacked headers.
 - **Shield EXT\_PWR, PWR jumper removed:** straight from VBAT. The shield runs motors on 4.5–25 V ([Adafruit](https://www.adafruit.com/product/81)).
-- **A0 divider:** 10 k over 3.3 k, 3.1 V at a full pack.
+- **A0 divider:** 10 k over 4.7 k, 4.0 V at a full pack (0.320 × pack; the ADC saturates only above 15.6 V). Both values are spares from the biped power board's parts order; 3.3 k, the first choice, is not on hand.
 
 Run the EXT\_PWR GND and the buck's IN− straight to the pack negative, in wire as heavy as the positive side. Otherwise motor current returns through the header pins and the USB cable's ground. On the cut USB cable, red is +5 V and black is GND; meter it before plugging it into the Pi.
 
@@ -172,7 +172,7 @@ About $14 ($8.99 + $3 + $2), or $21 with both optional items. The AKEYSRC price 
 | [AKEYSRC 5 V 3 A buck, 6-pack](https://www.amazon.com/dp/B0GYJDP96Q) (Amazon B0GYJDP96Q) | Pi 4 supply from the pack; five spares                  | $8.99   |
 | Inline blade fuse holder with a 5 A fuse                                                 | Short-circuit protection for the pack                   | $3      |
 | XT60 male pigtail                                                                        | Pack to fuse, if not already on hand                    | $2      |
-| USB-A-to-C cable to cut, 10 k and 3.3 k resistors                                        | Pi power lead, A0 divider; likely on hand               | —       |
+| USB-A-to-C cable to cut, 10 k and 4.7 k resistors                                        | Pi power lead, A0 divider; on hand (biped spares)       | —       |
 | 26-pin stacking header                                                                   | Only if the aLaMode fouls the Pi 4's heatsinks or jacks | $3      |
 | 30 cm camera ribbon                                                                      | Only if the stock ribbon will not reach the mast        | $4      |
 
