@@ -296,8 +296,6 @@ private:
             m.set_mode("NO_LINK");
         } else if (flags & FLAG_LOW_PACK) {
             m.set_mode("LOW_PACK");
-        } else if (flags & FLAG_BLOCKED) {
-            m.set_mode("BLOCKED");
         } else if (flags & FLAG_MOVING) {
             m.set_mode("MOVING");
         } else {
@@ -423,9 +421,9 @@ private:
 
     void on_telemetry(const Telemetry& t, int64_t rx_ns, int64_t now) {
         const int64_t mapped = clock_.map(t.ms, rx_ns);
-        // MOVING, SLOWED and OVERRIDE describe how the rover is driving; they are not faults.
+        // MOVING and SLOWED describe how the rover is driving; they are not faults.
         const uint32_t rising = t.flags & ~prev_flags_ &
-                                ~static_cast<uint32_t>(FLAG_MOVING | FLAG_SLOWED | FLAG_OVERRIDE);
+                                ~static_cast<uint32_t>(FLAG_MOVING | FLAG_SLOWED);
         prev_flags_ = t.flags;
         last_t_ = t;
         has_t_ = true;
@@ -533,7 +531,7 @@ private:
         const int pwm_max = hello_ ? hello_->pwm_max : DEFAULT_PWM_MAX;
         const Wheels w = trim(mix(get("linear"), get("angular"), pwm_max), opts_.drive_trim);
         v_seq_ = v_seq_ == 0xFFFF ? 1 : v_seq_ + 1;
-        send(cmd_drive(w.left, w.right, v_seq_, get("creep") > 0.5));
+        send(cmd_drive(w.left, w.right, v_seq_));
         if (pan_cmd_ && pan_cmd_ != pan_sent_ && serial_.is_open()) {
             send(cmd_pan(*pan_cmd_));
             pan_sent_ = pan_cmd_;

@@ -100,8 +100,8 @@ land and only what they feed rebuilds.
   or `NO_LINK` appears or a wheel is applied while zero was commanded. It sweeps the head 0, -60, +60, 0
   (`--no-pan` skips it), then drives forward, reverse, spin left and spin right for `--seconds` (1.5) at
   `--level` (0.3, 0.1..1.0) with `--pause` (1.0) between, comparing the PWM the firmware applied with
-  what roverd's mix gives, and ends with HOME and a release. A forward move the stand-off refuses is
-  reported BLOCKED, not failed: point the head at open space. It cannot see the wheels: the person
+  what roverd's mix gives, and ends with HOME and a release. A forward move the approach limit slows is
+  reported SLOWED, not failed: point the head at open space. It cannot see the wheels: the person
   watching confirms each wheel's direction and the head's sweep. The result is in
   `build/drive-check/result.json`.
 
@@ -177,6 +177,6 @@ its launcher names. What does not depend on the robo-control checkout (the firmw
 
 ## Limits (in firmware)
 
-PWM is capped at 150, a drive command lasts 300 ms unless refreshed, forward speed falls from 150 at 80 cm to 60 at 20 cm
-and forward motion is refused inside 20 cm (unless the drive command asks to creep), and nothing drives below 10.5 V on the pack. With no divider on A0 the pack check fails, so wire
+PWM is capped at 150, a drive command lasts 300 ms unless refreshed, forward speed falls from 150 at 80 cm to 60 at 10 cm
+and stays at 60 below that (the range never stops the rover), and nothing drives below 10.5 V on the pack. With no divider on A0 the pack check fails, so wire
 it (or lower `MIN_PACK_MV`) for bench tests.

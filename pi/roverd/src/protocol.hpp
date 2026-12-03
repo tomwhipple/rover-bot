@@ -16,12 +16,11 @@ constexpr int DEFAULT_TIMEOUT_MS = 300;
 
 enum Flag : uint32_t {
     FLAG_MOVING = 1,
-    FLAG_BLOCKED = 2,
+    // 2 is unused: the bit of a flag the firmware no longer sets.
     FLAG_LOW_PACK = 4,
     FLAG_CMD_TIMEOUT = 8,
     FLAG_BAD_LINE = 16,
     FLAG_SLOWED = 32,
-    FLAG_OVERRIDE = 64,
 };
 
 // Name of a single flag bit; "FLAG_<bit>" for bits the protocol does not define.
@@ -104,8 +103,7 @@ std::optional<Hello> parse_hello(std::string_view payload);
 std::optional<Telemetry> parse_telemetry(std::string_view payload);
 std::optional<FirmwareError> parse_error(std::string_view payload);
 
-// override: the stop-range override (V's optional fourth field); sent only when set.
-std::string cmd_drive(int left, int right, unsigned seq, bool override_stop = false);
+std::string cmd_drive(int left, int right, unsigned seq);
 std::string cmd_pan(int deg);
 std::string cmd_stop();
 std::string cmd_hello();

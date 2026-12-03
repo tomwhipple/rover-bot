@@ -9,14 +9,14 @@
 namespace rover {
 
 constexpr int PWM_MAX = 150;
-// Forward speed depends on the range ahead (provisional; to be replaced by measured values). Closer
-// than STOP_CM nothing drives forward, unless the drive command asserts the override: then the cap
-// stays at CREEP_PWM. From STOP_CM the cap on the larger wheel is CREEP_PWM, rising
-// linearly to PWM_MAX at SLOW_CM; from SLOW_CM out there is no cap. Reverse and pivots are not capped.
-constexpr int STOP_CM = 20;
+// Forward speed depends on the range ahead (provisional; to be replaced by measured values). The
+// cap on the larger wheel is PWM_MAX from SLOW_CM out, falls linearly to CREEP_PWM at CREEP_CM, and
+// stays CREEP_PWM below it, a range of 0 (a blinded sensor) included. The range never stops the
+// rover: whatever drives it decides when to stop. Reverse and pivots are not capped.
 constexpr int SLOW_CM = 80;
+constexpr int CREEP_CM = 10;
 constexpr int CREEP_PWM = 60;
-static_assert(STOP_CM >= 0 && STOP_CM < SLOW_CM, "STOP_CM must be below SLOW_CM");
+static_assert(CREEP_CM >= 0 && CREEP_CM < SLOW_CM, "CREEP_CM must be below SLOW_CM");
 static_assert(CREEP_PWM > 0 && CREEP_PWM <= PWM_MAX, "CREEP_PWM must be in 1..PWM_MAX");
 constexpr int MIN_PACK_MV = 10500;
 constexpr int CMD_TIMEOUT_MS = 300;
@@ -33,18 +33,17 @@ constexpr int PAN_MS_PER_DEG = 16;  // the pan moves to a commanded angle at 62.
 
 enum Flag : uint8_t {
   F_MOVING = 1,
-  F_BLOCKED = 2,
+  // 2 is unused: the bit of a flag the protocol no longer sets.
   F_LOW_PACK = 4,
   F_CMD_TIMEOUT = 8,
   F_BAD_LINE = 16,
   F_SLOWED = 32,
-  F_OVERRIDE = 64,
 };
 
 enum ErrCode : uint8_t {
   E_UNKNOWN = 1,
   E_ARGUMENT = 2,
-  E_BLOCKED = 3,
+  // 3 is unused: the code of an error the protocol no longer sends.
   E_LOW_PACK = 4,
 };
 
@@ -83,8 +82,7 @@ class Core {
   void command(const char *p);
   void send_hello();
   void send_error(uint8_t code, const char *text);
-  void send_state(const Inputs &in, bool moving, bool blocked, bool low, bool slowed,
-                  bool override_active);
+  void send_state(const Inputs &in, bool moving, bool low, bool slowed);
   void queue(const char *line, uint8_t n);
 
   char rxbuf_[RX_MAX + 1];
@@ -97,8 +95,7 @@ class Core {
 
   int16_t cmd_l_, cmd_r_;
   uint32_t seq_, last_v_ms_, next_t_ms_, loop_max_us_;
-  bool cmd_o_;
-  bool have_cmd_, v_pending_, timed_out_, bad_seen_, blocked_seen_, t_started_;
+  bool have_cmd_, v_pending_, timed_out_, bad_seen_, t_started_;
   int8_t pan_, pan_target_;
   uint8_t refusing_;
   bool pan_moving_;

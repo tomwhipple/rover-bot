@@ -17,19 +17,19 @@ good checksum but a malformed command gets an `E` reply.
 
 | Payload | Meaning |
 |---|---|
-| `V <left> <right> <seq> [<override>]` | Drive. PWM -255..255 per side (sign = direction), `seq` 0..4294967295. Values beyond ±150 are clamped to ±150. `override` is 0 or 1 (absent = 0): 1 lets the rover creep closer than `stop_cm` (see Limits). Valid for 300 ms, the override with it; with no newer `V` the motors stop and the override ends. |
+| `V <left> <right> <seq>` | Drive. PWM -255..255 per side (sign = direction), `seq` 0..4294967295. Values beyond ±150 are clamped to ±150. Valid for 300 ms; with no newer `V` the motors stop. |
 | `P <deg>` | Pan target in degrees: 0 is straight ahead, positive is to the left. Clamped to the pan's edges. Initial 0. The pan moves there at 62.5 deg/s. |
 | `S` | Stop now: the motors stop and the pan stays where it is. |
 | `?` | Send the hello line. |
 
-Arguments are exact: one space between fields, no trailing text. A `V` whose PWM is outside ±255, or whose `override` is anything but `0` or `1`, is
+Arguments are exact: one space between fields, no trailing text. A `V` whose PWM is outside ±255, or that has a fourth field, is
 malformed.
 
 ## Firmware to Pi
 
 | Payload | Meaning |
 |---|---|
-| `H rover 2.1.0 pwm_max=150 stop_cm=20 slow_cm=80 creep_pwm=60 min_mv=10500 timeout_ms=300` | Hello, at boot and on `?`. |
+| `H rover 2.1.0 pwm_max=150 slow_cm=80 creep_cm=10 creep_pwm=60 min_mv=10500 timeout_ms=300` | Hello, at boot and on `?`. |
 | `T <ms> <mv> <cm> <left> <right> <pan> <flags> <loop_us> <seq>` | State, every 50 ms. |
 | `E <code> <text>` | A command was malformed or refused. |
 
@@ -45,15 +45,14 @@ Flags (bit mask):
 | Bit | Name | Set while |
 |---|---|---|
 | 1 | `MOVING` | either applied PWM is non-zero |
-| 2 | `BLOCKED` | a forward command is being refused because the range is under `stop_cm`; also latched until the next `T` |
+| 2 | unused | |
 | 4 | `LOW_PACK` | pack below 10500 mV |
 | 8 | `CMD_TIMEOUT` | the last motion ended by timeout; cleared by the next `V` or `S` |
 | 16 | `BAD_LINE` | a line was rejected since the previous `T` |
 | 32 | `SLOWED` | the range cap is scaling the applied PWM below the command |
-| 64 | `OVERRIDE` | a forward command with the override is being driven closer than `stop_cm` |
 
-Error codes: 1 unknown command, 2 bad arguments, 3 blocked (range under `stop_cm`, no override), 4 refused for low pack.
-Codes 3 and 4 are sent once when a refusal begins, not on every `V`.
+Error codes: 1 unknown command, 2 bad arguments, 3 unused, 4 refused for low pack.
+Code 4 is sent once when a refusal begins, not on every `V`.
 
 ## Wheel trim
 
@@ -85,19 +84,19 @@ about 50 (5 %) and change it in steps of 10 to 20.
 Enforced in the firmware; nothing upstream can override them.
 
 - PWM per side is clamped to 150.
-- Approach limit: the forward speed depends on the range, in integer arithmetic. It applies to a
+- Approach limit: the forward speed depends on the range, in integer arithmetic. It only limits the
+  speed of approach: the firmware does not prevent contact with an obstacle, and no range refuses or
+  stops forward motion. Whatever drives the rover (a person, the wander) decides when to stop. It applies to a
   command whose clamped `left + right` is positive; reversing and pivoting are not limited.
   - Range at or beyond `slow_cm` (80), or 999 (no echo): no cap beyond 150.
-  - From `stop_cm` (20) up to `slow_cm`: cap = `creep_pwm` + (150 - `creep_pwm`) * (range - `stop_cm`) /
-    (`slow_cm` - `stop_cm`), integer division (60 at 20 cm, 105 at 50 cm, 148 at 79 cm).
+  - From `creep_cm` (10) up to `slow_cm`: cap = `creep_pwm` + (150 - `creep_pwm`) * (range - `creep_cm`) /
+    (`slow_cm` - `creep_cm`), integer division (60 at 10 cm, 72 at 20 cm, 111 at 50 cm, 148 at 79 cm).
+  - Under `creep_cm` (range 0, a blinded sensor, included): the cap is `creep_pwm`, so a forward
+    command keeps the rover driving slowly.
   - If the larger wheel's magnitude exceeds the cap, both wheels are multiplied by cap / larger (integer
     division, towards zero), so the turn ratio is kept. `T` reports the scaled PWM and sets `SLOWED`.
-  - Under `stop_cm` (range 0, a blinded sensor, included): the command is replaced by stop and `BLOCKED`
-    is set, unless the `V` carries `override` 1. Then the cap is `creep_pwm` as at `stop_cm`, and `T`
-    sets `OVERRIDE`. Above `stop_cm` the override changes nothing.
-  - The check runs every loop, so driving into range slows and then stops the rover; if the obstacle
-    clears while the command is still valid the rover resumes. The override is never latched: each `V`
-    carries it, and it ends with the command's 300 ms timeout or an `S`.
+  - The check runs every loop, so driving into range slows the rover to the creep, and it speeds up
+    again if the obstacle clears while the command is still valid.
   - The values are provisional.
 - Low pack: below 10500 mV nothing drives and `LOW_PACK` is set.
 - Command timeout: 300 ms after the last `V` the motors stop.

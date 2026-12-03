@@ -9,7 +9,7 @@ import time
 import tty
 from pathlib import Path
 
-MOVING, BLOCKED, LOW_PACK, CMD_TIMEOUT, BAD_LINE, SLOWED, OVERRIDE = 1, 2, 4, 8, 16, 32, 64
+MOVING, LOW_PACK, CMD_TIMEOUT, BAD_LINE, SLOWED = 1, 4, 8, 16, 32
 
 
 def checksum(payload: bytes) -> int:
@@ -49,13 +49,13 @@ class FakeFirmware:
     PERIOD_S = 0.05
 
     def __init__(self, link: Path, *, version: str = "2.0.0-fake", pwm_max: int = 150,
-                 stop_cm: int = 20, slow_cm: int = 80, creep_pwm: int = 60, min_mv: int = 10500, timeout_ms: int = 300,
+                 slow_cm: int = 80, creep_cm: int = 10, creep_pwm: int = 60, min_mv: int = 10500, timeout_ms: int = 300,
                  millis_start: int = 0) -> None:
         self.link = Path(link)
         self.version = version
         self.pwm_max = pwm_max
-        self.stop_cm = stop_cm
         self.slow_cm = slow_cm
+        self.creep_cm = creep_cm
         self.creep_pwm = creep_pwm
         self.min_mv = min_mv
         self.timeout_ms = timeout_ms
@@ -80,7 +80,6 @@ class FakeFirmware:
         self._seq = 0
         self._pan = 0
         self._last_v: float | None = None
-        self._override = False
         self._timed_out = False
         self._bad_since_t = False
         self._buf = b""
@@ -173,8 +172,8 @@ class FakeFirmware:
             pass
 
     def _send_hello(self) -> None:
-        self._send(f"H rover {self.version} pwm_max={self.pwm_max} stop_cm={self.stop_cm} "
-                   f"slow_cm={self.slow_cm} creep_pwm={self.creep_pwm} min_mv={self.min_mv} "
+        self._send(f"H rover {self.version} pwm_max={self.pwm_max} slow_cm={self.slow_cm} "
+                   f"creep_cm={self.creep_cm} creep_pwm={self.creep_pwm} min_mv={self.min_mv} "
                    f"timeout_ms={self.timeout_ms}")
 
     def _error(self, code: int, text: str) -> None:
@@ -192,12 +191,8 @@ class FakeFirmware:
             if tok[0] == "?" and len(tok) == 1:
                 if self.answer_hello:
                     self._send_hello()
-            elif tok[0] == "V" and len(tok) in (4, 5):
+            elif tok[0] == "V" and len(tok) == 4:
                 left, right, seq = (int(x) for x in tok[1:4])
-                override = int(tok[4]) if len(tok) == 5 else 0
-                if tok[4:5] not in ([], ["0"], ["1"]):
-                    raise ValueError
-                self._override = bool(override)
                 clamp = lambda v: max(-self.pwm_max, min(self.pwm_max, v))  # noqa: E731
                 self._cmd = (clamp(left), clamp(right))
                 self._seq = seq
@@ -211,7 +206,6 @@ class FakeFirmware:
                     self._pan = deg
             elif tok[0] == "S" and len(tok) == 1:
                 self._cmd = (0, 0)
-                self._override = False
                 self._last_v = None
             else:
                 self._error(2, "unknown command")
@@ -224,7 +218,6 @@ class FakeFirmware:
             if self._cmd != (0, 0):
                 self._timed_out = True
             self._cmd = (0, 0)
-            self._override = False
             self._last_v = None
         left, right = self._cmd
         flags = 0
@@ -232,21 +225,13 @@ class FakeFirmware:
             left = right = 0
             flags |= LOW_PACK
         if left + right > 0 and self.cm < self.slow_cm:
-            if self.cm < self.stop_cm and not self._override:
-                self._cmd = (0, 0)
-                left = right = 0
-                flags |= BLOCKED
-            else:
-                if self.cm < self.stop_cm:
-                    cap = self.creep_pwm
-                    flags |= OVERRIDE
-                else:
-                    cap = (self.creep_pwm + (self.pwm_max - self.creep_pwm) * (self.cm - self.stop_cm)
-                           // (self.slow_cm - self.stop_cm))
-                big = max(abs(left), abs(right))
-                if big > cap:
-                    left, right = int(left * cap / big), int(right * cap / big)
-                    flags |= SLOWED
+            cap = (self.creep_pwm if self.cm < self.creep_cm else
+                   self.creep_pwm + (self.pwm_max - self.creep_pwm) * (self.cm - self.creep_cm)
+                   // (self.slow_cm - self.creep_cm))
+            big = max(abs(left), abs(right))
+            if big > cap:
+                left, right = int(left * cap / big), int(right * cap / big)
+                flags |= SLOWED
         if left or right:
             flags |= MOVING
         if self._timed_out:

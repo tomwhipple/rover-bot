@@ -71,9 +71,9 @@ def test_expected_wheels_convention():
 
 
 def test_refusal_codes():
-    assert drive_check.refusal_codes(["FIRMWARE_ERROR: 3 blocked", "CONTROL_TAKEN: x"]) == {3}
+    assert drive_check.refusal_codes(["FIRMWARE_ERROR: 2 bad V arguments", "CONTROL_TAKEN: x"]) == {2}
     assert drive_check.refusal_codes(["FIRMWARE_ERROR: 4 low pack"]) == {4}
-    assert drive_check.refusal_codes(["HOMED: 3 blocked"]) == set()
+    assert drive_check.refusal_codes(["HOMED: 4 low pack"]) == set()
 
 
 def test_verdicts():
@@ -86,10 +86,6 @@ def test_verdicts():
     assert v(fwd, [(0.0, 0.0)], set(), []) == "FAIL"             # nothing applied
     assert v(fwd, [(45.0, 0.0)], set(), []) == "FAIL"            # one wheel only
     assert v(fwd, [(45.0, 45.0)], set(), ["FIRMWARE_ERROR: 4 low pack"]) == "FAIL"
-    assert v(fwd, [(0.0, 0.0)], {"BLOCKED"}, []) == "BLOCKED"
-    assert v(fwd, [(0.0, 0.0)], set(), ["FIRMWARE_ERROR: 3 blocked"]) == "BLOCKED"
-    assert v(fwd, [(45.0, 45.0)], {"BLOCKED"}, []) == "BLOCKED"  # a refusal, even if it drove for a while
-    assert v(spin, [(-45.0, 45.0)], {"BLOCKED"}, []) == "FAIL"   # a spin is never blocked by the stand-off
     assert v((90, 90), [(75.0, 75.0)], {"SLOWED"}, []) == "SLOWED"  # capped for range, not a fault
     assert v((-90, 90), [(-75.0, 75.0)], {"SLOWED"}, []) == "FAIL"  # a spin is never slowed
     assert v(spin, [(-45.0, 45.0)], set(), []) == "PASS"
@@ -168,13 +164,14 @@ def test_no_pan_skips_the_sweep(rig, tmp_path):
     assert not any(int(p.split()[1]) not in (0,) for p in rig.fake.received("P"))
 
 
-def test_forward_inside_the_standoff_is_blocked(rig, tmp_path):
+def test_forward_close_to_an_obstacle_is_slowed_to_the_creep(rig, tmp_path):
     rig.fake.cm = 10
-    rc, out = finish(run_tool(rig, tmp_path, "--wheels-up", "--no-pan", "--seconds", "0.5", "--pause", "0.4"), 60)
+    rc, out = finish(run_tool(rig, tmp_path, "--wheels-up", "--no-pan", "--level", "0.6", "--seconds", "0.5", "--pause", "0.4"), 60)
     assert rc == 1, out
-    assert "BLOCKED" in out and "open space" in out
+    assert "SLOWED" in out and "open space" in out
     res = json.loads((tmp_path / "result.json").read_text())
-    assert [m["verdict"] for m in res["moves"]] == ["BLOCKED", "PASS", "PASS", "PASS"]
+    assert [m["verdict"] for m in res["moves"]] == ["SLOWED", "PASS", "PASS", "PASS"]
+    assert res["moves"][0]["applied"] == [60, 60]
     assert not res["ok"]
 
 

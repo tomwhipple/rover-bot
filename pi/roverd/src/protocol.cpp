@@ -48,12 +48,10 @@ int hex_digit(char c) {
 std::string flag_name(uint32_t bit) {
     switch (bit) {
         case FLAG_MOVING: return "MOVING";
-        case FLAG_BLOCKED: return "BLOCKED";
         case FLAG_LOW_PACK: return "LOW_PACK";
         case FLAG_CMD_TIMEOUT: return "CMD_TIMEOUT";
         case FLAG_BAD_LINE: return "BAD_LINE";
         case FLAG_SLOWED: return "SLOWED";
-        case FLAG_OVERRIDE: return "OVERRIDE";
         default: return "FLAG_" + std::to_string(bit);
     }
 }
@@ -148,9 +146,9 @@ std::optional<FirmwareError> parse_error(std::string_view payload) {
     return e;
 }
 
-std::string cmd_drive(int left, int right, unsigned seq, bool override_stop) {
+std::string cmd_drive(int left, int right, unsigned seq) {
     return frame("V " + std::to_string(left) + " " + std::to_string(right) + " " +
-                 std::to_string(seq) + (override_stop ? " 1" : ""));
+                 std::to_string(seq));
 }
 
 std::string cmd_pan(int deg) { return frame("P " + std::to_string(deg)); }

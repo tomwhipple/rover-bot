@@ -16,7 +16,7 @@ import pytest
 
 import robo_v1_pb2 as pb
 from conftest import ROVERD_BIN, Bus, start_roverd, stop_roverd
-from fake_firmware import BLOCKED, CMD_TIMEOUT, LOW_PACK, MOVING, FakeFirmware, frame
+from fake_firmware import BAD_LINE, CMD_TIMEOUT, LOW_PACK, MOVING, FakeFirmware, frame
 
 pytestmark = pytest.mark.timeout(60)
 
@@ -83,7 +83,7 @@ def test_info(rig_factory):
     assert info.description_commit == "abc123"
     assert info.simulated is True
     assert dict(info.cameras) == {"mast": "http://127.0.0.1:8081/stream", "overview": "http://127.0.0.1:8082/x"}
-    assert dict(info.limits) == {"pwm_max": "120", "stop_cm": "20", "slow_cm": "80", "creep_pwm": "60", "min_mv": "10500",
+    assert dict(info.limits) == {"pwm_max": "120", "slow_cm": "80", "creep_cm": "10", "creep_pwm": "60", "min_mv": "10500",
                                  "timeout_ms": "250", "drive_trim": "0"}
     assert info.header.seq >= 1 and info.header.source_time_ns > 0
     # Every 2 s.
@@ -156,8 +156,7 @@ def test_mode_priority_and_flags(rig):
     fake, bus = rig.fake, rig.bus
     cases = [
         (MOVING, "MOVING", ["MOVING"]),
-        (BLOCKED | MOVING, "BLOCKED", ["MOVING", "BLOCKED"]),
-        (LOW_PACK | BLOCKED | MOVING, "LOW_PACK", ["MOVING", "BLOCKED", "LOW_PACK"]),
+        (LOW_PACK | MOVING, "LOW_PACK", ["MOVING", "LOW_PACK"]),
         (CMD_TIMEOUT, "IDLE", ["CMD_TIMEOUT"]),
         (0, "IDLE", []),
     ]
@@ -176,15 +175,15 @@ def test_mode_priority_and_flags(rig):
 def test_commanded_vs_applied(rig):
     fake, bus = rig.fake, rig.bus
     bus.take_and_wait("console")
-    fake.cm = 10  # inside STOP_CM: forward is refused
+    fake.cm = 5  # inside CREEP_CM: forward creeps, it is not refused
     t = time.monotonic()
     for _ in range(10):
         bus.intent("console", linear=0.5, angular=0.0)
         time.sleep(0.05)
-    s = bus.wait("state", lambda m: m.mode == "BLOCKED", since=t)
+    s = bus.wait("state", lambda m: "SLOWED" in m.flags, since=t)
+    assert s.mode == "MOVING"
     assert actuator(s, "left_wheel").commanded == 75 and actuator(s, "right_wheel").commanded == 75
-    assert actuator(s, "left_wheel").applied == 0 and actuator(s, "right_wheel").applied == 0
-    assert "BLOCKED" in s.flags
+    assert actuator(s, "left_wheel").applied == 60 and actuator(s, "right_wheel").applied == 60
     fake.cm = 200
     t = time.monotonic()
     for _ in range(6):
@@ -200,43 +199,16 @@ def test_commanded_vs_applied(rig):
 def test_slowed_by_range_is_a_flag_not_an_event(rig):
     fake, bus = rig.fake, rig.bus
     bus.take_and_wait("console")
-    fake.cm = 30  # cap 75 at 30 cm
+    fake.cm = 30  # cap 85 at 30 cm
     t = time.monotonic()
     for _ in range(10):
         bus.intent("console", linear=1.0, angular=0.0)
         time.sleep(0.05)
     s = bus.wait("state", lambda m: "SLOWED" in m.flags, since=t)
     assert s.mode == "MOVING"
-    assert actuator(s, "left_wheel").commanded == 150 and actuator(s, "left_wheel").applied == 75
-    assert bus.events("SLOWED", since=t) == [] and bus.events("OVERRIDE", since=t) == []
-
-
-def test_creep_channel_rides_on_the_drive_command(rig):
-    fake, bus = rig.fake, rig.bus
-    bus.take_and_wait("console")
-    fake.cm = 10
-    t = time.monotonic()
-    for _ in range(6):
-        bus.intent("console", linear=0.5, angular=0.0)
-        time.sleep(0.05)
-    assert bus.wait("state", lambda m: m.mode == "BLOCKED", since=t)
+    assert actuator(s, "left_wheel").commanded == 150 and actuator(s, "left_wheel").applied == 85
+    assert bus.events("SLOWED", since=t) == []
     assert all(len(p.split(" ")) == 4 for p in fake.received("V", since=t))
-    t = time.monotonic()
-    for _ in range(6):
-        bus.intent("console", linear=1.0, angular=0.0, creep=1.0)
-        time.sleep(0.05)
-    s = bus.wait("state", lambda m: "OVERRIDE" in m.flags, since=t)
-    assert s.mode == "MOVING" and "BLOCKED" not in s.flags
-    assert actuator(s, "left_wheel").applied == 60 and actuator(s, "right_wheel").applied == 60
-    assert all(p.endswith(" 1") for p in fake.received("V", since=t))
-    assert bus.events("OVERRIDE", since=t) == []
-    # creep at 0.5 or below is not asserted; the next drive command drops it
-    t = time.monotonic()
-    for _ in range(6):
-        bus.intent("console", linear=1.0, angular=0.0, creep=0.5)
-        time.sleep(0.05)
-    assert all(len(p.split(" ")) == 4 for p in fake.received("V", since=t))
-    bus.wait("state", lambda m: m.mode == "BLOCKED", since=t)
 
 
 def test_no_link_when_firmware_silent(rig):
@@ -657,16 +629,16 @@ def test_flag_rising_edge_one_event(rig):
     bus, fake = rig.bus, rig.fake
     bus.wait("state", lambda m: m.mode == "IDLE")
     t = time.monotonic()
-    fake.extra_flags = BLOCKED | MOVING
+    fake.extra_flags = BAD_LINE | MOVING
     time.sleep(1.0)
     fake.extra_flags = 0
     time.sleep(0.3)
-    blocked = bus.events("BLOCKED", since=t)
-    assert len(blocked) == 1 and blocked[0].severity == pb.SEVERITY_WARNING
+    bad = bus.events("BAD_LINE", since=t)
+    assert len(bad) == 1 and bad[0].severity == pb.SEVERITY_WARNING
     assert bus.events("MOVING", since=t) == []
-    fake.extra_flags = BLOCKED
-    bus.wait("event", lambda e: e.code == "BLOCKED", since=time.monotonic())
-    assert len(bus.events("BLOCKED", since=t)) == 2
+    fake.extra_flags = BAD_LINE
+    bus.wait("event", lambda e: e.code == "BAD_LINE", since=time.monotonic())
+    assert len(bus.events("BAD_LINE", since=t)) == 2
     fake.extra_flags = 0
 
 

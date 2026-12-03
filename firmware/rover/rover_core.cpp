@@ -69,8 +69,8 @@ Core::Core()
     : rx_n_(0), in_line_(false), overflow_(false), garbage_(false),
       tx_head_(0), tx_n_(0), tx_dropped_(0), bad_count_(0),
       cmd_l_(0), cmd_r_(0), seq_(0), last_v_ms_(0), next_t_ms_(0),
-      loop_max_us_(0), cmd_o_(false), have_cmd_(false), v_pending_(false), timed_out_(false),
-      bad_seen_(false), blocked_seen_(false), t_started_(false),
+      loop_max_us_(0), have_cmd_(false), v_pending_(false), timed_out_(false),
+      bad_seen_(false), t_started_(false),
       pan_(PAN_DEFAULT), pan_target_(PAN_DEFAULT), refusing_(0), pan_moving_(false), pan_ms_(0),
       applied_l_(0), applied_r_(0) {
   rxbuf_[0] = 0;
@@ -104,10 +104,10 @@ void Core::send_hello() {
   LineBuf l;
   l.str("H rover " ROVER_VERSION " pwm_max=");
   l.u(PWM_MAX);
-  l.str(" stop_cm=");
-  l.u(STOP_CM);
   l.str(" slow_cm=");
   l.u(SLOW_CM);
+  l.str(" creep_cm=");
+  l.u(CREEP_CM);
   l.str(" creep_pwm=");
   l.u(CREEP_PWM);
   l.str(" min_mv=");
@@ -128,10 +128,8 @@ void Core::send_error(uint8_t code, const char *text) {
   queue(l.b, l.n);
 }
 
-void Core::send_state(const Inputs &in, bool moving, bool blocked, bool low, bool slowed,
-                      bool override_active) {
-  uint8_t flags = (moving ? F_MOVING : 0) | (blocked ? F_BLOCKED : 0) | (slowed ? F_SLOWED : 0) |
-                  (override_active ? F_OVERRIDE : 0) |
+void Core::send_state(const Inputs &in, bool moving, bool low, bool slowed) {
+  uint8_t flags = (moving ? F_MOVING : 0) | (slowed ? F_SLOWED : 0) |
                   (low ? F_LOW_PACK : 0) | (timed_out_ ? F_CMD_TIMEOUT : 0) |
                   (bad_seen_ ? F_BAD_LINE : 0);
   LineBuf l;
@@ -156,7 +154,6 @@ void Core::send_state(const Inputs &in, bool moving, bool blocked, bool low, boo
   l.finish();
   queue(l.b, l.n);
   bad_seen_ = false;
-  blocked_seen_ = false;
   loop_max_us_ = 0;
 }
 
@@ -210,16 +207,13 @@ void Core::command(const char *p) {
   if (c == 'V') {
     bool na, nb, ns;
     q = p + 1;
-    uint32_t o = 0;
-    bool no = false;
-    if (!num(q, na, a) || !num(q, nb, b) || !num(q, ns, s) || ns || a > 255 || b > 255 ||
-        (*q && (!num(q, no, o) || no || o > 1)) || *q) {
+    if (!num(q, na, a) || !num(q, nb, b) || !num(q, ns, s) || *q || ns ||
+        a > 255 || b > 255) {
       send_error(E_ARGUMENT, "bad V arguments");
       return;
     }
     cmd_l_ = clamp_pwm(na ? -(int)a : (int)a);
     cmd_r_ = clamp_pwm(nb ? -(int)b : (int)b);
-    cmd_o_ = o != 0;
     seq_ = s;
     v_pending_ = true;
     timed_out_ = false;
@@ -235,7 +229,6 @@ void Core::command(const char *p) {
     v_pending_ = false;
     timed_out_ = false;
     cmd_l_ = cmd_r_ = 0;
-    cmd_o_ = false;
     pan_target_ = pan_;  // stop means everything: the pan stays where it is
   } else if (c == '?' && !p[1]) {
     send_hello();
@@ -256,19 +249,14 @@ Outputs Core::tick(const Inputs &in) {
     have_cmd_ = false;
     if (cmd_l_ || cmd_r_) timed_out_ = true;
     cmd_l_ = cmd_r_ = 0;
-    cmd_o_ = false;
   }
 
   const bool low = in.pack_mv < MIN_PACK_MV;
   const bool forward = cmd_l_ + cmd_r_ > 0;
-  const bool blocked = forward && in.range_cm < STOP_CM && !cmd_o_;
-  const bool override_active = forward && in.range_cm < STOP_CM && cmd_o_;
   const bool low_refuse = low && (cmd_l_ || cmd_r_);
-  const uint8_t refusing = blocked ? E_BLOCKED : low_refuse ? E_LOW_PACK : 0;
-  if (refusing && refusing != refusing_)
-    send_error(refusing, refusing == E_BLOCKED ? "blocked" : "low pack");
+  const uint8_t refusing = low_refuse ? E_LOW_PACK : 0;
+  if (refusing && refusing != refusing_) send_error(refusing, "low pack");
   refusing_ = refusing;
-  if (blocked) blocked_seen_ = true;
 
   bool slowed = false;
   if (refusing) {
@@ -278,9 +266,9 @@ Outputs Core::tick(const Inputs &in) {
     applied_r_ = cmd_r_;
     if (forward && in.range_cm < SLOW_CM) {
       const int32_t cap =
-          in.range_cm < STOP_CM
+          in.range_cm < CREEP_CM
               ? CREEP_PWM
-              : CREEP_PWM + (int32_t)(PWM_MAX - CREEP_PWM) * (in.range_cm - STOP_CM) / (SLOW_CM - STOP_CM);
+              : CREEP_PWM + (int32_t)(PWM_MAX - CREEP_PWM) * (in.range_cm - CREEP_CM) / (SLOW_CM - CREEP_CM);
       const int32_t l = cmd_l_ < 0 ? -(int32_t)cmd_l_ : cmd_l_;
       const int32_t r = cmd_r_ < 0 ? -(int32_t)cmd_r_ : cmd_r_;
       const int32_t big = l > r ? l : r;
@@ -311,7 +299,7 @@ Outputs Core::tick(const Inputs &in) {
     next_t_ms_ = in.now_ms;
   }
   if ((int32_t)(in.now_ms - next_t_ms_) >= 0) {
-    send_state(in, applied_l_ || applied_r_, blocked || blocked_seen_, low, slowed, override_active);
+    send_state(in, applied_l_ || applied_r_, low, slowed);
     next_t_ms_ += T_PERIOD_MS;
     if ((int32_t)(in.now_ms - next_t_ms_) >= 0) next_t_ms_ = in.now_ms + T_PERIOD_MS;
   }

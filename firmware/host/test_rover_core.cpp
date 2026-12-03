@@ -100,7 +100,7 @@ static void test_hello_and_state_line() {
   Rig r;
   auto h = r.take('H');
   EXPECT(h.size() == 1);
-  EXPECT(h[0].payload == "H rover 2.1.0 pwm_max=150 stop_cm=20 slow_cm=80 creep_pwm=60 min_mv=10500 timeout_ms=300");
+  EXPECT(h[0].payload == "H rover 2.1.0 pwm_max=150 slow_cm=80 creep_cm=10 creep_pwm=60 min_mv=10500 timeout_ms=300");
   r.send("?");
   r.drain();
   h = r.take('H');
@@ -234,19 +234,30 @@ static void test_timeout_and_refresh() {
   EXPECT(!(num(q.lastT(), 7) & F_CMD_TIMEOUT));
 }
 
-static void test_stop() {
+static void test_creep_below_creep_cm() {
   Rig r;
-  r.cm = 19;
+  r.cm = 9;
   r.send("V 100 100 1");
   r.step();
-  EXPECT(r.out.left == 0 && r.out.right == 0);
-  auto e = r.take('E');
-  EXPECT(e.size() == 1 && e[0].f[1] == "3");
+  EXPECT(r.out.left == 60 && r.out.right == 60);
+  EXPECT(r.take('E').empty());  // nothing is refused for range
   r.run(100);
-  EXPECT(r.take('E').empty());  // reported once
+  EXPECT(r.take('E').empty());
   auto t = r.take('T');
-  EXPECT(num(t.back(), 7) == F_BLOCKED);
-  // reverse and pivot are allowed
+  EXPECT(num(t.back(), 7) == (F_MOVING | F_SLOWED));
+  // the cap holds at any range below CREEP_CM, a blinded sensor (0) included
+  r.cm = 1;
+  r.step();
+  EXPECT(r.out.left == 60 && r.out.right == 60);
+  r.cm = 0;
+  r.step();
+  EXPECT(r.out.left == 60 && r.out.right == 60);
+  // CREEP_CM exactly is the same cap
+  r.cm = 10;
+  r.step();
+  EXPECT(r.out.left == 60 && r.out.right == 60);
+  // reverse and pivots are allowed and not capped
+  r.cm = 0;
   r.send("V -100 -100 2");
   r.step();
   EXPECT(r.out.left == -100 && r.out.right == -100);
@@ -257,18 +268,17 @@ static void test_stop() {
   r.step();
   EXPECT(r.out.left == 100 && r.out.right == -100);
   r.run(60);
-  EXPECT(!(num(r.lastT(), 7) & F_BLOCKED));
-  // forward with a slight turn is blocked; STOP_CM exactly is clear (capped at CREEP_PWM)
+  EXPECT(num(r.lastT(), 7) == F_MOVING);
+  // forward with a slight turn keeps the ratio
   r.send("V 100 -50 5");
   r.step();
-  EXPECT(r.out.left == 0);
-  r.cm = 20;
-  r.step();
   EXPECT(r.out.left == 60 && r.out.right == -30);
-  // range 0 (sensor blinded) refuses forward
-  r.cm = 0;
+  // a command already slower than CREEP_PWM is untouched
+  r.send("V 40 40 6");
   r.step();
-  EXPECT(r.out.left == 0 && r.out.right == 0);
+  EXPECT(r.out.left == 40 && r.out.right == 40);
+  r.run(60);
+  EXPECT(num(r.lastT(), 7) == F_MOVING);
 }
 
 static void test_cap_far_and_no_echo() {
@@ -290,7 +300,7 @@ static void test_cap_between() {
   Rig r;
   r.send("V 150 150 1");
   struct Row { uint16_t cm; int cap; };
-  const Row rows[] = {{20, 60}, {21, 61}, {25, 67}, {30, 75}, {40, 90}, {50, 105}, {60, 120}, {70, 135}, {79, 148}};
+  const Row rows[] = {{10, 60}, {11, 61}, {20, 72}, {30, 85}, {40, 98}, {50, 111}, {60, 124}, {70, 137}, {79, 148}};
   for (const Row &w : rows) {
     r.cm = w.cm;
     r.step();
@@ -300,11 +310,11 @@ static void test_cap_between() {
   EXPECT(num(r.lastT(), 7) == (F_MOVING | F_SLOWED));
   // both wheels scale by the same factor; the turn ratio is kept (truncated toward zero)
   r.send("V 100 50 2");
-  r.cm = 30;  // cap 75: 100 -> 75, 50 -> 37
+  r.cm = 30;  // cap 85: 100 -> 85, 50 -> 42
   r.step();
-  EXPECT(r.out.left == 75 && r.out.right == 37);
+  EXPECT(r.out.left == 85 && r.out.right == 42);
   r.send("V 100 -50 3");
-  r.cm = 20;  // cap 60: 100 -> 60, -50 -> -30
+  r.cm = 10;  // cap 60: 100 -> 60, -50 -> -30
   r.step();
   EXPECT(r.out.left == 60 && r.out.right == -30);
   r.send("V -50 100 4");
@@ -328,94 +338,24 @@ static void test_cap_between() {
   r.step();
   EXPECT(r.out.left == -150 && r.out.right == 150);
   r.run(60);
-  EXPECT(!(num(r.lastT(), 7) & (F_SLOWED | F_BLOCKED)));
+  EXPECT(!(num(r.lastT(), 7) & F_SLOWED));
 }
 
-static void test_override() {
-  Rig r;
-  r.cm = 15;
-  r.send("V 100 50 1 1");
-  r.step();
-  EXPECT(r.out.left == 60 && r.out.right == 30);
-  EXPECT(r.take('E').empty());
-  r.run(60);
-  EXPECT(num(r.lastT(), 7) == (F_MOVING | F_SLOWED | F_OVERRIDE));
-  r.cm = 0;
-  r.step();
-  EXPECT(r.out.left == 60 && r.out.right == 30);
-  // commands already slower than CREEP_PWM are untouched
-  r.send("V 40 40 2 1");
-  r.step();
-  EXPECT(r.out.left == 40 && r.out.right == 40);
-  r.run(60);
-  EXPECT(num(r.lastT(), 7) == (F_MOVING | F_OVERRIDE));
-  // above STOP_CM the override changes nothing
-  r.send("V 150 150 3 1");
-  r.cm = 40;
-  r.step();
-  EXPECT(r.out.left == 90);
-  r.run(60);
-  EXPECT(num(r.lastT(), 7) == (F_MOVING | F_SLOWED));
-  // override 0, or absent, refuses again
-  r.cm = 15;
-  r.send("V 100 100 4 0");
-  r.step();
-  EXPECT(r.out.left == 0);
-  r.send("V 100 100 5");
-  r.step();
-  EXPECT(r.out.left == 0);
-  // the override is not latched: it ends with the command's timeout
-  r.send("V 100 100 6 1");
-  r.step();
-  EXPECT(r.out.left == 60);
-  r.run(CMD_TIMEOUT_MS + 5);
-  EXPECT(r.out.left == 0 && r.out.right == 0);
-  r.send("V 100 100 7");
-  r.step();
-  EXPECT(r.out.left == 0);
-  // and with S
-  r.send("V 100 100 8 1");
-  r.step();
-  EXPECT(r.out.left == 60);
-  r.send("S");
-  r.step();
-  EXPECT(r.out.left == 0);
-  // refreshed commands keep it asserted; pivots and reverse do not report it
-  Rig q;
-  q.cm = 10;
-  for (int i = 0; i < 5; i++) {
-    q.send("V 100 100 " + std::to_string(1 + i) + " 1");
-    q.run(100);
-    EXPECT(q.out.left == 60);
-  }
-  q.send("V -100 100 9 1");
-  q.run(60);
-  EXPECT(q.out.left == -100 && q.out.right == 100);
-  EXPECT(!(num(q.lastT(), 7) & F_OVERRIDE));
-}
-
-static void test_v_override_field() {
+static void test_v_takes_three_fields() {
   Rig r;
   r.take('E');
-  r.send("V 10 10 1 1");
-  r.send("V 10 10 2 0");
-  r.send("V 10 10 3");
+  r.send("V 10 10 1");
   r.step();
   EXPECT(r.take('E').empty());
-  for (const char *bad : {"V 10 10 4 2", "V 10 10 4 -1", "V 10 10 4 x", "V 10 10 4 1 1", "V 10 10 4 ",
-                          "V 10 10 4 01x"}) {
+  for (const char *bad : {"V 10 10 4 0", "V 10 10 4 1", "V 10 10 4 ", "V 10 10 4 x", "V 10 10 4 1 1"}) {
     r.send(bad);
     r.step();
     auto e = r.take('E');
     EXPECT(e.size() == 1 && e[0].f[1] == "2");
   }
   // a rejected V leaves the previous command alone
-  r.send("V 20 20 5 1");
-  r.send("V 30 30 6 7");
-  r.take('E');
-  r.cm = 10;
   r.step();
-  EXPECT(r.out.left == 20 && r.out.right == 20);
+  EXPECT(r.out.left == 10 && r.out.right == 10);
 }
 
 static void test_drive_into_range() {
@@ -425,12 +365,12 @@ static void test_drive_into_range() {
   r.step();
   EXPECT(r.out.left == 120);
   r.take('T');
-  r.cm = 19;
+  r.cm = 5;
   r.step();
-  EXPECT(r.out.left == 0 && r.out.right == 0);
+  EXPECT(r.out.left == 60 && r.out.right == 60);
   r.run(60);
-  EXPECT(num(r.lastT(), 7) & F_BLOCKED);
-  // obstacle gone while the command is still fresh: resumes
+  EXPECT(num(r.lastT(), 7) == (F_MOVING | F_SLOWED));
+  // obstacle gone while the command is still fresh: full speed again
   r.cm = 300;
   r.send("V 120 120 2");
   r.step();
@@ -600,11 +540,10 @@ int main() {
   test_checksum();
   test_clamp_and_directions();
   test_timeout_and_refresh();
-  test_stop();
+  test_creep_below_creep_cm();
   test_cap_far_and_no_echo();
   test_cap_between();
-  test_override();
-  test_v_override_field();
+  test_v_takes_three_fields();
   test_drive_into_range();
   test_low_pack();
   test_pan_and_stop();

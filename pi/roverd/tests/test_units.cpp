@@ -29,8 +29,6 @@ static void test_framing() {
     CHECK(cmd_stop() == "$S*53\n");
     CHECK(cmd_hello() == "$?*3F\n");
     CHECK(cmd_drive(-150, 75, 7) == frame("V -150 75 7"));
-    CHECK(cmd_drive(-150, 75, 7, false) == frame("V -150 75 7"));
-    CHECK(cmd_drive(-150, 75, 7, true) == frame("V -150 75 7 1"));
     CHECK(cmd_pan(90) == frame("P 90"));
     CHECK(unframe("$S*53") == std::optional<std::string>("S"));
     CHECK(unframe("$S*53\r") == std::optional<std::string>("S"));
@@ -60,7 +58,7 @@ static void test_line_assembler() {
 }
 
 static void test_parse_hello() {
-    auto h = parse_hello("H rover 2.0.1 pwm_max=120 stop_cm=20 slow_cm=80 creep_pwm=60 min_mv=10500 timeout_ms=250");
+    auto h = parse_hello("H rover 2.0.1 pwm_max=120 slow_cm=80 creep_cm=10 creep_pwm=60 min_mv=10500 timeout_ms=250");
     CHECK(h.has_value());
     if (!h) return;  // CHECK does not stop the test
     CHECK(h->name == "rover");
@@ -68,8 +66,8 @@ static void test_parse_hello() {
     CHECK(h->pwm_max == 120);
     CHECK(h->timeout_ms == 250);
     CHECK(h->limits.size() == 6);
-    CHECK(h->limits.at("stop_cm") == "20");
     CHECK(h->limits.at("slow_cm") == "80");
+    CHECK(h->limits.at("creep_cm") == "10");
     CHECK(h->limits.at("creep_pwm") == "60");
     auto d = parse_hello("H rover 2 pwm_max=abc");
     CHECK(d && d->pwm_max == DEFAULT_PWM_MAX);
@@ -182,7 +180,7 @@ static void test_flag_names() {
     CHECK(flag_name(FLAG_MOVING) == "MOVING");
     CHECK(flag_name(FLAG_BAD_LINE) == "BAD_LINE");
     CHECK(flag_name(FLAG_SLOWED) == "SLOWED");
-    CHECK(flag_name(FLAG_OVERRIDE) == "OVERRIDE");
+    CHECK(flag_name(2) == "FLAG_2");
     CHECK(flag_name(128) == "FLAG_128");
 }
 

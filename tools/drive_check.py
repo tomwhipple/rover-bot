@@ -70,7 +70,7 @@ def expected_wheels(linear: float, angular: float, pwm_max: int) -> tuple[int, i
 
 
 def refusal_codes(events: list[str]) -> set[int]:
-    """The firmware's error codes in FIRMWARE_ERROR events ('3 blocked', '4 low pack')."""
+    """The firmware's error codes in FIRMWARE_ERROR events ('4 low pack')."""
     out: set[int] = set()
     for e in events:
         code, _, rest = e.partition(": ")
@@ -82,16 +82,12 @@ def refusal_codes(events: list[str]) -> set[int]:
 def verdict(expected: tuple[int, int], applied: list[tuple[float, float]], flags: set[str],
             events: list[str]) -> str:
     """PASS: the applied PWM matched the expectation for both wheels at some point and nothing was
-    refused. BLOCKED: the firmware refused forward motion inside the stop distance (flag BLOCKED or
-    error 3); only a command that drives forward (left + right > 0) can be. SLOWED: a forward command
-    the firmware scaled down for range (flag SLOWED), so the applied PWM is under the expectation.
-    Anything else FAIL."""
+    refused. SLOWED: a forward command (left + right > 0) the firmware scaled down for range (flag
+    SLOWED), so the applied PWM is under the expectation. Anything else FAIL."""
     codes = refusal_codes(events)
     forward = expected[0] + expected[1] > 0
     if 4 in codes or "LOW_PACK" in flags:
         return "FAIL"
-    if 3 in codes or "BLOCKED" in flags:
-        return "BLOCKED" if forward else "FAIL"
     matched = any(abs(l - expected[0]) <= TOL and abs(r - expected[1]) <= TOL for l, r in applied)
     if matched:
         return "PASS"
@@ -243,18 +239,12 @@ class DriveCheck(ControllerCheck):
         shown = max(moving, key=lambda a: abs(a[0]) + abs(a[1])) if moving else (0.0, 0.0)
         if v == "SLOWED":
             r.note("SLOWED: the firmware capped forward speed because the range sensor reads inside the slow "
-                   "distance. Point the head at open space or clear the area in front of the rover, then run again.")
-        if v == "BLOCKED":
-            r.note("BLOCKED: the firmware refused forward motion because the range sensor reads inside the "
-                   f"{int(self._standoff())} cm stand-off. Point the head at open space (the pan is at 0) or "
-                   "clear the area in front of the rover, then run again.")
+                   "distance. Face open space (the pan is at 0) or clear the area in front of the rover, then "
+                   "run again.")
         r.status = v
         r.data = {"expected": exp, "commanded": cmd, "applied": app, "modes": modes, "flags": flags,
                   "events": evs, "pack_before": pack_before, "pack_min": min(packs)}
         self.moves.append({"name": name, "expected": exp, "applied": shown, "pack_min": min(packs), "verdict": v})
-
-    def _standoff(self) -> float:
-        return float(json.loads((REPO / "robo" / "robot.json").read_text())["geometry"]["standoff_cm"])
 
     # -- the run ------------------------------------------------------------------------------------
     def run(self) -> int:
@@ -311,9 +301,9 @@ class DriveCheck(ControllerCheck):
               "firmware applied the PWM asked for. The person watching confirms by eye, in each step:")
         for name, _, _, see in MOVES:
             print(f"  - {name}: {see}")
-        if any(m["verdict"] == "BLOCKED" for m in self.moves):
-            print("  A BLOCKED step drove nothing: the range sensor was inside the stand-off. Point the head "
-                  "at open space or clear the area in front, and run again.")
+        if any(m["verdict"] == "SLOWED" for m in self.moves):
+            print("  A SLOWED step was capped for range: face open space (the pan is at 0) or clear the area "
+                  "in front of the rover, and run again.")
         passed = len(self.moves) == len(MOVES) and all(m["verdict"] == "PASS" for m in self.moves)
         ok = passed and not failed and not any(r.status == "FAIL" for r in self.results)
         if self.args.json:

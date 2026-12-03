@@ -158,7 +158,7 @@ The limits sit in the aLaMode firmware, so nothing sent from the Pi can override
 
 - **Timed moves only.** Every move ends by itself within 2 seconds. A stalled Pi, dropped Wi-Fi or slow Claude means a stopped rover.
 - **Speed cap.** PWM is limited to about 60 percent.
-- **Approach limit.** Forward speed is capped by the front sensor's range: no cap from 80 cm out, falling linearly to a creep (PWM 60) at 20 cm, and forward motion is refused inside 20 cm unless the drive command asserts the creep override, which holds the creep speed. The values are provisional until measured. The biped is 56 cm to the top of its head (robot repo, DESIGN.md), so a fall cannot reach the rover.
+- **Approach limit.** Forward speed is capped by the front sensor's range: no cap from 80 cm out, falling linearly to a creep (PWM 60) at 10 cm, and held at the creep below that. Nothing stops the rover for range: it only limits the speed of approach, and whatever drives it decides when to stop. The values are provisional until measured. The biped is 56 cm to the top of its head (robot repo, DESIGN.md), so a fall cannot reach the rover.
 - **No self-driving in stage 1.** The rover moves only on an explicit command.
 - **Low pack.** No driving below 10.5 V.
 - **Hard off.** The main switch cuts everything.
