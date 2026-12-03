@@ -33,6 +33,14 @@ the twin only moves bytes and applies the outputs.
 of sim time, or every `--pose-period`.
 The tests use the firmware library if it is built, else a test double in `tests/stub/`.
 
+## Scenario models
+
+`tests/models/*.xml` is the room of `rover.xml` with one thing added, through MuJoCo's `<include>`,
+each used by the one test that drives into it. `kerb.xml`: a kerb across the rover's path, 3 cm high and
+1 m wide (the edge of a board on the carpet; nominal), below the range site. Driven into it, the twin's
+wheels stop against its face with the range reading the free distance to the wall behind and the PWM
+still applied; nothing in the stack notices (`tests/test_twin.py::test_low_kerb_stops_the_body_unseen`).
+
 ## Nominal numbers (not measured)
 
 Wheel radius 0.033 m, track 0.18 m, body radius 0.10 m, mass 1.2 kg, motor 3.5 rad/s per volt and
