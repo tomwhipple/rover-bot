@@ -1,0 +1,10 @@
+<!-- A scenario model of sim/tests/test_twin.py: the room of rover.xml with a kerb across the rover's
+     path, the edge of a board lying on the carpet. Its near face is 0.57 m ahead of the start pose, it is
+     3 cm high and 1 m wide, all nominal: below the range site (0.28 m up), so the beam passes over it.
+     No other test drives into it. -->
+<mujoco model="rover-kerb">
+  <include file="../../rover.xml"/>
+  <worldbody>
+    <geom name="kerb" type="box" pos="0.6 0 0.015" size="0.03 0.5 0.015" material="crate"/>
+  </worldbody>
+</mujoco>
