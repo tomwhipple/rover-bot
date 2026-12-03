@@ -1,6 +1,7 @@
 import http.client
 import io
 import json
+import math
 import os
 import pathlib
 import re
@@ -191,6 +192,18 @@ def t_at_x(poses, x):
     raise AssertionError("x never passed %r" % x)
 
 
+def path_length(poses):
+    return sum(math.hypot(b["x"] - a["x"], b["y"] - a["y"]) for a, b in zip(poses, poses[1:]))
+
+
+def pose_at_path(poses, m):
+    """The first dump at which the path, as the crow flies between dumps, is at least m long."""
+    for i in range(1, len(poses)):
+        if path_length(poses[:i + 1]) >= m:
+            return poses[i]
+    raise AssertionError("the path never reached %r m" % m)
+
+
 @pytest.fixture
 def twin(lib, tmp_path):
     t = Twin(lib, tmp_path)
@@ -338,6 +351,35 @@ def test_slows_and_creeps_into_the_wall_allows_reverse(make_twin, level):
         c = cap(t["cm"])
         assert t["left"] == c and t["right"] == int(0.8 * pwm_max) * c // pwm_max, t
         assert t["flags"] & 32
+
+
+# A straight command with the right wheel this much weaker (rover-bot#29: the real rover curves right).
+MISMATCH = 0.08
+MISMATCH_PATH_M = 2.0
+# The heading drift over that path: at least this far to the right with the mismatch (the twin drifts
+# about 31 deg), less than this far either way with matched wheels (it holds its heading). Loose
+# bounds: the motor and geometry numbers are nominal.
+MISMATCH_DRIFT_DEG = 15.0
+MATCHED_DRIFT_DEG = 5.0
+
+
+@pytest.mark.parametrize("mismatch", [0.0, MISMATCH], ids=["matched", "right-wheel-weaker"])
+def test_wheel_mismatch_curves_right(make_twin, mismatch):
+    """A straight command with the right wheel weaker curves right: the heading drift over 2 m of
+    path is printed. roverd's drive_trim cancelling the drift is robo-control#94, not this test."""
+    # clear of the crates, on a curve of any radius from half a metre to two
+    twin = make_twin("--start", "-1.0", "0.6", "0", "--wheel-mismatch", str(mismatch))
+    log = PoseLog(twin)
+    assert twin.drive_for(100, 100, 20, until=lambda: path_length(log.poses) >= MISMATCH_PATH_M)
+    poses = log.stop()
+    p = pose_at_path(poses, MISMATCH_PATH_M)
+    drift = (p["yaw_deg"] - poses[0]["yaw_deg"] + 180) % 360 - 180
+    print("wheel mismatch %.2f: heading drift %.1f deg over %.1f m of path, at (%.2f, %.2f)"
+          % (mismatch, drift, MISMATCH_PATH_M, p["x"], p["y"]))
+    if mismatch:
+        assert drift < -MISMATCH_DRIFT_DEG
+    else:
+        assert abs(drift) < MATCHED_DRIFT_DEG
 
 
 def test_pivot_directions(twin):
