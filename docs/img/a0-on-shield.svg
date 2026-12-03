@@ -75,7 +75,7 @@
   <!-- divider wire arriving at A0 -->
   <path class="sig" d="M230 330 V380 H160 V470"/>
   <text class="t" x="168" y="490" fill="#1565c0">from the divider joint (step 5)</text>
-  <text class="s" x="168" y="507">10 k to VBAT above it, 3.3 k to GND below it</text>
+  <text class="s" x="168" y="507">10 k to VBAT above it, 4.7 k to GND below it</text>
 
   <!-- ===== Right: side view of the stack ===== -->
   <text class="h" x="600" y="30">Side view: A0 passes straight down</text>
@@ -111,7 +111,7 @@
   <text class="s" x="600" y="388">sockets (3V3 or 5V0, and GND). The shield covers them, so</text>
   <text class="s" x="600" y="404">use the shield's breakout instead.</text>
   <text class="s" x="600" y="436">The shield's +5 and Gnd rows are the Pi's 5 V and logic ground.</text>
-  <text class="s" x="600" y="452">The divider's 3.3 k still returns to the pack negative (step 2).</text>
+  <text class="s" x="600" y="452">The divider's 4.7 k still returns to the pack negative (step 2).</text>
   <text class="s" x="600" y="490">Drawn from Adafruit's v1 shield photos and the aLaMode v1</text>
   <text class="s" x="600" y="506">datasheet, pp. 7–8. The silk on the board in hand decides.</text>
 </svg>

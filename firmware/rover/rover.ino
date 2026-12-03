@@ -27,8 +27,8 @@ const unsigned long PACK_PERIOD_MS = 20;
 AF_DCMotor leftMotor(3), rightMotor(4);  // M3/M4: PWM on D5/D6, keeps D11 free
 rover::Core core;
 
-long packMv() {  // 10k over 3.3k divider on A0
-  return (long)analogRead(PIN_VBAT) * 5000 / 1023 * 133 / 33;
+long packMv() {  // 10k over 4.7k divider on A0
+  return (long)analogRead(PIN_VBAT) * 5000 / 1023 * 147 / 47;
 }
 
 // Range from the Ping))): its one signal pin is D10 (PB2, pin-change interrupt PCINT2). A ping is a

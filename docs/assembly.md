@@ -31,7 +31,7 @@ The listing rates it 3 A maximum and recommends 1.6 to 1.8 A without a heatsink.
 | Inline blade fuse holder, 5 A fuse | Goes in the positive lead |
 | Chassis toggle switch | Read its rating on the body: it must carry 5 A DC (open question in design.md) |
 | USB-A-to-C cable | Cut; the C half becomes the Pi's power lead |
-| 10 k and 3.3 k resistors | Pack-voltage divider to A0 |
+| 10 k and 4.7 k resistors | Pack-voltage divider to A0; spares from the biped power board's parts order (biped-robot `pcb/power-lite`) |
 | 20 AWG wire, red and black; heat-shrink | 20 AWG or heavier for everything that carries pack voltage or its return |
 | Power resistor, 4.7 Ω, 10 W | Test load: about 1.06 A and 5.3 W at 5 V |
 
@@ -61,7 +61,7 @@ Soldering iron, multimeter, wire strippers.
    | VBAT | 10 k resistor | light wire |
    | GND | buck `IN-` | 20 AWG black |
    | GND | shield EXT\_PWR `GND` | 20 AWG black |
-   | GND | 3.3 k resistor | light wire |
+   | GND | 4.7 k resistor | light wire |
 
    Do not screw the EXT\_PWR wires into the shield yet.
 
@@ -75,7 +75,7 @@ Soldering iron, multimeter, wire strippers.
    (red) to `OUT+` and its ground wire (black) to `OUT-`. Cut the other wires (data, shield) back and
    insulate each one on its own.
 
-5. **Divider.** Join the 10 k and 3.3 k resistors in series: VBAT to the 10 k, the 3.3 k to GND. Run a
+5. **Divider.** Join the 10 k and 4.7 k resistors in series: VBAT to the 10 k, the 4.7 k to GND. Run a
    wire from the joint between them to A0. Leave the A0 end unconnected for now.
 
    A0 passes through the motor shield. The shield's analog header pins plug into the aLaMode's analog
@@ -87,20 +87,20 @@ Soldering iron, multimeter, wire strippers.
 
    ![A0 on the motor shield](img/a0-on-shield.svg)
 
-   Leave the `Gnd` and `+5` holes alone. The 3.3 k returns to the pack negative with the other GND
+   Leave the `Gnd` and `+5` holes alone. The 4.7 k returns to the pack negative with the other GND
    branches (step 2). The firmware reads A0 against the ATmega's 5 V supply, so the aLaMode's AREF
    header (`3V3`, `AREF`, `5V0`; datasheet p. 8) takes no jumper or the one to `5V0`, never `3V3`.
 
 6. **Check the harness with nothing connected.** Fuse still out, switch off, pack unplugged.
    - Meter continuity from the XT60's `+` pin to the fuse holder's near contact, and from its `-` pin
      to `IN-` and to the EXT\_PWR GND wire.
-   - Meter resistance between VBAT and GND: it must not read as a short. The divider alone is 13.3 k;
+   - Meter resistance between VBAT and GND: it must not read as a short. The divider alone is 14.7 k;
      the buck in parallel can lower the reading.
    - Fit the 5 A fuse, plug in the pack, switch on.
    - VBAT to GND at the EXT\_PWR wires: the pack voltage, 10.5 to 12.6 V, red positive.
    - Buck `OUT+` to `OUT-`, no load: 4.9 to 5.1 V (the listing gives ±0.1 V).
-   - Divider joint to GND: 0.248 × the pack voltage. 12.6 V gives 3.13 V, 11.1 V gives 2.75 V,
-     10.5 V gives 2.61 V.
+   - Divider joint to GND: 0.320 × the pack voltage. 12.6 V gives 4.03 V, 11.1 V gives 3.55 V,
+     10.5 V gives 3.36 V.
 
 7. **Check the buck under load.** Connect the 4.7 Ω resistor across `OUT+` and `OUT-` for a minute.
    The output must stay between 4.75 and 5.25 V. The resistor gets hot. The Pi flags under-voltage

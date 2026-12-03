@@ -78,10 +78,10 @@
   <text class="t" x="204" y="435" text-anchor="end" fill="#1565c0">A0</text>
   <path class="sig" d="M300 430 V450"/>
   <rect class="box" x="270" y="450" width="60" height="30" rx="3"/>
-  <text class="t" x="300" y="470" text-anchor="middle">3.3 k</text>
+  <text class="t" x="300" y="470" text-anchor="middle">4.7 k</text>
   <path class="neg" d="M300 480 V500" stroke-width="2"/>
   <circle class="gdot" cx="300" cy="500" r="5"/>
-  <text class="s" x="340" y="434">3.1 V at 12.6 V</text>
+  <text class="s" x="340" y="434">4.0 V at 12.6 V</text>
 
   <text class="s" x="20" y="40">Red: pack voltage. Orange: regulated 5 V. Black: ground. Blue: signal.</text>
   <text class="s" x="20" y="58">The Pi passes 5 V on to the aLaMode, the shield's logic and the pan servo through the stacked headers.</text>
