@@ -39,6 +39,37 @@ running. The core went from 53 to 63 C over the 100 s of the run and was not thr
 Building the benchmark itself with `-mcpu=cortex-a72` changed no figure by more than 3 %: the time
 is inside the libraries.
 
+### With OpenCV 5.1.0 built from source
+
+The same benchmark (`pi/bench`, `make pi-bench`) and frames against the build of
+`pi/build-opencv.sh`: 5.1.0, static, six modules, NEON baseline with no dispatch,
+`-march=armv8-a+crc -mtune=cortex-a72`, OpenCV's own pthreads pool, no acceleration layer
+(KleidiCV and Carotene are off). The build took 35 minutes on the Pi at three jobs. Median of
+200 runs, in ms; `roverd` and `rovercam` were running; the core ended at 69 C, not throttled.
+
+| Step | 1 thread | 2 threads | 4 threads |
+|---|---|---|---|
+| JPEG to grey, full size | 1.3 | 1.3 | 1.3 |
+| JPEG to grey, half size (in the decoder) | 1.2 | 1.2 | 1.2 |
+| Pyramid, 3 levels, half / full size | 0.5 / 2.5 | 0.4 / 2.0 | 0.3 / 1.8 |
+| Corners (Shi-Tomasi), 150 at half / 300 at full | 3.9 / 22.6 | 3.9 / 23.0 | 3.9 / 23.0 |
+| Corners (FAST), half size | 0.8 | 0.8 | 0.8 |
+| Lucas-Kanade, 150 points at half size, forward | 7.4 | 3.8 | 2.0 |
+| Lucas-Kanade, 150 points, forward and back | 14.9 | 7.7 | 4.0 |
+| Lucas-Kanade, 300 points at full size, forward | 16.3 | 8.3 | 4.3 |
+| Motion fit (RANSAC, 150 pairs) | 0.2 | 0.2 | 0.2 |
+| ORB, 500 features, half / full size | 9.1 / 24.6 | 9.1 / 23.5 | 9.2 / 23.8 |
+| Matching 500 against 500 descriptors | 6.6 | 3.3 | 1.7 |
+| **One tracked frame at half size** | **21.3** | **14.0** | **10.5** |
+
+- Against 4.10.0: the tracked frame is 3 % faster on one thread and 6 % on four; matching is
+  a third faster, ORB and the corner finder about 13 %; Lucas-Kanade, most of the frame, is
+  unchanged. The same 147 of 150 points track, and the same 141 survive the forward-and-back check.
+- Two threads take a third off the frame (14.0 ms of the 67 ms between frames); four take half.
+  The 90th percentile at four threads is 12.1 ms against 10.5 ms median: the pool competes with
+  `roverd` and `rovercam`. `roverslam` starts with two.
+- Peak memory of the benchmark: 27 MB.
+
 ## Camera motion on the carpet
 
 One straight approach from the morning's driving (PWM about 90, 11 s), recorded at 5 frames a

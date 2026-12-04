@@ -239,13 +239,13 @@ What the hardware offers, and what each part of the design does with it.
   CPU with room to spare (below), so the GPU is not used. It is worth another look for dense work
   on full frames (the floor follower at full resolution).
 - **The budget.** A frame arrives every 67 ms. Tracking one at 324 x 243 (decode, pyramid, 150
-  points forward and back, the motion fit, new corners) takes 22 ms on one core and 11 ms on
-  four, measured on the Pi; most of it is Lucas-Kanade. A frame is tracked and fused within
-  30 ms of its exposure, and `roverslam` as a whole stays under one core on average, checked in
-  the tests against a recorded drive. Keyframe work (ORB on a full frame, 27 ms; matching 500
-  descriptors, 10 ms) happens at stations, not per frame.
-  These figures were measured with Debian's OpenCV 4.10; the 5.1.0 build has not been timed on the
-  Pi yet (`make pi-bench` does it, with the same measurements at 1, 2 and 4 threads).
+  points forward and back, the motion fit, new corners) takes 21 ms on one core, 14 ms on
+  two and 10 ms on four, measured on the Pi with the 5.1.0 build (`make pi-bench`); most of it
+  is Lucas-Kanade. `roverslam` gives OpenCV two threads: the third and fourth buy 3.5 ms and
+  are the cores `roverd` and `rovercam` run on. A frame is tracked and fused within 30 ms of
+  its exposure, and `roverslam` as a whole stays under one core on average, checked in the
+  tests against a recorded drive. Keyframe work (ORB on a full frame, 25 ms; matching 500
+  descriptors, 3 ms on two threads) happens at stations, not per frame.
 
 ## Building it without the rover
 
