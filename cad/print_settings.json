@@ -1,0 +1,17 @@
+{
+  "_about": "Print settings for this repo's printed parts, in the schema of the robot repo's cad/v6/print_settings.json; cad/slice_part.py hands it to that repo's cad/slice.py.",
+  "printer": "Flashforge Adventurer 5M Pro 0.4 Nozzle",
+  "process": {"preset": "0.20mm Standard @Flashforge AD5M Pro 0.4 Nozzle",
+              "settings": {"curr_bed_type": "Textured PEI Plate", "layer_height": "0.2",
+                           "sparse_infill_density": "35%", "wall_loops": "3"}},
+  "filament": {"preset": "Generic PETG @Flashforge",
+               "settings": {"nozzle_temperature": ["255"], "nozzle_temperature_initial_layer": ["255"],
+                            "textured_plate_temp": ["85"], "textured_plate_temp_initial_layer": ["85"]}},
+  "supports": {"enable_support": "1", "support_type": "normal(auto)"},
+  "plates": {},
+  "variants": {},
+  "parts": {
+    "imu_holder": {"orient": "IDENT", "supports": false,
+                   "note": "flat side down, as modelled: every face is vertical or flat, no supports"}
+  }
+}
