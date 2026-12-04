@@ -1,0 +1,248 @@
+# SLAM — design
+
+The rover builds a map of the rooms it drives in, keeps track of where it is on that map, explores
+by itself, and keeps the map between runs. The console shows the map with labelled objects. Status
+and the order of work are in [rover-bot#36](https://github.com/tomwhipple/rover-bot/issues/36); the
+measurements this design rests on are in
+[2026-12-04-slam-measurements.md](2026-12-04-slam-measurements.md).
+
+## What the rover has to work with
+
+- **The pan head** carries both sensors, 0.28 m above the floor: the camera (OV5647, 648x486 at
+  15 fps, 54 degrees across, level) and one Ping))) sonar (whole centimetres, a reading every
+  50 ms). The head pans +-75 degrees at 62.5 degrees per second. The reported pan angle is the
+  firmware's, not a measurement.
+- **No wheel encoders.** What the Pi knows about the wheels is the PWM the firmware applied and
+  the pack voltage. How far that moves the rover depends on the floor.
+- **An IMU is optional.** A BNO085 on the Pi's I2C adds a gyro heading and the tilt of the body.
+  Everything below works without it and is better with it.
+- **The Pi 4** (four Cortex-A72 cores, 8 GB) does all of the estimation and mapping. Only the
+  labelling of objects runs elsewhere, on a lab machine.
+- **No fiducial tags are assumed.** A tag the camera happens to see is one more landmark (see
+  Landmarks).
+
+What the sensors are like, measured:
+
+- The sonar answers with one object somewhere in a wide cone, not with the distance straight
+  ahead. A 30 cm wide bin at 0.87 m was reported across 82 degrees of pan, at the same range to
+  within 3 cm, and the reading changes to the next object within one 2 degree step at each edge.
+  With two objects in the cone the reading flips between them while nothing moves.
+- It cannot see anything below its own height: the edge of a board on the floor, cables, paper.
+- The camera sees the floor in the lower third of the frame, from about 0.75 m ahead. The carpet
+  has enough texture to track.
+
+## Programs
+
+`roverslam` is a new service on the Pi beside `roverd` and `rovercam`, in C++, run as `robot`. It
+never touches the serial port: it reads the rover's State from the bus, like any other listener,
+and frames from `rovercam`. The firmware's limits stay where they are.
+
+    rovercam ── frames (luma, capture time) ──┐
+    roverd ──── State (range, pan, PWM, pack) ─┼─> roverslam ──> pose, map tiles, keyframes, events
+    IMU (optional) ───────────────────────────┘        │  ▲
+                                                        │  └─ Intents (only while it explores)
+                                             saved maps on the Pi, copied to the lab server
+
+The estimator, the map and the planner are one library with no bus, camera or clock inside it:
+the service feeds it live data, the replay tool feeds it a recording, and the tests feed it the
+twin. All three run the same code.
+
+Off the Pi:
+
+- **The console's Map tab** (robo-control) draws what `roverslam` publishes.
+- **The labeller** (robo-control, on the lab server or a laptop) names what the keyframes show.
+- **The recorder** stores the new messages with the session, so History shows the map and the
+  estimated path beside the lab cameras' pose of the rover.
+
+## Time
+
+Everything `roverslam` fuses is stamped on the Pi's boot clock: a frame's exposure start (the
+sensor timestamp), a State's arrival from the firmware, an IMU sample. The wall clock is used only
+for what leaves the Pi. A step in the wall clock (the Pi has no battery clock and syncs after
+boot) therefore cannot shift a frame against the telemetry.
+
+## Where the rover is: odometry
+
+A filter holds the pose (x, y, heading), the forward and turning speeds, and the **surface
+gains** (below). It predicts from the wheels and is corrected by the camera, the sonar and the
+IMU.
+
+**From the camera.** Corners are tracked from frame to frame (pyramidal Lucas-Kanade) in two
+bands of the image:
+
+- Above the horizon, points are far away, and their sideways shift is the rover's turn. This is
+  the best-measured quantity the rover has without a gyro.
+- Below the horizon, points lie on the floor. With the camera's height and tilt known, a floor
+  point's pixel gives its position on the floor in metres, so the tracked floor points give the
+  rover's motion over the ground directly, in metres, with no scale to guess. A robust fit
+  (RANSAC) throws out points that are not on the floor.
+
+While the head pans, the image turn is the rover's turn plus the head's; the rover's own turn then
+comes from the wheels and the IMU, and the image measures the head. The rover does not sweep the
+head while driving (see Rhythm), so the two rarely mix.
+
+**From the wheels.** A motor model turns applied PWM and pack voltage into wheel speeds:
+`speed = gain * (volts - deadband)`, where `volts = (pack - 2.6) * |pwm| / 255`. Left and right
+have their own gains, so a rover that curves is modelled as one that curves.
+
+**From the sonar.** Driving squarely at a surface, the change in range is the distance driven. It
+is used only while the reading stays on one object (no jump) and as a check on the camera's scale.
+
+**From the IMU, when fitted.** The gyro gives the turn rate between frames, during fast pivots
+when the image blurs, in the dark and while the head pans. The tilt corrects the floor geometry
+when the body pitches, and a pitch step marks a kerb being climbed.
+
+### Surfaces
+
+The floor decides how far a PWM value moves the rover, so the motor model's gains and deadband are
+states of the filter, not constants. The camera measures the real motion; the filter moves the
+gains to match. On a change of floor (carpet to the board, a rug) they settle within a few
+seconds of driving.
+
+- With the camera unusable for a moment (blur, a blank wall close up, darkness), the wheels carry
+  the pose with the gains just learned, and the uncertainty grows honestly.
+- The gains are written into the map as a **surface layer**: each cell remembers the gain seen
+  there. Driving back onto a mapped surface starts from its remembered gain.
+- **Stuck:** wheels driven, the camera sees no motion, the range does not change (and the IMU is
+  still). `roverslam` raises a `STUCK` event, marks an obstacle in the map at the front of the
+  body (something the sonar cannot see), and the explorer backs away.
+- **Slip:** the wheels are driven harder than the motion seen explains, short of stuck. The
+  uncertainty is raised and the surface cell is marked.
+
+## What is around it: the map
+
+A grid of 5 cm cells holding the log-odds that a cell is occupied, in tiles of 64 x 64 cells
+that are created as the rover reaches them, so the map grows through doorways without a size
+chosen in advance. Layers on the same grid: surface gain, obstacles found by getting stuck, and
+how often a cell was seen.
+
+**Sonar.** A single reading says: nothing nearer than r anywhere in the cone, and something at r
+somewhere on the arc. One reading therefore clears the cone weakly and marks the whole arc weakly.
+The information is in a sweep: as the head turns, an object holds the reading constant across a
+window of pan angles and then lets go. Each such window (a region of constant depth) is one
+object at that range; its edges, pulled in by the half-width of the beam, are the object's edges.
+Sweeps are turned into these arcs first, and the arcs are what marks the map. Readings that flip
+between two ranges are two arcs, not noise. The beam's width against range and target is a
+measured table, not a constant.
+
+**Camera.** The floor in front of the rover is followed up the image until it stops looking like
+floor (colour and texture learned from the patch just ahead of the wheels, where the rover has
+just driven). The point where it stops is the foot of an obstacle, and its pixel gives its
+distance. This sees what the sonar cannot: low things, cables, the edge of a board, and it has the
+narrow beam the sonar lacks, so it finds the true width of a gap or doorway. It marks free floor
+strongly and obstacle feet weakly, since a change of floor colour is not an obstacle; the surface
+layer and a careful approach settle those.
+
+## Rhythm: drive, stop, sweep
+
+The head cannot sweep fast enough to map while moving, and the camera measures motion best with
+the head still. So the rover drives a short leg with the head forward, stops, and sweeps. Each stop
+is a **station**: a sonar sweep turned into arcs, and a few keyframes across the sweep with their
+corner descriptors. Stations are the nodes of the map's skeleton.
+
+## Staying right: correction
+
+Odometry drifts. A pose graph over the stations is corrected by:
+
+- **Keyframe matches.** A station's keyframes are matched (ORB descriptors, checked
+  geometrically) against those of stations nearby and of stations that look alike. A match gives
+  the bearing change, and with two or more matched stations the position.
+- **Sweep fit.** A station's arcs are fitted to the map built so far. Weak alone, useful to
+  refuse a wrong keyframe match.
+- **Landmarks.** Things recognised with a known size give range and bearing. A tag (the lab's
+  36h11 family) is the first kind; none is required. If tags are allowed later: four to six of
+  80 to 100 mm, at camera height on walls and beside doorways, with ids apart from the lab's;
+  their positions need not be measured.
+
+After a correction the grid is redrawn from the stations' arcs and floor traces, which is why the
+stations keep them.
+
+**Starting on a saved map.** At start the rover sweeps once and matches the station against the
+saved ones. A match places it on the old map and the session extends it; no match starts a new
+map, which is joined to the old one when a later station matches.
+
+## Exploring
+
+The explorer runs on the Pi, in `roverslam`, and holds control as an agent like any other
+controller: taking it only when free, giving it up to a person at once, ending with HOME and
+RELEASE. It picks the nearest frontier (free floor next to unknown) it can reach, plans over the
+grid with the body's radius, drives a leg, stops and sweeps. It prefers floor the camera has seen
+free, approaches unknown floor at the creep, treats `STUCK` as an obstacle, and stays out of
+cells marked by a person as off limits. A doorway is a gap the camera sees as free floor between
+two obstacle feet wide enough for the body, whatever the sonar's wide beam says about it.
+
+## Keeping the map
+
+The map (station graph, tiles, layers, keyframes, labels) is saved on the Pi at each station and
+at shutdown, under `/var/lib/rover/maps`, and each saved revision is copied to the lab server.
+The console can name a map, load one and start a new one.
+
+## On the bus
+
+Additive messages in robo-control's schema, none of them specific to this rover:
+
+- `robot/<id>/pose`: the estimate, 15 Hz, best effort: pose in the map frame and in the drifting
+  odometry frame, covariance, speeds, surface gains, flags (`STUCK`, `SLIP`, `VISION_LOST`,
+  `LOST`).
+- `robot/<id>/map/tiles`: changed tiles only, compressed, at most once a second; the whole map on
+  request.
+- `robot/<id>/map/stations`: the station graph, so the path redraws after a correction.
+- `robot/<id>/map/keyframe`: a keyframe exists: its id, pose, pan, capture time and where to
+  fetch the JPEG (HTTP, like the cameras; images do not travel on the bus).
+- `robot/<id>/map/objects`: labelled objects with positions, from the labeller.
+
+## Labels
+
+Off the Pi. The labeller takes each keyframe, asks a local vision model (served by Ollama) for the
+objects in it with boxes, and places each on the map: the box's bearing from the camera model, the
+head's pan and the keyframe's pose; its distance from where the box meets the floor, checked
+against the map along that bearing. Sightings of the same thing from several stations are merged.
+The vocabulary is open. The Pi chooses the keyframes, so the model sees a few frames a minute.
+
+## Using the whole Pi
+
+What the hardware offers, and what each part of the design does with it.
+
+- **NEON.** The Cortex-A72 has NEON (Advanced SIMD) and nothing newer: no SVE, no dot-product or
+  half-float extensions. Everything is built `-O3 -mcpu=cortex-a72` with link-time optimisation.
+  The image work is OpenCV's (pyramids, gradients, corner detection, Lucas-Kanade, descriptors),
+  which has NEON paths for these; JPEG is libjpeg-turbo's NEON code; the filter and the graph are
+  Eigen, which vectorises with NEON. The loops written here (cone and arc updates on the grid,
+  ray casts, the floor follower) work on 8- or 16-bit cells in rows so the compiler vectorises
+  them, and where it does not they are written with OpenCV's universal intrinsics. Each
+  vectorised loop has a scalar twin and a test that the two agree.
+- **Four cores.** One thread per stage, each kept to a core: frames in and tracking; filter and
+  map; graph, keyframes and saving; the fourth core is left to `roverd` and `rovercam`. Stages
+  pass fixed-size buffers through queues; nothing in the per-frame path allocates.
+- **The camera's ISP.** The ISP scales and converts in hardware and can give a second, small
+  stream beside the main one. `roverslam` takes its luma plane as the tracking image: no JPEG
+  decode, no colour conversion, no resize on the CPU. This needs `rovercam` to own the camera
+  through libcamera rather than run `rpicam-vid`. Until then frames come from `rovercam`'s local
+  MJPEG stream, decoded by libjpeg-turbo straight to half-size grey.
+- **The hardware encoders.** The Pi has a hardware JPEG and an H.264 encoder. The stream for the
+  console should use the JPEG one if the software encoder shows up in the budget.
+- **The GPU.** The VideoCore VI does OpenGL ES 3.1 compute and Vulkan; it has no OpenCL that
+  OpenCV can use. For a 324 x 243 image at 15 fps the NEON path costs a few milliseconds a frame,
+  less than moving the image to the GPU and back, so the GPU is not used for tracking. It becomes
+  worth another look for dense work on full frames (the floor follower at full resolution).
+- **The budget.** A frame is tracked and fused before the next one arrives, in under 30 ms from
+  exposure, and `roverslam` as a whole stays under one core on average, measured on the Pi and
+  checked in the tests against a recorded drive.
+
+## Building it without the rover
+
+- **The twin** gets what the design depends on: the sonar as a cone that answers with one object,
+  floor patches with their own friction, a second room through a doorway, things lower than the
+  sonar, textured floor and walls, and its true pose on the bus.
+- **Recorded drives.** The session recorder keeps 5 frames a second, too few for tracking, so
+  `roverslam` can record what it is fed (frames at full rate, State, IMU, on the boot clock) to
+  the Pi's disk. The replay tool runs the library over such a recording on any machine; the gate
+  replays a short one and holds the result to bounds.
+- **Ground truth** is the twin's pose in simulation and the lab cameras' pose of the rover's tag on
+  the floor.
+
+## Calibration
+
+Kept in `/etc/rover.conf` beside the camera settings and reported in the pose message's source:
+the camera's focal length, centre and distortion; its height and tilt; the head's zero and scale;
+the sonar's offset from the camera's axis and its beam table; the body's radius and track.
