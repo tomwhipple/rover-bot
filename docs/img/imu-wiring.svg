@@ -61,7 +61,7 @@
   </g>
   <text x="24" y="416" class="s">Pin 1 is the corner pin at the SD-card end of the Pi, in the</text>
   <text x="24" y="432" class="s">row away from the board's edge (red dot, aLaMode datasheet</text>
-  <text x="24" y="448" class="s">p. 10). The header carries on to pin 26; only 1 to 14 are drawn.</text>
+  <text x="24" y="448" class="s">p. 10). Pins 1 to 12 are clear of the motor shield; 1 to 14 are drawn.</text>
 
   <!-- the four connections -->
   <text x="392" y="92" class="h">GPIO header</text>
@@ -69,8 +69,8 @@
   <g>
     <text x="406" y="150" class="h">pin 1</text><text x="406" y="167" class="s">3V3</text>
     <text x="406" y="210" class="h">pin 6</text><text x="406" y="227" class="s">GND</text>
-    <text x="406" y="270" class="h">pin 3</text><text x="406" y="287" class="s">SDA (GPIO2)</text>
-    <text x="406" y="330" class="h">pin 5</text><text x="406" y="347" class="s">SCL (GPIO3)</text>
+    <text x="406" y="270" class="h">pin 5</text><text x="406" y="287" class="s">SCL (GPIO3)</text>
+    <text x="406" y="330" class="h">pin 3</text><text x="406" y="347" class="s">SDA (GPIO2)</text>
     <circle cx="520" cy="146" r="9" class="pin"/>
     <circle cx="520" cy="206" r="9" class="pin"/>
     <circle cx="520" cy="266" r="9" class="pin"/>
@@ -79,31 +79,32 @@
 
   <rect x="800" y="80" width="216" height="470" rx="8" class="imu"/>
   <text x="908" y="108" class="lt" text-anchor="middle" font-weight="bold" font-size="16">BNO085 breakout</text>
-  <text x="908" y="126" class="ls" text-anchor="middle">GY-BNO08X, answers at 0x4B</text>
+  <text x="908" y="126" class="ls" text-anchor="middle">purple GY-BNO08X, answers at 0x4B</text>
   <g>
-    <circle cx="824" cy="160" r="9" class="pad"/><text x="844" y="165" class="lt" font-weight="bold">VIN (or VCC)</text>
-    <circle cx="824" cy="200" r="9" class="pad"/><text x="844" y="205" class="ls">3Vo</text><text x="910" y="205" class="ls">leave open</text>
-    <circle cx="824" cy="240" r="9" class="pad"/><text x="844" y="245" class="lt" font-weight="bold">GND</text>
+    <circle cx="824" cy="160" r="9" class="pad"/><text x="844" y="165" class="lt" font-weight="bold">VCC</text><text x="910" y="165" class="ls">end pin</text>
+    <circle cx="824" cy="200" r="9" class="pad"/><text x="844" y="205" class="lt" font-weight="bold">GND</text>
+    <circle cx="824" cy="240" r="9" class="pad"/><text x="844" y="245" class="lt" font-weight="bold">SCL</text>
     <circle cx="824" cy="280" r="9" class="pad"/><text x="844" y="285" class="lt" font-weight="bold">SDA</text>
-    <circle cx="824" cy="320" r="9" class="pad"/><text x="844" y="325" class="lt" font-weight="bold">SCL</text>
-    <circle cx="824" cy="360" r="9" class="pad"/><text x="844" y="365" class="ls">RST</text><text x="910" y="365" class="ls">leave open</text>
+    <circle cx="824" cy="320" r="9" class="pad"/><text x="844" y="325" class="ls">ADO</text><text x="910" y="325" class="ls">leave open</text>
+    <circle cx="824" cy="360" r="9" class="pad"/><text x="844" y="365" class="ls">CS</text><text x="910" y="365" class="ls">leave open</text>
     <circle cx="824" cy="400" r="9" class="pad"/><text x="844" y="405" class="ls">INT</text><text x="910" y="405" class="ls">leave open</text>
-    <circle cx="824" cy="440" r="9" class="pad"/><text x="844" y="445" class="ls">ADR</text><text x="910" y="445" class="ls">leave open</text>
-    <circle cx="824" cy="480" r="9" class="pad"/><text x="844" y="485" class="ls">PS0</text><text x="910" y="485" class="ls">leave open</text>
-    <circle cx="824" cy="520" r="9" class="pad"/><text x="844" y="525" class="ls">PS1</text><text x="910" y="525" class="ls">leave open</text>
+    <circle cx="824" cy="440" r="9" class="pad"/><text x="844" y="445" class="ls">RST</text><text x="910" y="445" class="ls">leave open</text>
+    <circle cx="824" cy="480" r="9" class="pad"/><text x="844" y="485" class="ls">PS1</text><text x="910" y="485" class="ls">leave open</text>
+    <circle cx="824" cy="520" r="9" class="pad"/><text x="844" y="525" class="ls">PS0</text><text x="910" y="525" class="ls">leave open</text>
   </g>
 
   <path class="w" stroke="#d32f2f" d="M529 146 C 660 146, 690 160, 815 160"/>
-  <path class="w" stroke="#111111" d="M529 206 C 660 206, 690 240, 815 240"/>
-  <path class="w" stroke="#1565c0" d="M529 266 C 660 266, 690 280, 815 280"/>
-  <path class="w" stroke="#f2b705" d="M529 326 C 660 326, 690 320, 815 320"/>
+  <path class="w" stroke="#111111" d="M529 206 C 660 206, 690 200, 815 200"/>
+  <path class="w" stroke="#f2b705" d="M529 266 C 660 266, 690 240, 815 240"/>
+  <path class="w" stroke="#1565c0" d="M529 326 C 660 326, 690 280, 815 280"/>
   <text x="600" y="134" class="s">red</text>
-  <text x="600" y="198" class="s">black</text>
-  <text x="600" y="258" class="s">blue</text>
-  <text x="600" y="344" class="s">yellow</text>
+  <text x="600" y="194" class="s">black</text>
+  <text x="600" y="248" class="s">yellow</text>
+  <text x="580" y="346" class="s">blue</text>
 
   <text x="392" y="392" class="h">Match by the printed names, not by position.</text>
-  <text x="392" y="412" class="s">The pin order above is one common layout; this board's may differ.</text>
+  <text x="392" y="412" class="s">The breakout's pins are in the order printed on it (photo, 2026-12-04):</text>
+  <text x="392" y="430" class="s">the four used are the four at the VCC end. SCL comes before SDA.</text>
 
   <!-- notes -->
   <g>
