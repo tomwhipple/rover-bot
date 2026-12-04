@@ -14,6 +14,31 @@ the card. I2C is off. Video devices present: the ISP with two capture outputs, a
 encoder (`bcm2835-codec-encode_image`), H.264 encode and decode. No Mesa Vulkan, GLES or OpenCL
 packages are installed.
 
+## Tracking cost on the Pi
+
+Debian's OpenCV 4.10.0 (NEON baseline, TBB, built `-O2`), libjpeg-turbo 2.1.5, g++ 14.2; two
+648 x 486 frames from the head sweep; median of 200 runs, in ms. `roverd` and `rovercam` were
+running. The core went from 53 to 63 C over the 100 s of the run and was not throttled.
+
+| Step | 1 thread | 4 threads |
+|---|---|---|
+| JPEG to grey, full size | 1.3 | 1.3 |
+| JPEG to grey, half size (in the decoder) | 1.2 | 1.2 |
+| Pyramid, 3 levels, half / full size | 0.6 / 2.6 | 0.4 / 1.9 |
+| Corners (Shi-Tomasi), 150 at half / 300 at full | 4.5 / 24.8 | 4.4 / 25.6 |
+| Corners (FAST), half size | 0.8 | 0.8 |
+| Lucas-Kanade, 150 points at half size, forward | 7.6 | 2.1 |
+| Lucas-Kanade, 150 points, forward and back | 15.2 | 4.3 |
+| Lucas-Kanade, 300 points at full size, forward | 16.6 | 4.6 |
+| Motion fit (RANSAC, 150 pairs) | 0.1 | 0.1 |
+| ORB, 500 features, half / full size | 10.7 / 26.9 | 10.6 / 25.7 |
+| Matching 500 against 500 descriptors | 9.7 | 2.6 |
+| A 64 x 64 tile of 8-bit cells, saturating add | 0.0014 | 0.0014 |
+| **One tracked frame at half size**: decode, pyramid, 150 points forward and back, fit, new corners | **21.9** | **11.2** |
+
+Building the benchmark itself with `-mcpu=cortex-a72` changed no figure by more than 3 %: the time
+is inside the libraries.
+
 ## Camera motion on the carpet
 
 One straight approach from the morning's driving (PWM about 90, 11 s), recorded at 5 frames a
