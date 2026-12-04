@@ -30,11 +30,14 @@ PILOT_D = 1.8
 BOSS_D = 5.0
 
 # Holder to deck: two M3 screws side by side through the slot along the deck's rear edge, nuts
-# underneath. The slot was never measured: MOUNT_DY needs it to be at least MOUNT_DY + 3.4 long.
-MOUNT_DY = 22.0
+# underneath. The slot (Tom, calipers, 2026-12-04): 3.24 wide, 31.19 long over its rounded ends,
+# so screw centres can sit up to 31.19 - 3.24 = 27.95 apart; MOUNT_DY leaves ~1 mm at each end.
+SLOT_W, SLOT_L = 3.24, 31.19
+MOUNT_DY = 26.0
 MOUNT_CLEAR_D = 3.4
 M3_HEAD_D = 5.6
-MOUNT_FROM_WALL = 5.0        # hole centre behind the pocket's rear wall
+MOUNT_FROM_WALL = 5.0
+assert MOUNT_DY <= SLOT_L - SLOT_W - 1.0, "the screws do not fit the deck's slot"        # hole centre behind the pocket's rear wall
 MOUNT_TO_EDGE = 4.5          # hole centre to the plate's rear edge
 
 PLATE_T = 2.4
@@ -95,13 +98,19 @@ def holder():
 
 
 def mocks():
-    """Board, header, screws and the deck, for the renders and the CAD view. The deck is a plain
-    disc placed with the mounting screws 8 mm in from its rear edge: its slot was never measured.
+    """Board, header, screws and the deck, for the renders and the CAD view. The deck is a disc
+    with the measured slot on the screw line; how far that slot is from the deck's edge was not
+    measured (8 mm here).
     The chip's place on the board is from the photo; nothing in the holder depends on it."""
     z = SEAT_Z
     deck_cx = MOUNT_X + DECK_R - 8.0
     hx = PAD_EDGE_X - PAD_INSET
-    parts = [("deck", Pos(deck_cx, 0, -1.5) * Cylinder(DECK_R, 3.0), (0.8, 0.82, 0.88)),
+    deck = Pos(deck_cx, 0, -1.5) * Cylinder(DECK_R, 3.0)
+    deck -= box(MOUNT_X - SLOT_W / 2, MOUNT_X + SLOT_W / 2, -(SLOT_L - SLOT_W) / 2,
+                (SLOT_L - SLOT_W) / 2, -4, 1)
+    for sy in (-1, 1):
+        deck -= Pos(MOUNT_X, sy * (SLOT_L - SLOT_W) / 2, -1.5) * Cylinder(SLOT_W / 2, 5)
+    parts = [("deck", deck, (0.8, 0.82, 0.88)),
              ("gy_bno085", box(-PCB_X / 2, PCB_X / 2, -PCB_Y / 2, PCB_Y / 2, z, z + PCB_T),
               (0.4, 0.2, 0.65)),
              ("bno085_chip", box(-4.2, 1.0, -2.6, 2.6, z + PCB_T, z + PCB_T + 1.1),

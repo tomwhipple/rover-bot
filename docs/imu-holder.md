@@ -19,8 +19,9 @@ two pictures.
 side down, with no supports and no bridges.
 
 - **Base plate**, 2.4 mm, flat underneath.
-- **Mounting tab** at the rear of the plate: two 3.4 mm holes for M3 screws, side by side 22 mm
-  apart across the rover, so both go through the deck's rear edge slot, with nuts under the deck
+- **Mounting tab** at the rear of the plate: two 3.4 mm holes for M3 screws, side by side 26 mm
+  apart across the rover, so both go through the deck's rear edge slot (about 1 mm of slot
+  left beyond each), with nuts under the deck
   (M3 x 10 suits a deck up to about 4 mm thick). The holes are symmetric about the board's
   centreline: on the rover's centreline both sit at the same depth in the slot, whether it is
   straight or an arc around the deck's centre, and the slot holds the holder square.
@@ -55,12 +56,9 @@ same way.
 | GY-BNO085 board | 15.5 x 25.4 x 0.8 mm; 10 pads at 2.54 mm along one long edge | biped repo, 2026-07-27: the pad pitch and a perspective-corrected photo of the board (`cad/common/dimensions.py` and commit 97789bf3 there) |
 | Board holes | two, 3.15 mm, 20.8 mm apart, 12.9 mm from the pad edge | same photo, two estimates agreeing to about 0.25 mm |
 | Deck | about 200 mm across | `robo/robot.json` `body_radius_m`; the disc in the pictures is a stand-in, and its position against the holder is a guess |
-| Rear edge slot | not measured | the screws need it at least 25.4 mm long (22 mm spacing + 3.4 mm hole) and 3.2 mm wide |
+| Rear edge slot | 3.24 mm wide, 31.19 mm long over its rounded ends: screw centres up to 27.95 mm apart | Tom, calipers, 2026-12-04 (widest reading); its distance from the deck's edge was not measured |
 
 ### Measure before printing
-
-The slot along the deck's rear edge: its length (at least 25.4 mm for the 22 mm screw spacing;
-`MOUNT_DY` in the script otherwise), its width, and whether it is straight or an arc.
 
 The board was never measured with calipers. Before printing, check its outline (15.5 x 25.4) and
 its hole spacing (20.8) and distance from the pad edge (12.9). The pocket allows 0.35 mm a side; an
