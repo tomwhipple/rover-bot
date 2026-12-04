@@ -13,11 +13,16 @@ the twin only moves bytes and applies the outputs.
   torque linear in speed), the wheels matched unless `--wheel-mismatch M` makes the right wheel's gain
   `(1 - M)` of the left's (default 0; the real rover curves right, rover-bot#29); pan servo joint,
   90 degrees = straight ahead, above 90 = left.
-- **Range**: a fan of rays from the `range` site on the pan head, across the pan direction out to
-  `--beam-half-angle` each side (default 15 degrees, provisional: not measured) in 1 degree steps, the
-  nearest hit wins, in cm, 999 beyond 4 m, refreshed every 60 ms; `--beam-half-angle 0` is one ray along
-  the pan. The real PING))) reported one object across 15-35 degrees of head travel and showed a real
-  opening as a 10 degree window (robo-control#89).
+- **Range**: a fan of rays from the `range` site on the pan head, across the sensor's axis out to
+  `--beam-half-angle` each side (default 30 degrees, measured 2026-12-04) in 1 degree steps, the nearest
+  hit wins, in cm, 999 beyond 4 m, refreshed every 60 ms; `--beam-half-angle 0` is one ray along the
+  axis. The axis is `--beam-axis-offset` degrees left of the pan direction (default 8, measured
+  2026-12-04). Both numbers are from the head sweep at a 30 cm bin 0.87 m away
+  (`docs/2026-12-04-slam-measurements.md`): the reading held across 82 degrees of pan, about 30
+  degrees each side for that target at that range (the table against range and target is #39), with its
+  window centred 5 degrees right of the pan's zero while the board sat 3 degrees left of the image's
+  centre. Not measured: the nearest-hit rule (the real reading flipped between two objects in the
+  cone, #41) and rays 1 degree apart miss an object narrower than 7 cm at 4 m.
 - **Cameras**: `mast` (on the pan joint, 0.28 m above the floor) and `overview` (fixed, room corner),
   640x480 JPEG, about 15 fps, MJPEG on `http://127.0.0.1:<port>/mast.mjpg` and `/overview.mjpg`, each part
   with `X-Timestamp-Ns` (capture time, UTC ns). A camera renders only while a client is connected.
@@ -30,7 +35,7 @@ the twin only moves bytes and applies the outputs.
 
     rover_twin.py [--pty-link PATH] [--http-port N] [--pack-mv 11800] [--no-render]
                   [--start X Y YAW_DEG] [--dump-pose-file PATH] [--pose-period S] [--lib PATH] [--model XML]
-                  [--beam-half-angle DEG] [--wheel-mismatch M]
+                  [--beam-half-angle DEG] [--beam-axis-offset DEG] [--wheel-mismatch M]
 
 `--dump-pose-file` rewrites a JSON file (pose, pan, range, the applied PWM, wheel speeds) every 0.1 s
 of sim time, or every `--pose-period`.
@@ -45,8 +50,15 @@ wheels stop against its face with the range reading the free distance to the wal
 still applied; nothing in the stack notices (`tests/test_twin.py::test_low_kerb_stops_the_body_unseen`).
 `posts.xml`: two posts with a gap of 0.30 m between their inner faces, 0.6 m tall, approached straight
 from 2 m. With the default beam the gap reads as the posts from afar and as the wall 1.5 m behind only
-within about 0.54 m of them, where the outermost ray stops reaching a post's inner face; with one ray it
-reads as the wall behind all the way in (`tests/test_twin.py::test_wide_beam_reads_a_gap_as_blocked_until_close`).
+within about 0.2 m of them, where the fan's outermost ray (38 degrees left of the pan: the half-angle plus
+the axis offset) stops reaching a post's inner face; with one ray along the pan (`--beam-half-angle 0
+--beam-axis-offset 0`) it reads as the wall behind all the way in
+(`tests/test_twin.py::test_wide_beam_reads_a_gap_as_blocked_until_close`).
+`bin.xml`: the bin of the 2026-12-04 head sweep, 30 cm wide, face 0.871 m from the camera and 3 degrees
+left of its axis (depth and height guessed). A sweep of the head reads it over pan -41.5 to +33 degrees,
+centre -4.4; the real sweep, -46 to +36, centre -5. The twin's window is 8 degrees narrower: the sensor sits
+5.5 cm ahead of the pan axis and the range is 60 ms old while the head turns 3.75 degrees
+(`tests/test_twin.py::test_bin_window_matches_the_head_sweep`, within 6 degrees of each edge).
 
 ## Nominal numbers (not measured)
 
@@ -64,5 +76,5 @@ With the right wheel 8 % weaker (`--wheel-mismatch 0.08`, the test's value, not 
 command at PWM 100 drifts about 31 degrees right over 2 m of path; with matched wheels it holds its
 heading (`tests/test_twin.py::test_wheel_mismatch_curves_right`).
 
-The range beam's half-angle, 15 degrees, is provisional: the sensor's beam was never measured, only
-its effect on head travel observed (robo-control#89).
+The range beam's half-angle (30 degrees) and its axis (8 degrees left of the pan) are measured, 2026-12-04, for
+one target and one range (see Range); they are not nominal.
