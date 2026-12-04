@@ -78,9 +78,13 @@ land and only what they feed rebuilds.
   `protobuf-compiler` and the zenoh-c and zenoh-cpp Debian packages of the version robo-control uses
   (1.10.2); `deploy` names any that are missing. It also points the Pi's clock at the lab server
   (`pi/timesyncd-lab.conf`, a systemd-timesyncd drop-in: mira on the LAN, then on the Tailnet;
-  robo-control#44), once mira answers with synchronised time.
+  robo-control#44), once mira answers with synchronised time. It also runs `pi/board-clock.sh`, which
+  makes the aLaMode's battery-backed clock (a DS3231 on the Pi's I2C bus) the Pi's boot clock, so a
+  power-off no longer leaves the Pi's time, and its frames' times, wrong until NTP syncs (#40);
+  `make board-clock` runs it alone (`ARGS=--check` only reports).
 - `make deployed` prints what the Pi runs: the record, `roverd --version` and its arguments, the
-  firmware's last hello, the services' states and whether the clock is synchronised, and to what.
+  firmware's last hello, the services' states, whether the clock is synchronised, and to what, and
+  the board's clock (`board-clock.sh --check`).
 - `make upload` compiles the sketch with `arduino-cli` and flashes the aLaMode from the Pi, with
   `roverd`, which owns the serial port, stopped meanwhile. Where `arduino-cli` is on PATH (the lab
   server, mira: #24) it compiles here and copies the hex to the Pi, which then needs only `avrdude`

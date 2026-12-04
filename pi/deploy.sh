@@ -4,8 +4,9 @@
 #
 # Builds pi/rover, pi/rovercam and roverd where their sources changed (roverd with CMake, Release);
 # installs each program, unit file, the time-source drop-in and the deployed record only where it
-# differs from what is installed; restarts a service only when its program, unit or record changed. A
-# failed build stops here and leaves the installed programs as they were.
+# differs from what is installed; sets up the aLaMode's battery-backed clock (pi/board-clock.sh);
+# restarts a service only when its program, unit or record changed. A failed build stops here and
+# leaves the installed programs as they were.
 #
 # The services run as the Pi's `robot` account, which must exist; whoever deploys needs sudo.
 #
@@ -101,6 +102,10 @@ elif ! serves_time "$lab_ntp"; then
 elif put "$src/timesyncd-lab.conf" /etc/systemd/timesyncd.conf.d/50-lab.conf 644; then
   sudo systemctl restart systemd-timesyncd
 fi
+
+# The aLaMode's battery-backed clock as the Pi's boot clock (#40; pi/board-clock.sh says how). It
+# reports what is wrong with the clock and never stops a deploy.
+sh "$src/board-clock.sh" || echo "deploy: the board's clock is not right yet (above); the deploy goes on" >&2
 
 # The record. description_commit is the short hash, as a simulated run's; "-dirty" when the deployed
 # sources differed from it.
