@@ -1,0 +1,15 @@
+<!-- A scenario model of sim/tests/test_twin.py and test_worlds.py: an open floor and two objects in the
+     range sensor's cone from the start pose (0, 0, 0 deg), nothing else within 4 m. The sensor is at
+     x = 0.135 and its axis points 8 degrees left of the pan. A: 0.2 m wide, 1.8 m away on a bearing 7
+     degrees right of the pan; B: 0.3 m wide, 2.45 m away on the sensor's axis. The cone's gain is
+     lower toward A's side and A is nearer, so their echoes are about equal: with the echo model the
+     reading flips between 1.8 m and 2.45 m. Both are taller than the sonar. -->
+<mujoco model="rover-two-objects">
+  <include file="../../worlds/parts/base.xml"/>
+  <include file="../../worlds/parts/rover.xml"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="6 6 0.1" material="tile" friction="0.05 0.005 0.0001"/>
+    <geom name="obj_a" type="box" pos="1.94 -0.2194 0.2" size="0.02 0.1 0.2" material="rug"/>
+    <geom name="obj_b" type="box" pos="2.58 0.3411 0.2" size="0.02 0.15 0.2" material="stripes"/>
+  </worldbody>
+</mujoco>

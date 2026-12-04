@@ -1,0 +1,7 @@
+<!-- Two rooms through a doorway 0.32 m wide, with furniture legs and a couch: the doorway is passable for the body and reads closed to the sonar's cone until close. Start in room A facing it. -->
+<mujoco model="rover-doorway">
+  <include file="parts/base.xml"/>
+  <include file="parts/rover.xml"/>
+  <include file="parts/rooms.xml"/>
+  <include file="parts/furniture.xml"/>
+</mujoco>

@@ -1,0 +1,12 @@
+<!-- Things lower than the range sensor (0.28 m), on the hard floor of room B; the camera sees them, the
+     sonar does not: a board's edge (3 cm high, the kerb of the floor run; nominal), a cable (6 mm across,
+     lying across the lane at y = -1.2), a sheet of paper (a slick patch, 0.2 mm, friction a guess) and a
+     footstool (0.15 m tall, a guess). Sizes are guesses except where the floor run is cited. -->
+<mujoco>
+  <worldbody>
+    <geom name="board" type="box" pos="2.3 0.6 0.015" size="0.04 0.5 0.015" material="board"/>
+    <geom name="cable" type="capsule" fromto="1.5 -1.7 0.003 1.5 -0.7 0.003" size="0.003" material="cable"/>
+    <geom name="paper" type="box" pos="2.2 -1.2 0.0001" size="0.15 0.2 0.0001" material="paper" priority="1" friction="0.25 0.005 0.0001"/>
+    <geom name="footstool" type="box" pos="3.1 -1.4 0.075" size="0.18 0.18 0.075" material="stripes"/>
+  </worldbody>
+</mujoco>

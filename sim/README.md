@@ -24,7 +24,7 @@ the twin only moves bytes and applies the outputs.
   centre. Not measured: the nearest-hit rule (the real reading flipped between two objects in the
   cone, #41) and rays 1 degree apart miss an object narrower than 7 cm at 4 m.
 - **Cameras**: `mast` (on the pan joint, 0.28 m above the floor) and `overview` (fixed, room corner),
-  640x480 JPEG, about 15 fps, MJPEG on `http://127.0.0.1:<port>/mast.mjpg` and `/overview.mjpg`, each part
+  640x480 JPEG (a world: 648x486), about 15 fps, MJPEG on `http://127.0.0.1:<port>/mast.mjpg` and `/overview.mjpg`, each part
   with `X-Timestamp-Ns` (capture time, UTC ns). A camera renders only while a client is connected.
   Rendering and physics share one thread; JPEG encoding runs on another.
 
@@ -36,10 +36,64 @@ the twin only moves bytes and applies the outputs.
     rover_twin.py [--pty-link PATH] [--http-port N] [--pack-mv 11800] [--no-render]
                   [--start X Y YAW_DEG] [--dump-pose-file PATH] [--pose-period S] [--lib PATH] [--model XML]
                   [--beam-half-angle DEG] [--beam-axis-offset DEG] [--wheel-mismatch M]
+                  [--world NAME] [--range-model nearest|echo] [--echo-noise S] [--bus-pose ROBOT_ID]
+                  [--pan-noise DEG] [--frame-jitter-ms MS] [--seed N]
 
 `--dump-pose-file` rewrites a JSON file (pose, pan, range, the applied PWM, wheel speeds) every 0.1 s
 of sim time, or every `--pose-period`.
 The tests use the firmware library if it is built, else a test double in `tests/stub/`.
+
+## Worlds
+
+`worlds/*.xml` are the twin's rooms for developing `roverslam` (docs/slam.md, "Building it without the
+rover"), each a model of its own: `--world NAME` loads one, and its start pose (`twin_start`, in room A facing
+the doorway) is the default `--start`. They are built of `worlds/parts/` (`base.xml`: options, textures,
+materials; `rover.xml`: the rover, a copy of `rover.xml`'s with the real mast camera, kept the same by
+`tests/test_worlds.py::test_worlds_rover_is_the_rovers`; `rooms.xml`, `patches.xml`, `clutter.xml`,
+`furniture.xml`). Plain runs and `rover.xml` are unchanged.
+
+- `doorway`: two rooms, A (3 m x 4 m, carpet) and B (3.5 m x 4 m, tiles), joined by a doorway 0.32 m wide in
+  a partition 0.1 m thick (the body is 0.20 m across); a table on four legs and a couch.
+- `patches`: the doorway rooms and, in room A, a carpet patch and a hard patch on two lanes (y = -1.0 and
+  +1.0, x from -2.8 to -0.4). Same PWM, different speed: 0.24 m/s on the hard patch (what the unpatched floor
+  gives) against 0.13 on the carpet at PWM 100, and 0.047 against 0.015 at PWM 40: the carpet's rolling
+  resistance (0.006) eats a fixed torque of the motors, so its deadband is wider. The hard patch's friction is
+  0.6, the carpet's 1.0; the caster keeps its own friction on both
+  (`tests/test_worlds.py::test_patches_change_the_speed_for_the_same_pwm`).
+- `floor_clutter`: the doorway rooms and, in room B, what the sonar's beam passes over: the board's edge
+  (3 cm), a cable (6 mm), a sheet of paper (slick), a footstool (0.15 m).
+- `home`: all of it.
+
+Sensors in a world, and what each is tied to:
+- **Mast camera**: 648 x 486 and a vertical field of view of 42.06 degrees, so a focal length of 632 px and
+  54.3 degrees across (measured 2026-12-04; the fit puts it between 625 and 646 px). The twin renders at the
+  size of the model's offscreen buffer, so `rover.xml`'s own camera stays 640 x 480.
+- **Textures**: procedural (speckle, checks, stripes), one look per wall and per floor, so a tracker finds
+  corners (`tests/test_worlds.py::test_textures_give_a_tracker_corners` counts them against the plain room's).
+  Colours and sizes are guesses.
+- **Range**: the beam is the measured one (see Range). A world's range model is `echo`
+  (`--range-model`): one object answers per reading, the one with the strongest echo (the strongest ray's
+  gain across the beam over d^2, times a random factor, `--echo-noise`, default 0.5), at that object's
+  nearest hit, so with two objects in the cone the reading flips between them while nothing moves, as the
+  real one did (181-183 and 245-247 cm, motors off, 2026-12-04). That the real sensor flips is measured;
+  the gain across the beam (cos^2, zero at the half-angle), the 1/d^2 law and the noise are guesses, and
+  so is how often each object answers. `--range-model nearest` is the model of #35 and the default
+  outside the worlds.
+- **Patches, board, cable, paper, footstool, furniture, partition**: guesses, except the 3 cm board edge
+  (the floor run of 2026-12-03 and #35). The speed of the unpatched floor is the nominal motor model's,
+  which matches the one floor run (see Nominal numbers).
+- **True pose on the bus**: `--bus-pose ROBOT_ID` publishes a `LabPose` (robo-control `schemas/robo_v1.proto`)
+  on `<ROBO_NS>/lab/pose/<ROBOT_ID>` every `--pose-period` over Zenoh (`ROBO_ZENOH_LISTEN` / `_CONNECT` /
+  `_SCOUTING`, `ROBO_ZENOH_MODE`, as roverd): the twin's world frame, x forward / y left / z up, no tags, no
+  reprojection error, `camera` "twin", `header.sim_time_ns` the sim time, `source_time_ns` the wall clock. It
+  refuses to start without `ROBO_NS` set to a namespace of its own: the lab's default is never used. It
+  needs `robo_v1_pb2` and `zenoh` importable (`make sim-test` generates the module and sets `PYTHONPATH`).
+- **Noise, all off by default**, `--seed` (default 0) makes it repeatable: `--pan-noise DEG` makes the head's
+  actual angle wander about the commanded one, rms DEG with a correlation time of 0.5 s, while the firmware
+  keeps reporting the command (the real head followed the reported pan within 0.7 degrees over -20 to +24,
+  2026-12-04, so 0.7 is a reasonable value; the pan is open loop at 62.5 degrees/s); `--frame-jitter-ms MS`
+  spreads each frame's capture by that much (sigma): the real stream held 15.00 frames a second with no frame
+  late with the motors on, so jitter is for testing a tracker's tolerance, not a measured behaviour.
 
 ## Scenario models
 
@@ -59,6 +113,11 @@ left of its axis (depth and height guessed). A sweep of the head reads it over p
 centre -4.4; the real sweep, -46 to +36, centre -5. The twin's window is 8 degrees narrower: the sensor sits
 5.5 cm ahead of the pan axis and the range is 60 ms old while the head turns 3.75 degrees
 (`tests/test_twin.py::test_bin_window_matches_the_head_sweep`, within 6 degrees of each edge).
+
+`two_objects.xml`: an open floor and two objects in the cone, one 1.8 m away right of the pan and one 2.45 m
+away on the sensor's axis, chosen near the 181-183 and 245-247 cm of the 2026-12-04 still reading; the nearest
+model reads 179 cm, the echo model flips between 179 and 243
+(`tests/test_worlds.py::test_two_objects_flip_the_reading`).
 
 ## Nominal numbers (not measured)
 

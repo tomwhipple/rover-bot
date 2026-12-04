@@ -1,0 +1,26 @@
+<!-- Two rooms joined by a doorway. Room A: x -3 to 0, y -2 to 2, carpet. Room B: x 0 to 3.5, y -2 to 2, hard
+     floor. The partition wall at x = 0 (0.1 m thick, 0.6 m tall) has a doorway 0.32 m wide at y = 0 (the
+     rover's body is 0.20 m across; a little wider than the body, a guess of how tight a real door's
+     clearance looks to a rover this size). The start pose is in room A facing the doorway. Wall heights
+     are above the range sensor's 0.28 m. -->
+<mujoco>
+  <custom>
+    <numeric name="twin_start" data="-2.5 0 0"/>
+  </custom>
+  <worldbody>
+    <geom name="floor_a" type="plane" pos="-1.5 0 0" size="1.55 2.0 0.1" material="carpet" friction="0.05 0.005 0.0001"/>
+    <geom name="floor_b" type="plane" pos="1.8 0 0" size="1.75 2.0 0.1" material="tile" friction="0.05 0.005 0.0001"/>
+
+    <!-- outer walls: inner faces at x = -3 and 3.5, y = +-2 -->
+    <geom name="wall_w" type="box" pos="-3.05 0 0.3" size="0.05 2.1 0.3" material="m_wall_w"/>
+    <geom name="wall_e" type="box" pos="3.55 0 0.3" size="0.05 2.1 0.3" material="m_wall_e"/>
+    <geom name="wall_an" type="box" pos="-1.5 2.05 0.3" size="1.6 0.05 0.3" material="m_wall_an"/>
+    <geom name="wall_as" type="box" pos="-1.5 -2.05 0.3" size="1.6 0.05 0.3" material="m_wall_as"/>
+    <geom name="wall_bn" type="box" pos="1.75 2.05 0.3" size="1.85 0.05 0.3" material="m_wall_bn"/>
+    <geom name="wall_bs" type="box" pos="1.75 -2.05 0.3" size="1.85 0.05 0.3" material="m_wall_bs"/>
+
+    <!-- the partition, with the doorway between y = -0.16 and 0.16 -->
+    <geom name="part_n" type="box" pos="0 1.08 0.3" size="0.05 0.92 0.3" material="m_part_n"/>
+    <geom name="part_s" type="box" pos="0 -1.08 0.3" size="0.05 0.92 0.3" material="m_part_s"/>
+  </worldbody>
+</mujoco>

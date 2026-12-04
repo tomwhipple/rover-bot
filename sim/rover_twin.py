@@ -11,6 +11,7 @@ import math
 import os
 import pathlib
 import queue
+import random
 import signal
 import socketserver
 import sys
@@ -53,10 +54,18 @@ BEAM_RAY_STEP_DEG = 1.0
 # The right wheel's motor gain is (1 - WHEEL_MISMATCH) of the left's: matched wheels by default. The
 # real rover curves right (rover-bot#29); the twin's mismatch is set per run with --wheel-mismatch.
 WHEEL_MISMATCH = 0.0
+# The echo range model (--range-model echo): one object answers per reading, not the nearest. An object's
+# echo is its strongest ray's beam gain over d^2, times a random factor of this log-sigma, redrawn each
+# reading; the strongest echo answers, at that object's nearest hit. Why: with two objects in the cone
+# the real reading flipped between them while nothing moved, 181-183 and 245-247 cm, motors off
+# (docs/2026-12-04-slam-measurements.md). Guesses, not measured: the gain across the beam (cos^2, zero
+# at the half-angle), the 1/d^2 law, the noise.
+ECHO_NOISE = 0.5
+# Noise knobs, all off by default; the seed makes a run repeatable.
+PAN_NOISE_TAU_S = 0.5         # correlation time of the pan's wander
 LOOP_US = 300                 # nominal firmware loop time reported to the core
 STEP_S = 0.001
 RENDER_FPS = 15
-RENDER_W, RENDER_H = 640, 480
 JPEG_QUALITY = 80
 MAX_CATCHUP_S = 0.1
 
@@ -159,12 +168,32 @@ def main():
     ap.add_argument("--http-port", type=int, default=0, help="MJPEG port on 127.0.0.1 (0 = free port)")
     ap.add_argument("--pack-mv", type=int, default=11800)
     ap.add_argument("--no-render", action="store_true")
-    ap.add_argument("--start", nargs=3, type=float, metavar=("X", "Y", "YAW_DEG"), default=[0, 0, 0])
+    ap.add_argument("--start", nargs=3, type=float, metavar=("X", "Y", "YAW_DEG"), default=None,
+                    help="start pose; default: the world's own (twin_start in its model), else 0 0 0")
     ap.add_argument("--dump-pose-file", help="JSON state file, rewritten every --pose-period of sim time")
     ap.add_argument("--pose-period", type=float, default=POSE_PERIOD_S, metavar="S",
                     help="seconds of sim time between pose dumps (default: %(default)s)")
     ap.add_argument("--lib", help="firmware core host library")
     ap.add_argument("--model", default=str(HERE / "rover.xml"))
+    ap.add_argument("--world", metavar="NAME", help="a world of sim/worlds/ (e.g. home), in place of --model")
+    ap.add_argument("--range-model", choices=("nearest", "echo"), default=None,
+                    help="nearest: the nearest hit in the cone answers; echo: one object answers, the one "
+                         "with the strongest echo, so two objects in the cone flip (default: the model's "
+                         "twin_range_echo, else nearest)")
+    ap.add_argument("--echo-noise", type=float, default=ECHO_NOISE, metavar="S",
+                    help="echo model: log-sigma of each object's echo strength per reading "
+                         "(default: %(default)s, a guess)")
+    ap.add_argument("--pan-noise", type=float, default=0.0, metavar="DEG",
+                    help="the pan's actual angle wanders around the commanded one by this much (rms, "
+                         "correlation time %.1f s) while the firmware reports the command; 0 = off "
+                         "(the real head followed the reported pan within 0.7 degrees)" % PAN_NOISE_TAU_S)
+    ap.add_argument("--frame-jitter-ms", type=float, default=0.0, metavar="MS",
+                    help="each frame's capture is this much (sigma, ms) early or late; 0 = off")
+    ap.add_argument("--seed", type=int, default=0, help="seed of the noise (default: %(default)s)")
+    ap.add_argument("--bus-pose", metavar="ROBOT_ID",
+                    help="publish the true pose as a LabPose on <ROBO_NS>/lab/pose/<ROBOT_ID> every "
+                         "--pose-period, over Zenoh (ROBO_ZENOH_* as roverd); needs ROBO_NS set to a "
+                         "namespace of its own, and robo_v1_pb2 and zenoh importable")
     ap.add_argument("--beam-half-angle", type=float, default=BEAM_HALF_ANGLE_DEG, metavar="DEG",
                     help="half-angle of the range sensor's fan of rays around its axis; 0 = one ray "
                          "(default: %(default)s, measured 2026-12-04: ~30 deg each side for a 30 cm bin at 0.87 m)")
@@ -175,6 +204,16 @@ def main():
                     help="the right wheel's motor gain as a fraction below the left's; 0 = matched "
                          "(default), positive curves right (default: %(default)s)")
     args = ap.parse_args()
+    if args.world:
+        wp = HERE / "worlds" / (args.world + ".xml")
+        if not wp.exists():
+            ap.error("no world %r: sim/worlds/ has %s" % (args.world, ", ".join(sorted(
+                f.stem for f in (HERE / "worlds").glob("*.xml")))))
+        args.model = str(wp)
+    if args.bus_pose and os.environ.get("ROBO_NS", "robo") == "robo":
+        ap.error("--bus-pose needs ROBO_NS set to a namespace of its own, never the lab's default")
+    if args.pan_noise < 0 or args.frame_jitter_ms < 0 or args.echo_noise < 0:
+        ap.error("the noise knobs are not negative")
     if not 0 <= args.beam_half_angle < 90:
         ap.error("--beam-half-angle must be in 0..89 degrees")
     if not -45 <= args.beam_axis_offset <= 45:
@@ -199,6 +238,16 @@ def main():
     jid = {n: model.joint(n) for n in ("root", "wheel_l", "wheel_r", "pan")}
     qadr = {n: j.qposadr[0] for n, j in jid.items()}
     vadr = {n: j.dofadr[0] for n, j in jid.items()}
+    def numeric(name, default):
+        i = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_NUMERIC, name)
+        return [float(v) for v in model.numeric_data[model.numeric_adr[i]:model.numeric_adr[i] + model.numeric_size[i]]] \
+            if i >= 0 else default
+
+    if args.start is None:
+        args.start = numeric("twin_start", [0.0, 0.0, 0.0])
+    echo = args.range_model == "echo" if args.range_model else bool(numeric("twin_range_echo", [0])[0])
+    render_w, render_h = int(model.vis.global_.offwidth), int(model.vis.global_.offheight)
+    rng = random.Random(args.seed)
     x0, y0, yaw0 = args.start
     qa = qadr["root"]
     data.qpos[qa:qa + 2] = (x0, y0)
@@ -207,6 +256,27 @@ def main():
     mujoco.mj_forward(model, data)
     rover_bid = model.body("rover").id
     site_id = model.site("range").id
+
+    bus_pub = bus_session = None
+    bus_seq = [0]
+    if args.bus_pose:
+        try:
+            import zenoh
+            import robo_v1_pb2 as pb
+        except ImportError as e:
+            sys.exit("--bus-pose needs zenoh and robo_v1_pb2 (make sim-test sets PYTHONPATH): %s" % e)
+        cfg = zenoh.Config()
+        cfg.insert_json5("mode", json.dumps(os.environ.get("ROBO_ZENOH_MODE", "peer")))
+        for var, key in (("ROBO_ZENOH_LISTEN", "listen/endpoints"), ("ROBO_ZENOH_CONNECT", "connect/endpoints")):
+            eps = [e for e in os.environ.get(var, "").split(",") if e]
+            if eps:
+                cfg.insert_json5(key, json.dumps(eps))
+        if os.environ.get("ROBO_ZENOH_SCOUTING", "1") == "0":
+            cfg.insert_json5("scouting/multicast/enabled", "false")
+        bus_session = zenoh.open(cfg)
+        bus_pub = bus_session.declare_publisher(
+            "%s/lab/pose/%s" % (os.environ["ROBO_NS"], args.bus_pose),
+            reliability=zenoh.Reliability.RELIABLE, congestion_control=zenoh.CongestionControl.BLOCK)
 
     # pty, raw, slave kept open here so the adapter may close and reopen it
     master, slave = os.openpty()
@@ -235,7 +305,7 @@ def main():
         server = Server(("127.0.0.1", args.http_port), make_handler(streams, stop))
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        renderer = mujoco.Renderer(model, RENDER_H, RENDER_W)
+        renderer = mujoco.Renderer(model, render_h, render_w)
         encoder = Encoder(streams)
         encoder.start()
 
@@ -252,6 +322,7 @@ def main():
     next_range = 0.0
     next_render = 0.0
     next_dump = 0.0
+    pan_off = 0.0
     kv, kt = MOTOR_RAD_S_PER_V, MOTOR_STALL_NM_PER_V
     act_l, act_r, act_pan = 0, 1, 2
     right_gain = 1.0 - args.wheel_mismatch
@@ -262,18 +333,28 @@ def main():
                 for i in range(-n_rays, n_rays + 1)] if n_rays else [args.beam_axis_offset]
     beam_cos_sin = [(math.cos(math.radians(a)), math.sin(math.radians(a))) for a in beam_deg]
 
+    ray_gain = [math.cos(0.5 * math.pi * (a - args.beam_axis_offset) / args.beam_half_angle) ** 2
+                if args.beam_half_angle else 1.0 for a in beam_deg]
+
     def measure_range():
         mat = data.site_xmat[site_id].reshape(3, 3)
         origin = data.site_xpos[site_id].copy()
         gid = np.zeros(1, dtype=np.int32)
-        nearest = -1.0
-        for c, s in beam_cos_sin:  # across the pan, level with it; the nearest hit wins
+        hits: dict[int, list[float]] = {}  # geom id -> [nearest hit, strongest gain / d^2]
+        for (c, s), gain in zip(beam_cos_sin, ray_gain):  # across the pan, level with it
             d = np.ascontiguousarray(c * mat[:, 0] + s * mat[:, 1])
             dist = mujoco.mj_ray(model, data, origin, d, None, True, rover_bid, gid)
-            if dist >= 0 and (nearest < 0 or dist < nearest):
-                nearest = dist
-        if nearest < 0 or nearest * 100 > RANGE_MAX_CM:
+            if dist < 0 or dist * 100 > RANGE_MAX_CM:
+                continue
+            h = hits.setdefault(int(gid[0]), [dist, 0.0])
+            h[0] = min(h[0], dist)
+            h[1] = max(h[1], gain / (dist * dist))
+        if not hits:
             return RANGE_NONE_CM
+        if echo:  # one object answers: the strongest echo, its strength redrawn each reading
+            nearest = max(hits.values(), key=lambda h: h[1] * math.exp(rng.gauss(0.0, args.echo_noise)))[0]
+        else:     # the nearest hit wins
+            nearest = min(h[0] for h in hits.values())
         return int(round(nearest * 100))
 
     def dump(t_sim):
@@ -284,10 +365,25 @@ def main():
                  "pan_deg": math.degrees(q[qadr["pan"]]), "range_cm": range_cm,
                  "left_pwm": left.value, "right_pwm": right.value, "pan_cmd": pan.value,
                  "wheel_l": float(data.qvel[vadr["wheel_l"]]), "wheel_r": float(data.qvel[vadr["wheel_r"]])}
-        tmp = args.dump_pose_file + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(state, f)
-        os.replace(tmp, args.dump_pose_file)
+        if args.dump_pose_file:
+            tmp = args.dump_pose_file + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(state, f)
+            os.replace(tmp, args.dump_pose_file)
+        if bus_pub is not None:
+            publish_pose(t_sim, q[qa:qa + 3], (w, qx, qy, qz), yaw)
+
+    def publish_pose(t_sim, pos, quat, yaw_deg):
+        """The true pose as a LabPose in the twin's world frame, as the lab cameras' tag service publishes
+        it (docs/lab-tags.md), with no tags, no reprojection error and no camera of the lab's."""
+        bus_seq[0] += 1
+        m = pb.LabPose(header=pb.Header(source_time_ns=time.time_ns(), synced=True, seq=bus_seq[0],
+                                        sim_time_ns=int(round(t_sim * 1e9))),
+                       robot_id=args.bus_pose, camera="twin", x_m=float(pos[0]), y_m=float(pos[1]),
+                       z_m=float(pos[2]), qw=float(quat[0]), qx=float(quat[1]), qy=float(quat[2]),
+                       qz=float(quat[3]), yaw_deg=yaw_deg, calibrated=True, timestamp_source="camera")
+        assert bus_pub is not None
+        bus_pub.put(m.SerializeToString())
 
     wall0 = time.monotonic()
     sim_t = 0.0
@@ -321,7 +417,10 @@ def main():
                         v = math.copysign(abs(pwm) / 255.0 * v_motor * gain, pwm)
                         tau = kt * (v - data.qvel[vadr[side]] / kv)
                     data.ctrl[act] = tau
-                data.ctrl[act_pan] = math.radians(max(-90, min(pan.value, 90)))
+                if args.pan_noise:  # an Ornstein-Uhlenbeck wander of the actual angle, rms pan_noise
+                    pan_off += -pan_off * STEP_S / PAN_NOISE_TAU_S + math.radians(args.pan_noise) * \
+                        math.sqrt(2 * STEP_S / PAN_NOISE_TAU_S) * rng.gauss(0.0, 1.0)
+                data.ctrl[act_pan] = math.radians(max(-90, min(pan.value, 90))) + pan_off
                 mujoco.mj_step(model, data)
                 sim_t += STEP_S
                 while True:
@@ -338,12 +437,12 @@ def main():
                         tx_pending = b""
 
             if renderer and sim_t >= next_render:
-                next_render = sim_t + 1.0 / RENDER_FPS
+                next_render = sim_t + max(1.0 / RENDER_FPS + rng.gauss(0.0, args.frame_jitter_ms / 1000.0), STEP_S)
                 for path, st in streams.items():
                     if encoder is not None and st.clients > 0 and not encoder.q.full():
                         renderer.update_scene(data, camera=cams[path])
                         encoder.q.put((path, renderer.render().copy(), time.time_ns()))
-            if args.dump_pose_file and sim_t >= next_dump:
+            if (args.dump_pose_file or bus_pub is not None) and sim_t >= next_dump:
                 next_dump = sim_t + args.pose_period
                 dump(sim_t)
             time.sleep(0.001)
@@ -354,6 +453,8 @@ def main():
             if encoder is not None:
                 encoder.q.put(None)
         core.rc_host_free(rc)
+        if bus_session is not None:
+            bus_session.close()
         if link is not None:
             try:
                 link.unlink()

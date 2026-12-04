@@ -1,0 +1,7 @@
+<!-- Room A's carpet and hard patches on two lanes (y = -1.0 and +1.0, x -2.8 to -0.4): the same PWM gives different speeds. -->
+<mujoco model="rover-patches">
+  <include file="parts/base.xml"/>
+  <include file="parts/rover.xml"/>
+  <include file="parts/rooms.xml"/>
+  <include file="parts/patches.xml"/>
+</mujoco>

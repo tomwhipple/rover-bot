@@ -1,0 +1,14 @@
+<!-- Furniture, each its own look. A table in room A by the north wall on four legs (4 cm square, 0.70 m
+     tall: the sonar sees the legs, the top is overhead), a couch against the north wall of room B (0.4 m
+     tall: seen), a plant (a cylinder). Sizes are guesses. -->
+<mujoco>
+  <worldbody>
+    <geom name="table_leg1" type="box" pos="-2.0 1.62 0.35" size="0.02 0.02 0.35" material="wood"/>
+    <geom name="table_leg2" type="box" pos="-1.2 1.62 0.35" size="0.02 0.02 0.35" material="wood"/>
+    <geom name="table_leg3" type="box" pos="-2.0 1.88 0.35" size="0.02 0.02 0.35" material="wood"/>
+    <geom name="table_leg4" type="box" pos="-1.2 1.88 0.35" size="0.02 0.02 0.35" material="wood"/>
+    <geom name="table_top" type="box" pos="-1.6 1.75 0.71" size="0.5 0.2 0.01" material="wood"/>
+    <geom name="couch" type="box" pos="1.8 1.65 0.2" size="0.7 0.3 0.2" material="rug"/>
+    <geom name="plant" type="cylinder" pos="3.2 1.6 0.2" size="0.12 0.2" material="plant"/>
+  </worldbody>
+</mujoco>

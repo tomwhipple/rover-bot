@@ -1,0 +1,18 @@
+<!-- Floor patches, 0.5 mm proud of the floor (the coplanar tops would flicker in the image), each its own friction, rolling resistance and so its
+     own motor deadband: the wheels' torque must beat the rolling resistance before the wheel turns, and
+     the firmware's PWM below that does nothing. The caster has priority 2 (worlds/parts/rover.xml), so it keeps its own
+     friction on a patch: only the wheels feel it. priority="1" makes the patch's contact parameters
+     (condim 6 for the rolling term) the contact's, not the floor's. GUESSES, not measured: only the
+     speed of the unpatched floor is (about 0.2 m/s at PWM 90, the floor runs of 2026-12-03/04). The
+     patches are 2.4 m long on two lanes of room A: carpet at y = -1.0, hard at y = +1.0, entered at
+     x = -2.8. -->
+<mujoco>
+  <worldbody>
+    <!-- a deep-pile carpet: grips, and resists rolling (0.006 m: about 0.13 m/s at PWM 100 against 0.24 on the unpatched floor) -->
+    <geom name="patch_carpet" type="box" pos="-1.6 -1.0 -0.0095" size="1.2 0.4 0.01" material="rug" priority="1"
+          condim="6" friction="1.0 0.005 0.006"/>
+    <!-- a hard, slick floor (tile): less grip (0.6), next to no rolling resistance: as fast as the unpatched floor -->
+    <geom name="patch_hard" type="box" pos="-1.6 1.0 -0.0095" size="1.2 0.4 0.01" material="tile" priority="1"
+          condim="6" friction="0.6 0.005 0.00005"/>
+  </worldbody>
+</mujoco>
