@@ -1,0 +1,43 @@
+<!-- The rover of ../../rover.xml (body, head, actuators), for the worlds. The same bodies and joints,
+     checked by tests/test_twin.py::test_worlds_rover_is_the_rovers; the one difference is the mast
+     caster: priority 2, so that on a floor patch (priority 1) the caster keeps its own friction (0.05) and
+     only the wheels feel the patch; the mast camera: the real one's field of view, 54.3 degrees horizontal (focal length 632 px on a 648 px wide frame,
+     docs/2026-12-04-slam-measurements.md; the fit moves it between 53.3 and 54.8), which on a 648 x 486 frame is
+     42.06 degrees vertical (rover.xml's 60 is the vertical field of view of its 640 x 480 frame). -->
+<mujoco>
+  <worldbody>
+    <body name="rover" pos="0 0 0.043">
+      <freejoint name="root"/>
+      <inertial pos="-0.03 0 0" mass="1.2" diaginertia="0.006 0.006 0.010"/>
+      <geom name="chassis" type="cylinder" size="0.10 0.012" pos="0 0 0" material="chassis" mass="0.001"/>
+      <geom name="deck" type="cylinder" size="0.095 0.005" pos="0 0 0.06" material="deck" mass="0.001" contype="0" conaffinity="0"/>
+      <geom name="caster" type="sphere" size="0.012" pos="-0.08 0 -0.031" friction="0.05 0.001 0.0001" mass="0.001" priority="2"/>
+      <geom name="mast_post" type="cylinder" size="0.008" fromto="0.08 0 0.06 0.08 0 0.237" material="mast" mass="0.001" contype="0" conaffinity="0"/>
+
+      <body name="wheel_l" pos="0 0.09 -0.01">
+        <joint name="wheel_l" type="hinge" axis="0 1 0" damping="0.002" frictionloss="0.02" armature="1e-4"/>
+        <geom type="cylinder" size="0.033 0.01" euler="90 0 0" material="wheel" mass="0.05" friction="1.2 0.005 0.0001"/>
+      </body>
+      <body name="wheel_r" pos="0 -0.09 -0.01">
+        <joint name="wheel_r" type="hinge" axis="0 1 0" damping="0.002" frictionloss="0.02" armature="1e-4"/>
+        <geom type="cylinder" size="0.033 0.01" euler="90 0 0" material="wheel" mass="0.05" friction="1.2 0.005 0.0001"/>
+      </body>
+
+      <!-- pan 0 deg = straight ahead; joint angle = pan, positive = left -->
+      <body name="pan" pos="0.08 0 0.237">
+        <joint name="pan" type="hinge" axis="0 0 1" range="-90 90" limited="true" damping="0.2"/>
+        <inertial pos="0.02 0 0" mass="0.05" diaginertia="1e-4 1e-4 1e-4"/>
+        <geom name="head" type="box" size="0.03 0.04 0.02" pos="0.02 0 0" material="mast" mass="0.001" contype="0" conaffinity="0"/>
+        <camera name="mast" pos="0.05 0 0" xyaxes="0 -1 0 0 0 1" fovy="42.06"/>
+        <!-- the range sensor rides on the head, just ahead of its front face, and turns with the pan -->
+        <site name="range" pos="0.055 0 0" size="0.006"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <motor name="act_l" joint="wheel_l" gear="1" ctrlrange="-1 1"/>
+    <motor name="act_r" joint="wheel_r" gear="1" ctrlrange="-1 1"/>
+    <position name="act_pan" joint="pan" kp="1" ctrlrange="-1.6 1.6"/>
+  </actuator>
+</mujoco>

@@ -1,0 +1,9 @@
+<!-- All of it: two rooms, doorway, patches, floor clutter, furniture. -->
+<mujoco model="rover-home">
+  <include file="parts/base.xml"/>
+  <include file="parts/rover.xml"/>
+  <include file="parts/rooms.xml"/>
+  <include file="parts/patches.xml"/>
+  <include file="parts/clutter.xml"/>
+  <include file="parts/furniture.xml"/>
+</mujoco>

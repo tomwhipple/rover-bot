@@ -1,0 +1,7 @@
+<!-- Things below the sonar in room B: a board's edge, a cable, paper, a footstool. -->
+<mujoco model="rover-floor_clutter">
+  <include file="parts/base.xml"/>
+  <include file="parts/rover.xml"/>
+  <include file="parts/rooms.xml"/>
+  <include file="parts/clutter.xml"/>
+</mujoco>

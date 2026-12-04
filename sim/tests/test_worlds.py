@@ -1,0 +1,410 @@
+"""The twin's worlds for SLAM (sim/worlds/, rover-bot#41): each loads and each has a test that shows its point.
+
+The sensors the worlds fake are tied to the measurements of 2026-12-04 (docs/2026-12-04-slam-measurements.md)
+where there is one, and say so where it is a guess. Rendering tests look at the mast camera's frames."""
+import http.client
+import io
+import json
+import math
+import os
+import pathlib
+import socket
+import statistics
+import subprocess
+import sys
+import time
+import uuid
+import xml.etree.ElementTree as ET
+
+import numpy as np
+import pytest
+
+from test_twin import PoseLog, Twin, lib, read_part  # noqa: F401  (lib is a fixture)
+
+HERE = pathlib.Path(__file__).resolve().parent
+SIM = HERE.parent
+WORLDS = sorted(p.stem for p in (SIM / "worlds").glob("*.xml"))
+MODELS = HERE / "models"
+
+
+@pytest.fixture
+def make_twin(lib, tmp_path):
+    """Twins with extra command-line arguments, each with a directory (and so a pose file) of its own, so
+    that several may run in one test; closed with the test."""
+    made: list[Twin] = []
+
+    def make(*extra):
+        d = tmp_path / ("twin%d" % len(made))
+        d.mkdir()
+        t = Twin(lib, d, *extra)
+        t.wait_pose()
+        made.append(t)
+        return t
+
+    yield make
+    for t in made:
+        t.close()
+
+
+def test_the_worlds_are_there():
+    assert WORLDS == ["doorway", "floor_clutter", "home", "patches"]
+
+
+def _canon(el, drop=()):
+    """An element as nested (tag, sorted attributes, children), the attributes in `drop` left out."""
+    return (el.tag, sorted((k, v) for k, v in el.attrib.items() if k not in drop), [_canon(c, drop) for c in el])
+
+
+def test_worlds_rover_is_the_rovers():
+    """sim/worlds/parts/rover.xml is rover.xml's rover and actuators, but for the mast camera's field of
+    view and the caster's priority (the patches'): rover.xml itself stays as the robo-control room model reads it, so the rover is written twice and
+    this keeps the copies the same."""
+    a, b = ET.parse(SIM / "rover.xml").getroot(), ET.parse(SIM / "worlds" / "parts" / "rover.xml").getroot()
+    body_a = a.find("worldbody/body[@name='rover']")
+    body_b = b.find("worldbody/body[@name='rover']")
+    assert body_a is not None and body_b is not None
+    assert _canon(body_a, drop=("fovy", "priority")) == _canon(body_b, drop=("fovy", "priority"))
+    cam_a, cam_b = body_a.find(".//camera[@name='mast']"), body_b.find(".//camera[@name='mast']")
+    assert cam_a is not None and cam_b is not None
+    assert cam_a.get("fovy") == "60" and cam_b.get("fovy") != "60"
+    assert _canon(a.find("actuator")) == _canon(b.find("actuator"))
+    # the materials the rover's geoms use are in the worlds' base
+    base = ET.parse(SIM / "worlds" / "parts" / "base.xml").getroot()
+    names = {m.get("name") for m in base.findall("asset/material")}
+    used = {g.get("material") for g in body_b.iter("geom") if g.get("material")}
+    assert used <= names
+
+
+@pytest.mark.parametrize("world", WORLDS)
+def test_world_loads(make_twin, world):
+    """Each world starts, with the pose the model names, and the range answers from there."""
+    twin = make_twin("--world", world)
+    p = twin.wait_pose()
+    assert (p["x"], p["y"], p["yaw_deg"]) == pytest.approx((-2.5, 0.0, 0.0), abs=0.01)
+    time.sleep(0.3)
+    p = twin.pose()
+    assert 20 < p["range_cm"] < 400, "the range sees the doorway's partition wall or what is in front"
+
+
+def test_world_name_is_checked(lib, tmp_path):
+    r = subprocess.run([sys.executable, str(SIM / "rover_twin.py"), "--lib", lib, "--world", "nowhere"],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 2 and "doorway" in r.stderr and "home" in r.stderr
+
+
+def test_mast_camera_is_the_real_ones():
+    """The mast camera of every world is 648 x 486 with a focal length of 632 px (measured 2026-12-04, from
+    the board's corners: 625 to 646 px depending on what is fitted, 53.3 to 54.8 degrees across)."""
+    import mujoco
+    for world in WORLDS:
+        m = mujoco.MjModel.from_xml_path(str(SIM / "worlds" / (world + ".xml")))
+        assert (m.vis.global_.offwidth, m.vis.global_.offheight) == (648, 486)
+        cam = m.camera("mast")
+        f_px = 0.5 * 486 / math.tan(math.radians(m.cam_fovy[cam.id]) / 2)
+        hfov = 2 * math.degrees(math.atan(324 / f_px))
+        assert 625 <= f_px <= 646 and 53.3 <= hfov <= 54.8, (world, f_px, hfov)
+
+
+def fetch_frames(twin, name, n):
+    """The first n parts of a camera's stream: (headers, JPEG bytes)."""
+    c = http.client.HTTPConnection("127.0.0.1", twin.http_port, timeout=30)
+    c.request("GET", "/%s.mjpg" % name)
+    r = c.getresponse()
+    out = []
+    for _ in range(n):
+        out.append(read_part(r))
+        r.read(2)  # the CRLF after a part's body, before the next boundary
+    c.close()
+    return out
+
+
+def corner_cells(rgb):
+    """How many 16 x 16 px cells of a frame hold a corner: the smaller eigenvalue of the gradients'
+    structure tensor (summed over 5 x 5 px) above a threshold (500), the Shi-Tomasi measure of what a tracker
+    needs, in numpy."""
+    g = rgb.astype(float).mean(axis=2)
+    gy, gx = np.gradient(g)
+
+    def box(a):
+        c = np.cumsum(np.cumsum(np.pad(a, ((3, 2), (3, 2))), 0), 1)
+        return c[5:, 5:] - c[:-5, 5:] - c[5:, :-5] + c[:-5, :-5]
+    sxx, syy, sxy = box(gx * gx), box(gy * gy), box(gx * gy)
+    lam = 0.5 * (sxx + syy) - np.sqrt(0.25 * (sxx - syy) ** 2 + sxy ** 2)
+    h, w = lam.shape
+    cells = lam[:h // 16 * 16, :w // 16 * 16].reshape(h // 16, 16, w // 16, 16).max(axis=(1, 3))
+    return int((cells > 500).sum())
+
+
+def mast_frame(lib, tmp_path, *args):
+    from PIL import Image
+    try:
+        t = Twin(lib, tmp_path, *args, render=True)
+    except RuntimeError as e:
+        pytest.skip("rendering unavailable: %s" % e)
+    try:
+        hd, body = fetch_frames(t, "mast", 2)[-1]
+        return Image.open(io.BytesIO(body)).convert("RGB"), hd
+    finally:
+        t.close()
+
+
+def test_textures_give_a_tracker_corners(lib, tmp_path):
+    """The home world's mast frame (textured floor and walls, objects with looks of their own) holds many
+    more corners than the plain room's (a checker floor, flat walls) at its start pose, facing the doorway. To
+    look at a frame: run `rover_twin.py --world home` and open http://127.0.0.1:<port>/mast.mjpg."""
+    home, hd = mast_frame(lib, tmp_path, "--world", "home")
+    plain, _ = mast_frame(lib, tmp_path, "--start", "-1", "0", "20")
+    assert home.size == (648, 486) and plain.size == (640, 480)
+    n_home, n_plain = corner_cells(np.asarray(home)), corner_cells(np.asarray(plain))
+    print("corner cells (of %d): home world %d, plain room %d" % (30 * 40, n_home, n_plain))
+    assert n_home >= 2 * n_plain and n_home >= 300
+
+
+# ---- the patches
+
+PATCH_LANES = {"carpet": -1.0, "hard": 1.0}
+PATCH_RUN_S = 6.0
+
+
+def lane_speed(make, lane, pwm):
+    """The speed on a patch's lane at the PWM, m/s: from the pose dump, over the last 4 s of a 6 s run that
+    starts at x = -2.7 and stays well clear of the partition (the range's slowing starts 0.8 m out)."""
+    twin = make("--world", "patches", "--start", "-2.7", str(PATCH_LANES[lane]), "0", "--range-model", "nearest",
+                "--pose-period", "0.05")
+    log = PoseLog(twin)
+    twin.drive_for(pwm, pwm, PATCH_RUN_S)
+    poses = [p for p in log.stop() if p["left_pwm"] > 0]
+    steady = [p for p in poses if p["t"] >= poses[0]["t"] + PATCH_RUN_S - 4]
+    assert steady[-1]["x"] < -1.0, "clear of the partition's slowing"
+    return (steady[-1]["x"] - steady[0]["x"]) / (steady[-1]["t"] - steady[0]["t"])
+
+
+def test_patches_change_the_speed_for_the_same_pwm(make_twin):
+    """The same PWM drives the rover faster on the hard patch than on the carpet, and the carpet's
+    deadband is wider: its speed falls off faster toward a low PWM. The patches' numbers are guesses
+    (sim/README.md); the unpatched floor's speed, which the hard patch matches, is the one the floor run
+    gave (0.21 m/s at level 0.6)."""
+    v = {(lane, pwm): lane_speed(make_twin, lane, pwm) for pwm in (100, 40) for lane in PATCH_LANES}
+    print("m/s at PWM 100 / 40: carpet %.3f / %.3f, hard %.3f / %.3f" % (
+        v["carpet", 100], v["carpet", 40], v["hard", 100], v["hard", 40]))
+    assert v["carpet", 100] > 0.05, "the carpet does not stop it at a working PWM"
+    assert v["hard", 100] > 1.4 * v["carpet", 100]
+    assert 0.2 < v["hard", 100] < 0.3
+    assert v["carpet", 40] > 0.005 and v["hard", 40] > 0.02
+    # the deadband: the carpet's speed against the hard patch's falls with the PWM
+    assert v["carpet", 40] / v["hard", 40] < 0.7 * v["carpet", 100] / v["hard", 100]
+
+
+# ---- the doorway
+
+DOOR_X_M = -0.05  # the partition's near face
+
+
+def test_doorway_is_passable_but_reads_closed_to_the_cone(make_twin):
+    """Driven straight at the doorway (0.32 m wide, the body 0.20 m), the rover goes through into room B;
+    the range reads the partition until the rover is within about 0.2 m of it, as the posts of
+    test_wide_beam_reads_a_gap_as_blocked_until_close do, and then the room behind: the sensor's cone,
+    38 degrees to its widest side, does not fit the doorway from any farther."""
+    twin = make_twin("--world", "doorway", "--range-model", "nearest", "--pose-period", "0.05")
+    log = PoseLog(twin)
+    assert twin.drive_for(80, 80, 40, until=lambda: twin.pose()["x"] > 0.6), "the rover did not get through"
+    poses = log.stop()
+    p = poses[-1]
+    assert abs(p["y"]) < 0.1 and abs(p["yaw_deg"]) < 10, "through the doorway, not along its frame"
+    reads = [(DOOR_X_M - (q["x"] + 0.135), q["range_cm"] / 100.0) for q in poses if q["x"] + 0.135 < DOOR_X_M]
+    far = [(d, r) for d, r in reads if d > 0.3]
+    assert far and all(abs(r - d) < 0.1 for d, r in far), "from 0.3 m out and more the doorway reads as the partition"
+    close = [(d, r) for d, r in reads if d < 0.1]
+    assert close and all(r > d + 0.5 for d, r in close), "within 0.1 m it reads as the room behind"
+    print("doorway: through to x=%.2f, y=%.2f; reads closed from %.2f m out, open inside %.2f m" % (
+        p["x"], p["y"], max(d for d, r in reads if abs(r - d) < 0.1), max(d for d, r in reads if r > d + 0.5)))
+
+
+# ---- below the sonar
+
+def test_cable_is_crossed_and_the_range_never_sees_it(make_twin):
+    """The rover drives over a cable lying across its lane (floor_clutter): it crosses, and the range
+    reading is the empty room's while it does."""
+    twin = make_twin("--world", "floor_clutter", "--start", "0.8", "-1.2", "0", "--range-model", "nearest",
+                     "--pose-period", "0.05")
+    log = PoseLog(twin)
+    assert twin.drive_for(100, 100, 30, until=lambda: twin.pose()["x"] > 1.9)
+    poses = log.stop()
+    assert poses[-1]["x"] > 1.9, "the cable did not stop it"
+    # what the empty room gives the cone from the lane (y = -1.2, the south wall 0.8 m to the right): the
+    # south wall along the cone's right-hand ray (22 degrees right of the heading: 2.14 m) or the east wall
+    # ahead (x = 3.5), whichever is nearer; the cable is not in it
+    during = [p for p in poses if 1.2 <= p["x"] <= 1.8]
+    assert len(during) > 5
+    for p in during:
+        expect = min(0.8 / math.sin(math.radians(22 - p["yaw_deg"])), 3.5 - (p["x"] + 0.135)) * 100
+        assert abs(p["range_cm"] - expect) <= 4, (p["x"], p["range_cm"], expect)
+    near = [p["range_cm"] for p in during]
+    print("cable: crossed x = 1.5, the range followed the empty room's, %d to %d cm across 1.2 to 1.8 m" % (min(near), max(near)))
+
+
+def test_board_edge_stops_the_body_unseen(make_twin):
+    """The board's edge of floor_clutter, 3 cm high across the lane at y = 0.6: the body stops at it and
+    the range reading does not change (the kerb of test_low_kerb_stops_the_body_unseen, in the world)."""
+    twin = make_twin("--world", "floor_clutter", "--start", "1.0", "0.6", "0", "--range-model", "nearest",
+                     "--pose-period", "0.05")
+    log = PoseLog(twin)
+
+    def stalled():
+        ps = log.poses
+        return len(ps) > 25 and ps[-1]["x"] > 1.5 and abs(ps[-1]["x"] - ps[-11]["x"]) < 0.001
+
+    assert twin.drive_for(100, 100, 30, until=stalled), "the rover did not stop at the board"
+    twin.drive_for(100, 100, 1.0)
+    poses = log.stop()
+    assert 2.05 < poses[-1]["x"] < 2.24, "the wheels stop at the board's face (x = 2.26) less their radius"
+    assert max(p["range_cm"] for p in poses[-20:]) - min(p["range_cm"] for p in poses[-20:]) <= 1
+
+
+def test_furniture_legs_are_seen_by_the_sonar(make_twin):
+    """A table leg (4 cm square) stands where the cone sees it: the reading is the leg's face."""
+    twin = make_twin("--world", "doorway", "--start", "-2.6", "1.62", "0", "--range-model", "nearest")
+    time.sleep(0.5)
+    r = twin.pose()["range_cm"]
+    # the sensor at x = -2.465, the leg's near face at x = -2.02
+    assert abs(r - 44.5) <= 2, r
+
+
+# ---- the echo model
+
+def test_two_objects_flip_the_reading(make_twin):
+    """Two objects in the cone: the nearest-hit model reads the near one all the time; the echo model
+    answers with one object per reading and flips between the two with nothing moving, as the real
+    sensor did (181-183 and 245-247 cm in the 2026-12-04 session; the distances here, 179 and 243 cm, are
+    chosen near those, and how often each answers is a guess)."""
+    model = str(MODELS / "two_objects.xml")
+    counts = {}
+    for rm in ("nearest", "echo"):
+        twin = make_twin("--model", model, "--range-model", rm, "--pose-period", "0.06")
+        log = PoseLog(twin)
+        time.sleep(7)
+        reads = [p["range_cm"] for p in log.stop()]
+        counts[rm] = {v: reads.count(v) for v in sorted(set(reads))}
+        assert len(reads) > 80
+    print("nearest %s, echo %s" % (counts["nearest"], counts["echo"]))
+    assert list(counts["nearest"]) == [179]
+    assert sorted(counts["echo"]) == [179, 243], "only the two objects answer"
+    share = counts["echo"][243] / sum(counts["echo"].values())
+    assert 0.15 < share < 0.85, "each answers a good part of the time"
+
+
+def test_worlds_default_to_the_echo_model_and_plain_runs_to_nearest(make_twin):
+    """A world says it is measured so: the doorway world's twin_range_echo. rover.xml's room keeps the
+    nearest hit: its tests, and robo-control's, read the range as before."""
+    import mujoco
+    for world in WORLDS:
+        m = mujoco.MjModel.from_xml_path(str(SIM / "worlds" / (world + ".xml")))
+        i = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_NUMERIC, "twin_range_echo")
+        assert i >= 0 and m.numeric_data[m.numeric_adr[i]] == 1, world
+    m = mujoco.MjModel.from_xml_path(str(SIM / "rover.xml"))
+    assert mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_NUMERIC, "twin_range_echo") < 0
+
+
+# ---- the twin's pose on the bus
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_true_pose_on_the_bus(lib, tmp_path):
+    """--bus-pose publishes the twin's true pose as a LabPose on <ROBO_NS>/lab/pose/<robot>, the shape the
+    lab cameras' tag service uses; each message's pose is the pose dump's at the same sim time."""
+    import zenoh
+    import robo_v1_pb2 as pb
+    ns = "t" + uuid.uuid4().hex[:12]
+    port = free_port()
+    env = {"ROBO_NS": ns, "ROBO_ZENOH_MODE": "peer", "ROBO_ZENOH_SCOUTING": "0",
+           "ROBO_ZENOH_LISTEN": "tcp/127.0.0.1:%d" % port}
+    twin = Twin(lib, tmp_path, "--world", "doorway", "--bus-pose", "rover", "--pose-period", "0.05", env=env)
+    cfg = zenoh.Config()
+    cfg.insert_json5("mode", '"peer"')
+    cfg.insert_json5("connect/endpoints", json.dumps(["tcp/127.0.0.1:%d" % port]))
+    cfg.insert_json5("scouting/multicast/enabled", "false")
+    cfg.insert_json5("scouting/gossip/enabled", "false")
+    session = zenoh.open(cfg)
+    got = []
+    keys = []
+
+    def on_sample(sample):
+        m = pb.LabPose()
+        m.ParseFromString(sample.payload.to_bytes())
+        keys.append(str(sample.key_expr))
+        got.append(m)
+
+    sub = session.declare_subscriber("%s/lab/pose/**" % ns, on_sample)
+    try:
+        log = PoseLog(twin)
+        twin.drive_for(80, 80, 3.0)
+        poses = log.stop()
+    finally:
+        sub.undeclare()
+        session.close()
+        twin.close()
+    assert len(got) > 20 and set(keys) == {"%s/lab/pose/rover" % ns}
+    by_t = {round(p["t"] * 1e9): p for p in poses}
+    matched = 0
+    for m in got:
+        p = by_t.get(m.header.sim_time_ns)
+        if p is None:
+            continue
+        matched += 1
+        assert (m.x_m, m.y_m, m.yaw_deg) == pytest.approx((p["x"], p["y"], p["yaw_deg"]), abs=1e-6)
+        assert m.robot_id == "rover" and m.camera == "twin" and m.calibrated and not m.ambiguous
+        assert abs(m.qw ** 2 + m.qx ** 2 + m.qy ** 2 + m.qz ** 2 - 1) < 1e-6
+        assert abs(m.qz - math.sin(math.radians(m.yaw_deg) / 2)) < 0.02
+        assert abs(m.header.source_time_ns - time.time_ns()) < 60e9
+    assert matched > 20
+    seqs = [m.header.seq for m in got]
+    assert seqs == sorted(seqs) and seqs[0] >= 1
+    assert got[-1].x_m > got[0].x_m + 0.1, "the pose follows the rover"
+
+
+def test_bus_pose_refuses_the_labs_namespace(lib, tmp_path):
+    """Never the default namespace: simulations do not reach the lab's bus."""
+    env = {k: v for k, v in os.environ.items() if k != "ROBO_NS"}
+    r = subprocess.run([sys.executable, str(SIM / "rover_twin.py"), "--lib", lib, "--bus-pose", "rover"],
+                       capture_output=True, text=True, timeout=30, env=env)
+    assert r.returncode == 2 and "ROBO_NS" in r.stderr
+
+
+# ---- noise
+
+def test_pan_noise_is_off_by_default_and_wanders_when_asked(make_twin):
+    """The pan holds its commanded angle by default; with --pan-noise 1 it wanders about it (about 1 degree
+    rms: the real head followed the reported pan within 0.7 degrees, 2026-12-04) while the firmware keeps
+    reporting the command."""
+    rms = {}
+    for noise in ("0", "1"):
+        twin = make_twin("--pan-noise", noise, "--pose-period", "0.05", "--seed", "3")
+        log = PoseLog(twin)
+        time.sleep(8)
+        poses = log.stop()
+        assert all(p["pan_cmd"] == 0 for p in poses)
+        rms[noise] = statistics.pstdev(p["pan_deg"] for p in poses)
+    print("pan wander rms: off %.3f deg, --pan-noise 1: %.3f deg" % (rms["0"], rms["1"]))
+    assert rms["0"] < 0.05 and 0.3 < rms["1"] < 3.0
+
+
+def test_frame_jitter_is_off_by_default_and_spreads_the_capture_times(lib, tmp_path):
+    """Frame capture times are spaced evenly by default and with --frame-jitter-ms 25 they are not."""
+    spread = {}
+    for jitter in ("0", "25"):
+        try:
+            t = Twin(lib, tmp_path, "--world", "doorway", "--frame-jitter-ms", jitter, render=True)
+        except RuntimeError as e:
+            pytest.skip("rendering unavailable: %s" % e)
+        try:
+            stamps = [int(hd["X-Timestamp-Ns"]) for hd, _ in fetch_frames(t, "mast", 40)][5:]
+        finally:
+            t.close()
+        gaps = [(b - a) / 1e6 for a, b in zip(stamps, stamps[1:])]
+        spread[jitter] = statistics.pstdev(gaps)
+    print("frame spacing sigma: off %.1f ms, 25 ms jitter %.1f ms" % (spread["0"], spread["25"]))
+    assert spread["25"] > 2 * spread["0"] and spread["25"] > 10

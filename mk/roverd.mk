@@ -50,6 +50,10 @@ _roverd_units: $(ROVERD_BIN)
 
 roverd: $(ROVERD_BIN) ## build pi/roverd (the rover's bus adapter) into build/roverd (ROBO_CONTROL_BUILD=dir: dir/roverd)
 
+# built with the rest of what the tests build from (`generated`) so that sim-test and roverd-test, run side
+# by side in the pre-push hook, find it up to date
+generated: $(_roverd_py)/robo_v1_pb2.py
+
 $(_roverd_py)/robo_v1_pb2.py: $(_roverd_proto)
 	@mkdir -p $(@D)
 	protoc -I$(_roverd_rc)/schemas --python_out=$(@D) $<

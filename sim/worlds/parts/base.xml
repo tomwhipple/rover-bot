@@ -1,0 +1,67 @@
+<!-- What every world shares: the options of ../../rover.xml, the rover's materials, and the textures and
+     materials of the rooms. The mast camera renders at 648 x 486, the real one's size
+     (docs/2026-12-04-slam-measurements.md); the twin renders at the size the model's offscreen buffer
+     has. Textures are procedural (speckle, checks, stripes, marks): corner tracking and keyframe
+     matching need something in the image, and nothing here is a photograph. The colours are guesses. -->
+<mujoco>
+  <compiler angle="degree"/>
+  <option timestep="0.001" gravity="0 0 -9.81"/>
+  <visual>
+    <global offwidth="648" offheight="486"/>
+    <quality shadowsize="2048"/>
+    <headlight ambient="0.45 0.45 0.45" diffuse="0.5 0.5 0.5" specular="0 0 0"/>
+    <map znear="0.01" zfar="20"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.75 0.85 0.95" rgb2="0.35 0.4 0.5" width="256" height="256"/>
+    <!-- floors: a speckled carpet, a hard floor of tiles with grout lines -->
+    <texture name="carpet_tex" type="2d" builtin="flat" rgb1="0.58 0.47 0.37" rgb2="0.58 0.47 0.37" width="256" height="256" mark="random" markrgb="0.22 0.15 0.11" random="0.25"/>
+    <texture name="tile_tex" type="2d" builtin="checker" rgb1="0.80 0.79 0.74" rgb2="0.66 0.66 0.64" width="256" height="256" mark="edge" markrgb="0.25 0.25 0.25"/>
+    <texture name="rug_tex" type="2d" builtin="checker" rgb1="0.55 0.20 0.20" rgb2="0.85 0.75 0.55" width="128" height="128" mark="cross" markrgb="0.15 0.10 0.10"/>
+    <!-- walls, one look each -->
+    <texture name="plaster_tex" type="2d" builtin="flat" rgb1="0.90 0.86 0.76" rgb2="0.90 0.86 0.76" width="256" height="256" mark="random" markrgb="0.50 0.44 0.34" random="0.12"/>
+    <texture name="brick_tex" type="2d" builtin="checker" rgb1="0.62 0.30 0.22" rgb2="0.52 0.24 0.18" width="256" height="128" mark="edge" markrgb="0.80 0.78 0.72"/>
+    <texture name="panel_tex" type="2d" builtin="checker" rgb1="0.18 0.30 0.48" rgb2="0.45 0.60 0.78" width="256" height="256" mark="cross" markrgb="0.05 0.08 0.12"/>
+    <texture name="wood_tex" type="2d" builtin="flat" rgb1="0.58 0.40 0.22" rgb2="0.58 0.40 0.22" width="256" height="256" mark="random" markrgb="0.25 0.14 0.06" random="0.2"/>
+    <texture name="stripe_tex" type="2d" builtin="checker" rgb1="0.25 0.55 0.35" rgb2="0.85 0.88 0.80" width="64" height="64"/>
+    <material name="carpet" texture="carpet_tex" texuniform="true" texrepeat="2 2"/>
+    <material name="tile" texture="tile_tex" texuniform="true" texrepeat="2 2"/>
+    <material name="rug" texture="rug_tex" texuniform="true" texrepeat="2 2"/>
+    <material name="wood" texture="wood_tex" texuniform="true" texrepeat="1 1"/>
+    <material name="stripes" texture="stripe_tex" texuniform="true" texrepeat="4 4"/>
+    <!-- one material per wall: the texture is stretched once over a box's face, so its repeats follow
+         the wall's length (one repeat of a texture is 0.4 m of wall) -->
+    <material name="m_wall_w" texture="brick_tex" texrepeat="10.5 1.5"/>
+    <material name="m_wall_e" texture="panel_tex" texrepeat="10.5 1.5"/>
+    <material name="m_wall_an" texture="plaster_tex" texrepeat="8 1.5"/>
+    <material name="m_wall_as" texture="wood_tex" texrepeat="8 1.5"/>
+    <material name="m_wall_bn" texture="stripe_tex" texrepeat="9.25 1.5"/>
+    <material name="m_wall_bs" texture="brick_tex" texrepeat="9.25 1.5"/>
+    <material name="m_part_n" texture="panel_tex" texrepeat="4.6 1.5"/>
+    <material name="m_part_s" texture="plaster_tex" texrepeat="4.6 1.5"/>
+    <material name="board" rgba="0.75 0.62 0.40 1"/>
+    <material name="cable" rgba="0.05 0.05 0.05 1"/>
+    <material name="paper" rgba="0.97 0.97 0.95 1"/>
+    <material name="plant" rgba="0.15 0.5 0.2 1"/>
+    <material name="chassis" rgba="0.15 0.15 0.18 1"/>
+    <material name="deck" rgba="0.2 0.6 0.9 1"/>
+    <material name="wheel" rgba="0.95 0.8 0.1 1"/>
+    <material name="mast" rgba="0.9 0.9 0.9 1"/>
+  </asset>
+
+  <custom>
+    <!-- the worlds' sonar answers with one object per reading (rover_twin.py, range model echo) -->
+    <numeric name="twin_range_echo" data="1"/>
+  </custom>
+
+  <default>
+    <geom condim="3" friction="1 0.005 0.0001"/>
+  </default>
+
+  <worldbody>
+    <light pos="0 0 3.5" dir="0 0 -1" diffuse="0.6 0.6 0.6" castshadow="true"/>
+    <body name="look" pos="0.2 0 0.1"/>
+    <camera name="overview" pos="-2.8 -3.6 4.2" mode="targetbody" target="look" fovy="65"/>
+  </worldbody>
+</mujoco>

@@ -22,8 +22,8 @@ test: host sim-test roverd-test pi-test opencv-test ## every test that runs on t
 
 host: $(CORE_BUILD)/.host.ok ## the firmware core's host test, under ASan/UBSan
 
-sim-test: rover-core-lib ## the simulated twin's tests, in parallel workers (ROVER_CORE_LIB=path picks another firmware library)
-	$(call run_pytest,PYTHONDONTWRITEBYTECODE=1,sim/tests)
+sim-test: rover-core-lib $(_roverd_py)/robo_v1_pb2.py ## the simulated twin's tests, in parallel workers (ROVER_CORE_LIB=path picks another firmware library; the generated robo_v1_pb2 is for the twin's pose on the bus)
+	$(call run_pytest,PYTHONPATH=$(abspath $(_roverd_py)) PYTHONDONTWRITEBYTECODE=1,sim/tests)
 
 roverd-test: _roverd_units $(_roverd_py)/robo_v1_pb2.py ## build roverd and run its unit tests, then its bus tests in parallel workers
 	$(ROVERD_BUILD)/roverd_units
