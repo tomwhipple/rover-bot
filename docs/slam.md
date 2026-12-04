@@ -58,8 +58,9 @@ Off the Pi:
 
 Everything `roverslam` fuses is stamped on the Pi's boot clock: a frame's exposure start (the
 sensor timestamp), a State's arrival from the firmware, an IMU sample. The wall clock is used only
-for what leaves the Pi. A step in the wall clock (the Pi has no battery clock and syncs after
-boot) therefore cannot shift a frame against the telemetry.
+for what leaves the Pi. The wall clock starts from the aLaMode's battery-backed clock
+(`pi/board-clock.sh`) and NTP then corrects it; a step in it therefore cannot shift a frame against
+the telemetry.
 
 ## Where the rover is: odometry
 
