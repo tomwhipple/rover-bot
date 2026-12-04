@@ -135,22 +135,14 @@ How Claude uses it: it runs `ssh rover rover snap > look.jpg`, looks at the pict
 
 Stage 2, later: an AprilTag on the biped's torso. A loop on the Pi keeps the tag centred, pan first and wheels second, and holds the stand-off distance. Add a `rover record` command then, so falls are captured at full frame rate. That loop is the core logic and stays in C++.
 
-## Self-driving and SLAM (secondary goal)
+## Self-driving and SLAM
 
-These come after the camera works, but the rover needs two things it does not have: a way to measure its own motion and a sensor that can see walls.
+The rover maps the rooms and explores them with what it has, the pan camera and the sonar on the head: the design is [slam.md](slam.md). Two additions would each make it better and neither is required:
 
-1. **Remote-driven camera.** The build above. No new parts.
-2. **Tag follow.** Keeps the biped in frame. No new parts.
-3. **Self-driving with obstacle avoidance.** Needs wheel encoders, because the TT gearmotors have none. Slotted-disc encoders for these motors cost about $5 a pair and go on D2 and D3, the ATmega's two interrupt pins, both free in this pin map. The ultrasonic sensor is enough for stopping short of things.
-4. **SLAM.** Needs a 2D lidar on the top deck, about $70 to $100, on a Pi USB port. The ultrasonic sensor is too coarse to map with, and camera-only SLAM on a Pi 4 with this camera is heavy and fragile. A BNO085 like the biped's would steady the heading if one is spare.
+- **Wheel encoders.** The TT gearmotors have none. Slotted-disc encoders go on D2 and D3, the ATmega's two interrupt pins, which this pin map keeps free.
+- **A 2D lidar** on a Pi USB port. The mast sits at the front edge so the centre of the top deck stays clear for one.
 
-Choices made now to keep that path open:
-
-- The mast sits at the front edge, so the centre of the top deck stays clear for a lidar.
-- D2 and D3 stay unused until the encoders arrive.
-- The Pi code is C++, the language of the usual lidar SLAM stack (ROS 2 with slam\_toolbox). The serial code in `rover` becomes the base driver there.
-
-One decision is deferred: the Pi's OS. Raspberry Pi OS is quickest for the camera today, while ROS 2 installs most easily on Ubuntu. Start on Raspberry Pi OS and revisit at stage 4. Part prices and the ROS 2 note are from memory, not looked up.
+The Pi stays on Raspberry Pi OS and the Pi-side code is C++ on the robo-control bus; ROS 2 is not used.
 
 ## Safety
 
