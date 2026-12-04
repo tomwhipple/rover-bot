@@ -1,0 +1,11 @@
+<!-- A scenario model of sim/tests/test_twin.py: the room of rover.xml with the bin of the 2026-12-04 head
+     sweep (docs/2026-12-04-slam-measurements.md): 30 cm wide, its face 0.871 m from the camera and
+     bearing 3 degrees left of the camera's axis at pan 0 (the camera is 0.13 m ahead of the centre:
+     face at x = 1.001, centre at y = 0.871 tan 3 deg). Taller than the sonar's 0.28 m. Its depth
+     (0.3 m) and height are guesses. -->
+<mujoco model="rover-bin">
+  <include file="../../rover.xml"/>
+  <worldbody>
+    <geom name="bin" type="box" pos="1.151 0.0457 0.2" size="0.15 0.15 0.2" material="crate"/>
+  </worldbody>
+</mujoco>

@@ -422,38 +422,41 @@ def test_low_kerb_stops_the_body_unseen(make_twin):
 
 # Two posts at x = 1 m with a gap of 0.30 m between their inner faces (models/posts.xml), more than the
 # body's 0.20 m: approached straight, the rover fits through. With the default beam the gap reads as the
-# posts from afar and opens only inside this distance of them (nominally 0.54 m: where the outermost
-# ray's 15 degrees no longer reaches a post's inner face); with one ray it reads as the wall behind
-# all the way in.
+# posts from afar and opens only inside this distance of them (about 0.19 m, a little more for the
+# post's thickness: where the fan's outermost ray, 38 degrees on the left (the measured 30 degree
+# half-angle plus the sensor's 8 degrees left of the pan), no longer reaches a post's inner face; the
+# right side's 22 degrees stops reaching it at 0.37 m); with one ray along the pan it reads as the
+# wall behind all the way in.
 POSTS_MODEL = HERE / "models" / "posts.xml"
 POSTS_X_M = 1.0
-POSTS_OPENS_WITHIN_M = (0.4, 0.7)
+POSTS_OPENS_WITHIN_M = (0.1, 0.3)
 
 
-@pytest.mark.parametrize("half_angle", [None, "0"], ids=["beam-15deg", "one-ray"])
+@pytest.mark.parametrize("half_angle", [None, "0"], ids=["measured-beam", "one-ray"])
 def test_wide_beam_reads_a_gap_as_blocked_until_close(make_twin, half_angle):
     """The range sensor's wide beam: a gap the rover fits through reads as blocked from far and opens
     only close in with the fan of rays; with a single ray it reads open all the way. What the wander
     does with that reading is robo-control#89's, not this test."""
-    beam = [] if half_angle is None else ["--beam-half-angle", half_angle]
+    beam = [] if half_angle is None else ["--beam-half-angle", half_angle, "--beam-axis-offset", "0"]
     twin = make_twin("--model", str(POSTS_MODEL), "--start", "-1.0", "0", "0", "--pose-period", "0.05", *beam)
     log = PoseLog(twin)
 
     def near():
-        return twin.pose()["x"] + 0.135 >= POSTS_X_M - 0.3
+        return twin.pose()["x"] + 0.135 >= POSTS_X_M - 0.12
 
     assert twin.drive_for(80, 80, 30, until=near)
     poses = log.stop()
     # (distance from the sensor to the posts, the reading), in metres; the wall behind is 1.5 m beyond
     reads = [(POSTS_X_M - p["x"] - 0.135, p["range_cm"] / 100.0) for p in poses]
-    assert reads[-1][0] <= 0.3 and reads[0][0] > 1.8
+    assert reads[-1][0] <= 0.15 and reads[0][0] > 1.8
     if half_angle is not None:
         assert all(abs(r - d - 1.5) < 0.05 for d, r in reads), "one ray reads the wall behind all the way"
         print("one ray: the gap reads as the wall behind from %.2f m in to %.2f m" % (reads[0][0], reads[-1][0]))
         return
     blocked = [(d, r) for d, r in reads if r < d + 0.2]
     open_ = [(d, r) for d, r in reads if r > d + 0.5]
-    assert blocked and all(abs(r - d) < 0.05 for d, r in blocked), "from afar the gap reads as the posts"
+    # (a hit on a post's inner face, a slant ray close in, reads up to 0.06 m past the posts' plane)
+    assert blocked and all(abs(r - d) < 0.08 for d, r in blocked), "from afar the gap reads as the posts"
     assert open_ and all(abs(r - d - 1.5) < 0.05 for d, r in open_), "close in, as the wall behind"
     assert len(blocked) + len(open_) == len(reads), "no reading in between"
     d_blocked, d_open = min(d for d, _ in blocked), max(d for d, _ in open_)
@@ -461,6 +464,41 @@ def test_wide_beam_reads_a_gap_as_blocked_until_close(make_twin, half_angle):
           % (d_blocked, d_open))
     assert POSTS_OPENS_WITHIN_M[0] <= d_blocked <= POSTS_OPENS_WITHIN_M[1]
     assert POSTS_OPENS_WITHIN_M[0] <= d_open <= POSTS_OPENS_WITHIN_M[1]
+
+
+# The bin of models/bin.xml is the target of the real head sweep of 2026-12-04: 30 cm wide, 0.871 m from
+# the camera, 3 degrees left of its axis. The real sensor read it, 87 to 91 cm, for pan -46 to +36 degrees
+# (docs/2026-12-04-slam-measurements.md). The twin's window is the bin's 20 degrees plus the beam's
+# 30 degrees each side, about the sensor's axis 8 degrees left of the pan: -45 to +35 ideally, and
+# -41.5 to +33 in the twin's sweep (74 degrees wide, the real one 82: the sensor sits 5.5 cm ahead of the
+# pan axis, so it shifts sideways as the head turns, and the range is 60 ms old at 62.5 deg/s).
+BIN_MODEL = HERE / "models" / "bin.xml"
+BIN_WINDOW_DEG = (-46.0, 36.0)
+BIN_WINDOW_TOLERANCE_DEG = 6.0
+
+
+def test_bin_window_matches_the_head_sweep(make_twin):
+    """A head sweep at the bin: the reading is the bin over the window the real sweep measured, within a
+    few degrees (6), and the wall behind outside it; the window is centred left of the pan's zero, as the
+    real one was (centre -5 degrees)."""
+    twin = make_twin("--model", str(BIN_MODEL), "--pose-period", "0.02")
+    twin.send("P -60")
+    time.sleep(2.5)
+    log = PoseLog(twin)
+    twin.send("P 60")
+    time.sleep(2.5)
+    poses = log.stop()
+    sweep = [(p["pan_deg"], p["range_cm"]) for p in poses if -62 < p["pan_deg"] < 62]
+    assert len(sweep) > 40
+    on_bin = [pan for pan, cm in sweep if 84 <= cm <= 92]
+    off_bin = [pan for pan, cm in sweep if cm > 120]
+    assert len(on_bin) + len(off_bin) >= len(sweep) - 4, "readings are the bin or something much farther"
+    lo, hi = min(on_bin), max(on_bin)
+    print("bin window: pan %.1f to %.1f deg (centre %.1f); measured %.0f to %.0f"
+          % (lo, hi, (lo + hi) / 2, *BIN_WINDOW_DEG))
+    assert abs(lo - BIN_WINDOW_DEG[0]) <= BIN_WINDOW_TOLERANCE_DEG
+    assert abs(hi - BIN_WINDOW_DEG[1]) <= BIN_WINDOW_TOLERANCE_DEG
+    assert all(lo <= pan <= hi for pan in on_bin) and not any(lo < pan < hi for pan in off_bin)
 
 
 def test_pivot_directions(twin):

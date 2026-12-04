@@ -39,11 +39,16 @@ RANGE_MAX_CM = 400
 RANGE_NONE_CM = 999
 RANGE_PERIOD_S = 0.060
 POSE_PERIOD_S = 0.1         # sim time between pose dumps
-# The range sensor's beam: a fan of rays across the pan direction out to the half-angle, one ray every
-# BEAM_RAY_STEP_DEG, nearest hit wins. The real PING))) reported one object across 15-35 degrees of
-# head travel and showed a real opening as a 10 degree window (robo-control#89); the half-angle is
-# provisional, not measured, and 0 is one ray along the pan.
-BEAM_HALF_ANGLE_DEG = 15.0
+# The range sensor's beam: a fan of rays across the sensor's axis out to the half-angle, one ray every
+# BEAM_RAY_STEP_DEG, nearest hit wins. Measured 2026-12-04 (docs/2026-12-04-slam-measurements.md, head
+# sweep): a 30 cm wide bin at 0.87 m held the real sensor's reading across 82 degrees of pan, about 30
+# degrees to each side of its axis, for that target at that range (the table against range and target
+# is rover-bot#39). The same sweep put the sensor's axis about 8 degrees to the left of the camera's:
+# the window centred near -5 degrees of pan, the board 3 degrees left of the image centre at pan 0.
+# A half-angle of 0 is one ray along the axis. Nearest-hit is not measured: the real reading flipped
+# between two objects in the cone (rover-bot#41).
+BEAM_HALF_ANGLE_DEG = 30.0
+BEAM_AXIS_OFFSET_DEG = 8.0
 BEAM_RAY_STEP_DEG = 1.0
 # The right wheel's motor gain is (1 - WHEEL_MISMATCH) of the left's: matched wheels by default. The
 # real rover curves right (rover-bot#29); the twin's mismatch is set per run with --wheel-mismatch.
@@ -161,14 +166,19 @@ def main():
     ap.add_argument("--lib", help="firmware core host library")
     ap.add_argument("--model", default=str(HERE / "rover.xml"))
     ap.add_argument("--beam-half-angle", type=float, default=BEAM_HALF_ANGLE_DEG, metavar="DEG",
-                    help="half-angle of the range sensor's fan of rays around the pan direction; "
-                         "0 = one ray (default: %(default)s, provisional)")
+                    help="half-angle of the range sensor's fan of rays around its axis; 0 = one ray "
+                         "(default: %(default)s, measured 2026-12-04: ~30 deg each side for a 30 cm bin at 0.87 m)")
+    ap.add_argument("--beam-axis-offset", type=float, default=BEAM_AXIS_OFFSET_DEG, metavar="DEG",
+                    help="the range sensor's axis, left of the pan direction (the camera's axis) "
+                         "(default: %(default)s, measured 2026-12-04)")
     ap.add_argument("--wheel-mismatch", type=float, default=WHEEL_MISMATCH, metavar="M",
                     help="the right wheel's motor gain as a fraction below the left's; 0 = matched "
                          "(default), positive curves right (default: %(default)s)")
     args = ap.parse_args()
     if not 0 <= args.beam_half_angle < 90:
         ap.error("--beam-half-angle must be in 0..89 degrees")
+    if not -45 <= args.beam_axis_offset <= 45:
+        ap.error("--beam-axis-offset must be in -45..45 degrees")
     if not -1 < args.wheel_mismatch < 1:
         ap.error("--wheel-mismatch must be in -1..1: both wheels keep a gain")
 
@@ -245,10 +255,11 @@ def main():
     kv, kt = MOTOR_RAD_S_PER_V, MOTOR_STALL_NM_PER_V
     act_l, act_r, act_pan = 0, 1, 2
     right_gain = 1.0 - args.wheel_mismatch
-    # the fan's angles across the pan, in the head's frame: the pan ray and, each side of it, rays out
-    # to the half-angle, the half-angle included; one ray at 0
+    # the fan's angles across the pan, in the head's frame: the sensor's axis (offset left of the pan) and,
+    # each side of it, rays out to the half-angle, the half-angle included; one ray at the axis
     n_rays = int(round(args.beam_half_angle / BEAM_RAY_STEP_DEG))
-    beam_deg = [i * args.beam_half_angle / n_rays for i in range(-n_rays, n_rays + 1)] if n_rays else [0.0]
+    beam_deg = [args.beam_axis_offset + i * args.beam_half_angle / n_rays
+                for i in range(-n_rays, n_rays + 1)] if n_rays else [args.beam_axis_offset]
     beam_cos_sin = [(math.cos(math.radians(a)), math.sin(math.radians(a))) for a in beam_deg]
 
     def measure_range():
