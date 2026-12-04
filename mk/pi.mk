@@ -1,5 +1,5 @@
 ##@ On the Pi: these act on PI_HOST over ssh; the sources are copied to ~/PI_DIR first
-.PHONY: sync deploy deployed hw-check drive-check firmware firmware-deps fw-send upload
+.PHONY: sync deploy deployed board-clockhw-check drive-check firmware firmware-deps fw-send upload
 
 # By checksum, without the times: a file whose content changed lands newer than the last build on
 # the Pi, whatever its time here, and an unchanged one keeps its time, so nothing rebuilds.
@@ -32,6 +32,10 @@ deployed: ## what PI_HOST runs: the deployed record, roverd's version and argume
 	    echo "$$s: $$(systemctl is-active $$s), $$(systemctl is-enabled $$s), since $$(systemctl show -P ActiveEnterTimestamp $$s)"; \
 	  done; \
 	  echo "clock: synchronised $$(timedatectl show -P NTPSynchronized), server $$(timedatectl show-timesync -P ServerName 2>/dev/null)"'
+	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-clock.sh || true
+
+board-clock: ## the aLaMode's battery-backed clock on PI_HOST: set it up and report (ARGS=--check: report only)
+	ssh $(PI_HOST) sh -s -- $(ARGS) < pi/board-clock.sh
 
 # Against the real rover on the default bus namespace. It moves the pan; it refuses to send motion
 # unless the firmware reports LOW_PACK (the drive motors unpowered).
