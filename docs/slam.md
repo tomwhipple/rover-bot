@@ -91,7 +91,8 @@ is used only while the reading stays on one object (no jump) and as a check on t
 
 **From the IMU, when fitted.** The gyro gives the turn rate between frames, during fast pivots
 when the image blurs, in the dark and while the head pans. The tilt corrects the floor geometry
-when the body pitches, and a pitch step marks a kerb being climbed.
+when the body pitches, and a pitch step marks a kerb being climbed. The spare BNO085 goes on the
+Pi's I2C bus 1, which the board's clock already uses: [wiring](img/imu-wiring.svg) (#43).
 
 ### Surfaces
 
