@@ -204,30 +204,35 @@ The vocabulary is open. The Pi chooses the keyframes, so the model sees a few fr
 What the hardware offers, and what each part of the design does with it.
 
 - **NEON.** The Cortex-A72 has NEON (Advanced SIMD) and nothing newer: no SVE, no dot-product or
-  half-float extensions. Everything is built `-O3 -mcpu=cortex-a72` with link-time optimisation.
-  The image work is OpenCV's (pyramids, gradients, corner detection, Lucas-Kanade, descriptors),
-  which has NEON paths for these; JPEG is libjpeg-turbo's NEON code; the filter and the graph are
-  Eigen, which vectorises with NEON. The loops written here (cone and arc updates on the grid,
-  ray casts, the floor follower) work on 8- or 16-bit cells in rows so the compiler vectorises
-  them, and where it does not they are written with OpenCV's universal intrinsics. Each
-  vectorised loop has a scalar twin and a test that the two agree.
+  half-float extensions. The image work is OpenCV's (pyramids, gradients, corner detection,
+  Lucas-Kanade, descriptors); Debian's build has NEON as its baseline and TBB for threads. JPEG
+  is libjpeg-turbo's NEON code; the filter and the graph are Eigen, which vectorises with NEON.
+  What is written here is built `-O3 -mcpu=cortex-a72` with link-time optimisation. That flag
+  changes nothing measurable in the tracking path, whose time is inside OpenCV; it is for the
+  loops written here (cone and arc updates on the grid, ray casts, the floor follower), which
+  work on 8- or 16-bit cells in rows so the compiler vectorises them, and where it does not are
+  written with OpenCV's universal intrinsics. Each vectorised loop has a scalar twin and a test
+  that the two agree.
 - **Four cores.** One thread per stage, each kept to a core: frames in and tracking; filter and
   map; graph, keyframes and saving; the fourth core is left to `roverd` and `rovercam`. Stages
   pass fixed-size buffers through queues; nothing in the per-frame path allocates.
-- **The camera's ISP.** The ISP scales and converts in hardware and can give a second, small
-  stream beside the main one. `roverslam` takes its luma plane as the tracking image: no JPEG
-  decode, no colour conversion, no resize on the CPU. This needs `rovercam` to own the camera
-  through libcamera rather than run `rpicam-vid`. Until then frames come from `rovercam`'s local
-  MJPEG stream, decoded by libjpeg-turbo straight to half-size grey.
+- **Frames.** `roverslam` reads `rovercam`'s local MJPEG stream, and libjpeg-turbo decodes each
+  frame straight to half-size grey: 1.2 ms a frame. The ISP could instead hand over the luma
+  plane of a second, small stream with no decode at all, which needs `rovercam` to own the camera
+  through libcamera rather than run `rpicam-vid`. For 1.2 ms a frame that change is not worth
+  making by itself.
 - **The hardware encoders.** The Pi has a hardware JPEG and an H.264 encoder. The stream for the
   console should use the JPEG one if the software encoder shows up in the budget.
 - **The GPU.** The VideoCore VI does OpenGL ES 3.1 compute and Vulkan; it has no OpenCL that
-  OpenCV can use. For a 324 x 243 image at 15 fps the NEON path costs a few milliseconds a frame,
-  less than moving the image to the GPU and back, so the GPU is not used for tracking. It becomes
-  worth another look for dense work on full frames (the floor follower at full resolution).
-- **The budget.** A frame is tracked and fused before the next one arrives, in under 30 ms from
-  exposure, and `roverslam` as a whole stays under one core on average, measured on the Pi and
-  checked in the tests against a recorded drive.
+  OpenCV can use, so using it means writing the tracker as compute shaders. Tracking fits on the
+  CPU with room to spare (below), so the GPU is not used. It is worth another look for dense work
+  on full frames (the floor follower at full resolution).
+- **The budget.** A frame arrives every 67 ms. Tracking one at 324 x 243 (decode, pyramid, 150
+  points forward and back, the motion fit, new corners) takes 22 ms on one core and 11 ms on
+  four, measured on the Pi; most of it is Lucas-Kanade. A frame is tracked and fused within
+  30 ms of its exposure, and `roverslam` as a whole stays under one core on average, checked in
+  the tests against a recorded drive. Keyframe work (ORB on a full frame, 27 ms; matching 500
+  descriptors, 10 ms) happens at stations, not per frame.
 
 ## Building it without the rover
 
