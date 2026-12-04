@@ -207,8 +207,17 @@ What the hardware offers, and what each part of the design does with it.
 
 - **NEON.** The Cortex-A72 has NEON (Advanced SIMD) and nothing newer: no SVE, no dot-product or
   half-float extensions. The image work is OpenCV's (pyramids, gradients, corner detection,
-  Lucas-Kanade, descriptors); Debian's build has NEON as its baseline and TBB for threads. JPEG
-  is libjpeg-turbo's NEON code; the filter and the graph are Eigen, which vectorises with NEON.
+  Lucas-Kanade, descriptors). It is OpenCV 5.1.0 built from the reviewed source tarball
+  (`pi/build-opencv.sh`; `make pi-opencv`, installed in `/opt/rover/opencv-5.1.0`, root's), static,
+  with six modules only (core, flann, geometry, imgproc, features, video), no downloads and no
+  plugins. Its baseline is armv8-a NEON (`-march=armv8-a+crc -mtune=cortex-a72`) with no runtime
+  dispatch, so no instruction beyond the A72's is in the binary; threads are OpenCV's own pthreads
+  pool, not TBB. The code that uses it includes only `pi/vision/cv.hpp`, which holds the rules:
+  the 5.x headers (`geometry.hpp`, `features.hpp`, `video/tracking.hpp`, never `calib3d.hpp`),
+  `SolvePnPMethod` by name, no `putText`, `cv::setNumThreads` at most 2 on the Pi unless measured,
+  `FileStorage` only on our own files, classic `RANSAC`/`LMEDS` only (never the `USAC_*` methods),
+  and `BFMatcher(NORM_HAMMING)` only (no FLANN or LSH): two bugs of 5.1.0 sit behind those.
+  JPEG is libjpeg-turbo's NEON code; the filter and the graph are Eigen, which vectorises with NEON.
   What is written here is built `-O3 -mcpu=cortex-a72` with link-time optimisation. That flag
   changes nothing measurable in the tracking path, whose time is inside OpenCV; it is for the
   loops written here (cone and arc updates on the grid, ray casts, the floor follower), which
@@ -235,6 +244,8 @@ What the hardware offers, and what each part of the design does with it.
   30 ms of its exposure, and `roverslam` as a whole stays under one core on average, checked in
   the tests against a recorded drive. Keyframe work (ORB on a full frame, 27 ms; matching 500
   descriptors, 10 ms) happens at stations, not per frame.
+  These figures were measured with Debian's OpenCV 4.10; the 5.1.0 build has not been timed on the
+  Pi yet (`make pi-bench` does it, with the same measurements at 1, 2 and 4 threads).
 
 ## Building it without the rover
 

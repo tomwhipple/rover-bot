@@ -4,7 +4,7 @@
 # First, that AGENTS.md's common rules are the ones the robot repos share (tools/check_common_rules.sh).
 # Then, one after another and alone, what every gate reads: `make generated` (the Pi programs, the
 # firmware core library, roverd and its unit-test binary) and the firmware core's host test binary.
-# Then the gates, which share nothing, at the same time: host, sim-test, roverd-test, pi-test,
+# Then the gates, which share nothing, at the same time: host, sim-test, roverd-test, pi-test, opencv-test,
 # cppcheck, tidy, mypy, and sketch-compile where arduino-cli is installed. Each gate is `make <gate>`
 # with its output in its own log, build/prepush-logs/<stamp>-<pid>/<gate>.log; a one-line PASS or
 # FAIL per gate says how long it took, and a failing gate prints `FAIL: <gate>` with the tail of its
@@ -121,6 +121,7 @@ gate host
 gate sim-test
 gate roverd-test
 gate pi-test
+gate opencv-test   # builds pi/vision against the mira OpenCV build when there is one; says "SKIPPED" when not
 gate cppcheck cppcheck cppcheck "brew install cppcheck  (apt install cppcheck)"
 gate tidy clang-tidy "$CLANG_TIDY" "brew install llvm, then put \$(brew --prefix llvm)/bin on PATH  (apt install clang-tidy)"
 gate mypy mypy "${PY:-${ROBO_CONTROL_DIR:-../robo-control}/.venv/bin/python}" "set up the robo-control venv (README), then pip install mypy"

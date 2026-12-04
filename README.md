@@ -33,6 +33,8 @@ the command path passes `make hw-check` (2026-11-28). `roverd` and `rovercam` ru
 - `pi/rover.cpp` is the earlier SSH command-line tool. It speaks the previous serial protocol and does
   not work with the current firmware.
   Its `rover snap` still works: it takes the picture from `rovercam` when that is running.
+- `pi/build-opencv.sh` (with its patch), `pi/vision/` (the CMake glue and `cv.hpp`) and `pi/bench/` build and use the
+  reviewed OpenCV 5.1.0: see "On the Pi" below.
 - `pi/rovercam.cpp` is `rovercam`, the live camera: it runs `rpicam-vid` and serves its frames as MJPEG
   over HTTP (port 8080; `/snap.jpg` gives one frame), which `roverd` announces to the console as the
   `mast` camera. It holds the camera while it runs. Each frame carries `X-Timestamp` (when it reached
@@ -83,8 +85,21 @@ land and only what they feed rebuilds.
   power-off no longer leaves the Pi's time, and its frames' times, wrong until NTP syncs (#40);
   `make board-clock` runs it alone (`ARGS=--check` only reports).
 - `make deployed` prints what the Pi runs: the record, `roverd --version` and its arguments, the
-  firmware's last hello, the services' states, whether the clock is synchronised, and to what, and
-  the board's clock (`board-clock.sh --check`).
+  firmware's last hello, the services' states, whether the clock is synchronised, and to what,
+  the board's clock (`board-clock.sh --check`) and the OpenCV build's manifest (or `no OpenCV build`).
+- OpenCV 5.1.0, for the SLAM work ([docs/slam.md](docs/slam.md)), is built from source: the reviewed
+  tarball (`OPENCV_TARBALL`, default `~/rover-data/opencv-src/5.1.0/`; its sha256 is checked first),
+  static, with six modules, no downloads and no plugins, by `pi/build-opencv.sh`. `make opencv`
+  builds it on this machine (10 to 20 minutes, in `~/.cache/rover-bot/opencv/<version>-<flags
+  hash>-host`, where the pre-push gate's sandbox reads it; quick when already built).
+  `make pi-opencv` copies the tarball and the script to the Pi, builds there (about an hour, `-j3`)
+  and installs into `/opt/rover/opencv-5.1.0`, root's, with sudo for the install only. The deploy
+  never builds it; it says whether it is there. A program links it through `pi/vision/CMakeLists.txt`
+  (`find_package` exact, `rover_cv`) and includes OpenCV only through `pi/vision/cv.hpp`, whose
+  comment is the list of rules for code. `make opencv-test` checks the numbers (Lucas-Kanade, RANSAC
+  affine, homography, PnP, ORB with the Hamming matcher) and is skipped with a message until
+  `make opencv` has run; the pre-push gate runs it. `make bench` and `make pi-bench` run the tracking
+  benchmark (`pi/bench/bench.cpp`) here and on the Pi.
 - `make upload` compiles the sketch with `arduino-cli` and flashes the aLaMode from the Pi, with
   `roverd`, which owns the serial port, stopped meanwhile. Where `arduino-cli` is on PATH (the lab
   server, mira: #24) it compiles here and copies the hex to the Pi, which then needs only `avrdude`

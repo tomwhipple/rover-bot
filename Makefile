@@ -10,6 +10,8 @@
 ## PI_DIR=dir     the checkout's directory on the Pi, under ~ (default rover-cam)
 ## PI_RC_DIR=dir  where deploy puts robo-control's core/ and schemas/ on the Pi, under ~ (default robo-control)
 ## SIM=0|1        console: 1 (default) opens the console on the local simulation, 0 on the real rover
+## OPENCV_PREFIX=dir  where `make opencv` installs OpenCV 5.1.0 here (default ~/.cache/rover-bot/opencv/<version>-<flags hash>-host); PI_OPENCV: on the Pi (default /opt/rover/opencv-5.1.0)
+## BENCH_A=file BENCH_B=file BENCH_ITERS=n  the two frames and the run count for bench and pi-bench
 ## ARGS="..."     more arguments for the program behind the target (console, hw-check)
 ## ROBO_CONTROL_DIR=dir  the robo-control checkout (default ../robo-control): roverd, console, tests, deploy, hw-check
 ## ROBO_CONTROL_BUILD=dir  where roverd builds for that checkout (default build): dir/roverd; robo-control passes one of its own
@@ -46,4 +48,4 @@ ROBO_CONTROL_DIR ?= ../robo-control
 PY               ?= $(ROBO_CONTROL_DIR)/.venv/bin/python
 SIM              ?= 1
 
-include mk/run.mk mk/build.mk mk/firmware.mk mk/roverd.mk mk/pi.mk mk/test.mk mk/check.mk mk/housekeeping.mk
+include mk/run.mk mk/build.mk mk/firmware.mk mk/roverd.mk mk/pi.mk mk/opencv.mk mk/test.mk mk/check.mk mk/housekeeping.mk

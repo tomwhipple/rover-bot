@@ -11,7 +11,7 @@
 # The services run as the Pi's `robot` account, which must exist; whoever deploys needs sudo.
 #
 # Environment: PI_DIR, RC_DIR (under ~), PREFIX, CONF, CXXFLAGS, ROVER_COMMIT, ROVER_DIRTY,
-# RC_COMMIT, RC_DIRTY (0 or 1).
+# RC_COMMIT, RC_DIRTY (0 or 1), OPENCV_PREFIX (default /opt/rover/opencv-5.1.0; only reported).
 set -eu
 cd "$HOME"
 
@@ -150,3 +150,10 @@ for s in roverd rovercam; do
   systemctl is-active --quiet "$s" || { echo "deploy: $s is not running" >&2; systemctl status --no-pager "$s" >&2; exit 1; }
 done
 echo "deploy: $("$PREFIX/bin/roverd" --version), description commit $desc"
+# OpenCV is built by `make pi-opencv` (it takes an hour), never here; say whether it is there.
+ocv=${OPENCV_PREFIX:-/opt/rover/opencv-5.1.0}
+if [ -r "$ocv/rover-build/manifest" ]; then
+  echo "deploy: OpenCV $(sed -n 's/^opencv=//p' "$ocv/rover-build/manifest") present at $ocv, built $(sed -n 's/^built_at=//p' "$ocv/rover-build/manifest")"
+else
+  echo "deploy: no OpenCV build at $ocv (make pi-opencv builds it; the deploy does not)"
+fi
