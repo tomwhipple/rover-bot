@@ -4,7 +4,7 @@ A floor rover with a pan camera, so Claude can watch the biped. Separate from th
 `robot` repo on purpose.
 
 Design: [docs/design.md](docs/design.md); mapping and exploring: [docs/slam.md](docs/slam.md)
-Assembly, power wiring: [docs/assembly.md](docs/assembly.md)
+Assembly, power wiring: [docs/assembly.md](docs/assembly.md); the IMU holder: [docs/imu-holder.md](docs/imu-holder.md)
 Wiring: [docs/wiring.svg](docs/wiring.svg) (PDF: [docs/wiring.pdf](docs/wiring.pdf)), exported from the KiCad 10
 project in `hardware/` (`hardware/gen_schematic.py` regenerates it).
 
@@ -30,6 +30,8 @@ the command path passes `make hw-check` (2026-11-28). `roverd` and `rovercam` ru
 - `sim/` is the simulated twin: a MuJoCo rover in a room, running `rover_core` as its firmware behind
   a pseudo serial port, so `roverd` drives it unchanged. See [sim/README.md](sim/README.md).
 - `robo/robot.json` describes the rover to the robo-control console.
+- `cad/` holds the printed parts, in build123d: `imu_holder.py` is the BNO085's holder on the top
+  deck ([docs/imu-holder.md](docs/imu-holder.md)). `make imu-holder` builds it into `build/cad/`.
 - `pi/rover.cpp` is the earlier SSH command-line tool. It speaks the previous serial protocol and does
   not work with the current firmware.
   Its `rover snap` still works: it takes the picture from `rovercam` when that is running.

@@ -14,6 +14,7 @@
 ## ROBO_CONTROL_DIR=dir  the robo-control checkout (default ../robo-control): roverd, console, tests, deploy, hw-check
 ## ROBO_CONTROL_BUILD=dir  where roverd builds for that checkout (default build): dir/roverd; robo-control passes one of its own
 ## PY=path        the Python interpreter (default: robo-control's .venv): sim-test, roverd-test, mypy, hw-check
+## CAD_PY=path    the Python for the printed parts, with build123d and mujoco (default: the robot checkout's .venv beside this one): imu-holder
 ## PYTEST_WORKERS=n  pytest-xdist workers for sim-test and roverd-test (default 8, a capped count; 0 = one process)
 ## PREPUSH_SERIAL=1  prepush: run the gates one at a time, not side by side
 ## ROVERD_SANITIZE=1  build roverd with ASan/UBSan into build/roverd-asan, beside build/roverd (roverd, roverd-test)
@@ -44,6 +45,7 @@ CLI_URL  := https://downloads.arduino.cc/arduino-cli/arduino-cli_latest_Linux_AR
 # The console and bus live in the robo-control repo, beside this one.
 ROBO_CONTROL_DIR ?= ../robo-control
 PY               ?= $(ROBO_CONTROL_DIR)/.venv/bin/python
+CAD_PY           ?= ../robot/.venv/bin/python
 SIM              ?= 1
 
-include mk/run.mk mk/build.mk mk/firmware.mk mk/roverd.mk mk/pi.mk mk/test.mk mk/check.mk mk/housekeeping.mk
+include mk/run.mk mk/build.mk mk/firmware.mk mk/roverd.mk mk/pi.mk mk/test.mk mk/check.mk mk/cad.mk mk/housekeeping.mk
