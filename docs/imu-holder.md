@@ -17,6 +17,9 @@ two pictures.
 
 `cad/imu_holder.py` builds it: 30.4 x 35.0 x 6.2 mm, 2.7 cm3. It prints as it is mounted, flat
 side down, with no supports and no bridges.
+`make slice-imu-holder` slices it with the robot repo's OrcaSlicer driver and
+`cad/print_settings.json` (PETG, AD5M Pro, 0.2 mm layers) into `build/gcode/imu_holder.{3mf,gcode}`:
+about 8 minutes and 3.2 g.
 
 - **Base plate**, 2.4 mm, flat underneath.
 - **Mounting tab** at the rear of the plate: two 3.4 mm holes for M3 screws, side by side 26 mm
