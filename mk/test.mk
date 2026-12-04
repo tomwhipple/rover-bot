@@ -18,7 +18,7 @@ define run_pytest
 	$(1) $(PY) -m pytest -q -p no:cacheprovider $$par $(2)
 endef
 
-test: host sim-test roverd-test pi-test ## every test that runs on this machine: host, sim-test, roverd-test, pi-test
+test: host sim-test roverd-test pi-test opencv-test ## every test that runs on this machine: host, sim-test, roverd-test, pi-test, opencv-test (skipped until `make opencv`)
 
 host: $(CORE_BUILD)/.host.ok ## the firmware core's host test, under ASan/UBSan
 
@@ -50,4 +50,5 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps ## pi/rover's argum
 	    PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/ok.conf" ./pi/rover snap >/dev/null 2>&1 || { echo "FAIL: drive_trim = $$v should load"; exit 1; }; done
 	@sh pi/test_rovercam.sh
 	@sh pi/test_board_clock.sh
+	@sh pi/test_build_opencv.sh
 	@echo "pi/rover: ok"
