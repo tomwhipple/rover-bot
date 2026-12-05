@@ -32,8 +32,16 @@ roverd-test: _roverd_units $(_roverd_py)/robo_v1_pb2.py ## build roverd and run 
 # Exit codes without hardware: 2 = usage error. The stand-in rpicam-still and the configurations are
 # in a directory of this run's own: pi-test runs side by side with itself (robo-control#67), and a
 # script cannot be rewritten while another run executes it.
-pi-test: pi/rover pi/rovercam build/test/test_capture_stamps ## pi/rover's argument and config handling and pi/rovercam's (its capture times from a stand-in camera), without hardware
+# The MJPEG reader's host test (pi/vision/mjpeg_reader.hpp), built and run with the same flags as
+# build/test/test_capture_stamps.
+build/test/test_mjpeg_reader: pi/vision/test_mjpeg_reader.cpp pi/vision/mjpeg_reader.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -o $@.tmp$$$$ $< && \
+	  mv -f $@.tmp$$$$ $@
+
+pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjpeg_reader ## pi/rover's argument and config handling and pi/rovercam's (its capture times from a stand-in camera), without hardware
 	@build/test/test_capture_stamps
+	@build/test/test_mjpeg_reader
 	@./pi/rover >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: no args should exit 2"; exit 1; }
 	@./pi/rover bogus >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: unknown command should exit 2"; exit 1; }
 	@./pi/rover 2>&1 | grep -q '^usage: rover' || { echo "FAIL: usage text missing"; exit 1; }
