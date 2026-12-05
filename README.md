@@ -41,10 +41,13 @@ the command path passes `make hw-check` (2026-11-28). `roverd` and `rovercam` ru
   `rovercam`, s UTC) and `X-Timestamp-Ns`: its capture time, the start of its exposure in ns UTC on
   the Pi's wall clock, the clock `roverd` stamps telemetry with. That is the sensor timestamp from
   `rpicam-vid`'s per-frame metadata (`--metadata` on a pipe, `pi/capture_stamps.hpp`) mapped from
-  the boot clock; a frame without a believable one goes out without the header (the recorder then
-  stamps it on receipt), as do all frames with an `rpicam-vid` lacking `--metadata-format` or
-  `stream_capture_times = 0` in `/etc/rover.conf`. robo-control's session recorder records the stream
-  with these times (its `docs/recording.md`, Video).
+  the boot clock, re-measured at least once a second so a step of the wall clock is followed within
+  a second; a frame without a believable one goes out without the header (the recorder then stamps
+  it on receipt), as do all frames with an `rpicam-vid` lacking `--metadata-format`,
+  `stream_capture_times = 0` in `/etc/rover.conf`, or a wall clock that is not synchronised yet
+  (`adjtimex` reports `TIME_ERROR` or `STA_UNSYNC`), as after power-up before NTP settles it.
+  robo-control's session recorder records the stream with these times (its `docs/recording.md`,
+  Video).
 - `/etc/rover.conf` on the Pi holds the camera settings for both (rotation, sizes, frame rate, port)
   and `roverd`'s `drive_trim`; `pi/rover.conf` is the copy `make deploy` installs when the Pi has none,
   so an existing Pi's file lacks any key added since, and a missing key keeps its default.
