@@ -124,6 +124,26 @@ inline int64_t capture_wall_ns(int64_t sensor_ns, const ClockPair& arrived, int6
   return wall;
 }
 
+// A frame's sensor time believed on the boot clock alone: the same arrival and age rules as
+// capture_wall_ns, plus that it must be later than the previous frame's. No wall clock is involved,
+// so it does not care whether the wall clock is synchronised or has stepped.
+class SensorTime {
+ public:
+  // The frame's sensor time, or -1 when there is none to believe: no sensor time, a time after the
+  // arrival or over kMaxAgeNs before it, or not after the previous frame's (`prev_ns_`, -1 for none).
+  int64_t believable(int64_t sensor_ns, int64_t arrived_boot_ns) {
+    if (sensor_ns < 0) return -1;
+    const int64_t age = arrived_boot_ns - sensor_ns;
+    if (age < 0 || age > kMaxAgeNs) return -1;
+    if (prev_ns_ >= 0 && sensor_ns <= prev_ns_) return -1;
+    prev_ns_ = sensor_ns;
+    return sensor_ns;
+  }
+
+ private:
+  int64_t prev_ns_ = -1;  // the previous frame's sensor time (-1 for none)
+};
+
 // Maps a stream of frames' sensor times onto the wall clock, keeping the state between them: whether
 // the wall clock is synchronised, and the offset between the two clocks, re-measured on every
 // re-check so a step of the wall clock is followed within a second instead of being measured once

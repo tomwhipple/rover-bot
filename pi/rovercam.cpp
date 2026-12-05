@@ -8,6 +8,11 @@
 //   X-Timestamp-Ns: the time it was captured (the start of its exposure), in ns (UTC), when known:
 //     the sensor's timestamp mapped onto the wall clock, the clock roverd stamps telemetry with. A
 //     frame whose capture time is not known has no X-Timestamp-Ns, never a guess.
+//   X-Sensor-Boot-Ns: the sensor's timestamp itself, in ns on the boot clock (CLOCK_BOOTTIME), when
+//     believable on that clock alone (not after the frame's arrival, not over kMaxAgeNs before it,
+//     and later than the previous frame's): the stamp the on-board fusion uses, which needs no wall
+//     clock, so it is sent even when X-Timestamp-Ns is not. A frame with no metadata record, or
+//     stream_capture_times = 0, has neither.
 //
 // It runs the stock rpicam-vid and splits its MJPEG output into frames, so it holds the camera for
 // as long as it runs. The capture times come from rpicam-vid's per-frame metadata (--metadata, on a
@@ -44,8 +49,9 @@ struct Latest {
   std::mutex mu;
   std::condition_variable cv;
   std::shared_ptr<const std::string> jpeg;
-  int64_t rx_ns = 0;       // when it arrived here (wall clock)
+  int64_t rx_ns = 0;        // when it arrived here (wall clock)
   int64_t capture_ns = -1;  // when it was captured (wall clock), -1 if not known
+  int64_t sensor_ns = -1;   // when it was captured (boot clock), -1 if not believable
   unsigned long seq = 0;
 } latest;
 
@@ -87,13 +93,15 @@ class RealClock : public capture_stamps::Clock {
 
 const RealClock clock;
 capture_stamps::Mapper mapper(clock);
+capture_stamps::SensorTime sensor_times;
 
-void publish(std::string&& frame, int64_t rx_ns, int64_t capture_ns) {
+void publish(std::string&& frame, int64_t rx_ns, int64_t capture_ns, int64_t sensor_ns) {
   auto p = std::make_shared<const std::string>(std::move(frame));
   std::lock_guard<std::mutex> lock(latest.mu);
   latest.jpeg = std::move(p);
   latest.rx_ns = rx_ns;
   latest.capture_ns = capture_ns;
+  latest.sensor_ns = sensor_ns;
   latest.seq++;
   latest.cv.notify_all();
 }
@@ -177,7 +185,7 @@ void camera_loop(rover_conf::Conf conf, bool stamps) {
       std::string frame;
       bool in_frame = false;
       int prev = -1, c;
-      unsigned long frames = 0, stamped = 0;
+      unsigned long frames = 0, stamped = 0, sensed = 0;
       while ((c = fgetc(p)) != EOF) {
         if (!in_frame) {
           if (prev == 0xFF && c == 0xD8) {
@@ -188,10 +196,13 @@ void camera_loop(rover_conf::Conf conf, bool stamps) {
           frame.push_back((char)c);
           if (prev == 0xFF && c == 0xD9) {
             const capture_stamps::ClockPair arrived = clock.read_pair();
-            int64_t capture = -1;
+            int64_t capture = -1, sensor = -1;
             if (stamps) {
               meta.read_for_next_frame(wait_ms);
-              capture = mapper.capture_wall_ns(meta.pairer.take(), arrived);
+              const int64_t stamp = meta.pairer.take();
+              // The sensor stamp is believable on the boot clock alone, whatever the wall clock does.
+              sensor = sensor_times.believable(stamp, arrived.boot_ns);
+              capture = mapper.capture_wall_ns(stamp, arrived);
               if (capture >= 0) {
                 stamped++;
               } else if (frames == stamped) {
@@ -200,7 +211,8 @@ void camera_loop(rover_conf::Conf conf, bool stamps) {
                                 "without X-Timestamp-Ns\n", frames);
               }
             }
-            publish(std::move(frame), arrived.wall_ns, capture);
+            if (sensor >= 0) sensed++;
+            publish(std::move(frame), arrived.wall_ns, capture, sensor);
             frame.clear();
             in_frame = false;
             frames++;
@@ -211,8 +223,9 @@ void camera_loop(rover_conf::Conf conf, bool stamps) {
         prev = c;
       }
       pclose(p);
-      fprintf(stderr, "rovercam: the camera stopped after %lu frames (%lu with capture times); starting it again\n",
-              frames, stamped);
+      fprintf(stderr, "rovercam: the camera stopped after %lu frames (%lu with capture times, %lu with "
+                    "sensor times); starting it again\n",
+              frames, stamped, sensed);
     }
     if (meta.fd >= 0) close(meta.fd);
     std::this_thread::sleep_for(std::chrono::seconds(2));
@@ -232,23 +245,26 @@ bool send_all(int fd, const char* data, size_t n) {
 bool send_all(int fd, const std::string& s) { return send_all(fd, s.data(), s.size()); }
 
 // Waits for a frame newer than `seen`. False after 5 s without one.
-bool next_frame(unsigned long& seen, std::shared_ptr<const std::string>& jpeg, int64_t& rx_ns, int64_t& capture_ns) {
+bool next_frame(unsigned long& seen, std::shared_ptr<const std::string>& jpeg, int64_t& rx_ns,
+                int64_t& capture_ns, int64_t& sensor_ns) {
   std::unique_lock<std::mutex> lock(latest.mu);
   if (!latest.cv.wait_for(lock, std::chrono::seconds(5), [&] { return latest.seq != seen; })) return false;
   seen = latest.seq;
   jpeg = latest.jpeg;
   rx_ns = latest.rx_ns;
   capture_ns = latest.capture_ns;
+  sensor_ns = latest.sensor_ns;
   return true;
 }
 
 // A frame's time headers, each line ending in CRLF.
-std::string time_headers(int64_t rx_ns, int64_t capture_ns) {
+std::string time_headers(int64_t rx_ns, int64_t capture_ns, int64_t sensor_ns) {
   char buf[96];
   snprintf(buf, sizeof buf, "X-Timestamp: %lld.%06lld\r\n", static_cast<long long>(rx_ns / 1'000'000'000),
            static_cast<long long>(rx_ns % 1'000'000'000 / 1000));
   std::string h = buf;
   if (capture_ns >= 0) h += "X-Timestamp-Ns: " + std::to_string(capture_ns) + "\r\n";
+  if (sensor_ns >= 0) h += "X-Sensor-Boot-Ns: " + std::to_string(sensor_ns) + "\r\n";
   return h;
 }
 
@@ -265,7 +281,7 @@ void serve(int fd) {
   }
   const bool snap = req.compare(0, 14, "GET /snap.jpg ") == 0 || req.compare(0, 14, "GET /snap.jpg?") == 0;
   std::shared_ptr<const std::string> jpeg;
-  int64_t rx = 0, cap = -1;
+  int64_t rx = 0, cap = -1, sensor = -1;
   unsigned long seen;
   {
     std::lock_guard<std::mutex> lock(latest.mu);
@@ -275,19 +291,21 @@ void serve(int fd) {
   if (req.compare(0, 4, "GET ") != 0) {
     send_all(fd, "HTTP/1.0 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
   } else if (snap) {
-    if (next_frame(seen, jpeg, rx, cap)) {
+    if (next_frame(seen, jpeg, rx, cap, sensor)) {
       snprintf(head, sizeof head, "HTTP/1.0 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: %zu\r\n",
                jpeg->size());
-      send_all(fd, head + time_headers(rx, cap) + "Cache-Control: no-cache\r\n\r\n") && send_all(fd, *jpeg);
+      send_all(fd, head + time_headers(rx, cap, sensor) + "Cache-Control: no-cache\r\n\r\n") && send_all(fd, *jpeg);
     } else {
       send_all(fd, "HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
     }
   } else if (send_all(fd, "HTTP/1.0 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n"
                           "Cache-Control: no-cache\r\n\r\n")) {
     // A viewer slower than the camera gets the newest frame each time, not a growing queue.
-    while (next_frame(seen, jpeg, rx, cap)) {
+    while (next_frame(seen, jpeg, rx, cap, sensor)) {
       snprintf(head, sizeof head, "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %zu\r\n", jpeg->size());
-      if (!send_all(fd, head + time_headers(rx, cap) + "\r\n") || !send_all(fd, *jpeg) || !send_all(fd, "\r\n")) break;
+      if (!send_all(fd, head + time_headers(rx, cap, sensor) + "\r\n") || !send_all(fd, *jpeg) ||
+          !send_all(fd, "\r\n"))
+        break;
     }
   }
   close(fd);

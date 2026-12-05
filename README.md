@@ -45,9 +45,13 @@ the command path passes `make hw-check` (2026-11-28). `roverd` and `rovercam` ru
   a second; a frame without a believable one goes out without the header (the recorder then stamps
   it on receipt), as do all frames with an `rpicam-vid` lacking `--metadata-format`,
   `stream_capture_times = 0` in `/etc/rover.conf`, or a wall clock that is not synchronised yet
-  (`adjtimex` reports `TIME_ERROR` or `STA_UNSYNC`), as after power-up before NTP settles it.
-  robo-control's session recorder records the stream with these times (its `docs/recording.md`,
-  Video).
+  (`adjtimex` reports `TIME_ERROR` or `STA_UNSYNC`), as after power-up before NTP settles it. The
+  frames also carry `X-Sensor-Boot-Ns`, the sensor timestamp itself in ns on the boot clock
+  (`CLOCK_BOOTTIME`), when believable on that clock alone (not after the frame's arrival, not over
+  2 s before it, and later than the previous frame's): the stamp the on-board fusion uses, which
+  needs no wall clock, so it is sent even when `X-Timestamp-Ns` is not. A frame with no metadata
+  record, or `stream_capture_times = 0`, has neither. robo-control's session recorder records the
+  stream with these times (its `docs/recording.md`, Video).
 - `/etc/rover.conf` on the Pi holds the camera settings for both (rotation, sizes, frame rate, port)
   and `roverd`'s `drive_trim`; `pi/rover.conf` is the copy `make deploy` installs when the Pi has none,
   so an existing Pi's file lacks any key added since, and a missing key keeps its default.

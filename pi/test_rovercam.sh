@@ -91,13 +91,14 @@ read_parts() {
     tee "$2" | awk -v n="$1" '/^--frame/ { if (++k == n + 1) exit }'
 }
 
-# Each part's "<X-Timestamp> <X-Timestamp-Ns or ->", one line per part.
+# Each part's "<X-Timestamp> <X-Timestamp-Ns or -> <X-Sensor-Boot-Ns or ->", one line per part.
 part_times() {
   tr -d '\r' < "$1" | awk '
-    /^--frame/ { if (n++) print rx, (cap == "" ? "-" : cap); rx = ""; cap = "" }
+    /^--frame/ { if (n++) print rx, (cap == "" ? "-" : cap), (boot == "" ? "-" : boot); rx = ""; cap = ""; boot = "" }
     /^X-Timestamp:/ { rx = $2 }
     /^X-Timestamp-Ns:/ { cap = $2 }
-    END { if (n) print rx, (cap == "" ? "-" : cap) }'
+    /^X-Sensor-Boot-Ns:/ { boot = $2 }
+    END { if (n) print rx, (cap == "" ? "-" : cap), (boot == "" ? "-" : boot) }'
 }
 
 # --- with capture times ---------------------------------------------------------------------------
@@ -115,6 +116,7 @@ done
 [ "$(wc -c < "$t/snap.jpg" | tr -d ' ')" = 5 ] || fail "a snap is one whole frame"
 [ "$(od -An -tx1 "$t/snap.jpg" | tr -d ' \n' | cut -c1-4)" = ffd8 ] || fail "a snap starts at the JPEG marker"
 grep -qi '^X-Timestamp: [0-9]*\.[0-9]' "$t/snap.head" || fail "no X-Timestamp"
+grep -qi '^X-Sensor-Boot-Ns: [0-9]*' "$t/snap.head" || fail "no X-Sensor-Boot-Ns"
 
 read_parts 5 "$t/stream"
 grep -qi 'multipart/x-mixed-replace; boundary=frame' "$t/stream.head" || fail "stream content type"
@@ -133,6 +135,11 @@ awk '$2 != "-" { n++; age = $1 - $2 / 1e9
                  p = $2 }
      END { if (!n) print "no part has X-Timestamp-Ns"; exit bad || !n }' "$t/times" > "$t/why" ||
   fail "capture times: $(cat "$t/why")"
+# A part with a capture time has the sensor time it was mapped from, and the sensor times only go
+# forward (they are on the boot clock, so no wall clock is needed to compare them).
+awk '$2 != "-" && $3 == "-" { print "capture time without a sensor time"; bad = 1 }
+     $3 != "-" { if (p != "" && $3 + 0 <= p + 0) { print "sensor times not increasing"; bad = 1 } p = $3 }
+     END { exit bad }' "$t/times" > "$t/why" || fail "sensor times: $(cat "$t/why")"
 grep -q -- '--rotation 180' "$t/args" && grep -q -- '--width 648 --height 486 --framerate 15' "$t/args" ||
   fail "settings not passed to the camera"
 grep -q -- '--metadata /dev/fd/[0-9]* --metadata-format txt' "$t/args" || fail "metadata not asked for"
@@ -146,17 +153,42 @@ done
 [ "$(wc -c < "$t/rover-snap.jpg" | tr -d ' ')" = 5 ] || fail "rover snap is one frame from the stream"
 
 # --- without: frames still flow, with no X-Timestamp-Ns ---------------------------------------------
-# no_stamps WHY: five parts, none with a capture time.
+# no_stamps WHY: five parts, none with a capture time or a sensor time.
 no_stamps() {
   read_parts 5 "$t/stream"
   [ "$(grep -a -c '^--frame' "$t/stream")" -ge 5 ] || fail "$1: fewer than 5 frames within ${DEADLINE_S} s"
   ! grep -a -qi '^X-Timestamp-Ns' "$t/stream" || fail "$1: a part has X-Timestamp-Ns"
+  ! grep -a -qi '^X-Sensor-Boot-Ns' "$t/stream" || fail "$1: a part has X-Sensor-Boot-Ns"
   grep -a -qi '^X-Timestamp: ' "$t/stream" || fail "$1: no X-Timestamp"
 }
 
-# The wall clock not synchronised: the frames still flow, with X-Timestamp but no X-Timestamp-Ns.
+# boot_only WHY: five parts, with X-Sensor-Boot-Ns and none with X-Timestamp-Ns: the sensor stamps are
+# on the boot clock alone, so the wall clock being unsynchronised does not take them away. On a busy
+# machine a frame may miss its record, so not every part needs one, but some must, and they only go
+# forward.
+boot_only() {
+  read_parts 5 "$t/stream"
+  [ "$(grep -a -c '^--frame' "$t/stream")" -ge 5 ] || fail "$1: fewer than 5 frames within ${DEADLINE_S} s"
+  ! grep -a -qi '^X-Timestamp-Ns' "$t/stream" || fail "$1: a part has X-Timestamp-Ns"
+  grep -a -qi '^X-Timestamp: ' "$t/stream" || fail "$1: no X-Timestamp"
+  part_times "$t/stream" > "$t/times"
+  awk '$3 != "-" { n++; if (p != "" && $3 + 0 <= p + 0) { print "sensor times not increasing"; bad = 1 } p = $3 }
+       END { if (!n) print "no part has X-Sensor-Boot-Ns"; exit bad || !n }' "$t/times" > "$t/why" ||
+    fail "$1: $(cat "$t/why")"
+}
+
+# The wall clock not synchronised: the frames still flow, with X-Timestamp and X-Sensor-Boot-Ns but
+# no X-Timestamp-Ns.
 start_rovercam 5 "" "ROVERCAM_CLOCK_SYNCED=0"
-no_stamps "the clock not synchronised"
+boot_only "the clock not synchronised"
+# The single-frame response too: X-Sensor-Boot-Ns, and no X-Timestamp-Ns.
+end=$(($(date +%s) + DEADLINE_S))
+until curl -sf -m 10 -D "$t/snap.head" -o /dev/null "http://127.0.0.1:$port/snap.jpg"; do
+  past "$end" && fail "the clock not synchronised: no /snap.jpg within ${DEADLINE_S} s"
+  sleep 0.2
+done
+grep -qi '^X-Sensor-Boot-Ns: [0-9]*' "$t/snap.head" || fail "the clock not synchronised: no X-Sensor-Boot-Ns in a snap"
+! grep -qi '^X-Timestamp-Ns' "$t/snap.head" || fail "the clock not synchronised: a snap has X-Timestamp-Ns"
 
 touch "$t/no-metadata"
 start_rovercam 2 ""
