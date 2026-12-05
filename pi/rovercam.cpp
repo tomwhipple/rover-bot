@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sys/timex.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -26,6 +27,7 @@
 #include <condition_variable>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <memory>
@@ -68,6 +70,23 @@ capture_stamps::ClockPair clocks_now() {
   const int64_t b1 = clock_ns(kSensorClock);
   return {b0 + (b1 - b0) / 2, wall};
 }
+
+// The clocks rovercam reads, and the wall clock's state: the sensor's clock and CLOCK_REALTIME for the
+// mapping, adjtimex() for whether the wall clock is synchronised (TIME_ERROR, or the status carrying
+// STA_UNSYNC). ROVERCAM_CLOCK_SYNCED overrides the check for the host test, whose machine's clock
+// state is not its business: 0 = not synchronised, anything else = synchronised.
+class RealClock : public capture_stamps::Clock {
+ public:
+  capture_stamps::ClockPair read_pair() const override { return clocks_now(); }
+  bool synchronised() const override {
+    if (const char* v = getenv("ROVERCAM_CLOCK_SYNCED")) return strcmp(v, "0") != 0;
+    struct timex buf{};
+    return adjtimex(&buf) != TIME_ERROR && (buf.status & STA_UNSYNC) == 0;
+  }
+};
+
+const RealClock clock;
+capture_stamps::Mapper mapper(clock);
 
 void publish(std::string&& frame, int64_t rx_ns, int64_t capture_ns) {
   auto p = std::make_shared<const std::string>(std::move(frame));
@@ -159,7 +178,6 @@ void camera_loop(rover_conf::Conf conf, bool stamps) {
       bool in_frame = false;
       int prev = -1, c;
       unsigned long frames = 0, stamped = 0;
-      int64_t prev_capture = -1;
       while ((c = fgetc(p)) != EOF) {
         if (!in_frame) {
           if (prev == 0xFF && c == 0xD8) {
@@ -169,17 +187,17 @@ void camera_loop(rover_conf::Conf conf, bool stamps) {
         } else {
           frame.push_back((char)c);
           if (prev == 0xFF && c == 0xD9) {
-            const capture_stamps::ClockPair arrived = clocks_now();
+            const capture_stamps::ClockPair arrived = clock.read_pair();
             int64_t capture = -1;
             if (stamps) {
               meta.read_for_next_frame(wait_ms);
-              capture = capture_stamps::capture_wall_ns(meta.pairer.take(), arrived, prev_capture);
+              capture = mapper.capture_wall_ns(meta.pairer.take(), arrived);
               if (capture >= 0) {
-                prev_capture = capture;
                 stamped++;
               } else if (frames == stamped) {
-                fprintf(stderr, "rovercam: frame %lu has no capture time (no metadata record, or one not "
-                                "plausible); it and any others go out without X-Timestamp-Ns\n", frames);
+                fprintf(stderr, "rovercam: frame %lu has no capture time (no metadata record, the clock "
+                                "not synchronised, or one not plausible); it and any others go out "
+                                "without X-Timestamp-Ns\n", frames);
               }
             }
             publish(std::move(frame), arrived.wall_ns, capture);

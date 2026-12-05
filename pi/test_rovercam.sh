@@ -1,7 +1,8 @@
 #!/bin/sh
 # rovercam against a stand-in rpicam-vid: the stream's framing, /snap.jpg, rover snap through it, and
 # each frame's capture time (X-Timestamp-Ns) from the stand-in's per-frame metadata; then rovercam
-# with an rpicam-vid that has no --metadata, one whose metadata never comes, and stream_capture_times = 0.
+# with an rpicam-vid that has no --metadata, one whose metadata never comes, stream_capture_times = 0,
+# and a wall clock that is not synchronised (the frames go out without X-Timestamp-Ns).
 #
 # Runs side by side with itself (several gates in one checkout on a busy machine): its files, port and
 # processes are its own. Every wait is for a condition, with a generous deadline, never a fixed time.
@@ -58,8 +59,10 @@ while True:
 EOS
 chmod +x "$t/bin/rpicam-vid"
 
-# start_rovercam [conf lines...]: rovercam on a port of its own, its log in $t/log. It says
-# "rovercam: port N" once it listens, "rovercam: listen: ..." if the port is taken: then it tries another.
+# start_rovercam [conf lines...] [environment...]: rovercam on a port of its own, its log in $t/log. It
+# says "rovercam: port N" once it listens, "rovercam: listen: ..." if the port is taken: then it tries
+# another. The environment is for rovercam; ROVERCAM_CLOCK_SYNCED overrides its synchronised check, so
+# these cases do not depend on the machine's clock state.
 start_rovercam() {
   [ -z "$pid" ] || { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; pid=; }
   pkill -f "$t/bin/rpicam-vid" 2>/dev/null || true
@@ -68,7 +71,7 @@ start_rovercam() {
   for try in 1 2 3 4 5 6 7 8; do
     p=$((12000 + ($$ * 31 + try * 997 + $1 * 13) % 8000))
     printf 'camera_rotation = 180\nstream_port = %s\n%s\n' "$p" "$2" > "$t/rover.conf"
-    PATH="$t/bin:$PATH" ROVER_CONF="$t/rover.conf" ./pi/rovercam 2>"$t/log" &
+    PATH="$t/bin:$PATH" ROVER_CONF="$t/rover.conf" env ${3:-} ./pi/rovercam 2>"$t/log" &
     pid=$!
     end=$(($(date +%s) + DEADLINE_S))
     until grep -Eq '^rovercam: (port|listen)' "$t/log"; do
@@ -98,7 +101,9 @@ part_times() {
 }
 
 # --- with capture times ---------------------------------------------------------------------------
-start_rovercam 1 ""
+# The clock state is forced: the machine's own clock may or may not be synchronised, and this case
+# needs the frames' capture times.
+start_rovercam 1 "" "ROVERCAM_CLOCK_SYNCED=1"
 grep -q '^rovercam: port .*capture times from the camera' "$t/log" || fail "capture times not on"
 
 # The first snap once the camera has a frame: 503 until then.
@@ -148,6 +153,10 @@ no_stamps() {
   ! grep -a -qi '^X-Timestamp-Ns' "$t/stream" || fail "$1: a part has X-Timestamp-Ns"
   grep -a -qi '^X-Timestamp: ' "$t/stream" || fail "$1: no X-Timestamp"
 }
+
+# The wall clock not synchronised: the frames still flow, with X-Timestamp but no X-Timestamp-Ns.
+start_rovercam 5 "" "ROVERCAM_CLOCK_SYNCED=0"
+no_stamps "the clock not synchronised"
 
 touch "$t/no-metadata"
 start_rovercam 2 ""

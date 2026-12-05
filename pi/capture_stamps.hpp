@@ -95,6 +95,23 @@ struct ClockPair {
   int64_t wall_ns;
 };
 
+// The clocks rovercam reads and the wall clock's state, injectable so the host test can drive them:
+// it must not depend on the machine's clocks, or on whether its clock happens to be synchronised.
+class Clock {
+ public:
+  virtual ~Clock() = default;
+
+  // The sensor's clock (CLOCK_BOOTTIME) and the wall clock (CLOCK_REALTIME) at one instant, in ns.
+  virtual ClockPair read_pair() const = 0;
+
+  // adjtimex() with no modes: false when it fails, or the status has STA_UNSYNC.
+  virtual bool synchronised() const = 0;
+};
+
+// How far apart the clocks are re-read and the wall clock is re-asked about: at most once a second,
+// never per frame, and never less often than that while frames keep coming.
+constexpr int64_t kRecheckIntervalNs = 1'000'000'000;
+
 // A frame's capture time on the wall clock, from its sensor time and the clocks read when the frame
 // arrived; -1 when there is none to believe: no sensor time, a time after the arrival or over
 // kMaxAgeNs before it, or not after the previous frame's (`prev_wall_ns`, -1 for none).
@@ -106,6 +123,53 @@ inline int64_t capture_wall_ns(int64_t sensor_ns, const ClockPair& arrived, int6
   if (prev_wall_ns >= 0 && wall <= prev_wall_ns) return -1;
   return wall;
 }
+
+// Maps a stream of frames' sensor times onto the wall clock, keeping the state between them: whether
+// the wall clock is synchronised, and the offset between the two clocks, re-measured on every
+// re-check so a step of the wall clock is followed within a second instead of being measured once
+// and kept.
+class Mapper {
+ public:
+  explicit Mapper(const Clock& clock) : clock_(clock) {}
+
+  // The frame's capture time on the wall clock, or -1 when there is none to believe: the wall clock
+  // is not synchronised, no sensor time, a time after the arrival or over kMaxAgeNs before it, or not
+  // after the previous frame's.
+  int64_t capture_wall_ns(int64_t sensor_ns, const ClockPair& arrived) {
+    if (last_check_boot_ns_ < 0 || arrived.boot_ns - last_check_boot_ns_ >= kRecheckIntervalNs) {
+      recheck(arrived.boot_ns);
+    }
+    if (!synced_) return -1;
+    // The arrival re-based on the offset measured at the re-check: the arrival's own wall clock may be
+    // on the far side of a step that has happened since.
+    const ClockPair rebased{arrived.boot_ns, arrived.boot_ns + offset_ns_};
+    const int64_t wall = capture_stamps::capture_wall_ns(sensor_ns, rebased, prev_wall_ns_);
+    if (wall >= 0) prev_wall_ns_ = wall;
+    return wall;
+  }
+
+ private:
+  void recheck(int64_t boot_ns) {
+    const ClockPair p = clock_.read_pair();
+    const int64_t offset = p.wall_ns - p.boot_ns;
+    // A step of the wall clock: the offset moved more than the wall clock could have drifted since the
+    // last re-check (it may slew, but only within the time that passed). The previous frame's capture
+    // time is on the other side of the step, so the next frame starts a new run.
+    if (last_check_boot_ns_ >= 0 &&
+        std::llabs(offset - offset_ns_) > boot_ns - last_check_boot_ns_ + kMaxAgeNs) {
+      prev_wall_ns_ = -1;
+    }
+    offset_ns_ = offset;
+    synced_ = clock_.synchronised();
+    last_check_boot_ns_ = boot_ns;
+  }
+
+  const Clock& clock_;
+  int64_t offset_ns_ = 0;        // the wall clock minus the sensor's clock, from the last re-check
+  bool synced_ = false;          // the wall clock's state from the last re-check
+  int64_t last_check_boot_ns_ = -1;
+  int64_t prev_wall_ns_ = -1;    // the previous frame's capture time (-1 for none)
+};
 
 }  // namespace capture_stamps
 
