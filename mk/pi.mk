@@ -33,7 +33,7 @@ deployed: ## what PI_HOST runs: the deployed record, roverd's version and argume
 	  done; \
 	  echo "clock: synchronised $$(timedatectl show -P NTPSynchronized), server $$(timedatectl show-timesync -P ServerName 2>/dev/null)"'
 	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-clock.sh || true
-		@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-imu.sh || true
+	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-imu.sh || true
 	@ssh $(PI_HOST) 'if [ -r $(PI_OPENCV)/rover-build/manifest ]; then sed "s/^/opencv: /" $(PI_OPENCV)/rover-build/manifest; else echo "opencv: no OpenCV build (make pi-opencv)"; fi'
 
 board-clock: ## the aLaMode's battery-backed clock on PI_HOST: set it up and report (ARGS=--check: report only)
