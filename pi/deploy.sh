@@ -107,6 +107,10 @@ fi
 # reports what is wrong with the clock and never stops a deploy.
 sh "$src/board-clock.sh" || echo "deploy: the board's clock is not right yet (above); the deploy goes on" >&2
 
+# The rover's IMU on the Pi's I2C bus 1 (a BNO085 at 0x4B, #43; pi/board-imu.sh says how). It makes
+# i2c-dev load at boot and reports whether the IMU answers; it never stops a deploy.
+sh "$src/board-imu.sh" || echo "deploy: the IMU is not reachable yet (above); the deploy goes on" >&2
+
 # The record. description_commit is the short hash, as a simulated run's; "-dirty" when the deployed
 # sources differed from it.
 desc=$(printf '%s' "$ROVER_COMMIT" | cut -c1-7)

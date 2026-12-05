@@ -86,10 +86,14 @@ land and only what they feed rebuilds.
   robo-control#44), once mira answers with synchronised time. It also runs `pi/board-clock.sh`, which
   makes the aLaMode's battery-backed clock (a DS3231 on the Pi's I2C bus) the Pi's boot clock, so a
   power-off no longer leaves the Pi's time, and its frames' times, wrong until NTP syncs (#40);
-  `make board-clock` runs it alone (`ARGS=--check` only reports).
+  `make board-clock` runs it alone (`ARGS=--check` only reports). It also runs `pi/board-imu.sh`, which
+  makes the `i2c-dev` module load at boot — user programs reach the rover's BNO085 IMU (at 0x4B on
+  I2C bus 1) through `/dev/i2c-1`, which exists only while it is loaded — and reports whether the
+  IMU answers; `make board-imu` runs it alone (`ARGS=--check` only reports).
 - `make deployed` prints what the Pi runs: the record, `roverd --version` and its arguments, the
   firmware's last hello, the services' states, whether the clock is synchronised, and to what,
-  the board's clock (`board-clock.sh --check`) and the OpenCV build's manifest (or `no OpenCV build`).
+  the board's clock (`board-clock.sh --check`), the IMU (`board-imu.sh --check`) and the OpenCV build's
+  manifest (or `no OpenCV build`).
 - OpenCV 5.1.0, for the SLAM work ([docs/slam.md](docs/slam.md)), is built from source: the reviewed
   tarball (`OPENCV_TARBALL`, default `~/rover-data/opencv-src/5.1.0/`; its sha256 is checked first),
   static, with six modules, no downloads and no plugins, by `pi/build-opencv.sh`. `make opencv`
