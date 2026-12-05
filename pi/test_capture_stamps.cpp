@@ -178,12 +178,56 @@ void mapping_tests() {
   check_eq(capture_wall_ns(49'960'000'000, arrived, wall - 40'000'001), wall - 40'000'000, "after the previous frame");
 }
 
+// The sensor stamps believed on the boot clock alone: a plausible one, and the implausible ones
+// refused. The wall clock is not consulted: unsynchronised, or stepped by an hour, the same frames
+// are believed (the Mapper's answer is -1 or re-based; the sensor rule does not ask it).
+void sensor_wall_tests(bool synced, int64_t step, const char* what) {
+  using capture_stamps::Mapper;
+  using capture_stamps::SensorTime;
+  FakeClock clock;
+  clock.synced = synced;
+  clock.wall += step;
+  Mapper mapper(clock);
+  SensorTime st;
+  const int64_t boot = clock.boot;
+  const int64_t stamp = boot - 30'000'000;
+  check_eq(mapper.capture_wall_ns(stamp, {boot, clock.wall}), synced ? clock.wall - 30'000'000 : -1,
+           "the wall clock's answer");
+  check_eq(st.believable(stamp, boot), stamp, what);
+}
+
+void sensor_tests() {
+  using capture_stamps::SensorTime;
+  using capture_stamps::kMaxAgeNs;
+  // A plausible stamp: 40 ms before the arrival, and later than the previous frame's.
+  {
+    SensorTime st;
+    check_eq(st.believable(49'960'000'000, 50'000'000'000), 49'960'000'000, "a plausible stamp");
+    check_eq(st.believable(49'970'000'000, 50'010'000'000), 49'970'000'000, "a later stamp");
+  }
+  // Refused: no stamp, one after the arrival, one too old, one not later than the previous.
+  {
+    SensorTime st;
+    check_eq(st.believable(-1, 50'000'000'000), -1, "no sensor time");
+    check_eq(st.believable(50'000'000'001, 50'000'000'000), -1, "after its arrival");
+    check_eq(st.believable(50'000'000'000 - kMaxAgeNs, 50'000'000'000), 50'000'000'000 - kMaxAgeNs,
+             "as old as believed");
+    check_eq(st.believable(50'000'000'000 - kMaxAgeNs - 1, 50'000'000'000), -1, "older than believed");
+    check_eq(st.believable(49'960'000'000, 50'000'000'000), 49'960'000'000, "the first frame");
+    check_eq(st.believable(49'960'000'000, 50'010'000'000), -1, "not later than the previous");
+    check_eq(st.believable(49'960'000'001, 50'010'000'000), 49'960'000'001, "later than the previous");
+  }
+  sensor_wall_tests(false, 0, "unsynchronised: the sensor stamp stands");
+  sensor_wall_tests(true, 3'600'000'000'000LL, "stepped by an hour: the sensor stamp stands");
+}
+
 }  // namespace
 
 int main() {
   parser_tests();
   pairer_tests();
   mapping_tests();
+  sensor_tests();
   sync_tests();
   step_test(3'600'000'000'000LL, "after a forward step: on the new wall clock");
   step_test(-3'600'000'000'000LL, "after a backward step: on the new wall clock");
