@@ -362,9 +362,30 @@ void allocation_test() {
   check_eq(g_allocations, before, "no allocation while feeding in spanning chunks");
 }
 
+// reset(): a new connection starts at an HTTP head again, whatever state the old one was cut in (here
+// in the middle of a body), with the frame index and the drop count carried on and no allocation.
+void reset_test() {
+  std::string s = head();
+  for (int k = 0; k < 3; ++k) part(s, jpeg_of(k), "X-Sensor-Boot-Ns: " + std::to_string(1000 + k) + "\r\n");
+  rover::MjpegReader r;
+  Capture a, b;
+  const std::string cut = s.substr(0, s.size() - 20);  // the third frame is cut short
+  const std::size_t before = g_allocations;
+  feed_all(r, cut, a);
+  check_eq(a.n, 2, "reset: two whole frames before the cut");
+  r.reset();
+  feed_all(r, s, b);
+  check_eq(g_allocations, before, "reset allocates nothing");
+  check_eq(b.n, 3, "reset: the new connection's frames are read");
+  check_eq(static_cast<long long>(b.frames[0].index), 2, "reset: the index goes on");
+  check_eq(b.frames[2].sensor_boot_ns, 1002, "reset: the sensor time of the last frame");
+  check(std::memcmp(b.bytes, jpeg_of(0).data(), 32) == 0, "reset: the first frame's bytes");
+}
+
 }  // namespace
 
 int main() {
+  reset_test();
   three_frames_test();
   piece_test();
   socket_test();

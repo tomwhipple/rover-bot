@@ -42,12 +42,14 @@ cppcheck: ## whole-program cppcheck over firmware/ and pi/; warnings and portabi
 	  --cppcheck-build-dir=build/cppcheck $(CPP_DIRS)
 
 # clang-tidy with the checks in .clang-tidy; roverd with the flags CMake compiled it with.
-tidy: _roverd_units ## clang-tidy (.clang-tidy) over the firmware core, pi/ and roverd
+tidy: _roverd_units $(ROVERSLAM_BIN) ## clang-tidy (.clang-tidy) over the firmware core, pi/, roverd and roverslam (not pi/slam/tj_decoder.cpp: the lab server has no turbojpeg.h; the cross-build compiles it with -Wall -Wextra -Wshadow -Wconversion -Werror)
 	$(CLANG_TIDY) -quiet firmware/rover/rover_core.cpp firmware/host/test_rover_core.cpp -- -std=c++11 -Wall -Wextra
 	$(CLANG_TIDY) -quiet pi/rover.cpp -- $(TIDY_STD)
 	$(CLANG_TIDY) -quiet pi/rovercam.cpp -- $(TIDY_STD) -pthread
 	$(CLANG_TIDY) -quiet pi/test_capture_stamps.cpp -- $(TIDY_STD)
 	$(CLANG_TIDY) -quiet pi/imu/imu_dump.cpp pi/imu/test_bno08x.cpp -- $(TIDY_STD)
+	$(CLANG_TIDY) -quiet pi/slam/slam_info.cpp pi/slam/test_spsc_ring.cpp pi/slam/test_frame_source.cpp pi/slam/test_recorder.cpp -- $(TIDY_STD) -pthread
+	$(CLANG_TIDY) -quiet -p $(ROVERSLAM_BUILD) pi/slam/main.cpp
 	$(CLANG_TIDY) -quiet -p $(ROVERD_BUILD) $(CPP_TIDY_ROVERD)
 
 # hw_check imports the console side (robo.bus, robo.controller) from the robo-control checkout: MYPYPATH.

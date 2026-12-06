@@ -3,7 +3,7 @@
 # their manifest, and run pi/deploy.sh on the Pi, which only installs.
 #
 #   1. pi/cross/cross.sh verify    the cross image is the pinned one and holds the reviewed scripts
-#   2. pi/cross/cross.sh build     rover, rovercam, imu_dump, roverd (and the host tests) for the Pi,
+#   2. pi/cross/cross.sh build     rover, rovercam, imu_dump, roverd, roverslam (and the host tests) for the Pi,
 #                                  every binary through check-binaries.sh, a manifest naming the commits;
 #                                  no network, no OpenCV needed (CROSS_VISION=0)
 #   3. this script refuses a manifest with a note ("NOT DEPLOYABLE") or of a dirty tree (unless ALLOW_DIRTY=1)
@@ -25,7 +25,7 @@ dry=${DEPLOY_DRY_RUN:-0}
 allow=${ALLOW_DIRTY:-0}
 case $allow in 0|1) ;; *) echo "deploy: ALLOW_DIRTY must be 0 or 1" >&2; exit 64 ;; esac
 rcdir=${ROBO_CONTROL_DIR:-../robo-control}
-progs="rover rovercam imu_dump roverd"
+progs="rover rovercam imu_dump roverd roverslam"
 
 die() { echo "deploy: $*" >&2; exit 1; }
 run() {
@@ -61,7 +61,7 @@ fi
 # 4: sources, then programs, then the manifest last (a half-sent set then fails the Pi's sha256 check)
 run rsync -rlpc --delete --exclude __pycache__ --exclude /pi/rover --exclude /pi/rovercam --exclude /pi/imu/imu_dump pi firmware "$PI_HOST:$PI_DIR/"
 run ssh "$PI_HOST" mkdir -p "$PI_DIR/deploy-in"
-run rsync -c "$out/rover" "$out/rovercam" "$out/imu_dump" "$out/roverd" "$PI_HOST:$PI_DIR/deploy-in/"
+run rsync -c "$out/rover" "$out/rovercam" "$out/imu_dump" "$out/roverd" "$out/roverslam" "$PI_HOST:$PI_DIR/deploy-in/"
 run rsync -c "$out/manifest" "$PI_HOST:$PI_DIR/deploy-in/manifest"
 
 # 5: the Pi installs

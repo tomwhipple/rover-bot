@@ -55,4 +55,4 @@ ROBO_CONTROL_DIR ?= ../robo-control
 PY               ?= $(ROBO_CONTROL_DIR)/.venv/bin/python
 SIM              ?= 1
 
-include mk/run.mk mk/build.mk mk/firmware.mk mk/roverd.mk mk/pi.mk mk/opencv.mk mk/cross.mk mk/test.mk mk/check.mk mk/housekeeping.mk
+include mk/run.mk mk/build.mk mk/firmware.mk mk/roverd.mk mk/slam.mk mk/pi.mk mk/opencv.mk mk/cross.mk mk/test.mk mk/check.mk mk/housekeeping.mk

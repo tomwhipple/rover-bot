@@ -212,6 +212,22 @@ class MjpegReader {
     return ok;
   }
 
+  // Starts over for a new connection: the next bytes are an HTTP response head again. Keeps the buffer
+  // (nothing is allocated) and the counts (dropped() and the frame index go on).
+  void reset() {
+    state_ = kHead;
+    head_at_ = 0;
+    boundary_at_ = 0;
+    resyncing_ = false;
+    line_len_ = 0;
+    have_length_ = false;
+    length_overflow_ = false;
+    body_start_ = nullptr;
+    body_total_ = 0;
+    body_left_ = 0;
+    cr_pending_ = false;
+  }
+
   // Parts dropped so far: the malformed ones, and bytes between parts that are not a boundary.
   std::uint64_t dropped() const { return dropped_; }
 

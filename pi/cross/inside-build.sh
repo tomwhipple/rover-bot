@@ -10,7 +10,9 @@
 #
 # Builds, in this order, each in /work and only on a clean exit copied to /out:
 #   rover, rovercam, imu_dump  g++ with the repo's flags (what `make deploy` ships to the Pi)
-#   test_capture_stamps, test_mjpeg_reader, test_grid, test_recording, test_bno08x  the host tests, plain
+#   test_capture_stamps, test_mjpeg_reader, test_grid, test_recording, test_bno08x, test_spsc_ring,
+#   test_frame_source, test_recorder  the host tests, plain
+#   roverslam, test_tj_decoder  CMake, Release, -O3 -flto (pi/slam), with libturbojpeg; the decode test is run on the Pi
 #   roverd, roverd_units CMake, Release, against robo-control's core/ and schemas/, the Debian arm64
 #                        protobuf 3.21.12 and zenoh-c/zenoh-cpp 1.10.2
 #   cv_selftest, bench   pi/vision against the cross-built OpenCV (make cross-opencv first)
@@ -66,10 +68,11 @@ say "imu_dump"
 
 # --- the header-only host tests (make pi-test builds them with ASan/UBSan, which the image has no arm64
 # runtime for): built here plain, for running on the Pi or under qemu ---
-say "test_capture_stamps, test_mjpeg_reader, test_grid, test_recording, test_bno08x"
+say "test_capture_stamps, test_mjpeg_reader, test_grid, test_recording, test_bno08x, test_spsc_ring, test_frame_source, test_recorder"
 for t in test_capture_stamps:pi/test_capture_stamps.cpp test_mjpeg_reader:pi/vision/test_mjpeg_reader.cpp \
          test_grid:pi/vision/test_grid.cpp test_recording:pi/vision/test_recording.cpp \
-         test_bno08x:pi/imu/test_bno08x.cpp; do
+         test_bno08x:pi/imu/test_bno08x.cpp test_spsc_ring:pi/slam/test_spsc_ring.cpp \
+         test_frame_source:pi/slam/test_frame_source.cpp test_recorder:pi/slam/test_recorder.cpp; do
   # shellcheck disable=SC2086
   "$cxx" $cxxflags -Wextra -pthread -o "$b/${t%%:*}" "$src/${t#*:}"
 done
@@ -83,7 +86,15 @@ cmake --build "$work/roverd" --target roverd roverd_units --parallel "$jobs"
 cp "$work/roverd/roverd" "$work/roverd/roverd_units" "$b/"
 
 # --- pi/vision: the OpenCV self-test and benchmark ---
-files="rover rovercam imu_dump test_capture_stamps test_mjpeg_reader test_grid test_recording test_bno08x roverd roverd_units"
+# --- roverslam and the turbojpeg decode test (the Pi runs it) ---
+say "roverslam (CMake, Release, -j$jobs)"
+cmake -S "$src/pi/slam" -B "$work/roverslam" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$tc" -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_FLAGS="$cpu $maps" -DROBO_CONTROL_DIR="$rc" -DROBO_WERROR="$werror" \
+  -DCMAKE_PREFIX_PATH="$zroot/usr" -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DCMAKE_SKIP_RPATH=ON >/dev/null
+cmake --build "$work/roverslam" --target roverslam test_tj_decoder --parallel "$jobs"
+cp "$work/roverslam/roverslam" "$work/roverslam/test_tj_decoder" "$b/"
+
+files="rover rovercam imu_dump test_capture_stamps test_mjpeg_reader test_grid test_recording test_bno08x test_spsc_ring test_frame_source test_recorder roverd roverd_units roverslam test_tj_decoder"
 if [ "$vision" = 1 ]; then
   ocv=${OPENCV_DIR:-$out/opencv-5.1.0}
   [ -f "$ocv/lib/cmake/opencv5/OpenCVConfig.cmake" ] || \

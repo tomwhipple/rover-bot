@@ -639,6 +639,37 @@ void failed_open_test() {
   alarm(0);
 }
 
+// A relative directory is created where it says, not under the root (make_dirs once turned "a/b" into
+// "/a/b"): the test works in a directory of its own and leaves it as it found it.
+void relative_path_test() {
+  alarm(10);
+  const std::string base = temp_dir();
+  char cwd[4096];
+  if (getcwd(cwd, sizeof cwd) == nullptr || chdir(base.c_str()) != 0) {
+    fprintf(stderr, "cannot enter %s\n", base.c_str());
+    std::exit(1);
+  }
+  {
+    rover::RecordingWriter w;
+    std::string err;
+    check(w.open("rel/sub/rec", err), (std::string("relative path: opens: ") + err).c_str());
+    check(w.frame(reinterpret_cast<const unsigned char*>("x"), 1, 5, 6), "relative path: a frame");
+    w.close();
+  }
+  struct stat st;
+  check(stat("rel/sub/rec/frames.bin", &st) == 0 && st.st_size == 1, "relative path: frames.bin is where it was asked for");
+  check(stat("/rel", &st) != 0, "relative path: nothing was made under the root");
+  rover::RecordingReader r;
+  std::string err;
+  check(r.open("rel/sub/rec", err), "relative path: reads back");
+  if (chdir(cwd) != 0) std::exit(1);
+  remove_dir(base + "/rel/sub/rec");
+  ::rmdir((base + "/rel/sub").c_str());
+  ::rmdir((base + "/rel").c_str());
+  ::rmdir(base.c_str());
+  alarm(0);
+}
+
 }  // namespace
 
 int main() {
@@ -652,6 +683,7 @@ int main() {
   reopen_test();
   oversized_frame_test();
   failed_open_test();
+  relative_path_test();
   if (failures) {
     fprintf(stderr, "pi/vision/recording: %d failed\n", failures);
     return 1;

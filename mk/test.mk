@@ -18,7 +18,7 @@ define run_pytest
 	$(1) $(PY) -m pytest -q -p no:cacheprovider $$par $(2)
 endef
 
-test: host sim-test roverd-test pi-test opencv-test ## every test that runs on this machine: host, sim-test, roverd-test, pi-test, opencv-test (skipped until `make opencv`)
+test: host sim-test roverd-test roverslam-test pi-test opencv-test ## every test that runs on this machine: host, sim-test, roverd-test, roverslam-test, pi-test, opencv-test (skipped until `make opencv`)
 
 host: $(CORE_BUILD)/.host.ok ## the firmware core's host test, under ASan/UBSan
 
@@ -57,12 +57,15 @@ build/test/test_bno08x: pi/imu/test_bno08x.cpp pi/imu/bno08x.hpp pi/imu/capture_
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -o $@.tmp$$$$ $< && \
 	  mv -f $@.tmp$$$$ $@
 
-pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x ##pi/rover's argument and config handling and pi/rovercam's (its capture times from a stand-in camera), without hardware
+pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x $(SLAM_TESTS) ##pi/rover's argument and config handling and pi/rovercam's (its capture times from a stand-in camera), the vision, IMU and roverslam pieces (queues, frame source, recorder), without hardware
 	@build/test/test_capture_stamps
 	@build/test/test_mjpeg_reader
 	@build/test/test_grid
 	@build/test/test_recording
 	@build/test/test_bno08x
+	@build/test/test_spsc_ring
+	@build/test/test_frame_source
+	@build/test/test_recorder
 	@./pi/rover >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: no args should exit 2"; exit 1; }
 	@./pi/rover bogus >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: unknown command should exit 2"; exit 1; }
 	@./pi/rover 2>&1 | grep -q '^usage: rover' || { echo "FAIL: usage text missing"; exit 1; }
