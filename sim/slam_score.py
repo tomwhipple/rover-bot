@@ -53,6 +53,7 @@ def score(rows):
         eh = wrap(math.radians(float(r["heading_deg"])) - th)
         max_mm = max(max_mm, 1000 * math.hypot(ex, ey))
         last = (ex, ey, eh)
+    assert last is not None, "no rows to score"
     end_mm = 1000 * math.hypot(last[0], last[1])
     end_deg = math.degrees(last[2])
     return {

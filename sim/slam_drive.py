@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import typing
 import uuid
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -45,7 +46,7 @@ PWM_MAX = 150  # the firmware's (roverd: linear 1.0 is 150)
 # Room A of the doorway world: x -3..0, y -2..2; the carpet patch is x -2.8..-0.4, y -1.4..-0.6, the hard
 # one x -2.8..-0.4, y 0.6..1.4 (sim/worlds/parts/patches.xml). Level 0.6 is PWM 90.
 L = 0.6
-SCENARIOS = {
+SCENARIOS: "dict[str, dict[str, typing.Any]]" = {
     # a straight line, 1.6 m, on each floor: the bare floor of room A, the carpet patch and the hard patch
     "line_bare": dict(world="patches", start=(-2.7, 0.0, 0.0),
                       script=[("wait", 1.5), ("fwd_to", L, "x", -1.1), ("wait", 1.5)]),
