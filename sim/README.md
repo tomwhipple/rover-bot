@@ -43,7 +43,11 @@ Recording drives for `roverslam`: the mast stream carries `X-Sensor-Boot-Ns` (th
 boot clock, as `rovercam` sends it); `--truth-log PATH` writes the true pose at every mast frame keyed by that
 stamp; `--jpeg-quality Q` and `--jpeg-gray` shrink the JPEGs. `slam_drive.py SCENARIO OUTDIR` runs a scripted
 drive (`line_*`, `square_*`, `edge_cross`, `mismatch_*`, `kerb`; world `kerb` is the doorway rooms with a 3 cm
-kerb about 0.9 m ahead of the start) through `roverd --simulated` and `roverslam --record`;
+kerb about 0.9 m ahead of the start) through `roverd --simulated` and `roverslam --record` (`--service`: the way
+the Pi's service runs it, no recording, the bus required; `run_scenario()` is the same for other scripts);
+`tests/test_pose_bus.py` drives it with a robo-control Python client on `robot/rover/pose` and holds what arrives
+to the truth and to `odom.csv` (real time, rendered, about 15 s each; it skips, saying why, without OpenCV for
+`roverslam`), and `tests/test_pose_wire.py` holds the pose message's bytes to robo-control's generated classes;
 `slam_score.py` compares a replay's odom CSV with the truth; `make slam-twin-data` cuts the committed clips.
 The carpet and hard patches are speckled (`pile`, `slate`), not checkered: a periodic texture aliases in the
 front end's flow.

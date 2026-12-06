@@ -1,0 +1,140 @@
+// pi/slam/pb_encode.hpp: a protobuf writer for what roverslam publishes, the counterpart of the reader in
+// state_decode.hpp: no protobuf library, no allocation, a caller's buffer of fixed size. The bytes are the
+// ones the library's own serialiser makes for the same message (proto3: a field holding its default is
+// left out, fields in field-number order, repeated scalars packed, sub-messages with their length first);
+// test_pose_encode.cpp and sim/tests/test_pose_wire.py hold it to that against robo-control's generated
+// Python classes.
+//
+// A write that does not fit sets `overflow()` and nothing after it is written: the caller drops the
+// message and counts it, it never publishes half of one.
+#ifndef ROVER_SLAM_PB_ENCODE_HPP
+#define ROVER_SLAM_PB_ENCODE_HPP
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+namespace rover {
+namespace slam {
+namespace pb_out {
+
+class Writer {
+ public:
+  Writer(unsigned char* buf, std::size_t cap) : begin_(buf), p_(buf), end_(buf + cap) {}
+
+  bool overflow() const { return overflow_; }
+  // The bytes written; 0 after an overflow.
+  std::size_t size() const { return overflow_ ? 0 : static_cast<std::size_t>(p_ - begin_); }
+
+  // ---- scalars, proto3 style: a default value is not written ----
+  void varint_field(std::uint32_t field, std::uint64_t v) {
+    if (v == 0) return;
+    tag(field, 0);
+    varint(v);
+  }
+  void bool_field(std::uint32_t field, bool v) {
+    if (v) varint_field(field, 1);
+  }
+  void float_field(std::uint32_t field, float v) {
+    if (v == 0.0f) return;  // also -0.0: read back as 0 either way
+    tag(field, 5);
+    fixed32(v);
+  }
+  void string_field(std::uint32_t field, const char* s, std::size_t n) {
+    if (n == 0) return;
+    string_always(field, s, n);
+  }
+  // An element of a repeated string, or a map key or value: written even when empty.
+  void string_always(std::uint32_t field, const char* s, std::size_t n) {
+    tag(field, 2);
+    varint(n);
+    raw(s, n);
+  }
+  // A packed repeated float: one length-delimited field of n values, n = 0 writes nothing.
+  void packed_floats(std::uint32_t field, const float* v, std::size_t n) {
+    if (n == 0) return;
+    tag(field, 2);
+    varint(n * 4);
+    for (std::size_t i = 0; i < n; ++i) fixed32(v[i]);
+  }
+  // A float that is always written (a map entry's value, whose zero is not left out).
+  void float_always(std::uint32_t field, float v) {
+    tag(field, 5);
+    fixed32(v);
+  }
+
+  // ---- sub-messages: begin returns a mark, end(mark) fills in the length ----
+  // The length takes one byte until the body is 128 bytes, then as many as it needs: the body is moved.
+  std::size_t begin(std::uint32_t field) {
+    tag(field, 2);
+    const std::size_t mark = static_cast<std::size_t>(p_ - begin_);
+    put(0);
+    return mark;
+  }
+  void end(std::size_t mark) {
+    if (overflow_) return;
+    unsigned char* len_at = begin_ + mark;
+    const std::size_t body = static_cast<std::size_t>(p_ - (len_at + 1));
+    if (body < 128) {
+      *len_at = static_cast<unsigned char>(body);
+      return;
+    }
+    unsigned char tmp[10];
+    std::size_t n = 0;
+    for (std::uint64_t v = body;;) {
+      const unsigned char b = static_cast<unsigned char>(v & 0x7f);
+      v >>= 7;
+      tmp[n++] = v != 0 ? static_cast<unsigned char>(b | 0x80) : b;
+      if (v == 0) break;
+    }
+    if (static_cast<std::size_t>(end_ - p_) < n - 1) {
+      overflow_ = true;
+      return;
+    }
+    std::memmove(len_at + n, len_at + 1, body);
+    std::memcpy(len_at, tmp, n);
+    p_ += n - 1;
+  }
+
+  void tag(std::uint32_t field, std::uint32_t wire) { varint((static_cast<std::uint64_t>(field) << 3) | wire); }
+  void varint(std::uint64_t v) {
+    while (v >= 0x80) {
+      put(static_cast<unsigned char>(v | 0x80));
+      v >>= 7;
+    }
+    put(static_cast<unsigned char>(v));
+  }
+  void fixed32(float f) {
+    std::uint32_t u;
+    std::memcpy(&u, &f, 4);
+    for (int k = 0; k < 4; ++k) put(static_cast<unsigned char>(u >> (8 * k)));
+  }
+  void raw(const char* s, std::size_t n) {
+    if (overflow_ || static_cast<std::size_t>(end_ - p_) < n) {
+      overflow_ = true;
+      return;
+    }
+    if (n > 0) std::memcpy(p_, s, n);
+    p_ += n;
+  }
+
+ private:
+  void put(unsigned char b) {
+    if (overflow_ || p_ == end_) {
+      overflow_ = true;
+      return;
+    }
+    *p_++ = b;
+  }
+
+  unsigned char* begin_;
+  unsigned char* p_;
+  unsigned char* end_;
+  bool overflow_ = false;
+};
+
+}  // namespace pb_out
+}  // namespace slam
+}  // namespace rover
+
+#endif  // ROVER_SLAM_PB_ENCODE_HPP

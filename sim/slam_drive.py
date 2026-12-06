@@ -9,8 +9,12 @@ the stream and the bus into a recording. So the recording's format has one sourc
 recording the twin's `--truth-log` writes the true pose at every frame it rendered, on the same boot
 clock as the frame's X-Sensor-Boot-Ns.
 
-    slam_drive.py SCENARIO OUTDIR [--roverd PATH] [--roverslam PATH]    (one scenario, in real time)
+    slam_drive.py SCENARIO OUTDIR [--roverd PATH] [--roverslam PATH] [--service]    (one scenario, in real time)
     slam_drive.py --list
+
+`--service` (or run_scenario(service=True)) starts roverslam the way the Pi's unit does, `--no-record
+--require-bus`: nothing is recorded, and the pose it publishes on the bus is what a test reads
+(sim/tests/test_pose_bus.py, which also gives roverslam the twin's camera settings, TWIN_CAMERA).
 
 OUTDIR/SCENARIO/ gets `rec/` (the recording), `truth.csv` (see rover_twin.py --truth-log), `run.txt`
 (the scenario's settings and what the run did). Needs the repo's Python (mujoco, zenoh, PIL, protobuf's
@@ -80,6 +84,12 @@ SCENARIOS: "dict[str, dict[str, typing.Any]]" = {
     "kerb": dict(world="kerb", start=(-2.5, 0.0, 0.0),
                  script=[("wait", 1.5), ("fwd", L, 8.0), ("wait", 1.5)]),
 }
+
+
+# The twin's camera as the odometry record uses it: the front end reads the twin's floor 4.5 % long at the
+# modelled height 0.28 m, so its height is 267 mm and it is taken as calibrated
+# (docs/2026-12-06-slam-odometry-twin.md). Without this roverslam runs on the rover's placeholders.
+TWIN_CAMERA = {"slam_cam_height_mm": "267", "slam_cam_calibrated": "1"}
 
 
 def read_pose(path):
@@ -185,27 +195,15 @@ def start(cmd, env, log_path, **kw):
     return subprocess.Popen(cmd, env=env, stdout=kw.get("stdout", fh), stderr=fh), fh
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("scenario", nargs="?")
-    ap.add_argument("outdir", nargs="?")
-    ap.add_argument("--list", action="store_true")
-    ap.add_argument("--roverd", default=str(REPO / "build/roverd/roverd"))
-    ap.add_argument("--roverslam", default=str(REPO / "build/roverslam/roverslam"))
-    ap.add_argument("--lib", default=str(REPO / "build/librover_core.so"))
-    ap.add_argument("--jpeg-quality", type=int, default=80)
-    ap.add_argument("--jpeg-gray", action="store_true", help="grey JPEGs (smaller; the front end decodes grey)")
-    ap.add_argument("--wheel-mismatch", type=float, default=None)
-    ap.add_argument("--pan-noise", type=float, default=0.0)
-    args = ap.parse_args()
-    if args.list:
-        for k, v in SCENARIOS.items():
-            print("%-16s world %-8s start %s mismatch %s" % (k, v["world"], v["start"], v.get("mismatch", 0)))
-        return 0
-    if args.scenario not in SCENARIOS or not args.outdir:
-        ap.error("SCENARIO (see --list) and OUTDIR")
-    sc = SCENARIOS[args.scenario]
-    out = pathlib.Path(args.outdir) / args.scenario
+def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, jpeg_gray=False,
+                 wheel_mismatch=None, pan_noise=0.0, service=False, on_bus_ready=None, quiet=False, slam_conf=None):
+    """Runs one scenario in real time and returns {"out": its directory, "ns": the bus namespace, "end": the
+    twin's end pose}. `service` runs roverslam as the unit on the Pi does (no recording, the bus required);
+    otherwise it records to OUTDIR/SCENARIO/rec. `on_bus_ready(ns, endpoint)` is called once roverd's session
+    is up and before roverslam starts, so that a subscriber is there for its first pose. `slam_conf` is a
+    dict of /etc/rover.conf settings for roverslam alone (the twin's camera, see TWIN_CAMERA)."""
+    sc = SCENARIOS[scenario]
+    out = pathlib.Path(outdir) / scenario
     out.mkdir(parents=True, exist_ok=False)
     ns = "slamdrive" + uuid.uuid4().hex[:8]
     # Ports and the pty are this run's; nothing is shared with a roverd or twin of anyone else's.
@@ -216,13 +214,15 @@ def main():
     env = dict(os.environ, ROBO_NS=ns, ROBO_ZENOH_MODE="peer", ROBO_ZENOH_SCOUTING="0",
                ROBO_ZENOH_LISTEN="tcp/127.0.0.1:%d" % zport, ROVER_CONF="/dev/null")
     env.pop("ROBO_ZENOH_CONNECT", None)
+    env.setdefault("MUJOCO_GL", "egl")  # the twin renders on the CPU (Mesa llvmpipe); a given setting wins
+    env.setdefault("PYOPENGL_PLATFORM", "egl")
     pose_file = str(out / "pose.json")
-    twin_cmd = [sys.executable, str(HERE / "rover_twin.py"), "--lib", args.lib, "--world", sc["world"],
+    twin_cmd = [sys.executable, str(HERE / "rover_twin.py"), "--lib", lib, "--world", sc["world"],
                 "--start", *[str(v) for v in sc["start"]], "--dump-pose-file", pose_file, "--pose-period", "0.05",
-                "--truth-log", str(out / "truth.csv"), "--jpeg-quality", str(args.jpeg_quality),
-                "--wheel-mismatch", str(args.wheel_mismatch if args.wheel_mismatch is not None else sc.get("mismatch", 0.0)),
-                "--pan-noise", str(args.pan_noise)]
-    if args.jpeg_gray:
+                "--truth-log", str(out / "truth.csv"), "--jpeg-quality", str(jpeg_quality),
+                "--wheel-mismatch", str(wheel_mismatch if wheel_mismatch is not None else sc.get("mismatch", 0.0)),
+                "--pan-noise", str(pan_noise)]
+    if jpeg_gray:
         twin_cmd.append("--jpeg-gray")
     procs = []
     try:
@@ -233,9 +233,9 @@ def main():
         if not m:
             raise RuntimeError("twin did not start: %r (see %s)" % (line, out / "twin.log"))
         pty, http = m.group(1), int(m.group(2))
-        roverd, _ = start([args.roverd, "--serial", pty, "--camera", "mast=http://127.0.0.1:%d/mast.mjpg" % http,
-                           "--simulated", "--description-commit", "slam_drive"], env, out / "roverd.log")
-        procs.append(roverd)
+        roverd_proc, _ = start([roverd, "--serial", pty, "--camera", "mast=http://127.0.0.1:%d/mast.mjpg" % http,
+                                "--simulated", "--description-commit", "slam_drive"], env, out / "roverd.log")
+        procs.append(roverd_proc)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             try:
@@ -247,7 +247,16 @@ def main():
         ctl.take()
         # roverslam is a client of roverd's session: connects, never listens (the same port is roverd's)
         slam_env = {k: v for k, v in env.items() if k != "ROBO_ZENOH_LISTEN"}
-        slam, _ = start([args.roverslam, "--record", str(out / "rec"), "--url", "http://127.0.0.1:%d/mast.mjpg" % http,
+        if slam_conf:
+            conf_path = out / "slam.conf"
+            conf_path.write_text("".join("%s = %s\n" % kv for kv in slam_conf.items()))
+            slam_env["ROVER_CONF"] = str(conf_path)
+        if on_bus_ready is not None:
+            on_bus_ready(ns, "tcp/127.0.0.1:%d" % zport)
+        # The unit's arguments on the Pi are `--no-record --require-bus --status 60` (pi/roverslam.service); the
+        # twin has no IMU, so --no-imu. Otherwise it records, as it always did here.
+        mode = ["--no-record", "--require-bus"] if service else ["--record", str(out / "rec")]
+        slam, _ = start([roverslam, *mode, "--url", "http://127.0.0.1:%d/mast.mjpg" % http,
                          "--no-imu", "--bus-connect", "tcp/127.0.0.1:%d" % zport, "--status", "0"], slam_env,
                         out / "roverslam.log")
         procs.append(slam)
@@ -263,9 +272,11 @@ def main():
             slam.kill()
         end = ctl.pose()
         (out / "run.txt").write_text("scenario %s\nworld %s\nstart %s\nmismatch %s\nscript %s\nran %.1f s\nend pose %s\n"
-                                     % (args.scenario, sc["world"], sc["start"], sc.get("mismatch", 0), sc["script"],
+                                     % (scenario, sc["world"], sc["start"], sc.get("mismatch", 0), sc["script"],
                                         elapsed, end))
-        print("%s: %.1f s, end pose x %.3f y %.3f yaw %.1f" % (args.scenario, elapsed, end["x"], end["y"], end["yaw_deg"]))
+        if not quiet:
+            print("%s: %.1f s, end pose x %.3f y %.3f yaw %.1f" % (scenario, elapsed, end["x"], end["y"], end["yaw_deg"]))
+        return {"out": out, "ns": ns, "end": end, "slam_exit": slam.returncode}
     finally:
         for p in reversed(procs):
             if p.poll() is None:
@@ -275,6 +286,32 @@ def main():
                 p.wait(10)
             except subprocess.TimeoutExpired:
                 p.kill()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("scenario", nargs="?")
+    ap.add_argument("outdir", nargs="?")
+    ap.add_argument("--list", action="store_true")
+    ap.add_argument("--roverd", default=str(REPO / "build/roverd/roverd"))
+    ap.add_argument("--roverslam", default=str(REPO / "build/roverslam/roverslam"))
+    ap.add_argument("--lib", default=str(REPO / "build/librover_core.so"))
+    ap.add_argument("--jpeg-quality", type=int, default=80)
+    ap.add_argument("--jpeg-gray", action="store_true", help="grey JPEGs (smaller; the front end decodes grey)")
+    ap.add_argument("--wheel-mismatch", type=float, default=None)
+    ap.add_argument("--pan-noise", type=float, default=0.0)
+    ap.add_argument("--service", action="store_true",
+                    help="run roverslam as the service does (no recording, the bus required) instead of recording")
+    args = ap.parse_args()
+    if args.list:
+        for k, v in SCENARIOS.items():
+            print("%-16s world %-8s start %s mismatch %s" % (k, v["world"], v["start"], v.get("mismatch", 0)))
+        return 0
+    if args.scenario not in SCENARIOS or not args.outdir:
+        ap.error("SCENARIO (see --list) and OUTDIR")
+    run_scenario(args.scenario, args.outdir, roverd=args.roverd, roverslam=args.roverslam, lib=args.lib,
+                 jpeg_quality=args.jpeg_quality, jpeg_gray=args.jpeg_gray, wheel_mismatch=args.wheel_mismatch,
+                 pan_noise=args.pan_noise, service=args.service)
     return 0
 
 

@@ -1,0 +1,375 @@
+// Host test of the pose message's encoder (pi/slam/pb_encode.hpp, pose_encode.hpp) and of the publisher that
+// feeds it (pose_publisher.hpp). No protobuf, zenoh or OpenCV in the build.
+//
+//   test_pose_encode            the checks below; exit 0 when they pass
+//   test_pose_encode --emit     one line per case on stdout for sim/tests/test_pose_wire.py: the inputs (hex
+//                               floats, exact) and the bytes the encoder made, which that test decodes with
+//                               robo-control's generated Python PoseEstimate and compares, byte for byte,
+//                               with what the library serialises for the same message
+//
+// Checked here: nothing in the encode or the publisher's drain allocates; the largest message fits
+// kMaxPoseBytes; a buffer that is too small gives 0 and never a partial message; a sub-message over 127
+// bytes gets a two-byte length; the publisher sends only the newest of what has queued, counts the
+// rest, numbers its messages from 1, and puts the frame's time on the UTC clock.
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <new>
+#include <string>
+#include <vector>
+
+#include "pose_encode.hpp"
+#include "pose_publisher.hpp"
+#include "state_decode.hpp"
+
+namespace {
+std::size_t g_allocations = 0;
+}  // namespace
+
+void* operator new(std::size_t n) {
+  ++g_allocations;
+  if (void* p = std::malloc(n ? n : 1)) return p;
+  throw std::bad_alloc();
+}
+void* operator new[](std::size_t n) {
+  ++g_allocations;
+  if (void* p = std::malloc(n ? n : 1)) return p;
+  throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+
+namespace {
+
+using namespace rover::slam;
+
+int failures = 0;
+void check(bool ok, const char* what, double got = 0, double want = 0) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s (got %.9g, want %.9g)\n", what, got, want);
+    ++failures;
+  }
+}
+
+// A deterministic generator, so the cases are the same on every run.
+struct Lcg {
+  std::uint64_t s;
+  std::uint64_t next() {
+    s = s * 6364136223846793005ULL + 1442695040888963407ULL;
+    return s >> 11;
+  }
+  double uniform(double lo, double hi) { return lo + (hi - lo) * (static_cast<double>(next() & 0xFFFFFFFFFFULL) / 1099511627775.0); }
+};
+
+struct Case {
+  OdomOut odom;
+  PoseStamp stamp;
+  std::string map_id;
+};
+
+OdomOut zero_odom() { return OdomOut(); }
+
+// The numbers of one case in the order test_pose_wire.py reads them.
+void emit(const Case& c) {
+  unsigned char buf[kMaxPoseBytes];
+  PoseStamp st = c.stamp;
+  st.map_id = c.map_id.c_str();
+  const std::size_t n = encode_pose(c.odom, st, buf, sizeof buf);
+  const OdomOut& o = c.odom;
+  std::printf("%llu %d %llu %llu %s %llu", static_cast<unsigned long long>(st.source_time_ns), st.synced ? 1 : 0,
+              static_cast<unsigned long long>(st.seq), static_cast<unsigned long long>(st.stamp_ns),
+              c.map_id.empty() ? "-" : c.map_id.c_str(), static_cast<unsigned long long>(st.map_revision));
+  std::printf(" %a %a %a %a %a %a %a %a", o.x, o.y, o.heading, o.v, o.w, o.gain_l, o.gain_r, o.deadband);
+  for (int k = 0; k < 9; ++k) std::printf(" %a", o.pose_cov[k]);
+  std::printf(" %u %u %d ", o.flags, o.used, o.driven ? 1 : 0);
+  for (std::size_t k = 0; k < n; ++k) std::printf("%02x", buf[k]);
+  std::printf("\n");
+}
+
+std::vector<Case> cases() {
+  std::vector<Case> out;
+  {  // nothing set: only the header, the (empty) poses, the covariance and the map entries
+    Case c;
+    c.odom = zero_odom();
+    c.stamp.source_time_ns = 1;
+    out.push_back(c);
+  }
+  {  // a typical frame
+    Case c;
+    c.odom = zero_odom();
+    c.odom.valid = true;
+    c.odom.x = 1.234567891;
+    c.odom.y = -0.0456789;
+    c.odom.heading = -2.7182818;
+    c.odom.v = 0.1234;
+    c.odom.w = -0.3333;
+    c.odom.gain_l = 0.0712;
+    c.odom.gain_r = 0.0668;
+    c.odom.deadband = 0.81;
+    const double cov[9] = {1e-4, 2e-6, -3e-7, 2e-6, 4e-4, 5e-7, -3e-7, 5e-7, 9e-5};
+    for (int k = 0; k < 9; ++k) c.odom.pose_cov[k] = cov[k];
+    c.odom.used = kMeasFloorFwd | kMeasFloorTurn | kMeasFarTurn;
+    c.odom.driven = true;
+    c.stamp = {1796000000123456789ULL, true, 42, 1796000000100000000ULL, "", 0};
+    out.push_back(c);
+  }
+  {  // every flag, every source, the largest map id, a big revision and sequence
+    Case c;
+    c.odom = zero_odom();
+    c.odom.valid = true;
+    c.odom.x = 123456.789;
+    c.odom.y = -98765.4321;
+    c.odom.heading = 3.14159265358979;
+    c.odom.v = -0.5;
+    c.odom.w = 1.5;
+    c.odom.gain_l = 0.2;
+    c.odom.gain_r = 0.005;
+    c.odom.deadband = 1.3;
+    for (int k = 0; k < 9; ++k) c.odom.pose_cov[k] = (k % 2 ? -1 : 1) * 1e3 * (k + 1);
+    c.odom.flags = kFlagStuck | kFlagSlip | kFlagVisionLost | kFlagLost;
+    c.odom.used = kMeasFloorFwd | kMeasFloorLeft | kMeasFloorTurn | kMeasFarTurn | kMeasGyro | kMeasSonar | kMeasNoMotion | kMeasReacquired;
+    c.odom.driven = true;
+    c.map_id = std::string(kMaxMapIdBytes, 'm');
+    c.stamp = {18446744073709551615ULL, true, 18446744073709551615ULL, 1796000000100000000ULL, "", 18446744073709551615ULL};
+    out.push_back(c);
+  }
+  {  // the flags one at a time, with the sources that go with them
+    const std::uint32_t flags[] = {kFlagStuck, kFlagSlip, kFlagVisionLost, kFlagLost, kFlagStuck | kFlagSlip, kFlagSlip | kFlagLost};
+    for (const std::uint32_t f : flags) {
+      Case c;
+      c.odom = zero_odom();
+      c.odom.valid = true;
+      c.odom.x = 0.5;
+      c.odom.flags = f;
+      c.odom.used = kMeasNoMotion;
+      c.odom.driven = (f & kFlagStuck) != 0;
+      c.stamp = {1796000000000000000ULL, false, 7, 1796000000000000000ULL - 66000000ULL, "room-1", 3};
+      c.map_id = "room-1";
+      out.push_back(c);
+    }
+  }
+  Lcg r{12345};
+  for (int i = 0; i < 300; ++i) {  // random frames
+    Case c;
+    c.odom = zero_odom();
+    c.odom.valid = true;
+    const double scale = std::pow(10.0, r.uniform(-4, 3));
+    c.odom.x = r.uniform(-1, 1) * scale;
+    c.odom.y = r.uniform(-1, 1) * scale;
+    c.odom.heading = r.uniform(-3.1415926, 3.1415926);
+    c.odom.v = r.uniform(-0.4, 0.4);
+    c.odom.w = r.uniform(-2, 2);
+    c.odom.gain_l = r.uniform(0.005, 0.2);
+    c.odom.gain_r = r.uniform(0.005, 0.2);
+    c.odom.deadband = (r.next() % 8 == 0) ? 0.0 : r.uniform(0, 1.3);
+    for (int k = 0; k < 9; ++k) c.odom.pose_cov[k] = (r.next() % 5 == 0) ? 0.0 : r.uniform(-1, 1) * std::pow(10.0, r.uniform(-9, 0));
+    c.odom.flags = static_cast<std::uint32_t>(r.next() & 15);
+    c.odom.used = static_cast<std::uint32_t>(r.next() & 255);
+    c.odom.driven = (r.next() & 1) != 0;
+    c.stamp.source_time_ns = 1796000000000000000ULL + r.next() % 1000000000000ULL;
+    c.stamp.synced = (r.next() & 1) != 0;
+    c.stamp.seq = r.next() % 100000;
+    c.stamp.stamp_ns = c.stamp.source_time_ns - r.next() % 200000000ULL;
+    c.stamp.map_revision = (r.next() & 3) == 0 ? r.next() : 0;
+    if ((r.next() & 3) == 0) c.map_id = "map-" + std::to_string(r.next() % 1000);
+    out.push_back(c);
+  }
+  return out;
+}
+
+// ---- the checks ----
+
+void test_sizes_and_allocation() {
+  Case big = cases()[2];  // every flag and source, the longest map id, the largest numbers
+  big.stamp.map_id = big.map_id.c_str();
+  unsigned char buf[kMaxPoseBytes];
+  const std::size_t before = g_allocations;
+  const std::size_t n = encode_pose(big.odom, big.stamp, buf, sizeof buf);
+  check(g_allocations == before, "encode_pose allocated", static_cast<double>(g_allocations - before), 0);
+  check(n > 0 && n <= kMaxPoseBytes, "the largest message fits kMaxPoseBytes", static_cast<double>(n), static_cast<double>(kMaxPoseBytes));
+  std::printf("pose message: largest %zu bytes of %zu\n", n, kMaxPoseBytes);
+
+  // too small a buffer: 0, whatever the size, never a partial message
+  for (std::size_t cap = 0; cap < n; ++cap) {
+    unsigned char small[kMaxPoseBytes];
+    if (encode_pose(big.odom, big.stamp, small, cap) != 0) {
+      check(false, "a buffer one byte short of the message gave a message", static_cast<double>(cap), static_cast<double>(n));
+      break;
+    }
+  }
+  check(encode_pose(big.odom, big.stamp, buf, n) == n, "a buffer of exactly the message's size", 0, 0);
+}
+
+// A sub-message over 127 bytes gets a length of two bytes, and the body behind it is moved, not lost.
+void test_long_submessage() {
+  unsigned char buf[400];
+  pb_out::Writer w(buf, sizeof buf);
+  const std::size_t m = w.begin(3);
+  for (int k = 0; k < 40; ++k) w.float_always(1, static_cast<float>(k + 1));  // 40 x 5 = 200 bytes
+  w.end(m);
+  check(!w.overflow(), "long sub-message overflowed", 0, 0);
+  check(w.size() == 1 + 2 + 200, "long sub-message size", static_cast<double>(w.size()), 203);
+  check(buf[0] == 0x1a && buf[1] == (200 | 0x80) && buf[2] == 1, "long sub-message length bytes", buf[1], 200 | 0x80);
+  check(buf[3] == 0x0d, "long sub-message body starts after the length", buf[3], 0x0d);
+  float last;
+  std::memcpy(&last, buf + 3 + 199 - 3, 4);
+  check(last == 40.0f, "long sub-message body intact", static_cast<double>(last), 40);
+  // and one that does not fit once its length has grown
+  unsigned char tight[203];
+  pb_out::Writer v(tight, 202);
+  const std::size_t mm = v.begin(3);
+  for (int k = 0; k < 40; ++k) v.float_always(1, 1.0f);
+  v.end(mm);
+  check(v.overflow() && v.size() == 0, "an over-long sub-message in a tight buffer is refused", 0, 0);
+}
+
+// What the publisher put, as the test reads it back with the decoder's own Reader.
+struct Put {
+  int count = 0;
+  std::uint64_t source_time = 0, seq = 0, stamp = 0;
+  float x = 0;
+  bool ok = true;
+};
+
+Put read_put(const unsigned char* d, std::size_t n) {
+  Put p;
+  p.count = 1;
+  pb_detail::Reader top{d, d + n};
+  std::uint32_t f = 0, w = 0;
+  while (top.p < top.end) {
+    if (!top.tag(&f, &w)) break;
+    if (f == 1 && w == 2) {
+      const unsigned char* h = nullptr;
+      std::size_t hn = 0;
+      top.bytes(&h, &hn);
+      pb_detail::Reader r{h, h + hn};
+      std::uint32_t g = 0, gw = 0;
+      while (r.p < r.end && r.tag(&g, &gw)) {
+        std::uint64_t v = 0;
+        if (gw == 0 && r.varint(&v)) {
+          if (g == 1) p.source_time = v;
+          if (g == 3) p.seq = v;
+        } else if (!r.skip(gw)) {
+          break;
+        }
+      }
+    } else if (f == 4 && w == 0) {
+      top.varint(&p.stamp);
+    } else if (f == 6 && w == 2) {
+      const unsigned char* h = nullptr;
+      std::size_t hn = 0;
+      top.bytes(&h, &hn);
+      pb_detail::Reader r{h, h + hn};
+      std::uint32_t g = 0, gw = 0;
+      while (r.p < r.end && r.tag(&g, &gw)) {
+        if (g == 1 && gw == 5) r.fixed32(&p.x);
+        else if (!r.skip(gw)) break;
+      }
+    } else if (!top.skip(w)) {
+      break;
+    }
+  }
+  return p;
+}
+
+void test_publisher() {
+  PosePublisher pub("");
+  std::vector<FrameResult> queue;
+  std::size_t next = 0;
+  const auto pop = [&](FrameResult* r) {
+    if (next >= queue.size()) return false;
+    *r = queue[next++];
+    return true;
+  };
+  std::vector<Put> puts;
+  bool accept = true;
+  const auto put = [&](const unsigned char* d, std::size_t n) {
+    puts.push_back(read_put(d, n));
+    return accept;
+  };
+  const auto result = [](double x, bool valid, std::int64_t t_ns) {
+    FrameResult r;
+    r.t_ns = t_ns;
+    r.odom.valid = valid;
+    r.odom.t_ns = t_ns;
+    r.odom.x = x;
+    return r;
+  };
+  puts.reserve(8);  // the test's own allocation, before the count
+
+  check(!pub.drain(pop, put, true), "an empty queue publishes nothing", 0, 0);
+
+  // three results waiting (one invalid): the newest valid one is published, the older valid one is skipped
+  const std::int64_t frame_t = boot_ns() - 100000000;  // 100 ms ago
+  queue = {result(1.0, true, frame_t - 66000000), result(9.0, false, frame_t - 33000000), result(2.0, true, frame_t)};
+  next = 0;
+  const std::size_t before = g_allocations;
+  const bool sent = pub.drain(pop, put, true);
+  check(g_allocations == before, "the publisher's drain allocated", static_cast<double>(g_allocations - before), 0);
+  check(sent && puts.size() == 1, "one pose published", static_cast<double>(puts.size()), 1);
+  if (!puts.empty()) {
+    check(puts[0].x == 2.0f, "the newest result is the one published", puts[0].x, 2.0);
+    check(puts[0].seq == 1, "the first message is numbered 1", static_cast<double>(puts[0].seq), 1);
+    const double age_ms = static_cast<double>(puts[0].source_time - puts[0].stamp) / 1e6;
+    check(age_ms > 100.0 && age_ms < 110.0, "stamp_ns is the frame's time on the UTC clock, the Header's time later", age_ms, 100.0);
+  }
+  check(pub.stats().skipped == 1 && pub.stats().invalid == 1, "one skipped, one invalid", static_cast<double>(pub.stats().skipped), 1);
+
+  // a refused put counts, and the next message carries the next number
+  queue = {result(3.0, true, boot_ns())};
+  next = 0;
+  accept = false;
+  check(!pub.drain(pop, put, false), "a refused put is not a publication", 0, 0);
+  accept = true;
+  queue = {result(4.0, true, boot_ns())};
+  next = 0;
+  check(pub.drain(pop, put, false), "published after a refusal", 0, 0);
+  check(puts.size() == 3 && puts[2].seq == 3, "numbers go up by one for each message made", puts.size() == 3 ? static_cast<double>(puts[2].seq) : -1, 3);
+  check(pub.stats().published == 2 && pub.stats().put_failures == 1, "published 2, one put failure", static_cast<double>(pub.stats().published), 2);
+  std::printf("pose publisher: encode mean %.2f us (max %.2f), put (a no-op here) mean %.2f us\n",
+              static_cast<double>(pub.stats().encode_ns_sum) / 3 / 1e3, static_cast<double>(pub.stats().encode_ns_max) / 1e3,
+              static_cast<double>(pub.stats().put_ns_sum) / 3 / 1e3);
+}
+
+// Time per encode, for the record (the Pi's number is measured by roverslam itself on the Pi).
+void time_encode() {
+  const Case c = cases()[1];
+  unsigned char buf[kMaxPoseBytes];
+  const int n = 200000;
+  const std::int64_t t0 = boot_ns();
+  std::size_t sink = 0;
+  for (int i = 0; i < n; ++i) {
+    PoseStamp st = c.stamp;
+    st.seq = static_cast<std::uint64_t>(i);
+    sink += encode_pose(c.odom, st, buf, sizeof buf);
+  }
+  const double us = static_cast<double>(boot_ns() - t0) / 1e3 / n;
+  std::printf("encode_pose: %.3f us each over %d (%zu bytes each)\n", us, n, sink / static_cast<std::size_t>(n));
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc == 2 && std::strcmp(argv[1], "--emit") == 0) {
+    for (const Case& c : cases()) emit(c);
+    return 0;
+  }
+  if (argc != 1) {
+    std::fputs("usage: test_pose_encode [--emit]\n", stderr);
+    return 2;
+  }
+  test_sizes_and_allocation();
+  test_long_submessage();
+  test_publisher();
+  time_encode();
+  if (failures != 0) {
+    std::fprintf(stderr, "test_pose_encode: %d failure(s)\n", failures);
+    return 1;
+  }
+  std::puts("test_pose_encode: ok");
+  return 0;
+}

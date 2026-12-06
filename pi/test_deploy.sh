@@ -6,6 +6,7 @@
 # or ssh) and `cross.sh gate` with no image. Nothing here touches the machine or any Pi.
 set -eu
 repo=$(pwd)
+real_make=$(command -v make || true)  # the fake make below is for the Pi's side only
 mkdir -p build/test
 t=$(cd "$(mktemp -d build/test/deploy.XXXXXX)" && pwd)
 trap 'rm -rf "$t"' EXIT
@@ -23,7 +24,7 @@ nocompiler() { [ ! -e "$t/compiler-called" ] || fail "$1: a compiler was called:
 home=$t/home
 pi=$home/rover-cam
 mkdir -p "$t/bin" "$pi/pi" "$pi/deploy-in" "$t/running" "$t/units" "$t/ts"
-for f in roverd.service rovercam.service rover.conf timesyncd-lab.conf; do cp "pi/$f" "$pi/pi/$f"; done
+for f in roverd.service rovercam.service roverslam.service rover.conf timesyncd-lab.conf; do cp "pi/$f" "$pi/pi/$f"; done
 # The board scripts are the repo's own elsewhere (their own tests); here they record the call.
 for s in board-clock board-imu; do
   printf '#!/bin/sh\necho "%s ran" >> "%s"\n' "$s" "$t/board.log" > "$pi/pi/$s.sh"
@@ -43,15 +44,30 @@ cat > "$t/bin/systemctl" <<EOS
 echo "\$*" >> "$t/systemctl.log"
 case "\$1" in
   is-enabled) exit 1 ;;
-  is-active) shift; [ "\$1" = --quiet ] && shift; [ -e "$t/running/\$1" ] ;;
+  is-active) shift; q=; [ "\$1" = --quiet ] && { q=1; shift; }
+    if [ -e "$t/running/\$1" ]; then [ -n "\$q" ] || echo active; else [ -n "\$q" ] || echo inactive; exit 3; fi ;;
   start|restart) shift; [ "\$1" = --quiet ] && shift; : > "$t/running/\$1" ;;
+  stop) shift; rm -f "$t/running/\$1" ;;
   *) exit 0 ;;
 esac
 EOS
 cat > "$t/bin/id" <<EOS
 #!/bin/sh
+case "\$1" in -nG) cat "$t/groups"; exit 0 ;; esac
 [ ! -e "$t/no-robot" ]
 EOS
+# the i2c group: roverslam reads the IMU, so deploy puts robot in it (once); usermod here only records
+cat > "$t/bin/getent" <<EOS
+#!/bin/sh
+[ "\$1" = group ] && [ "\$2" = i2c ] && [ ! -e "$t/no-i2c-group" ]
+EOS
+cat > "$t/bin/usermod" <<EOS
+#!/bin/sh
+echo "\$*" >> "$t/usermod.log"
+case "\$*" in *i2c*) echo "robot video i2c" > "$t/groups" ;; esac
+EOS
+echo "robot video" > "$t/groups"; : > "$t/usermod.log"
+chmod +x "$t/bin/getent" "$t/bin/usermod"
 cat > "$t/bin/fake-ldd" <<'EOS'
 #!/bin/sh
 if grep -q NEEDS_MISSING_LIB "$1"; then echo "	libzenohc.so => not found"; else echo "	libc.so.6 => /lib/aarch64-linux-gnu/libc.so.6 (0x1)"; fi
@@ -92,7 +108,7 @@ manifest
 deploy
 expect_rc 0 "first deploy"
 for p in rover rovercam imu_dump roverd roverslam; do installed "$p" || fail "first deploy: $p is not installed as sent"; done
-for u in roverd.service rovercam.service; do cmp -s "pi/$u" "$t/units/$u" || fail "first deploy: $u not installed"; done
+for u in roverd.service rovercam.service roverslam.service; do cmp -s "pi/$u" "$t/units/$u" || fail "first deploy: $u not installed"; done
 cmp -s "$pi/deploy-in/manifest" "$t/prefix/share/rover/manifest" || fail "first deploy: the manifest is not kept beside the record"
 grep -Fq "\"rover_commit\": \"$c1\"" "$t/prefix/share/rover/deployed.json" || fail "first deploy: the record lacks the rover commit"
 grep -Fq '"image": "rover-cross:test sha256:feedface"' "$t/prefix/share/rover/deployed.json" || fail "first deploy: the record lacks the image"
@@ -100,6 +116,20 @@ grep -Fq '"rover_dirty": false' "$t/prefix/share/rover/deployed.json" || fail "f
 grep -Fqx 'ROVER_DESCRIPTION_COMMIT=1111111' "$t/prefix/share/rover/deployed.env" || fail "first deploy: description commit"
 [ -e "$t/rover.conf" ] || fail "first deploy: rover.conf not installed"
 calls "daemon-reload" "first deploy"; calls "restart roverd" "first deploy"; calls "restart rovercam" "first deploy"
+# roverslam is a service like the other two: enabled at boot, started after them, in the i2c group for the IMU, no recording
+calls "restart roverslam" "first deploy"
+for s in roverd rovercam roverslam; do calls "enable --quiet $s" "first deploy enables $s at boot"; done
+n_cam=$(grep -n '^restart rovercam' "$t/systemctl.log" | head -n 1 | cut -d: -f1)
+n_slam=$(grep -n '^restart roverslam' "$t/systemctl.log" | head -n 1 | cut -d: -f1)
+[ "$n_cam" -lt "$n_slam" ] || fail "first deploy: roverslam is not started after rovercam"
+grep -Fqx -- '-aG i2c robot' "$t/usermod.log" || fail "first deploy: robot was not added to the i2c group: $(cat "$t/usermod.log")"
+has "added robot to the i2c group" "first deploy"
+# the unit: after roverd and rovercam, restarts on failure, never records, needs the bus
+for want in 'After=network-online.target roverd.service rovercam.service' 'Restart=on-failure' 'User=robot' 'WantedBy=multi-user.target' \
+            'ExecStart=/usr/local/bin/roverslam --no-record --require-bus' 'PartOf=roverd.service' 'StartLimitIntervalSec=0'; do
+  grep -Fq -- "$want" "$t/units/roverslam.service" || fail "roverslam.service lacks '$want'"
+done
+! grep -Eq -- '--record( |$)' "$t/units/roverslam.service" || fail "roverslam.service records"
 grep -Fq 'board-clock ran' "$t/board.log" && grep -Fq 'board-imu ran' "$t/board.log" || fail "first deploy: board-clock.sh and board-imu.sh did not both run"
 nocompiler "first deploy"
 
@@ -110,6 +140,8 @@ expect_rc 0 "second deploy"
 lacks "installed " "second deploy installs nothing"
 nocalls "restart" "second deploy"; nocalls "daemon-reload" "second deploy"
 has "roverd unchanged, left running" "second deploy"; has "rovercam unchanged, left running" "second deploy"
+has "roverslam unchanged, left running" "second deploy"
+[ "$(wc -l < "$t/usermod.log")" = 1 ] || fail "second deploy: robot was added to the i2c group again: $(cat "$t/usermod.log")"
 grep -Fq 'board-clock ran' "$t/board.log" || fail "second deploy: the board scripts are idempotent checks and still run"
 nocompiler "second deploy"
 
@@ -152,7 +184,38 @@ mkprog rovercam v2; manifest
 reset_logs
 deploy
 expect_rc 0 "rovercam changed"
-calls "restart rovercam" "rovercam changed"; nocalls "restart roverd" "rovercam changed"
+calls "restart rovercam" "rovercam changed"; nocalls "restart roverd" "rovercam changed"; nocalls "restart roverslam" "rovercam changed"
+
+# --- only roverslam changes: only roverslam restarts (its program, then its unit) ---
+mkprog roverslam v2; manifest
+reset_logs
+deploy
+expect_rc 0 "roverslam changed"
+has "installed $t/prefix/bin/roverslam" "roverslam changed"
+calls "restart roverslam" "roverslam changed"; nocalls "restart roverd" "roverslam changed"; nocalls "restart rovercam" "roverslam changed"
+nocalls "daemon-reload" "roverslam's program only"
+cp "pi/roverslam.service" "$t/roverslam.service.orig"
+printf '# changed\n' >> "$t/units/roverslam.service"
+reset_logs
+deploy
+expect_rc 0 "roverslam unit changed"
+cmp -s "pi/roverslam.service" "$t/units/roverslam.service" || fail "roverslam unit changed: not put back"
+calls "daemon-reload" "roverslam unit changed"; calls "restart roverslam" "roverslam unit changed"; nocalls "restart roverd" "roverslam unit changed"
+
+# --- a Pi with no i2c group: said, and the deploy goes on; a Pi whose robot account lost the group gets it again ---
+: > "$t/no-i2c-group"; echo "robot video" > "$t/groups"; : > "$t/usermod.log"
+reset_logs
+deploy
+expect_rc 0 "no i2c group"
+has "no i2c group" "no i2c group is said"
+[ ! -s "$t/usermod.log" ] || fail "no i2c group: usermod was called"
+rm -f "$t/no-i2c-group"
+reset_logs
+deploy
+expect_rc 0 "robot lost the i2c group"
+grep -Fqx -- '-aG i2c robot' "$t/usermod.log" || fail "robot was not added to the i2c group again"
+calls "restart roverslam" "the group was added, so roverslam starts again"
+nocalls "restart roverd" "the group was added"
 
 # --- only roverd changes: only roverd restarts ---
 mkprog roverd v2; manifest
@@ -280,6 +343,56 @@ rm -f "$t/prefix/share/rover/manifest"
 status
 expect_rc 1 "no manifest on the Pi"
 has "no manifest" "deployed"
+
+# --- make slam-record steps the roverslam service aside and puts it back, however the recording ends ---
+# ssh is a stand-in that runs the remote command here; so are sudo and systemctl (above); SLAM_BIN is a stub
+# roverslam that notes whether the service was stopped while it ran and exits as the test says.
+if [ -n "$real_make" ]; then
+  cat > "$t/bin/ssh" <<'EOS'
+#!/bin/sh
+for a in "$@"; do cmd=$a; done
+exec sh -c "$cmd"
+EOS
+  cat > "$t/roverslam-stub" <<EOS
+#!/bin/sh
+echo "roverslam \$*" >> "$t/rec.log"
+[ -e "$t/running/roverslam" ] && echo "SERVICE WAS RUNNING" >> "$t/rec.log"
+exit \$(cat "$t/rec-exit")
+EOS
+  chmod +x "$t/bin/ssh" "$t/roverslam-stub"
+  record() {
+    rc=0
+    : > "$t/rec.log"; : > "$t/systemctl.log"; : > "$t/sudo.log"
+    PATH="$t/bin:$PATH" "$real_make" --no-print-directory slam-record PI_HOST=rover.test REC=r1 SLAM_BIN="$t/roverslam-stub" \
+      SLAM_REC_DIR="$t/recs" ARGS="--seconds 1" > "$t/out" 2>&1 < /dev/null || rc=$?
+  }
+  echo 0 > "$t/rec-exit"
+  : > "$t/running/roverslam"
+  record
+  expect_rc 0 "slam-record with the service running"
+  grep -Fq -- "roverslam --record $t/recs/r1 --seconds 1" "$t/rec.log" || fail "slam-record: the recording run was not started as asked: $(cat "$t/rec.log")"
+  ! grep -Fq "SERVICE WAS RUNNING" "$t/rec.log" || fail "slam-record: the service was still running during the recording"
+  calls "stop roverslam" "slam-record stops the service"
+  calls "start roverslam" "slam-record starts the service again"
+  [ "$(grep -n '^stop roverslam' "$t/systemctl.log" | cut -d: -f1)" -lt "$(grep -n '^start roverslam' "$t/systemctl.log" | cut -d: -f1)" ] || fail "slam-record: the service started before it stopped"
+  [ -e "$t/running/roverslam" ] || fail "slam-record: the service is not running afterwards"
+  # a recording that fails still puts the service back, and its exit status is the recording's
+  echo 4 > "$t/rec-exit"
+  : > "$t/running/roverslam"
+  record
+  expect_rc 2 "slam-record when the recording fails (make reports its own 2)"
+  [ -e "$t/running/roverslam" ] || fail "slam-record: the service was not started again after a failed recording"
+  # a service that was not running is not started by a recording
+  echo 0 > "$t/rec-exit"
+  rm -f "$t/running/roverslam"
+  record
+  expect_rc 0 "slam-record with the service stopped"
+  nocalls "stop roverslam" "slam-record with the service stopped"; nocalls "start roverslam" "slam-record leaves a stopped service stopped"
+  grep -Fq -- "roverslam --record" "$t/rec.log" || fail "slam-record with the service stopped did not record"
+  : > "$t/running/roverslam"
+else
+  echo "deploy: slam-record test skipped: no make on PATH"
+fi
 
 # --- pi/deploy-send.sh as a dry run: the order of the steps, and the refusals before anything is sent ---
 send() {

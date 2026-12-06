@@ -45,6 +45,19 @@ else()
   message(STATUS "roverslam: no turbojpeg.h here; built without the JPEG decode")
 endif()
 
+# Without turbojpeg.h but with libjpeg's own API (jpeglib.h: the lab server, where the twin's tests run
+# roverslam live), roverslam decodes with that (jpeg_decoder.hpp): the same library and settings, so the
+# front end and the odometry run on the host too. Never both libraries: their symbols clash.
+set(_have_lj OFF)
+if(NOT _have_tj)
+  find_path(LIBJPEG_INCLUDE_DIR jpeglib.h)
+  find_library(LIBJPEG_LIBRARY jpeg)
+  if(LIBJPEG_INCLUDE_DIR AND LIBJPEG_LIBRARY)
+    set(_have_lj ON)
+    message(STATUS "roverslam: JPEG decoding with libjpeg's own API (${LIBJPEG_LIBRARY})")
+  endif()
+endif()
+
 # OpenCV 5.1.0 for the front end (pi/slam/front_end.hpp), found the way pi/vision does it
 # (pi/vision/CMakeLists.txt defines rover_cv). Without OPENCV_PREFIX, roverslam still builds, without
 # the front end: it then only records and checks its inputs, and the replay tool and the OpenCV tests
@@ -86,7 +99,13 @@ if(_have_tj)
   target_compile_definitions(roverslam PRIVATE ROVERSLAM_HAVE_TURBOJPEG=1)
   target_include_directories(roverslam SYSTEM PRIVATE "${TURBOJPEG_INCLUDE_DIR}")
   target_link_libraries(roverslam PRIVATE "${TURBOJPEG_LIBRARY}")
-
+endif()
+if(_have_lj)
+  target_compile_definitions(roverslam PRIVATE ROVERSLAM_HAVE_LIBJPEG=1)
+  target_include_directories(roverslam SYSTEM PRIVATE "${LIBJPEG_INCLUDE_DIR}")
+  target_link_libraries(roverslam PRIVATE "${LIBJPEG_LIBRARY}")
+endif()
+if(_have_tj)
   # The decode's own test: it needs the real library, so it is built where there is one and run on the
   # Pi (the cross-build puts it beside roverslam).
   add_executable(test_tj_decoder test_tj_decoder.cpp tj_decoder.cpp)

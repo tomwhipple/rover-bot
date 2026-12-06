@@ -18,9 +18,12 @@
 # Then: installs each program, unit file, the time-source drop-in, the manifest and the deployed
 # record only where it differs from what is installed (programs by their sha256 against the manifest);
 # sets up the aLaMode's battery-backed clock (pi/board-clock.sh) and the IMU's I2C bus
-# (pi/board-imu.sh); restarts a service only when its program, unit or record changed.
+# (pi/board-imu.sh); restarts a service only when its program, unit or record changed. The services are
+# roverd, rovercam and roverslam (the rover's pose from camera, wheels and IMU, published on the bus; no
+# recording; started after the other two), all enabled at boot.
 #
-# The services run as the Pi's `robot` account, which must exist; whoever deploys needs sudo.
+# The services run as the Pi's `robot` account, which must exist; whoever deploys needs sudo. roverslam
+# reads the IMU, so `robot` joins the i2c group (once; the service then starts again).
 #
 # Environment: PI_DIR (under ~), PREFIX, CONF; IN (where the programs arrived, under ~; default
 # $PI_DIR/deploy-in); ALLOW_DIRTY (0 or 1); OPENCV_PREFIX (default /opt/rover/opencv-5.1.0; only
@@ -97,15 +100,30 @@ put_prog() {
 
 roverd_changed=0
 rovercam_changed=0
+roverslam_changed=0
 units_changed=0
 any_changed=0
 put_prog rover && any_changed=1 || true
 put_prog imu_dump && any_changed=1 || true   # a tool, not a service: nothing to restart
-put_prog roverslam && any_changed=1 || true  # likewise (no service yet)
 if put_prog rovercam; then rovercam_changed=1; any_changed=1; fi
 if put_prog roverd; then roverd_changed=1; any_changed=1; fi
+if put_prog roverslam; then roverslam_changed=1; any_changed=1; fi
 if put "$src/roverd.service" "$units/roverd.service" 644; then roverd_changed=1; units_changed=1; fi
 if put "$src/rovercam.service" "$units/rovercam.service" 644; then rovercam_changed=1; units_changed=1; fi
+if put "$src/roverslam.service" "$units/roverslam.service" 644; then roverslam_changed=1; units_changed=1; fi
+
+# roverslam reads the IMU through /dev/i2c-1, which belongs to the i2c group (0660): the service account
+# joins it, here, so that the rover boots with its IMU in use and no step by hand. The service starts again
+# below when the membership was added (a running process keeps the groups it started with).
+if getent group i2c >/dev/null 2>&1; then
+  if ! id -nG robot | tr ' ' '\n' | grep -qx i2c; then
+    $sudo usermod -aG i2c robot || die "could not add robot to the i2c group"
+    echo "deploy: added robot to the i2c group (for roverslam's IMU)"
+    roverslam_changed=1
+  fi
+else
+  echo "deploy: this Pi has no i2c group: roverslam reaches the IMU only if /dev/i2c-1 is open to robot" >&2
+fi
 test -e "$CONF" || $sudo install -m 644 "$src/rover.conf" "$CONF"
 
 # Time from the lab server (robo-control#44), through systemd-timesyncd, Raspberry Pi OS's own client,
@@ -179,7 +197,7 @@ EOF
 fi
 
 if [ "$units_changed" = 1 ]; then $sudo systemctl daemon-reload; fi
-for s in roverd rovercam; do
+for s in roverd rovercam roverslam; do
   $sudo systemctl enable --quiet "$s"
   eval changed=\$${s}_changed
   if [ "$changed" = 1 ]; then
@@ -193,10 +211,11 @@ for s in roverd rovercam; do
   fi
 done
 sleep "${DEPLOY_SETTLE:-2}"
-for s in roverd rovercam; do
+for s in roverd rovercam roverslam; do
   systemctl is-active --quiet "$s" || { echo "deploy: $s is not running" >&2; systemctl status --no-pager "$s" >&2; exit 1; }
 done
 echo "deploy: $("$PREFIX/bin/roverd" --version), description commit $desc"
+echo "deploy: $("$PREFIX/bin/roverslam" --version), running as a service, not recording"
 # OpenCV is installed from `make cross-opencv`'s tree (or built by `make pi-opencv`), never here; say whether it is there.
 ocv=${OPENCV_PREFIX:-/opt/rover/opencv-5.1.0}
 if [ -r "$ocv/rover-build/manifest" ]; then

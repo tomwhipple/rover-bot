@@ -43,6 +43,11 @@ and frames from `rovercam`. The firmware's limits stay where they are.
                                                         │  └─ Intents (only while it explores)
                                              saved maps on the Pi, copied to the lab server
 
+*Status 2026-12-06: `roverslam` is a systemd service, `pi/roverslam.service`, installed and enabled by
+`make deploy` (after `roverd` and `rovercam`, restarted on failure, never recording; docs/2026-12-06-slam-pose-on-the-bus.md).
+Only one `roverslam` may use the IMU's I2C bus, so `make slam-record` stops the service for the length of a
+recording and starts it again after. Not yet run on the Pi.*
+
 The estimator, the map and the planner are one library with no bus, camera or clock inside it:
 the service feeds it live data, the replay tool feeds it a recording, and the tests feed it the
 twin. All three run the same code.
@@ -65,8 +70,9 @@ the telemetry.
 ## Where the rover is: odometry
 
 *Status 2026-12-06: built in `pi/slam/odometry.hpp` (one shared deadband, a gyro bias, STUCK and SLIP) and
-tested against the twin only; numbers in docs/2026-12-06-slam-odometry-twin.md. The pose is not yet
-published on the bus.*
+tested against the twin only; numbers in docs/2026-12-06-slam-odometry-twin.md. The pose is published on the
+bus (`robot/<id>/pose`, below) and `roverslam` is a service on the Pi (see "Programs"); both are proven on the
+twin and by the cross-build, and have not run on the Pi.*
 
 A filter holds the pose (x, y, heading), the forward and turning speeds, and the **surface
 gains** (below). It predicts from the wheels and is corrected by the camera, the sonar and the
@@ -189,7 +195,16 @@ Additive messages in robo-control's schema, none of them specific to this rover:
 
 - `robot/<id>/pose`: the estimate, 15 Hz, best effort: pose in the map frame and in the drifting
   odometry frame, covariance, speeds, surface gains, flags (`STUCK`, `SLIP`, `VISION_LOST`,
-  `LOST`).
+  `LOST`). *Built (2026-12-06):* one message for each frame the filter ran on (15 a second while the camera
+  runs, none when it does not: a pose the filter did not compute is not published as a fresh one, and the
+  console shows one older than 2 s as stale), written by `pi/slam/pose_encode.hpp` (a hand-written protobuf
+  encoder, no allocation, byte-identical to the library's) and put on the bus by the bus thread, never by
+  `rs-core`. Until a map exists `map_pose` and `odom_pose` are the same pose, `map_id` is empty and
+  `map_revision` 0 (the mapper, #44, sets them). `stamp_ns` is the frame's exposure start on UTC
+  (`TIME_BASE_UTC`); `Header.source_time_ns` is the moment of publication. `sources` lists what contributed
+  to the frame: `camera` (a floor, far-field or no-motion measurement was used), `imu` (the gyro), `sonar`,
+  `wheels` (the wheels were driven); `surface_gains` has `gain_left`, `gain_right` (m/s per volt) and
+  `deadband_v`.
 - `robot/<id>/map/tiles`: changed tiles only, compressed, at most once a second; the whole map on
   request.
 - `robot/<id>/map/stations`: the station graph, so the path redraws after a correction.

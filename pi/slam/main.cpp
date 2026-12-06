@@ -1,13 +1,16 @@
-// roverslam: the rover's on-board SLAM program (docs/slam.md). This first piece takes in everything
-// the estimator will need, on the boot clock (the camera's frames at 15 a second, the BNO085's three
-// reports at 100 Hz, the rover's State and commands from the bus), checks it, and records it to a
-// directory that the replay tool and the tests read back (pi/vision/recording.hpp, pi/slam/
-// messages.hpp). The estimator itself comes later (rover-bot#42).
+// roverslam: the rover's on-board SLAM program (docs/slam.md). It takes in everything the estimator
+// needs, on the boot clock (the camera's frames at 15 a second, the BNO085's three reports at 100 Hz,
+// the rover's State and commands from the bus), checks it, runs the camera front end and the odometry
+// filter, and publishes the filter's pose on the bus (robot/<id>/pose, once for each frame, from the bus
+// thread). With --record DIR it also records what it is fed to a directory that the replay tool and the
+// tests read back (pi/vision/recording.hpp, pi/slam/messages.hpp), and the filter's output as odom.csv.
 //
-//   roverslam --record DIR [--seconds N] [options]
+//   roverslam [--record DIR] [--seconds N] [options]
 //   roverslam --version | --help
 //
-// Run as a tool for now: nothing starts it at boot (make slam-record runs it over ssh).
+// It runs as a service on the Pi (pi/roverslam.service, installed by make deploy): no recording, the bus
+// required. One process owns the IMU's I2C bus: a second refuses to start (make slam-record stops the
+// service, records, and starts it again).
 #include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
@@ -30,6 +33,8 @@
 #include "boot_clock.hpp"
 #include "frame_source.hpp"
 #include "odom_csv.hpp"
+#include "pose_publisher.hpp"
+#include "single_owner.hpp"
 #include "slam_app.hpp"
 #include "slam_config.hpp"
 #include "summary.hpp"
@@ -40,6 +45,8 @@
 
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
 #include "tj_decoder.hpp"
+#elif defined(ROVERSLAM_HAVE_LIBJPEG)
+#include "jpeg_decoder.hpp"  // a machine with libjpeg but not turbojpeg.h (the lab server, the twin's tests)
 #endif
 #if defined(ROVERSLAM_HAVE_ZENOH)
 #include "bus_source.hpp"
@@ -72,6 +79,8 @@ struct Options {
   int cv_threads = 2;
   bool imu = true;
   bool bus = true;
+  bool pose = true;         // publish the pose on the bus (needs the bus)
+  bool require_bus = false; // exit 1 when the bus session cannot be opened (the service: systemd then restarts it)
   bool quiet = false;
   double status_s = 10;
   std::string robot_id = "rover";
@@ -87,7 +96,9 @@ const char* const kUsage =
     "usage: roverslam [--record DIR] [--seconds N] [options]\n"
     "       roverslam --version | --help\n"
     "Takes in the camera's frames, the IMU's reports and the rover's State and commands, each with its\n"
-    "boot-clock time, and records them (every frame as received, no re-encoding).\n"
+    "boot-clock time, runs the odometry filter and publishes its pose on the bus (robot/<id>/pose, once for\n"
+    "each frame). With --record it also records what it took in (every frame as received, no re-encoding).\n"
+    "Only one roverslam may use the IMU: the service holds it (make slam-record stops the service first).\n"
     "\n"
     "  --record DIR        write a recording to DIR (created; it must not hold one)\n"
     "  --no-record         record nothing, even if slam_record_dir is set in /etc/rover.conf\n"
@@ -103,13 +114,16 @@ const char* const kUsage =
     "  --imu-grv-rate HZ, --imu-gyro-rate HZ, --imu-accel-rate HZ   one report's rate (0 turns it off)\n"
     "  --imu-poll-ms MS    the IMU poll period (default 4)\n"
     "  --imu-keep          leave the IMU's reports on at the end\n"
-    "  --no-bus            no State or commands from the bus\n"
+    "  --no-bus            no State or commands from the bus (and so no pose published)\n"
+    "  --no-pose           do not publish the pose\n"
+    "  --require-bus       exit 1 at once when the bus session cannot be opened (the service's setting)\n"
     "  --robot-id ID       the robot's id on the bus (default rover)\n"
     "  --bus-connect EP    zenoh endpoint to connect to (default tcp/127.0.0.1:7447, roverd's; the\n"
     "                      environment's ROBO_ZENOH_CONNECT wins)\n"
     "  --status S          print a status line every S seconds (default 10; 0 = never)\n"
     "  --quiet             print nothing but errors and the final summary\n"
-    "Exit status: 0 ran; 1 could not start; 2 usage; 4 the recording failed (disk full or gone).\n";
+    "Exit status: 0 ran; 1 could not start (the bus with --require-bus, the IMU taken by another process); 2 usage;\n"
+    "4 the recording failed (disk full or gone).\n";
 
 bool to_double(const char* s, double* out) {
   char* end = nullptr;
@@ -157,6 +171,10 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       no_imu = true;
     } else if (a == "--no-bus") {
       o->bus = false;
+    } else if (a == "--no-pose") {
+      o->pose = false;
+    } else if (a == "--require-bus") {
+      o->require_bus = true;
     } else if (a == "--no-record") {
       o->no_record = true;
     } else if (a == "--imu-keep") {
@@ -311,6 +329,9 @@ int main(int argc, char** argv) {
     }
     decoder = &tj;
   }
+#elif defined(ROVERSLAM_HAVE_LIBJPEG)
+  LibjpegDecoder lj;  // the same library through its own API (jpeg_decoder.hpp): this machine has no turbojpeg.h
+  if (o.decode) decoder = &lj;
 #else
   if (o.decode) {
     std::fputs("roverslam: built without libturbojpeg: frames are recorded, not decoded (--no-decode)\n", stderr);
@@ -320,9 +341,15 @@ int main(int argc, char** argv) {
   // The IMU.
   PiImuBus imu_bus;
   PiImuBus* imu = nullptr;
+  DeviceLock imu_lock;  // held for the run: one roverslam on the IMU's bus (single_owner.hpp)
   std::string imu_status = "off";
   if (o.imu) {
     if (imu_bus.open(o.imu_dev.c_str(), o.imu_addr)) {
+      std::string lock_err;
+      if (!imu_lock.acquire(o.imu_dev, &lock_err)) {
+        std::fprintf(stderr, "roverslam: %s\n", lock_err.c_str());
+        return 1;
+      }
       imu = &imu_bus;
       imu_status = "on";
     } else {
@@ -382,10 +409,15 @@ int main(int argc, char** argv) {
     writer.flush();
   }
 
-  // The bus thread: opens the session and keeps it until told to stop.
+  // The bus thread: opens the session, publishes the pose (the results rs-core queued for it, at most one
+  // message each 5 ms wake-up: the newest) and keeps the session until told to stop. All the bus's work,
+  // and its allocations, are on this thread; rs-core only fills a queue.
   std::atomic<bool> bus_stop{false};
   std::atomic<bool> bus_ok{false};
+  std::atomic<bool> bus_failed{false};
   std::string bus_error;
+  PoseStats pose_stats;
+  const bool pose_on = o.bus && o.pose;
   std::thread bus_thread;
 #if defined(ROVERSLAM_HAVE_ZENOH)
   if (o.bus) {
@@ -393,12 +425,28 @@ int main(int argc, char** argv) {
       name_thread("rs-bus");
       ZenohBus bus;
       std::string e;
-      if (!bus.open(o.robot_id, &slam.ingest(), o.connect, &e)) {
+      if (!bus.open(o.robot_id, &slam.ingest(), o.connect, &e, pose_on)) {
         bus_error = e;
+        bus_failed.store(true);
         return;
       }
       bus_ok.store(true);
-      while (!bus_stop.load()) sleep_for_ns(50000000);
+      PosePublisher pose;
+      bool synced = robo::bus::clock_synced();
+      std::int64_t synced_at = boot_ns();
+      while (!bus_stop.load()) {
+        if (pose_on) {
+          const std::int64_t now = boot_ns();
+          if (now - synced_at >= 1000000000) {  // the kernel's flag, a system call: once a second
+            synced = robo::bus::clock_synced();
+            synced_at = now;
+          }
+          pose.drain([&](FrameResult* r) { return slam.pop_pose(r); },
+                     [&](const unsigned char* d, std::size_t n) { return bus.put_pose(d, n); }, synced);
+        }
+        sleep_for_ns(5000000);
+      }
+      pose_stats = pose.stats();
       bus.close();
     });
   }
@@ -428,9 +476,10 @@ int main(int argc, char** argv) {
   slam.start();
   pthread_sigmask(SIG_SETMASK, &old, nullptr);
   if (!o.quiet) {
-    std::fprintf(stderr, "roverslam %s: %s%s%s, imu %s, bus %s, decode %s, front end %s\n", ROVERSLAM_VERSION,
+    std::fprintf(stderr, "roverslam %s: %s%s%s, imu %s, bus %s, pose %s, decode %s, front end %s\n", ROVERSLAM_VERSION,
                  recording ? "recording to " : "not recording", recording ? o.record.c_str() : "", "",
-                 imu_status.c_str(), o.bus ? "on" : "off", decoder != nullptr ? "on" : "off", frontend_on ? "on" : "off");
+                 imu_status.c_str(), o.bus ? "on" : "off", pose_on ? "published" : "not published", decoder != nullptr ? "on" : "off",
+                 frontend_on ? "on" : "off");
     if (frontend_on) std::fprintf(stderr, "roverslam: front end: %s, %d OpenCV threads\n", geometry_text(parts.core.camera).c_str(), o.cv_threads);
   }
 
@@ -438,9 +487,16 @@ int main(int argc, char** argv) {
   const std::int64_t t_end = o.seconds > 0 ? t_start + static_cast<std::int64_t>(o.seconds * 1e9) : 0;
   std::int64_t next_status = o.status_s > 0 ? t_start + static_cast<std::int64_t>(o.status_s * 1e9) : 0;
   std::uint64_t last_frames = 0;
+  bool bus_required_and_failed = false;
   while (g_signal == 0) {
     const std::int64_t now = boot_ns();
     if (t_end != 0 && now >= t_end) break;
+    if (o.require_bus && bus_failed.load()) {
+      std::fprintf(stderr, "roverslam: the bus session could not be opened (%s); exiting for the service manager to restart\n",
+                   bus_error.c_str());
+      bus_required_and_failed = true;
+      break;
+    }
     if (slam.recorder_stats().failed.load()) {
       std::fprintf(stderr, "roverslam: the recording failed: %s\n", writer.error().c_str());
       break;
@@ -485,6 +541,9 @@ int main(int argc, char** argv) {
 
   Summary s = slam.summary();
   s.frontend_threads = o.cv_threads;
+  s.pose_on = pose_on && bus_ok.load();
+  s.pose = pose_stats;
+  s.pose_dropped_queue = slam.poses_dropped();
   KeyValues kv = summary_pairs(s, duration_s, writer.bytes_written());
   if (o.bus && !bus_ok.load()) kv.emplace_back("bus_status", bus_error.empty() ? "not opened" : "unavailable: " + bus_error);
   if (recording) {
@@ -507,5 +566,5 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "roverslam: the recording failed: %s\n", writer.error().c_str());
     return 4;
   }
-  return 0;
+  return bus_required_and_failed ? 1 : 0;
 }

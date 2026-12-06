@@ -1,0 +1,27 @@
+# roverslam on the rover's Pi: installed as /etc/systemd/system/roverslam.service by `make deploy`.
+# It reads the camera's stream (rovercam), the rover's State and commands (roverd) and the IMU, and
+# publishes the rover's pose on the bus (robot/rover/pose) for every frame; docs/slam.md.
+#
+# No recording: --no-record stops slam_record_dir in /etc/rover.conf from filling the disk. To record a
+# drive, `make slam-record` stops this service, records, and starts it again: only one roverslam may use
+# the IMU's I2C bus (a second one refuses to start, so the order does not matter, it only has to be one).
+# --require-bus: without roverd's bus the program exits and systemd starts it again.
+[Unit]
+Description=roverslam, the rover's pose from its camera, wheels and IMU
+After=network-online.target roverd.service rovercam.service
+Wants=network-online.target roverd.service rovercam.service
+# A restart of roverd (a deploy) restarts this with it, on a fresh bus session and a pose from the origin.
+PartOf=roverd.service
+# Start again however often it takes: after a hand-run roverslam (which holds the IMU) ends, this one takes over.
+StartLimitIntervalSec=0
+
+[Service]
+User=robot
+ExecStart=/usr/local/bin/roverslam --no-record --require-bus --status 60
+Restart=on-failure
+RestartSec=2
+# roverd and rovercam have the Pi's cores first (not measured: a precaution).
+Nice=5
+
+[Install]
+WantedBy=multi-user.target
