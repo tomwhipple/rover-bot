@@ -475,11 +475,15 @@ def test_wide_beam_reads_a_gap_as_blocked_until_close(make_twin, half_angle):
 BIN_MODEL = HERE / "models" / "bin.xml"
 BIN_WINDOW_DEG = (-46.0, 36.0)
 BIN_WINDOW_TOLERANCE_DEG = 6.0
+# The range is read every 60 ms (rover_twin.RANGE_PERIOD_S) while the pan turns at 62.5 deg/s
+# (rover_core.h PAN_MS_PER_DEG): an edge falls anywhere within the 3.75 degrees between two readings,
+# by the phase of the reading cycle when the sweep starts (the low edge comes out at -41.5 or -38).
+SWEEP_STEP_DEG = 62.5 * 0.060
 
 
 def test_bin_window_matches_the_head_sweep(make_twin):
     """A head sweep at the bin: the reading is the bin over the window the real sweep measured, within a
-    few degrees (6), and the wall behind outside it; the window is centred left of the pan's zero, as the
+    few degrees (6, and one range reading's sweep), and the wall behind outside it; the window is centred left of the pan's zero, as the
     real one was (centre -5 degrees)."""
     twin = make_twin("--model", str(BIN_MODEL), "--pose-period", "0.02")
     twin.send("P -60")
@@ -496,8 +500,8 @@ def test_bin_window_matches_the_head_sweep(make_twin):
     lo, hi = min(on_bin), max(on_bin)
     print("bin window: pan %.1f to %.1f deg (centre %.1f); measured %.0f to %.0f"
           % (lo, hi, (lo + hi) / 2, *BIN_WINDOW_DEG))
-    assert abs(lo - BIN_WINDOW_DEG[0]) <= BIN_WINDOW_TOLERANCE_DEG
-    assert abs(hi - BIN_WINDOW_DEG[1]) <= BIN_WINDOW_TOLERANCE_DEG
+    assert abs(lo - BIN_WINDOW_DEG[0]) <= BIN_WINDOW_TOLERANCE_DEG + SWEEP_STEP_DEG
+    assert abs(hi - BIN_WINDOW_DEG[1]) <= BIN_WINDOW_TOLERANCE_DEG + SWEEP_STEP_DEG
     assert all(lo <= pan <= hi for pan in on_bin) and not any(lo < pan < hi for pan in off_bin)
 
 

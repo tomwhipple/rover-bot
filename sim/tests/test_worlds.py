@@ -214,8 +214,10 @@ def test_doorway_is_passable_but_reads_closed_to_the_cone(make_twin):
     reads = [(DOOR_X_M - (q["x"] + 0.135), q["range_cm"] / 100.0) for q in poses if q["x"] + 0.135 < DOOR_X_M]
     far = [(d, r) for d, r in reads if d > 0.3]
     assert far and all(abs(r - d) < 0.1 for d, r in far), "from 0.3 m out and more the doorway reads as the partition"
-    close = [(d, r) for d, r in reads if d < 0.1]
-    assert close and all(r > d + 0.5 for d, r in close), "within 0.1 m it reads as the room behind"
+    # The cone clears the doorway at about 0.1 m; under load the reading there can trail the pose by a sample
+    # (0.009 m at this speed), so the open side is checked from 0.08 m.
+    close = [(d, r) for d, r in reads if d < 0.08]
+    assert close and all(r > d + 0.5 for d, r in close), "within 0.08 m it reads as the room behind"
     print("doorway: through to x=%.2f, y=%.2f; reads closed from %.2f m out, open inside %.2f m" % (
         p["x"], p["y"], max(d for d, r in reads if abs(r - d) < 0.1), max(d for d, r in reads if r > d + 0.5)))
 
