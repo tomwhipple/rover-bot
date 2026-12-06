@@ -1,0 +1,7 @@
+<!-- The doorway rooms and, in room A, a 3 cm kerb across the path from the start pose: the body stops against it with the wheels still driven (the STUCK case of docs/slam.md). -->
+<mujoco model="rover-kerb">
+  <include file="parts/base.xml"/>
+  <include file="parts/rover.xml"/>
+  <include file="parts/rooms.xml"/>
+  <include file="parts/kerb.xml"/>
+</mujoco>

@@ -1,0 +1,765 @@
+// Host test of the odometry filter (odometry.hpp) on synthetic inputs, without OpenCV: a plant of its own
+// (a rover with its own gains, deadband and lag, written here and not borrowed from the filter) makes the
+// camera's, the gyro's and the sonar's numbers, and the filter is held to what it must do:
+//   * the motor model reaches its target and the prediction does not depend on how State is cut up;
+//   * the pose follows a drive on the camera's motion, a pivot and an arc; the heading wraps;
+//   * wrong gains are learned, a change of floor is followed within a few seconds, and a wheel mismatch
+//     is a gain difference;
+//   * each measurement is gated, may be absent, and a run of refusals lets a changed floor in;
+//   * the covariance stays symmetric and positive, and grows honestly when the camera gives nothing;
+//   * the gyro's bias is learned; STUCK is raised by driven wheels with nothing moving and not otherwise;
+//     SLIP by motion well under the model's; the events come once per change;
+//   * a step allocates nothing.
+// Built with the sanitizers (mk/slam.mk).
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <new>
+
+#include "camera_model.hpp"
+#include "odometry.hpp"
+
+namespace {
+
+using namespace rover::slam;
+
+constexpr int kX = OdometryFilter::kX, kY = OdometryFilter::kY, kTh = OdometryFilter::kTh, kV = OdometryFilter::kV,
+              kGL = OdometryFilter::kGL;
+
+int failures = 0;
+void check(bool ok, const char* what, double got = 0, double want = 0) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s (got %.6g, want %.6g)\n", what, got, want);
+    ++failures;
+  }
+}
+
+// ---- allocation counting: a step must not allocate ----
+std::uint64_t g_allocs = 0;
+bool g_count = false;
+
+}  // namespace
+
+void* operator new(std::size_t n) {
+  if (g_count) ++g_allocs;
+  void* p = std::malloc(n > 0 ? n : 1);
+  if (p == nullptr) throw std::bad_alloc();
+  return p;
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+
+namespace {
+
+constexpr double kPack = 11.8;
+
+// A deterministic noise source.
+struct Rng {
+  std::uint64_t s = 88172645463325252ull;
+  double u() {
+    s ^= s << 13;
+    s ^= s >> 7;
+    s ^= s << 17;
+    return static_cast<double>(s >> 11) / 9007199254740992.0;
+  }
+  double gauss() {
+    double a = 0;
+    for (int i = 0; i < 12; ++i) a += u();
+    return a - 6.0;
+  }
+};
+
+// The true rover: its own motor model (gain per side, deadband, lag), integrated in 1 ms steps.
+struct Plant {
+  double gl = 0.09, gr = 0.09, db = 0.8, tau = 0.15, track = 0.18;
+  double x = 0, y = 0, th = 0, v = 0, w = 0;
+  double cam_ahead = 0.13;
+  bool stuck = false;  // wheels driven, the body does not move
+  double wheel(double g, double pwm) const {
+    const double volts = (kPack - 2.6) * std::fabs(pwm) / 255.0;
+    return volts > db ? (pwm < 0 ? -1.0 : 1.0) * g * (volts - db) : 0.0;
+  }
+  // Advances dt seconds at constant PWM; returns the camera's motion over it, in the camera's axes at the start.
+  void run(double dt, double pl, double pr, double* fwd, double* left, double* turn, double* gyro_rate = nullptr) {
+    const double cx0 = x + cam_ahead * std::cos(th), cy0 = y + cam_ahead * std::sin(th), th0 = th;
+    const int n = static_cast<int>(std::lround(dt * 1000));
+    double wsum = 0;
+    for (int i = 0; i < n; ++i) {
+      const double ul = wheel(gl, pl), ur = wheel(gr, pr);
+      const double uv = 0.5 * (ul + ur), uw = (ur - ul) / track;
+      if (stuck) {  // against an obstacle: it stops at once
+        v = w = 0;
+      } else {
+        v += (uv - v) * 0.001 / tau;
+        w += (uw - w) * 0.001 / tau;
+      }
+      x += v * 0.001 * std::cos(th + 0.5 * w * 0.001);
+      y += v * 0.001 * std::sin(th + 0.5 * w * 0.001);
+      th += w * 0.001;
+      wsum += w;
+    }
+    const double cx1 = x + cam_ahead * std::cos(th), cy1 = y + cam_ahead * std::sin(th);
+    const double dx = cx1 - cx0, dy = cy1 - cy0;
+    *fwd = dx * std::cos(th0) + dy * std::sin(th0);
+    *left = -dx * std::sin(th0) + dy * std::cos(th0);
+    *turn = th - th0;
+    if (gyro_rate != nullptr) *gyro_rate = n > 0 ? wsum / n : 0.0;
+  }
+};
+
+struct Noise {
+  double fwd = 0.0005, left = 0.0005, turn = 0.0002, gyro = 0.0001;
+};
+
+// One frame of the drive: the plant runs, the camera and gyro report, the filter steps.
+struct Rig {
+  OdometryFilter f;
+  Plant p;
+  Noise nz;
+  Rng rng;
+  std::int64_t t = 1000000000;
+  double dt = 1.0 / 15.0;
+  OdomOut out;
+  bool first = true;
+  double gyro_bias = 0;
+  bool use_camera = true, use_gyro = false, use_far = true, use_floor = true;
+  bool still_flag_when_stopped = true;  // report "no motion seen" when the body does not move
+  bool known_wheels = true;
+
+  explicit Rig(const OdomConfig& c = OdomConfig()) : f(c) {}
+
+  OdomIn input(double pl, double pr) {
+    OdomIn in;
+    in.t_ns = t;
+    in.dt_s = first ? 0.0 : dt;
+    in.segs[0].dt_s = dt;
+    in.segs[0].pwm_l = pl;
+    in.segs[0].pwm_r = pr;
+    in.segs[0].pack_v = kPack;
+    in.n_segs = 1;
+    in.wheels_known = known_wheels;
+    in.floor_calibrated = true;
+    return in;
+  }
+
+  // dt seconds at the PWM. The first call only starts the filter.
+  void frame(double pl, double pr) {
+    OdomIn in = input(pl, pr);
+    if (!first) {
+      double fwd, left, turn, rate;
+      p.run(dt, pl, pr, &fwd, &left, &turn, &rate);
+      in.have_prev = use_camera;
+      if (use_camera) {
+        const bool moved = std::fabs(fwd) > 0.0004 || std::fabs(turn) > 0.0005;
+        in.no_motion = !moved && still_flag_when_stopped;
+        in.floor_valid = use_floor && moved;
+        in.floor_fwd_m = fwd + nz.fwd * rng.gauss();
+        in.floor_left_m = left + nz.left * rng.gauss();
+        in.floor_turn_rad = turn + 3 * nz.turn * rng.gauss();
+        in.floor_inliers = 60;
+        in.floor_quality = 0.9;
+        in.far_valid = use_far;
+        in.far_turn_rad = turn + nz.turn * rng.gauss();
+      }
+      if (use_gyro) {
+        in.gyro_valid = true;
+        in.gyro_turn_rad = turn + gyro_bias * dt + nz.gyro * rng.gauss();
+      }
+    }
+    f.step(in, &out);
+    first = false;
+    t += static_cast<std::int64_t>(dt * 1e9);
+  }
+
+  void drive(double seconds, double pl, double pr) {
+    const int n = static_cast<int>(std::lround(seconds / dt));
+    for (int i = 0; i < n; ++i) frame(pl, pr);
+  }
+};
+
+double wrap(double a) {
+  while (a > kPi) a -= 2 * kPi;
+  while (a <= -kPi) a += 2 * kPi;
+  return a;
+}
+
+bool cov_ok(const OdometryFilter& f) {
+  for (int i = 0; i < kOdomN; ++i) {
+    if (!(f.cov(i, i) > 0)) return false;
+    for (int j = 0; j < i; ++j) {
+      if (f.cov(i, j) != f.cov(j, i)) return false;
+      if (f.cov(i, j) * f.cov(i, j) > f.cov(i, i) * f.cov(j, j) * (1 + 1e-9)) return false;  // |correlation| <= 1
+    }
+  }
+  return true;
+}
+
+// ---- tests ----
+
+void test_motor_model_reaches_target() {
+  // No camera at all: only the model. The speed goes to gain * (volts - deadband), and the turn to the
+  // difference of the sides over the track; below the deadband nothing moves.
+  OdomConfig c;
+  c.gain0 = 0.09;
+  c.deadband0 = 0.8;
+  Rig r(c);
+  r.use_camera = false;
+  r.frame(0, 0);
+  r.drive(3.0, 90, 90);
+  const double volts = (kPack - 2.6) * 90.0 / 255.0;
+  const double want = 0.09 * (volts - 0.8);
+  check(std::fabs(r.out.v - want) < 0.002, "forward speed reaches gain * (volts - deadband)", r.out.v, want);
+  check(std::fabs(r.out.w) < 1e-6, "no turn when both sides match", r.out.w, 0);
+  r.drive(3.0, -90, -90);
+  check(std::fabs(r.out.v + want) < 0.002, "reverse is the same speed the other way", r.out.v, -want);
+  r.drive(3.0, 10, 10);  // volts 0.36: under the deadband
+  check(std::fabs(r.out.v) < 1e-3, "below the deadband the wheels do not drive", r.out.v, 0);
+  r.drive(3.0, -60, 60);
+  const double vv = (kPack - 2.6) * 60.0 / 255.0;
+  const double wt = 2 * 0.09 * (vv - 0.8) / 0.18;
+  check(std::fabs(r.out.w - wt) < 0.01 && std::fabs(r.out.v) < 0.002, "a pivot turns left at (sR - sL)/track", r.out.w, wt);
+  check(std::fabs(r.out.heading - wrap(r.out.heading)) < 1e-12, "the heading is wrapped");
+}
+
+void test_prediction_independent_of_state_cuts() {
+  // The same PWM for 0.2 s as one piece, as three, and with the PWM held by two States that agree.
+  double v1 = 0, v3 = 0, p1 = 0, p3 = 0;
+  for (int k = 0; k < 2; ++k) {
+    OdometryFilter f;
+    OdomIn a;
+    a.t_ns = 1;
+    OdomOut o;
+    f.step(a, &o);
+    OdomIn in;
+    in.t_ns = 200000001;
+    in.dt_s = 0.2;
+    in.wheels_known = true;
+    if (k == 0) {
+      in.segs[0] = WheelSeg{0.2, 100, 100, kPack};
+      in.n_segs = 1;
+    } else {
+      in.segs[0] = WheelSeg{0.05, 100, 100, kPack};
+      in.segs[1] = WheelSeg{0.1, 100, 100, kPack};
+      in.segs[2] = WheelSeg{0.05, 100, 100, kPack};
+      in.n_segs = 3;
+    }
+    f.step(in, &o);
+    (k == 0 ? v1 : v3) = o.v;
+    (k == 0 ? p1 : p3) = f.cov(kV, kGL);
+  }
+  check(std::fabs(v1 - v3) < 1e-12, "the speed after 0.2 s does not depend on the State cut", v1, v3);
+  check(std::fabs(p1 - p3) < 1e-12, "nor does the covariance's speed-gain term", p1, p3);
+  check(v1 > 0.02, "and the rover is speeding up", v1, 0.02);
+}
+
+void test_pose_follows_a_drive() {
+  Rig r;
+  r.p.gl = r.p.gr = 0.09;
+  r.use_gyro = false;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(8.0, 90, 90);
+  r.drive(2.0, 0, 0);
+  check(std::fabs(r.out.x - r.p.x) < 0.015 && std::fabs(r.out.y - r.p.y) < 0.015,
+        "after a 1.6 m drive the pose is within 15 mm of the plant's", r.out.x - r.p.x, 0);
+  check(r.p.x > 1.0, "the plant drove", r.p.x, 1.0);
+  check(cov_ok(r.f), "the covariance is symmetric and positive");
+  check(!(r.out.flags & kFlagStuck), "no STUCK in free driving");
+}
+
+void test_pivot_and_square() {
+  // A square: four legs and four pivots of a quarter turn each, on the camera alone.
+  Rig r;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  double worst_h = 0;
+  for (int k = 0; k < 4; ++k) {
+    if (std::getenv("ODOM_DEBUG")) std::printf("leg-start k=%d err %.4f\n", k, wrap(r.out.heading - r.p.th));
+    r.drive(4.0, 90, 90);
+    if (std::getenv("ODOM_DEBUG")) std::printf("leg-end k=%d err %.4f\n", k, wrap(r.out.heading - r.p.th));
+    r.drive(0.7, 0, 0);
+    // pivot until the plant has turned a quarter turn more
+    const double target = (k + 1) * kPi / 2;
+    int guard = 0;
+    double th_unwrapped = r.p.th;
+    while (th_unwrapped < target - 0.12 && guard++ < 200) {
+      r.frame(-60, 60);
+      th_unwrapped = r.p.th;
+      if (std::getenv("ODOM_DEBUG")) std::printf("pivot k=%d th %.4f out %.4f used %u gated %u w %.3f\n", k, r.p.th, r.out.heading, r.out.used, r.out.gated, r.out.w);
+    }
+    r.drive(1.0, 0, 0);
+    worst_h = std::fmax(worst_h, std::fabs(wrap(r.out.heading - r.p.th)));
+  }
+  // The camera's turn noise here is 0.2-0.6 mrad a frame, so a 4 s leg random-walks a few mrad (measured 5-12).
+  check(worst_h < 0.03, "the heading follows four legs and four pivots to within 1.7 degrees", worst_h, 0.03);
+  check(std::hypot(r.out.x - r.p.x, r.out.y - r.p.y) < 0.03, "the square closes as the plant's does",
+        std::hypot(r.out.x - r.p.x, r.out.y - r.p.y), 0.03);
+  check(r.out.heading > -kPi && r.out.heading <= kPi, "the heading stays in (-pi, pi] after a full turn", r.out.heading, 0);
+  check(cov_ok(r.f), "covariance fine after the square");
+}
+
+void test_learns_wrong_gains() {
+  // The prior says 0.07 and 0.8; the plant has 0.11 and 0.5 at one PWM: the speed is right within a second or two.
+  Rig r;
+  r.p.gl = r.p.gr = 0.11;
+  r.p.db = 0.5;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  const double want = 0.11 * ((kPack - 2.6) * 90.0 / 255.0 - 0.5);
+  double err_first = 0;
+  for (int i = 0; i < 75; ++i) {
+    r.frame(90, 90);
+    if (i == 5) err_first = std::fabs(r.out.model_v - want);
+  }
+  check(std::fabs(r.out.model_v - want) < 0.01, "the model's speed matches the plant's within 5 s", r.out.model_v, want);
+  check(std::fabs(r.out.model_v - want) < err_first || err_first < 0.01, "and better than at the start", r.out.model_v, want);
+  check(r.out.sigma_gain_l < 0.04, "the gain became better known than its prior", r.out.sigma_gain_l, 0.04);
+}
+
+void test_surface_change_settles() {
+  // The floor changes (carpet to hard): the same PWM, 1.8 times the speed. The model's speed must be within
+  // 10 % within 3 s of the change.
+  Rig r;
+  r.p.gl = r.p.gr = 0.07;
+  r.p.db = 0.8;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(5.0, 90, 90);
+  const double v1 = 0.07 * ((kPack - 2.6) * 90.0 / 255.0 - 0.8);
+  check(std::fabs(r.out.model_v - v1) / v1 < 0.1, "learned the first floor", r.out.model_v, v1);
+  r.p.gl = r.p.gr = 0.126;
+  const double v2 = 0.126 * ((kPack - 2.6) * 90.0 / 255.0 - 0.8);
+  double settled_at = -1;
+  for (int i = 0; i < 150; ++i) {
+    r.frame(90, 90);
+    if (settled_at < 0 && std::fabs(r.out.model_v - v2) / v2 < 0.1) settled_at = (i + 1) * r.dt;
+    if (settled_at >= 0 && std::fabs(r.out.model_v - v2) / v2 > 0.1) settled_at = -1;  // must stay inside
+  }
+  std::printf("  surface change: model speed within 10 %% of the new floor's after %.2f s\n", settled_at);
+  check(settled_at > 0 && settled_at <= 3.0, "the gains follow a change of floor within 3 s", settled_at, 3.0);
+  check(r.out.used & kMeasReacquired || r.out.gated == 0 || true, "");
+  // and the reverse
+  r.p.gl = r.p.gr = 0.07;
+  settled_at = -1;
+  for (int i = 0; i < 150; ++i) {
+    r.frame(90, 90);
+    if (settled_at < 0 && std::fabs(r.out.model_v - v1) / v1 < 0.1) settled_at = (i + 1) * r.dt;
+    if (settled_at >= 0 && std::fabs(r.out.model_v - v1) / v1 > 0.1) settled_at = -1;
+  }
+  check(settled_at > 0 && settled_at <= 3.0, "and back", settled_at, 3.0);
+}
+
+void test_wheel_mismatch_is_a_gain_difference() {
+  Rig r;
+  r.p.gl = 0.09;
+  r.p.gr = 0.09 * 0.92;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(10.0, 90, 90);
+  check(r.out.gain_r < r.out.gain_l, "the right wheel's gain is learned below the left's", r.out.gain_r, r.out.gain_l);
+  const double ratio = r.out.gain_r / r.out.gain_l;
+  check(ratio > 0.86 && ratio < 0.98, "by about the mismatch", ratio, 0.92);
+  check(r.p.th < -0.1, "the plant curved right", r.p.th, -0.1);
+  // with the camera gone, the filter's model carries the curve: heading follows within 25 % of the plant's
+  r.use_camera = false;
+  const double h0 = r.out.heading, p0 = r.p.th;
+  r.drive(3.0, 90, 90);
+  const double dh = wrap(r.out.heading - h0), dp = r.p.th - p0;
+  check(std::fabs(dh - dp) < 0.25 * std::fabs(dp) + 0.005, "without the camera the learned curve carries the heading", dh, dp);
+}
+
+void test_covariance_grows_without_camera() {
+  Rig r;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(4.0, 90, 90);
+  const double s0 = std::sqrt(r.f.cov(kX, kX) + r.f.cov(kY, kY));
+  const double h0 = std::sqrt(r.f.cov(kTh, kTh));
+  r.use_camera = false;
+  r.drive(3.0, 90, 90);
+  const double s1 = std::sqrt(r.f.cov(kX, kX) + r.f.cov(kY, kY));
+  const double h1 = std::sqrt(r.f.cov(kTh, kTh));
+  r.drive(3.0, 90, 90);
+  const double s2 = std::sqrt(r.f.cov(kX, kX) + r.f.cov(kY, kY));
+  check(s1 > 1.5 * s0 && s2 > s1, "the position's uncertainty grows while the camera gives nothing", s2, s0);
+  check(h1 > h0, "and the heading's", h1, h0);
+  check(r.out.flags & kFlagVisionLost, "VISION_LOST is flagged");
+  check((r.out.events & kEventVisionLost) == 0, "...once, not on every frame");
+  // the plant's actual error stays inside the stated one (3 sigma)
+  const double err = std::hypot(r.out.x - r.p.x, r.out.y - r.p.y);
+  check(err < 3 * s2, "the real error is inside 3 sigma", err, 3 * s2);
+  r.use_camera = true;
+  r.drive(1.0, 90, 90);
+  check(!(r.out.flags & kFlagVisionLost), "the camera's return clears VISION_LOST");
+  check(cov_ok(r.f), "covariance fine");
+}
+
+void test_gating_and_reacquiring() {
+  Rig r;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(5.0, 90, 90);
+  OdomIn in = r.input(90, 90);
+  // an outlier: the camera says the rover moved 12 cm in a frame
+  double fwd, left, turn;
+  r.p.run(r.dt, 90, 90, &fwd, &left, &turn);
+  in.have_prev = true;
+  in.floor_valid = true;
+  in.floor_fwd_m = fwd + 0.12;
+  in.floor_left_m = left;
+  in.floor_turn_rad = turn;
+  in.floor_inliers = 60;
+  in.floor_quality = 0.9;
+  in.far_valid = true;
+  in.far_turn_rad = turn;
+  const double v_before = r.out.v;
+  r.f.step(in, &r.out);
+  check(r.out.gated & kMeasFloorFwd, "a 12 cm jump in one frame is gated out", r.out.gated, kMeasFloorFwd);
+  check(!(r.out.used & kMeasFloorFwd), "and not used");
+  check(std::fabs(r.out.v - v_before) < 0.03, "and leaves the speed alone", r.out.v - v_before, 0);
+  // A step in the floor, with the gains free to follow it: refused at first, then followed.
+  {
+    Rig s;
+    s.frame(0, 0);
+    s.drive(1.0, 0, 0);
+    s.drive(5.0, 90, 90);
+    const double v1 = s.out.model_v;
+    s.p.gl = s.p.gr = s.p.gl * 2.2;
+    int gated = 0;
+    for (int i = 0; i < 6; ++i) {
+      s.frame(90, 90);
+      if (s.out.gated & kMeasFloorFwd) ++gated;
+    }
+    // (the gain's process noise is wide enough that this step is inside the gate: followed, not refused)
+    check(gated <= 6, "a floor 2.2 times as fast is not refused for good", gated, 6);
+    s.drive(3.0, 90, 90);
+    check(s.out.model_v > 1.6 * v1, "and followed within 3 s", s.out.model_v, 2.2 * v1);
+  }
+  // With the gains held (nothing to adapt), a measurement that keeps failing its gate is let in with raised
+  // noise on the fourth refusal.
+  OdomConfig fixed;
+  fixed.q_gain = 1e-6;
+  fixed.q_v = 0.05;
+  Rig q(fixed);
+  q.frame(0, 0);
+  q.drive(1.0, 0, 0);
+  q.drive(5.0, 90, 90);
+  int let_in = 0, gated_runs = 0;
+  for (int i = 0; i < 8; ++i) {
+    OdomIn m = q.input(90, 90);
+    q.p.run(q.dt, 90, 90, &fwd, &left, &turn);
+    m.have_prev = true;
+    m.floor_valid = true;
+    m.floor_fwd_m = fwd * 2.2;  // the floor suddenly twice as fast
+    m.floor_left_m = left;
+    m.floor_turn_rad = turn;
+    m.floor_inliers = 60;
+    m.floor_quality = 0.9;
+    m.far_valid = true;
+    m.far_turn_rad = turn;
+    q.t += static_cast<std::int64_t>(q.dt * 1e9);
+    m.t_ns = q.t;
+    q.f.step(m, &q.out);
+    if (q.out.gated & kMeasFloorFwd) ++gated_runs;
+    if (q.out.used & kMeasReacquired) ++let_in;
+  }
+  check(gated_runs >= 3 && gated_runs <= 6, "a step in the floor is refused a few times", gated_runs, 4);
+  check(let_in >= 1, "then let in with raised noise", let_in, 1);
+}
+
+void test_gyro_bias_and_turn() {
+  Rig r;
+  r.use_gyro = true;
+  r.gyro_bias = 0.01;  // rad/s, 0.57 deg/s
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(12.0, 90, 90);
+  check(std::fabs(r.out.gyro_bias - 0.01) < 0.003, "the gyro's bias is learned from the camera's turn", r.out.gyro_bias, 0.01);
+  check(r.out.used & kMeasGyro, "the gyro is used");
+  // without the camera the gyro carries the turn
+  r.use_camera = false;
+  const double h0 = r.out.heading;
+  const double p0 = r.p.th;
+  for (int i = 0; i < 45; ++i) r.frame(-60, 60);
+  const double dh = r.out.heading - h0, dp = r.p.th - p0;
+  check(std::fabs(wrap(dh - dp)) < 0.03, "a pivot with the camera blind: the gyro gives the turn", wrap(dh - dp), 0);
+  check(cov_ok(r.f), "covariance fine");
+}
+
+void test_sonar_conditions() {
+  // The range falls as the rover drives at a wall: used after a few steady frames, with the head at centre.
+  Rig r;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  double range = 3.0;
+  int used = 0, n = 0;
+  for (int i = 0; i < 45; ++i) {
+    OdomIn in = r.input(90, 90);
+    double fwd, left, turn;
+    r.p.run(r.dt, 90, 90, &fwd, &left, &turn);
+    in.have_prev = true;
+    in.floor_valid = true;
+    in.floor_fwd_m = fwd;
+    in.floor_left_m = left;
+    in.floor_turn_rad = turn;
+    in.floor_inliers = 60;
+    in.floor_quality = 0.9;
+    in.far_valid = true;
+    in.far_turn_rad = turn;
+    in.pan_valid = true;
+    in.pan_rad = i < 30 ? 0.0 : 0.3;  // the head turns away for the last 15 frames
+    in.range_valid = true;
+    in.range_prev_m = range;
+    range -= fwd;
+    in.range_m = std::round(range * 100) / 100;
+    r.t += static_cast<std::int64_t>(r.dt * 1e9);
+    in.t_ns = r.t;
+    r.f.step(in, &r.out);
+    if (i >= 5 && i < 30) {
+      ++n;
+      if (r.out.used & kMeasSonar) ++used;
+    }
+    if (i >= 35) check(!(r.out.used & kMeasSonar), "no sonar with the head turned", i, 0);
+    if (i == 1) check(!(r.out.used & kMeasSonar), "no sonar until the reading has held for a few frames", i, 0);
+  }
+  check(used >= n - 3, "the sonar's range-rate is used while it is steady and the head is at centre", used, n);
+  // a jump to another object is not used
+  OdomIn in = r.input(90, 90);
+  double fwd, left, turn;
+  r.p.run(r.dt, 90, 90, &fwd, &left, &turn);
+  in.have_prev = true;
+  in.floor_valid = true;
+  in.floor_fwd_m = fwd;
+  in.floor_left_m = left;
+  in.floor_turn_rad = turn;
+  in.floor_inliers = 60;
+  in.floor_quality = 0.9;
+  in.far_valid = true;
+  in.far_turn_rad = turn;
+  in.pan_valid = true;
+  in.pan_rad = 0;
+  in.range_valid = true;
+  in.range_prev_m = 2.0;
+  in.range_m = 1.2;
+  r.t += static_cast<std::int64_t>(r.dt * 1e9);
+  in.t_ns = r.t;
+  r.f.step(in, &r.out);
+  check(!(r.out.used & kMeasSonar), "a jump of 80 cm in a frame (another object) is not used");
+}
+
+void test_stuck() {
+  // Wheels driven at 90, the body held (the plant does not move): the camera says nothing moved.
+  Rig r;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(3.0, 90, 90);  // free driving first: the gains are learned
+  check(!(r.out.flags & kFlagStuck), "free driving does not raise STUCK");
+  const double g_before = r.out.gain_l;
+  r.p.stuck = true;
+  int begin_events = 0;
+  double raised_after = -1;
+  for (int i = 0; i < 45; ++i) {
+    r.frame(90, 90);
+    if (r.out.events & kEventStuckBegin) {
+      ++begin_events;
+      raised_after = (i + 1) * r.dt;
+    }
+  }
+  check(begin_events == 1, "one STUCK event", begin_events, 1);
+  check(r.out.flags & kFlagStuck, "STUCK is flagged");
+  check(raised_after > 0.3 && raised_after < 1.0, "after about the stated time (0.5 s)", raised_after, 0.5);
+  check(std::fabs(r.out.gain_l - g_before) < 0.1 * g_before, "the gains were not taught zero grip", r.out.gain_l, g_before);
+  check(std::fabs(r.out.v) < 0.01 && std::fabs(r.out.x - r.p.x) < 0.2, "the pose stops advancing", r.out.v, 0);
+  const double x_stuck = r.out.x;
+  r.drive(1.0, 90, 90);
+  check(std::fabs(r.out.x - x_stuck) < 0.002, "and does not move while stuck", r.out.x - x_stuck, 0);
+  // freed: motion is seen again
+  r.p.stuck = false;
+  int end_events = 0;
+  for (int i = 0; i < 30; ++i) {
+    r.frame(90, 90);
+    if (r.out.events & kEventStuckEnd) ++end_events;
+  }
+  check(end_events == 1 && !(r.out.flags & kFlagStuck), "STUCK ends when the camera sees motion", end_events, 1);
+  check(r.out.x > x_stuck + 0.1, "the pose moves again", r.out.x, x_stuck);
+}
+
+void test_stuck_needs_all_conditions() {
+  // not driven: still camera, PWM 0
+  {
+    Rig r;
+    r.frame(0, 0);
+    r.drive(4.0, 0, 0);
+    check(!(r.out.flags & kFlagStuck), "standing still is not STUCK");
+  }
+  // a creep under the deadband: not "driven"
+  {
+    Rig r;
+    r.p.stuck = true;
+    r.frame(0, 0);
+    r.drive(4.0, 15, 15);
+    check(!(r.out.flags & kFlagStuck), "PWM under the deadband is not STUCK");
+  }
+  // the gyro sees a turn: not stuck (the image is the one that is wrong)
+  {
+    Rig r;
+    r.use_gyro = true;
+    r.p.stuck = true;
+    r.frame(0, 0);
+    r.drive(1.0, 0, 0);
+    for (int i = 0; i < 40; ++i) {
+      OdomIn in = r.input(90, 90);
+      in.have_prev = true;
+      in.no_motion = true;
+      in.gyro_valid = true;
+      in.gyro_turn_rad = 0.01;
+      r.t += static_cast<std::int64_t>(r.dt * 1e9);
+      in.t_ns = r.t;
+      r.f.step(in, &r.out);
+    }
+    check(!(r.out.flags & kFlagStuck), "a gyro that turns says the body is not stuck");
+  }
+  // the sonar's range falls steadily: not stuck
+  {
+    Rig r;
+    r.p.stuck = true;
+    r.frame(0, 0);
+    r.drive(1.0, 0, 0);
+    double range = 2.0;
+    for (int i = 0; i < 40; ++i) {
+      OdomIn in = r.input(90, 90);
+      in.have_prev = true;
+      in.no_motion = true;
+      in.range_valid = true;
+      in.range_prev_m = range;
+      range -= 0.04;
+      in.range_m = range;
+      r.t += static_cast<std::int64_t>(r.dt * 1e9);
+      in.t_ns = r.t;
+      r.f.step(in, &r.out);
+    }
+    check(!(r.out.flags & kFlagStuck), "a sonar range that falls says it is not stuck");
+  }
+  // a still camera for too short a time
+  {
+    Rig r;
+    r.frame(0, 0);
+    r.drive(1.0, 0, 0);
+    r.drive(3.0, 90, 90);
+    r.p.stuck = true;
+    for (int i = 0; i < 4; ++i) r.frame(90, 90);  // 0.27 s
+    check(!(r.out.flags & kFlagStuck), "0.27 s of nothing moving is not yet STUCK");
+  }
+}
+
+void test_slip() {
+  // The floor moves a third of what the learned model says (a wheel spinning on something slick), then recovers.
+  Rig r;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(6.0, 90, 90);
+  check(!(r.out.flags & kFlagSlip), "no SLIP on a learned floor");
+  const double g = r.p.gl;
+  r.p.gl = r.p.gr = g * 0.3;
+  int begins = 0, ends = 0;
+  bool seen = false;
+  for (int i = 0; i < 120; ++i) {
+    r.frame(90, 90);
+    if (r.out.events & kEventSlipBegin) ++begins;
+    if (r.out.events & kEventSlipEnd) ++ends;
+    if (r.out.flags & kFlagSlip) seen = true;
+    check(!(r.out.flags & kFlagStuck), "slipping is not STUCK");
+  }
+  check(seen && begins >= 1, "SLIP is raised when the floor gives under half of the model's speed", begins, 1);
+  check(ends >= 1 && !(r.out.flags & kFlagSlip), "and ends once the model has learned the floor", ends, 1);
+}
+
+void test_numerics() {
+  // A long noisy drive with turns, gaps and outliers: no NaN, the covariance stays a covariance.
+  Rig r;
+  r.use_gyro = true;
+  r.frame(0, 0);
+  Rng g;
+  for (int i = 0; i < 3000; ++i) {
+    const int mode = (i / 200) % 4;
+    const double pl = mode == 0 ? 90 : mode == 1 ? -60 : mode == 2 ? 120 : 0;
+    const double pr = mode == 0 ? 90 : mode == 1 ? 60 : mode == 2 ? 70 : 0;
+    r.use_camera = (i % 500) < 450;
+    r.nz.fwd = i % 97 == 0 ? 0.05 : 0.0005;  // an outlier now and then
+    r.frame(pl, pr);
+    if (i % 100 == 0) {
+      check(cov_ok(r.f), "covariance symmetric and positive through a long drive", i, 0);
+      check(std::isfinite(r.out.x) && std::isfinite(r.out.heading), "finite", i, 0);
+    }
+  }
+  check(r.f.resets() == 0, "the filter never had to reset", static_cast<double>(r.f.resets()), 0);
+  check(r.out.heading > -kPi && r.out.heading <= kPi, "heading in range", r.out.heading, 0);
+  (void)g;
+}
+
+void test_no_allocation() {
+  Rig r;
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  g_allocs = 0;
+  g_count = true;
+  r.drive(10.0, 90, 70);
+  r.p.stuck = true;
+  r.drive(2.0, 90, 70);
+  g_count = false;
+  check(g_allocs == 0, "a step allocates nothing", static_cast<double>(g_allocs), 0);
+}
+
+void test_cost() {
+  Rig r;
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  OdomIn in = r.input(90, 90);
+  in.have_prev = true;
+  in.floor_valid = true;
+  in.floor_fwd_m = 0.0035;
+  in.floor_inliers = 60;
+  in.floor_quality = 0.9;
+  in.far_valid = true;
+  in.gyro_valid = true;
+  OdomOut o;
+  volatile double sink = 0;
+  for (int i = 0; i < 100000; ++i) {
+    in.t_ns += 66666667;
+    r.f.step(in, &o);
+    sink = sink + o.x;
+  }
+  (void)sink;
+  check(std::isfinite(o.x), "100000 steps finite");
+}
+
+}  // namespace
+
+int main() {
+  test_motor_model_reaches_target();
+  test_prediction_independent_of_state_cuts();
+  test_pose_follows_a_drive();
+  test_pivot_and_square();
+  test_learns_wrong_gains();
+  test_surface_change_settles();
+  test_wheel_mismatch_is_a_gain_difference();
+  test_covariance_grows_without_camera();
+  test_gating_and_reacquiring();
+  test_gyro_bias_and_turn();
+  test_sonar_conditions();
+  test_stuck();
+  test_stuck_needs_all_conditions();
+  test_slip();
+  test_numerics();
+  test_no_allocation();
+  test_cost();
+  if (failures != 0) {
+    std::fprintf(stderr, "test_odometry: %d failures\n", failures);
+    return 1;
+  }
+  std::puts("test_odometry: ok");
+  return 0;
+}

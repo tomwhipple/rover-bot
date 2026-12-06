@@ -35,14 +35,18 @@ inline Conf defaults() {
           // (rover-bot#39): the defaults are placeholders, and slam_cam_calibrated = 0 says so in every
           // output that depends on them. Set it to 1 only with numbers from a calibration.
           {"slam_cam_focal_px", "632"},      // focal length in pixels at stream_width (the board sweep, provisional)
-          {"slam_cam_height_mm", "280"},     // the camera's height above the floor (placeholder: the head's)
-          {"slam_cam_tilt_decideg", "0"},    // its pitch down from level, tenths of a degree, may be negative (placeholder: level)
+          {"slam_cam_height_mm", "165"},     // the lens's height above the floor (the owner's ruler, to about a cm)
+          {"slam_cam_tilt_decideg", "0"},    // its pitch down from level, tenths of a degree, may be negative (about level)
           {"slam_cam_calibrated", "0"},      // 1 when the two above are measured
           {"slam_gyro_sign", "1"},           // 1 or -1: the gyro's z rate times this is a turn to the left
           {"slam_pan_sign", "1"},            // 1 or -1: a rising pan angle times this is a turn of the head to the left
           {"slam_gyro_gap_ms", "50"},        // no gyro integration across a gap between samples longer than this
           {"slam_pan_lag_ms", "0"},          // the image shows a pan angle this long after State reported it (the camera's time against the bus's); may be negative
-          {"slam_cv_threads", "2"}};         // OpenCV's threads (0 = the calling thread alone), at most 4
+          {"slam_cv_threads", "2"},          // OpenCV's threads (0 = the calling thread alone), at most 4
+          // roverslam's odometry filter (pi/slam/odometry.hpp). The geometry is nominal, not measured on the rover.
+          {"slam_wheel_lag_ms", "44"},       // the PWM that State reports at t acts at t + this (the pan's measured lag, 2026-12-06); 0..500
+          {"slam_track_mm", "180"},          // the wheels' separation
+          {"slam_cam_ahead_mm", "130"}};     // the camera ahead of the wheels' axle, head straight
 }
 
 // Settings that may be negative.
@@ -100,6 +104,9 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_gyro_gap_ms") ok = std::stoi(val) >= 10 && std::stoi(val) <= 1000;
     if (ok && key == "slam_pan_lag_ms") ok = std::abs(std::stoi(val)) <= 500;
     if (ok && key == "slam_cv_threads") ok = std::stoi(val) <= 4;
+    if (ok && key == "slam_wheel_lag_ms") ok = std::stoi(val) <= 500;
+    if (ok && key == "slam_track_mm") ok = std::stoi(val) >= 50 && std::stoi(val) <= 500;
+    if (ok && key == "slam_cam_ahead_mm") ok = std::stoi(val) >= 60 && std::stoi(val) <= 500;
     if (ok && key == "stream_fps") ok = val != "0";
     if (ok && key == "stream_capture_times") ok = val == "0" || val == "1";
     if (!ok) {

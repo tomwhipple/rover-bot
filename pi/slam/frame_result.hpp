@@ -10,6 +10,7 @@
 #include <cstdint>
 
 #include "camera_model.hpp"
+#include "odometry.hpp"
 
 namespace rover {
 namespace slam {
@@ -96,12 +97,18 @@ struct FrameResult {  // NOLINT(clang-analyzer-optin.performance.Padding): group
 
   // The uncalibrated geometry flag: the floor numbers depend on a height and tilt not yet measured.
   bool floor_calibrated = false;
+
+  // The odometry filter's estimate at this frame (odometry.hpp), with what it used and its flags.
+  OdomOut odom;
 };
 
 class ResultSink {
  public:
   virtual ~ResultSink() = default;
   virtual void on_result(const FrameResult& r) = 0;
+  // A change of STUCK, SLIP or VISION_LOST, once, on the frame it happened on (OdomEvent bits); the
+  // frame's result follows it.
+  virtual void on_odom_event(const FrameResult&, std::uint32_t /*events*/) {}
 };
 
 // The library's settings. The defaults are the placeholders and provisional numbers of the first
@@ -114,6 +121,8 @@ struct CoreConfig {
   std::int64_t pan_lag_ns = 0;          // the image shows a pan angle this long after State reported it: the image at
                                         // time t is paired with the pan State gave at t - pan_lag (measured on a pan sweep)
   std::int64_t result_wait_ns = 60000000;  // a result is given up on waiting for the next State after this
+  OdomConfig odom;                         // the odometry filter's (odometry.hpp)
+  double pack_default_v = 9.0;             // the pack voltage when a State carries none
 };
 
 }  // namespace slam

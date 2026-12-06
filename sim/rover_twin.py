@@ -92,9 +92,9 @@ class Stream:
         self.seq = 0
         self.clients = 0
 
-    def publish(self, jpeg, ts_ns):
+    def publish(self, jpeg, ts_ns, boot_ns=-1):
         with self.cond:
-            self.frame = (jpeg, ts_ns)
+            self.frame = (jpeg, ts_ns, boot_ns)
             self.seq += 1
             self.cond.notify_all()
 
@@ -125,10 +125,12 @@ def make_handler(streams, stop):
                         if st.seq == seen or st.frame is None:
                             continue
                         seen = st.seq
-                        jpeg, ts = st.frame
+                        jpeg, ts, boot = st.frame
+                    # X-Sensor-Boot-Ns as rovercam sends it (pi/rovercam.cpp): the capture time on the boot
+                    # clock (CLOCK_BOOTTIME), the stamp roverslam's fusion uses.
                     self.wfile.write(
                         b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n"
-                        b"X-Timestamp-Ns: %d\r\n\r\n" % (len(jpeg), ts) + jpeg + b"\r\n")
+                        b"X-Timestamp-Ns: %d\r\nX-Sensor-Boot-Ns: %d\r\n\r\n" % (len(jpeg), ts, boot) + jpeg + b"\r\n")
                     self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):
                 pass
@@ -144,10 +146,12 @@ class Server(ThreadingHTTPServer):
 
 
 class Encoder(threading.Thread):
-    def __init__(self, streams):
+    def __init__(self, streams, quality=JPEG_QUALITY, gray=False):
         super().__init__(daemon=True)
         self.q: queue.Queue = queue.Queue(maxsize=4)
         self.streams = streams
+        self.quality = quality
+        self.gray = gray
 
     def run(self):
         import io
@@ -156,10 +160,13 @@ class Encoder(threading.Thread):
             item = self.q.get()
             if item is None:
                 return
-            name, rgb, ts = item
+            name, rgb, ts, boot = item
             buf = io.BytesIO()
-            Image.fromarray(rgb).save(buf, "JPEG", quality=JPEG_QUALITY)
-            self.streams[name].publish(buf.getvalue(), ts)
+            im = Image.fromarray(rgb)
+            if self.gray:
+                im = im.convert("L")
+            im.save(buf, "JPEG", quality=self.quality)
+            self.streams[name].publish(buf.getvalue(), ts, boot)
 
 
 def main():
@@ -190,6 +197,14 @@ def main():
     ap.add_argument("--frame-jitter-ms", type=float, default=0.0, metavar="MS",
                     help="each frame's capture is this much (sigma, ms) early or late; 0 = off")
     ap.add_argument("--seed", type=int, default=0, help="seed of the noise (default: %(default)s)")
+    ap.add_argument("--truth-log", metavar="PATH",
+                    help="write the true pose at every frame the mast camera renders, as CSV: the frame's "
+                         "X-Sensor-Boot-Ns, the sim time, x, y, yaw (rad, continuous), pan (deg), the "
+                         "firmware's applied PWM; the truth that a recording of the stream is compared with")
+    ap.add_argument("--jpeg-quality", type=int, default=JPEG_QUALITY, metavar="Q",
+                    help="quality of the streams' JPEGs (default: %(default)s)")
+    ap.add_argument("--jpeg-gray", action="store_true",
+                    help="grey JPEGs (a third the size; roverslam decodes to grey anyway); for test data")
     ap.add_argument("--bus-pose", metavar="ROBOT_ID",
                     help="publish the true pose as a LabPose on <ROBO_NS>/lab/pose/<ROBOT_ID> every "
                          "--pose-period, over Zenoh (ROBO_ZENOH_* as roverd); needs ROBO_NS set to a "
@@ -306,8 +321,14 @@ def main():
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
         renderer = mujoco.Renderer(model, render_h, render_w)
-        encoder = Encoder(streams)
+        encoder = Encoder(streams, args.jpeg_quality, args.jpeg_gray)
         encoder.start()
+
+    truth_f = None
+    truth_yaw: list = [None]
+    if args.truth_log:
+        truth_f = open(args.truth_log, "w", buffering=1)
+        truth_f.write("boot_ns,sim_t,x,y,yaw,pan_deg,left_pwm,right_pwm\n")
 
     print(f"READY pty={slave_path} http={port}", flush=True)
 
@@ -441,7 +462,19 @@ def main():
                 for path, st in streams.items():
                     if encoder is not None and st.clients > 0 and not encoder.q.full():
                         renderer.update_scene(data, camera=cams[path])
-                        encoder.q.put((path, renderer.render().copy(), time.time_ns()))
+                        rgb = renderer.render().copy()
+                        wall_ns = time.time_ns()
+                        boot_ns = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+                        encoder.q.put((path, rgb, wall_ns, boot_ns))
+                        if truth_f is not None and path == "/mast.mjpg":
+                            w, qx, qy, qz = data.qpos[qa + 3:qa + 7]
+                            yaw = math.atan2(2 * (w * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
+                            if truth_yaw[0] is not None:  # continuous, not wrapped
+                                yaw = truth_yaw[0] + (yaw - truth_yaw[0] + math.pi) % (2 * math.pi) - math.pi
+                            truth_yaw[0] = yaw
+                            truth_f.write("%d,%.4f,%.5f,%.5f,%.6f,%.3f,%d,%d\n" % (
+                                boot_ns, sim_t, data.qpos[qa], data.qpos[qa + 1], yaw,
+                                math.degrees(data.qpos[qadr["pan"]]), left.value, right.value))
             if (args.dump_pose_file or bus_pub is not None) and sim_t >= next_dump:
                 next_dump = sim_t + args.pose_period
                 dump(sim_t)
@@ -453,6 +486,8 @@ def main():
             if encoder is not None:
                 encoder.q.put(None)
         core.rc_host_free(rc)
+        if truth_f is not None:
+            truth_f.close()
         if bus_session is not None:
             bus_session.close()
         if link is not None:

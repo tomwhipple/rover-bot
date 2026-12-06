@@ -102,7 +102,13 @@ FrameIn frame_of(const cv::Mat& m, std::int64_t t, std::uint64_t index) {
   return f;
 }
 
-CameraConfig default_camera() { return CameraConfig(); }
+// The synthetic scenes are laid out for a camera 0.28 m up (the first placeholder); the rover's own default
+// (0.165 m, measured by hand) puts the floor lower in the picture, which these scenes do not model.
+CameraConfig default_camera() {
+  CameraConfig c;
+  c.height_m = 0.28;
+  return c;
+}
 
 void test_far_turn() {
   const CameraModel cam(default_camera(), kW, kH);

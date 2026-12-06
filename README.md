@@ -118,11 +118,17 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   full disk drops and counts, it never stalls the camera. Its keys in `/etc/rover.conf`:
   `slam_stream_url`, `slam_imu_dev`, `slam_imu_addr`, `slam_imu_hz`, `slam_record_dir`, and for the
   camera front end (tracking, floor motion, gyro, head pan; built when OpenCV 5.1.0 is, `make opencv`)
-  `slam_cam_focal_px`, `slam_cam_height_mm`, `slam_cam_tilt_decideg` (the last two are placeholders
-  until rover-bot#39; outputs say UNCALIBRATED), `slam_cam_calibrated`, `slam_gyro_sign`,
-  `slam_pan_sign`, `slam_gyro_gap_ms`, `slam_pan_lag_ms`, `slam_cv_threads`. `make slam-replay REC=name
-  ARGS="--csv out.csv --summary out.txt"` runs the same library over a recording (a row per frame;
-  byte-identical on every run); `make slam-cv-test` is its test.
+  `slam_cam_focal_px`, `slam_cam_height_mm`, `slam_cam_tilt_decideg` (the last two are the owner's
+  ruler measurement, 165 mm and level; a second calibration, rover-bot#39, is to come; outputs say "measured
+  by hand, not calibrated"), `slam_cam_calibrated`, `slam_gyro_sign`,
+  `slam_pan_sign`, `slam_gyro_gap_ms`, `slam_pan_lag_ms`, `slam_cv_threads`, and for the odometry
+  filter (`pi/slam/odometry.hpp`: pose, speeds, motor gains, deadband, gyro bias; STUCK and SLIP flags)
+  `slam_wheel_lag_ms`, `slam_track_mm`, `slam_cam_ahead_mm`. `make slam-replay REC=name
+  ARGS="--csv out.csv --odom odom.csv --summary out.txt"` runs the same library over a recording (a row
+  per frame; byte-identical on every run; the odom columns are documented in `pi/slam/odom_csv.hpp`, and
+  `roverslam --record DIR` writes `DIR/odom.csv`); `make slam-cv-test` is its test, including the twin
+  clips in `pi/slam/testdata/twin/`, which `make slam-twin-data` regenerates from the simulated twin
+  (sim/README.md; docs/2026-12-06-slam-odometry-twin.md).
 - `make pi-remove-build-tools` is a dry run that prints what removing the build dependencies this
   project put on the Pi would do: `cmake`, `protobuf-compiler`, `libprotobuf-dev`, the zenoh `-dev`
   packages, `libeigen3-dev`, `libtbb-dev`, `libturbojpeg0-dev` and Debian's OpenCV 4.10 (`libopencv-*`);

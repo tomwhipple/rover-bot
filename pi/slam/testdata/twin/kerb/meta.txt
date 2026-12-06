@@ -1,0 +1,11 @@
+format=1
+roverslam=0.1.0
+cut_from=/tmp/sf/td/kerb/rec
+cut_start_s=4.5
+cut_end_s=8.0
+host=mira
+imu_status=off
+robot_id=rover
+stream_url=http://127.0.0.1:45263/mast.mjpg
+frames_in_cut=52
+events_in_cut=84

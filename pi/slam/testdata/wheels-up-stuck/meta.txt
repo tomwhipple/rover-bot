@@ -1,0 +1,11 @@
+format=1
+roverslam=0.1.0
+cut_from=/home/claw/rover-data/recordings/wheels-up-03
+cut_start_s=7.0
+cut_end_s=8.3
+host=rover
+imu_status=on
+robot_id=rover
+stream_url=http://127.0.0.1:8080/mast.mjpg
+frames_in_cut=19
+events_in_cut=549

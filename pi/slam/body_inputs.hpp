@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "odometry.hpp"
 #include "state_decode.hpp"
 
 namespace rover {
@@ -184,6 +185,63 @@ class BusHistory {
     *s = states_.value(static_cast<std::size_t>(i));
     *age_ns = t_ns - states_.time(static_cast<std::size_t>(i));
     return true;
+  }
+
+  // The wheels' applied PWM and the pack over [t0, t1] as pieces of constant PWM, in order: each State
+  // holds from its time to the next State's, and for no longer than hold_ns (the firmware stops the
+  // motors 300 ms after the last command; beyond the hold the wheels are taken as not driven). *known is
+  // true when State covered the whole interval. Pieces beyond max are merged into the last. Returns the
+  // number of pieces (0 for an empty interval).
+  int wheel_segments(std::int64_t t0, std::int64_t t1, WheelSeg* out, int max, bool* known, double default_pack_v,
+                     std::int64_t hold_ns = 250000000) const {
+    *known = true;
+    if (t1 <= t0 || max <= 0) return 0;
+    long cur = states_.at_or_before(t0);
+    std::int64_t c = t0;
+    double pack = default_pack_v;
+    for (long k = cur; k >= 0; --k) {  // the newest pack voltage at or before the start
+      const float pv = states_.value(static_cast<std::size_t>(k)).pack_v;
+      if (pv > 1.0f) {
+        pack = static_cast<double>(pv);
+        break;
+      }
+    }
+    int n = 0;
+    while (c < t1) {
+      double l = 0, r = 0;
+      bool have = false;
+      std::int64_t end = t1;
+      const std::size_t next = static_cast<std::size_t>(cur + 1);
+      if (next < states_.size()) end = std::min(end, states_.time(next));  // the next State, or the first one
+      if (cur >= 0) {
+        const std::size_t kc = static_cast<std::size_t>(cur);
+        const BusState& s = states_.value(kc);
+        const std::int64_t held_until = states_.time(kc) + hold_ns;
+        if (s.pack_v > 1.0f) pack = static_cast<double>(s.pack_v);
+        have = s.have_wheels && c < held_until;
+        if (have) {
+          l = static_cast<double>(s.left_applied);
+          r = static_cast<double>(s.right_applied);
+          end = std::min(end, held_until);  // held too long: then not driven, until the next State
+        }
+      }
+      if (!have) *known = false;
+      if (end <= c) end = std::min(t1, c + 1);
+      WheelSeg seg;
+      seg.dt_s = static_cast<double>(end - c) * 1e-9;
+      seg.pwm_l = l;
+      seg.pwm_r = r;
+      seg.pack_v = pack;
+      if (n < max) {
+        out[n++] = seg;
+      } else {  // merge into the last piece: keep its PWM, add the time
+        out[n - 1].dt_s += seg.dt_s;
+      }
+      c = end;
+      // Move to the State that now holds, if time has reached its successor.
+      while (static_cast<std::size_t>(cur + 1) < states_.size() && states_.time(static_cast<std::size_t>(cur + 1)) <= c) ++cur;
+    }
+    return n;
   }
 
   bool intent_at(std::int64_t t_ns, BusIntent* in, std::int64_t* age_ns) const {

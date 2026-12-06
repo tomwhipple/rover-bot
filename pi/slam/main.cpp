@@ -29,6 +29,7 @@
 #include "../vision/recording.hpp"
 #include "boot_clock.hpp"
 #include "frame_source.hpp"
+#include "odom_csv.hpp"
 #include "slam_app.hpp"
 #include "slam_config.hpp"
 #include "summary.hpp"
@@ -405,6 +406,25 @@ int main(int argc, char** argv) {
   if (o.bus) std::fputs("roverslam: built without the bus: no State or commands (--no-bus)\n", stderr);
 #endif
 
+  // The filter's outputs: DIR/odom.csv when recording (columns in odom_csv.hpp), written from this thread
+  // (rs-core hands its results over a queue and never waits for the disk).
+  std::FILE* odom_file = nullptr;
+  if (recording) {
+    odom_file = std::fopen((o.record + "/odom.csv").c_str(), "w");
+    if (odom_file != nullptr) rover::slam::odom_csv_header(odom_file);
+    else std::fprintf(stderr, "roverslam: cannot write %s/odom.csv: %s\n", o.record.c_str(), std::strerror(errno));
+  }
+  rover::slam::FrameResult last_result;
+  bool have_result = false;
+  const auto drain_results = [&] {
+    rover::slam::FrameResult r;
+    while (slam.pop_result(&r)) {
+      if (odom_file != nullptr) rover::slam::odom_csv_row(odom_file, r);
+      last_result = r;
+      have_result = true;
+    }
+  };
+
   slam.start();
   pthread_sigmask(SIG_SETMASK, &old, nullptr);
   if (!o.quiet) {
@@ -425,8 +445,17 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "roverslam: the recording failed: %s\n", writer.error().c_str());
       break;
     }
+    drain_results();
     if (next_status != 0 && now >= next_status) {
       const Summary s = slam.summary();
+      if (!o.quiet && have_result) {
+        const rover::slam::OdomOut& od = last_result.odom;
+        std::fprintf(stderr, "roverslam: odometry: x %.3f m, y %.3f m, heading %.1f deg (+-%.1f), speed %.3f m/s, gains %.3f/%.3f%s%s%s%s\n",
+                     od.x, od.y, od.heading * 180.0 / rover::slam::kPi, std::sqrt(od.pose_cov[8]) * 180.0 / rover::slam::kPi, od.v,
+                     od.gain_l, od.gain_r, (od.flags & rover::slam::kFlagStuck) ? " STUCK" : "",
+                     (od.flags & rover::slam::kFlagSlip) ? " SLIP" : "", (od.flags & rover::slam::kFlagVisionLost) ? " VISION_LOST" : "",
+                     (od.flags & rover::slam::kFlagLost) ? " LOST" : "");
+      }
       if (!o.quiet) {
         std::fprintf(stderr,
                      "roverslam: %.0f s: frames %llu (+%llu, written %llu, dropped %llu), imu %llu (written %llu, dropped %llu), "
@@ -449,6 +478,8 @@ int main(int argc, char** argv) {
   bus_stop.store(true);
   if (bus_thread.joinable()) bus_thread.join();
   slam.stop();
+  drain_results();
+  if (odom_file != nullptr) std::fclose(odom_file);
   const std::int64_t t_stop = boot_ns();
   const double duration_s = static_cast<double>(t_stop - t_start) / 1e9;
 

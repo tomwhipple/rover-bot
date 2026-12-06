@@ -1,0 +1,10 @@
+<!-- A kerb across room A, the edge of a board lying on the floor: 3 cm high (below the range sensor's 0.28 m, so
+     the sonar's beam passes over it), 6 cm deep and 1.6 m wide, its near face about 0.9 m ahead of the start pose
+     (x = -1.60), 3 cm being what the wheels (radius 3.3 cm) cannot climb in the twin
+     (tests/test_twin.py::test_low_kerb_stops_the_body_unseen). The board is the 3 cm one of the 2026-12-03 floor run;
+     the width and the position are nominal. Driven into it the body stops with the PWM still applied. -->
+<mujoco>
+  <worldbody>
+    <geom name="kerb" type="box" pos="-1.57 0 0.015" size="0.03 0.8 0.015" material="board"/>
+  </worldbody>
+</mujoco>

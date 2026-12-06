@@ -18,6 +18,7 @@
 #include "frame_source.hpp"
 #include "front_end.hpp"
 #include "messages.hpp"
+#include "odom_csv.hpp"
 #include "slam_config.hpp"
 #include "slam_lib.hpp"
 
@@ -89,6 +90,16 @@ class CsvSink : public ResultSink {
   bool timing_;
 };
 
+// Writes each result's odometry as a CSV row (odom_csv.hpp).
+class OdomCsvSink : public ResultSink {
+ public:
+  explicit OdomCsvSink(std::FILE* f) : f_(f) { odom_csv_header(f_); }
+  void on_result(const FrameResult& r) override { odom_csv_row(f_, r); }
+
+ private:
+  std::FILE* f_;
+};
+
 // Keeps the results.
 class VectorSink : public ResultSink {
  public:
@@ -103,6 +114,10 @@ class TeeSink : public ResultSink {
   void on_result(const FrameResult& r) override {
     if (a_ != nullptr) a_->on_result(r);
     if (b_ != nullptr) b_->on_result(r);
+  }
+  void on_odom_event(const FrameResult& r, std::uint32_t events) override {
+    if (a_ != nullptr) a_->on_odom_event(r, events);
+    if (b_ != nullptr) b_->on_odom_event(r, events);
   }
 
  private:
@@ -125,6 +140,7 @@ inline ReplayResult replay_recording(const std::string& dir, const ReplayOptions
   CvTracker tracker(opt.core.camera, opt.front);
   if (opt.timing) tracker.set_clock(&boot_ns);
   Core core(opt.core, &tracker, sink);
+  if (opt.timing) core.set_clock(&boot_ns);
 
   Item it;
   bool first = true;
@@ -204,6 +220,26 @@ inline ReplayResult replay_recording(const std::string& dir, const ReplayOptions
   return res;
 }
 
+// The odometry filter's lines of the summary: what it used and refused, the flags, and its cost.
+inline void print_odom_summary(std::FILE* f, const FrontEndStats& fe, bool timing) {
+  if (fe.odom_steps == 0) return;
+  static const char* const kNames[7] = {"floor fwd", "floor sideways", "floor turn", "far turn", "gyro", "sonar", "no motion"};
+  std::fprintf(f, "odometry         %llu frames; measurements used/refused:", static_cast<unsigned long long>(fe.odom_steps));
+  for (int k = 0; k < 7; ++k)
+    std::fprintf(f, " %s %llu/%llu", kNames[k], static_cast<unsigned long long>(fe.odom_meas_used[k]),
+                 static_cast<unsigned long long>(fe.odom_meas_gated[k]));
+  std::fprintf(f, "; %llu let in with raised noise\n", static_cast<unsigned long long>(fe.odom_meas_used[7]));
+  std::fprintf(f, "odometry flags   STUCK %llu events (%llu frames), SLIP %llu (%llu frames), VISION_LOST %llu, filter resets %llu\n",
+               static_cast<unsigned long long>(fe.odom_stuck_events), static_cast<unsigned long long>(fe.odom_stuck_frames),
+               static_cast<unsigned long long>(fe.odom_slip_events), static_cast<unsigned long long>(fe.odom_slip_frames),
+               static_cast<unsigned long long>(fe.odom_vision_lost_events), static_cast<unsigned long long>(fe.odom_resets));
+  if (timing) {
+    std::fprintf(f, "odometry cost    %.2f us a frame (mean), %.2f us (max)\n",
+                 static_cast<double>(fe.ns_odom_sum) / static_cast<double>(fe.odom_steps) / 1e3,
+                 static_cast<double>(fe.ns_odom_max) / 1e3);
+  }
+}
+
 // The summary of a run as text lines: what was read, what the front end found, and the correlations.
 // Nothing in it depends on the clock unless the run was timed.
 inline void print_replay_summary(std::FILE* f, const std::string& dir, const ReplayOptions& opt, const ReplayResult& r) {
@@ -239,6 +275,7 @@ inline void print_replay_summary(std::FILE* f, const std::string& dir, const Rep
                static_cast<unsigned long long>(p.gyro_vs_camera.n), p.gyro_vs_camera.corr(), p.gyro_vs_camera.slope());
   std::fprintf(f, "pan vs camera    n %llu, correlation %.4f, slope %.4f (far-field turn on the head's pan change)\n",
                static_cast<unsigned long long>(p.pan_vs_camera.n), p.pan_vs_camera.corr(), p.pan_vs_camera.slope());
+  print_odom_summary(f, fe, opt.timing);
   if (opt.timing && fe.frames > 0) {
     const double n = static_cast<double>(fe.frames);
     std::fprintf(f, "cost per frame   front end mean %.2f ms, max %.2f ms; pyramid %.2f, corners %.2f, lk forward %.2f, lk back %.2f, fits %.2f (mean ms)\n",

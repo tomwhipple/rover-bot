@@ -39,6 +39,15 @@ the twin only moves bytes and applies the outputs.
                   [--world NAME] [--range-model nearest|echo] [--echo-noise S] [--bus-pose ROBOT_ID]
                   [--pan-noise DEG] [--frame-jitter-ms MS] [--seed N]
 
+Recording drives for `roverslam`: the mast stream carries `X-Sensor-Boot-Ns` (the capture time on the
+boot clock, as `rovercam` sends it); `--truth-log PATH` writes the true pose at every mast frame keyed by that
+stamp; `--jpeg-quality Q` and `--jpeg-gray` shrink the JPEGs. `slam_drive.py SCENARIO OUTDIR` runs a scripted
+drive (`line_*`, `square_*`, `edge_cross`, `mismatch_*`, `kerb`; world `kerb` is the doorway rooms with a 3 cm
+kerb about 0.9 m ahead of the start) through `roverd --simulated` and `roverslam --record`;
+`slam_score.py` compares a replay's odom CSV with the truth; `make slam-twin-data` cuts the committed clips.
+The carpet and hard patches are speckled (`pile`, `slate`), not checkered: a periodic texture aliases in the
+front end's flow.
+
 `--dump-pose-file` rewrites a JSON file (pose, pan, range, the applied PWM, wheel speeds) every 0.1 s
 of sim time, or every `--pose-period`.
 The tests use the firmware library if it is built, else a test double in `tests/stub/`.

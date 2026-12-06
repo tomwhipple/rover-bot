@@ -29,10 +29,11 @@
 namespace {
 
 const char* const kUsage =
-    "usage: slam-replay DIR [--csv FILE] [--summary FILE] [--conf FILE] [--threads N] [--time]\n"
+    "usage: slam-replay DIR [--csv FILE] [--odom FILE] [--summary FILE] [--conf FILE] [--threads N] [--time]\n"
     "                       [--from S] [--to S] [--decoder tj|libjpeg]\n"
     "Runs the roverslam library over the recording DIR and writes, for every frame, what the front end\n"
-    "found (--csv; '-' is stdout) and a summary (--summary, default stdout).\n"
+    "found (--csv; '-' is stdout), what the odometry filter made of it (--odom; columns in\n"
+    "pi/slam/odom_csv.hpp) and a summary (--summary, default stdout).\n"
     "  --conf FILE     settings in the format of /etc/rover.conf (default: ROVER_CONF, else /etc/rover.conf)\n"
     "  --threads N     OpenCV's threads (default slam_cv_threads, 2); the results do not depend on it\n"
     "  --time          add the stage times (microseconds) to the CSV and the cost to the summary\n"
@@ -83,7 +84,7 @@ int main(int argc, char** argv) {
     std::fputs(kUsage, argc < 2 ? stderr : stdout);
     return argc < 2 ? 2 : 0;
   }
-  std::string dir = argv[1], csv, summary, conf_path, decoder_name;
+  std::string dir = argv[1], csv, odom_csv, summary, conf_path, decoder_name;
   bool timing = false;
   rover::slam::FrontEndParams front;
   std::vector<std::pair<std::string, std::string>> overrides;
@@ -95,13 +96,13 @@ int main(int argc, char** argv) {
     const char* v = nullptr;
     if (a == "--time") {
       timing = true;
-    } else if (a == "--csv" || a == "--summary" || a == "--conf" || a == "--decoder") {
+    } else if (a == "--csv" || a == "--odom" || a == "--summary" || a == "--conf" || a == "--decoder") {
       v = val();
       if (v == nullptr || *v == '\0') {
         std::fputs(kUsage, stderr);
         return 2;
       }
-      (a == "--csv" ? csv : a == "--summary" ? summary : a == "--conf" ? conf_path : decoder_name) = v;
+      (a == "--csv" ? csv : a == "--odom" ? odom_csv : a == "--summary" ? summary : a == "--conf" ? conf_path : decoder_name) = v;
     } else if (a == "--set") {
       v = val();
       const std::string kv = v != nullptr ? v : "";
@@ -179,9 +180,21 @@ int main(int argc, char** argv) {
   }
   std::unique_ptr<CsvSink> csv_sink;  // its constructor writes the header
   if (csv_file != nullptr) csv_sink = std::make_unique<CsvSink>(csv_file, timing);
+  std::FILE* odom_file = nullptr;
+  if (!odom_csv.empty()) {
+    odom_file = odom_csv == "-" ? stdout : std::fopen(odom_csv.c_str(), "w");
+    if (odom_file == nullptr) {
+      std::perror(odom_csv.c_str());
+      return 1;
+    }
+  }
+  std::unique_ptr<OdomCsvSink> odom_sink;
+  if (odom_file != nullptr) odom_sink = std::make_unique<OdomCsvSink>(odom_file);
+  TeeSink tee(csv_sink.get(), odom_sink.get());
 
-  const ReplayResult r = replay_recording(dir, opt, csv_sink.get());
+  const ReplayResult r = replay_recording(dir, opt, &tee);
   if (csv_file != nullptr && csv_file != stdout) std::fclose(csv_file);
+  if (odom_file != nullptr && odom_file != stdout) std::fclose(odom_file);
   if (!r.ok) {
     std::fprintf(stderr, "slam-replay: %s\n", r.error.c_str());
     return 1;
