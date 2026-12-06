@@ -60,6 +60,15 @@ say "rover, rovercam"
 # shellcheck disable=SC2086
 "$cxx" $cxxflags -pthread -o "$b/rovercam" "$src/pi/rovercam.cpp"
 
+# --- the header-only host tests (make pi-test builds them with ASan/UBSan, which the image has no arm64
+# runtime for): built here plain, for running on the Pi or under qemu ---
+say "test_capture_stamps, test_mjpeg_reader, test_grid, test_recording"
+for t in capture_stamps:pi/test_capture_stamps.cpp mjpeg_reader:pi/vision/test_mjpeg_reader.cpp \
+         grid:pi/vision/test_grid.cpp recording:pi/vision/test_recording.cpp; do
+  # shellcheck disable=SC2086
+  "$cxx" $cxxflags -Wextra -pthread -o "$b/test_${t%%:*}" "$src/${t#*:}"
+done
+
 # --- roverd and its unit tests ---
 say "roverd (CMake, Release, -j$jobs)"
 cmake -S "$src/pi/roverd" -B "$work/roverd" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$tc" -DCMAKE_BUILD_TYPE=Release \
@@ -69,7 +78,7 @@ cmake --build "$work/roverd" --target roverd roverd_units --parallel "$jobs"
 cp "$work/roverd/roverd" "$work/roverd/roverd_units" "$b/"
 
 # --- pi/vision: the OpenCV self-test and benchmark ---
-files="rover rovercam roverd roverd_units"
+files="rover rovercam test_capture_stamps test_mjpeg_reader test_grid test_recording roverd roverd_units"
 if [ "$vision" = 1 ]; then
   [ -f "$out/opencv-5.1.0/lib/cmake/opencv5/OpenCVConfig.cmake" ] || \
     die "no cross-built OpenCV at $out/opencv-5.1.0: run make cross-opencv first (or CROSS_VISION=0)"
