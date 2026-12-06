@@ -1,0 +1,24 @@
+# The only package source in the image: Debian's own archive as it stood on the day the base image
+# was built (debian:trixie of 2026-11-23, Debian 13.8), from snapshot.debian.org. The dates are part
+# of the pin: change one and install-plan.txt must be recomputed and reviewed again.
+#
+# http, not https, on purpose: the base image has no ca-certificates. What apt fetches is checked by
+# the archive's signature (the keyring below is the base image's own), and the .debs by the SHA256
+# in the signed Packages index; a man in the middle could only withhold files. Signatures stay on:
+# no [trusted=yes], no AllowInsecureRepositories. Check-Valid-Until is off because a dated snapshot's
+# Release file is, by design, past its Valid-Until.
+Types: deb
+URIs: http://snapshot.debian.org/archive/debian/20261123T024836Z/
+Suites: trixie trixie-updates
+Components: main
+Architectures: amd64 arm64
+Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
+Check-Valid-Until: no
+
+Types: deb
+URIs: http://snapshot.debian.org/archive/debian-security/20261123T041347Z/
+Suites: trixie-security
+Components: main
+Architectures: amd64 arm64
+Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
+Check-Valid-Until: no

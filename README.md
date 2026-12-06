@@ -111,6 +111,19 @@ land and only what they feed rebuilds.
   affine, homography, PnP, ORB with the Hamming matcher) and is skipped with a message until
   `make opencv` has run; the pre-push gate runs it. `make bench` and `make pi-bench` run the tracking
   benchmark (`pi/bench/bench.cpp`) here and on the Pi.
+- The cross-build (#56) compiles what runs on the Pi on this machine, in a container of `pi/cross/`:
+  Debian 13 (the Pi's release) pinned by digest, Debian's arm64 cross compiler 14.2 and the arm64
+  `-dev` packages (protobuf 3.21.12, turbojpeg, Eigen) at exact versions from a dated snapshot of the
+  archive, signatures checked, the full install set in `pi/cross/install-plan.txt`. `make cross-image`
+  builds it (the only step with network, with `make cross-fetch` for the zenoh 1.10.2 release zips,
+  pinned by sha256 in `pi/cross/zenoh.pins`). `make cross-build` then compiles `rover`, `rovercam`,
+  `roverd` and `pi/vision`'s test and benchmark with `-march=armv8-a+crc -mtune=cortex-a72`, in a
+  container with `--network none`, an unprivileged user and the checkout read-only, checks every file
+  (AArch64, only libraries the Pi has, no symbol newer than the Pi's glibc and libstdc++) and writes
+  `build/pi/` with a `manifest` naming the commits and each file's sha256. `make cross-opencv`
+  builds OpenCV 5.1.0 the same way (`pi/build-opencv.sh ... pi-cross`: the Pi's flags and checks) into
+  `build/pi/opencv-5.1.0`, the tree for `/opt/rover/opencv-5.1.0`. `make deploy` does not use any of
+  this yet. `make cross-test` checks the parts that need no container.
 - `make upload` compiles the sketch with `arduino-cli` and flashes the aLaMode from the Pi, with
   `roverd`, which owns the serial port, stopped meanwhile. Where `arduino-cli` is on PATH (the lab
   server, mira: #24) it compiles here and copies the hex to the Pi, which then needs only `avrdude`

@@ -1,0 +1,6 @@
+# The newest symbol versions the Pi provides, from the Pi's glibc 2.41 and libstdc++ 14.2.0-19 (the
+# versions of the libraries in this image's arm64 packages). pi/cross/check-binaries.sh fails a
+# binary that needs a newer one: it would not start on the Pi. Format: PREFIX VERSION.
+GLIBC 2.41
+GLIBCXX 3.4.33
+CXXABI 1.3.15

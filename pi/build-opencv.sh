@@ -4,8 +4,16 @@
 # (`make opencv`).
 #
 #   usage: build-opencv.sh [-j N] [--configure-only] TARBALL PREFIX pi|host
-#          build-opencv.sh --print-key pi|host     the prefix's directory name: 5.1.0-<flags hash>-<target>
-#          build-opencv.sh --inputs pi|host        the manifest lines that decide "already built"
+#          build-opencv.sh [-j N] --out DIR TARBALL PREFIX pi-cross
+#          build-opencv.sh --print-key pi|host|pi-cross   the prefix's directory name: 5.1.0-<flags hash>-<target>
+#          build-opencv.sh --inputs pi|host|pi-cross      the manifest lines that decide "already built"
+#
+# pi-cross (rover-bot#56): the Pi's build, cross-compiled on the lab server inside the cross-build
+# image (pi/cross/, `make cross-opencv`). The same flags as pi (their sha256 is the same), the same
+# checks, the compiler is Debian's aarch64-linux-gnu-g++ 14.2 through pi/cross/aarch64.cmake. PREFIX is
+# where the tree will live on the Pi (/opt/rover/opencv-5.1.0); the tree itself is written to DIR, to
+# be copied there (root's, not writable by anyone else). No sudo, no private network namespace: the
+# container runs with --network none, which this checks the same way. The build runs nothing it built.
 #
 # What it does, in order. Every check is a hard failure with a message; nothing is weakened silently.
 #   1. The tarball's sha256 must be the reviewed one (condition 1) -- checked first, before anything
@@ -66,7 +74,8 @@ die() { echo "build-opencv: $*" >&2; exit 1; }
 say() { echo "build-opencv: $*"; }
 usage() {
   echo "usage: build-opencv.sh [-j N] [--configure-only] TARBALL PREFIX pi|host" >&2
-  echo "       build-opencv.sh --print-key pi|host | --inputs pi|host" >&2
+  echo "       build-opencv.sh [-j N] [--configure-only] --out DIR TARBALL PREFIX pi-cross" >&2
+  echo "       build-opencv.sh --print-key pi|host|pi-cross | --inputs pi|host|pi-cross" >&2
   exit 64
 }
 
@@ -231,11 +240,16 @@ EOF
   esac
 }
 
-all_flags() { common_flags; cpu_flags "$1"; }
+# pi-cross is the Pi's build: the same flags, so the same flags hash.
+flags_target() { case $1 in pi-cross) echo pi ;; *) echo "$1" ;; esac; }
+all_flags() { common_flags; cpu_flags "$(flags_target "$1")"; }
 flags_sha() { all_flags "$1" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1; }   # --print-key also runs on a Mac
 key() { echo "$VERSION-$(flags_sha "$1" | cut -c1-12)-$1"; }
 
-cc_version() { /usr/bin/c++ --version | head -n 1; }
+cc_version() {
+  if [ "$1" = pi-cross ]; then /usr/bin/aarch64-linux-gnu-g++ --version | head -n 1
+  else /usr/bin/c++ --version | head -n 1; fi
+}
 
 # The manifest lines that decide whether a build can be reused.
 inputs() {
@@ -244,19 +258,22 @@ inputs() {
   echo "patch_sha256=$PATCH_SHA256"
   echo "flags_sha256=$(flags_sha "$1")"
   echo "target=$1"
-  echo "compiler=$(cc_version)"
+  echo "compiler=$(cc_version "$1")"
+  [ "$1" != pi-cross ] || echo "toolchain_sha256=$(sha256sum "$here/cross/aarch64.cmake" | cut -d' ' -f1)"
 }
 
-target_ok() { case $1 in pi|host) ;; *) usage ;; esac; }
+target_ok() { case $1 in pi|host|pi-cross) ;; *) usage ;; esac; }
 
 # --- arguments ----------------------------------------------------------------------------------
 jobs=
+out=
 configure_only=0
 while [ $# -gt 0 ]; do
   case $1 in
     --print-key) [ $# -eq 2 ] || usage; target_ok "$2"; key "$2"; exit 0 ;;
     --inputs) [ $# -eq 2 ] || usage; target_ok "$2"; inputs "$2"; exit 0 ;;
     -j) [ $# -ge 2 ] || usage; jobs=$2; shift 2 ;;
+    --out) [ $# -ge 2 ] || usage; out=$2; shift 2 ;;
     --configure-only) configure_only=1; shift ;;
     -*) usage ;;
     *) break ;;
@@ -265,6 +282,12 @@ done
 [ $# -eq 3 ] || usage
 tarball=$1 prefix=$2 target=$3
 target_ok "$target"
+if [ "$target" = pi-cross ]; then
+  [ -n "$out" ] || usage
+  case $out in /*) ;; *) die "--out must be an absolute path: $out" ;; esac
+  out=${out%/}
+  [ "$(printf '%s' "$out" | tr -cd / | wc -c)" -ge 2 ] || die "--out $out is too shallow"
+elif [ -n "$out" ]; then usage; fi
 case $prefix in /*) ;; *) die "PREFIX must be an absolute path: $prefix" ;; esac
 prefix=${prefix%/}
 [ "$(printf '%s' "$prefix" | tr -cd / | wc -c)" -ge 2 ] || die "PREFIX $prefix is too shallow"
@@ -283,16 +306,19 @@ got=$(sha256sum "$tarball" | cut -d' ' -f1)
 [ "$got" = "$TARBALL_SHA256" ] || die "$tarball has sha256 $got; the reviewed OpenCV $VERSION tarball has $TARBALL_SHA256. Refusing to build it."
 [ "$(sha256sum "$PATCH" | cut -d' ' -f1)" = "$PATCH_SHA256" ] || die "$PATCH is not the reviewed patch (sha256 $PATCH_SHA256)"
 
-manifest=$prefix/rover-build/manifest
-if [ -f "$manifest" ] && [ -f "$prefix/lib/cmake/opencv5/OpenCVConfig.cmake" ]; then
+# Where the tree is written: PREFIX, or for pi-cross --out DIR (PREFIX is then its place on the Pi).
+dest=$prefix
+[ "$target" != pi-cross ] || dest=$out
+manifest=$dest/rover-build/manifest
+if [ -f "$manifest" ] && [ -f "$dest/lib/cmake/opencv5/OpenCVConfig.cmake" ]; then
   want=$(inputs "$target")
   have=$(grep -E '^(opencv|tarball_sha256|patch_sha256|flags_sha256|target|compiler)=' "$manifest" || true)
   if [ "$want" = "$have" ]; then
-    say "OpenCV $VERSION is already built at $prefix with these inputs; nothing to do"
+    say "OpenCV $VERSION is already built at $dest with these inputs; nothing to do"
     sed 's/^/  /' "$manifest"
     exit 0
   fi
-  say "$prefix holds a build with other inputs; rebuilding"
+  say "$dest holds a build with other inputs; rebuilding"
 fi
 
 # --- tools and place ----------------------------------------------------------------------------
@@ -301,7 +327,15 @@ elif [ "$target" = host ] && [ -x /home/claw/.espressif/tools/cmake/3.30.2/bin/c
   cmake=/home/claw/.espressif/tools/cmake/3.30.2/bin/cmake    # ~/.local/bin/cmake is broken on mira
 else cmake=$(command -v cmake || true); fi
 [ -n "$cmake" ] && [ -x "$cmake" ] || die "no cmake (set CMAKE=path)"
-for t in /usr/bin/c++ /usr/bin/make /usr/bin/patch /usr/bin/nm /usr/bin/tar; do
+if [ "$target" = pi-cross ]; then
+  NM=/usr/bin/aarch64-linux-gnu-nm
+  tools="/usr/bin/aarch64-linux-gnu-gcc /usr/bin/aarch64-linux-gnu-g++ /usr/bin/make /usr/bin/patch $NM /usr/bin/tar"
+  [ -f "$here/cross/aarch64.cmake" ] || die "no $here/cross/aarch64.cmake"
+else
+  NM=/usr/bin/nm
+  tools="/usr/bin/c++ /usr/bin/make /usr/bin/patch $NM /usr/bin/tar"
+fi
+for t in $tools; do
   [ -x "$t" ] || die "$t is missing"
 done
 eigen=/usr/share/eigen3/cmake
@@ -319,16 +353,19 @@ in_git() {
 mkdir -p "${OPENCV_BUILD_ROOT:-/var/tmp}"
 root=$(cd "${OPENCV_BUILD_ROOT:-/var/tmp}" && pwd -P)
 in_git "$root" && die "the build root $root is inside a git repository (OPENCV_BUILD_ROOT)"
-d=$prefix; while [ ! -d "$d" ]; do d=$(dirname "$d"); done
-in_git "$d" && die "PREFIX $prefix is inside a git repository"
-
-# sudo only for the install step, and only where the user cannot write.
+# (pi-cross: PREFIX is a place on the Pi, not here, and --out is the build/ directory of the checkout
+# that mounts it; the build root, which this checks, is the only place sources and objects live.)
 SUDO=
 parent=$(dirname "$prefix")
-if mkdir -p "$parent" 2>/dev/null && [ -w "$parent" ]; then
-  [ ! -e "$prefix" ] || [ -w "$prefix" ] || SUDO=sudo
-else
-  SUDO=sudo
+if [ "$target" != pi-cross ]; then
+  d=$prefix; while [ ! -d "$d" ]; do d=$(dirname "$d"); done
+  in_git "$d" && die "PREFIX $prefix is inside a git repository"
+  # sudo only for the install step, and only where the user cannot write.
+  if mkdir -p "$parent" 2>/dev/null && [ -w "$parent" ]; then
+    [ ! -e "$prefix" ] || [ -w "$prefix" ] || SUDO=sudo
+  else
+    SUDO=sudo
+  fi
 fi
 if [ -n "$SUDO" ] && [ "$configure_only" = 0 ]; then
   sudo -n true 2>/dev/null || die "installing to $prefix needs passwordless sudo, and it is not available"
@@ -339,7 +376,12 @@ netns() {
   unshare -rn sh -c 'u=$1; g=$2; shift 2; exec unshare -U --map-user="$u" --map-group="$g" "$@"' sh "$(id -u)" "$(id -g)" "$@"
 }
 isolate=()
-if [ "${OPENCV_UNSHARE:-1}" != 0 ] && command -v unshare >/dev/null 2>&1 && unshare -rn true 2>/dev/null; then
+if [ "$target" = pi-cross ]; then
+  # In the cross-build image, started with --network none: the same proof, from inside.
+  nics=$(sed 1,2d /proc/net/dev | cut -d: -f1 | tr -d ' ' | tr '\n' ' ')
+  [ "$nics" = "lo " ] || die "pi-cross runs only where there is no network (docker run --network none, as pi/cross/cross.sh does); this has: $nics"
+  say "network: none (container without network, loopback only)"
+elif [ "${OPENCV_UNSHARE:-1}" != 0 ] && command -v unshare >/dev/null 2>&1 && unshare -rn true 2>/dev/null; then
   isolate=(netns)
   nics=$("${isolate[@]}" sh -c "sed 1,2d /proc/net/dev | cut -d: -f1 | tr -d ' ' | tr '\n' ' '")
   [ "$nics" = "lo " ] || die "the private network namespace has interfaces other than lo: $nics"
@@ -395,6 +437,7 @@ say "source verified and patched (tree digest $PATCHED_TREE_DIGEST); now read-on
 cmake_flags=()
 while IFS= read -r l; do cmake_flags+=("$l"); done < <(all_flags "$target")
 cmake_flags+=("-DCMAKE_INSTALL_PREFIX=$prefix" "-DOPENCV_DOWNLOAD_PATH=$BUILD/dl-cache")
+[ "$target" != pi-cross ] || cmake_flags+=("-DCMAKE_TOOLCHAIN_FILE=$here/cross/aarch64.cmake")
 cenv=(env -i PATH=/usr/bin:/bin "HOME=$BUILD/home" LANG=C.UTF-8)
 
 say "configure"
@@ -446,7 +489,7 @@ check_configure() {
   [ -z "$(st 'Dispatched code generation')" ] || fail "'Dispatched code generation' is not empty: $(st 'Dispatched code generation')"
   comp=$(sed -n 's/^#define CV_CPU_COMPILE_\([A-Z0-9_]*\) .*/\1/p' "$cfg" | sort | tr '\n' ' ')
   base=$(st Baseline | sed 's/ *(.*//' | tr ' ' '\n' | grep . | sort | tr '\n' ' ')
-  if [ "$target" = pi ]; then
+  if [ "$(flags_target "$target")" = pi ]; then
     [ "$(st Baseline | tr -s ' ')" = "NEON FP16" ] || fail "Baseline is '$(st Baseline)', not 'NEON FP16'"
     [ "$comp" = "FP16 NEON " ] || fail "cv_cpu_config.h has CV_CPU_COMPILE_ for '$comp', not only NEON and FP16"
   else
@@ -488,7 +531,7 @@ ls "$BUILD"/download_with_*.sh >/dev/null 2>&1 && fail "a download script exists
 libs=$(find "$staged/lib" -name '*.a' | sort)
 [ -n "$libs" ] || fail "no static libraries installed"
 # shellcheck disable=SC2086
-dl=$(/usr/bin/nm -A $libs 2>/dev/null | grep -E ' U (dlopen|dlsym|dlmopen|dlclose)(@.*)?$' || true)
+dl=$($NM -A $libs 2>/dev/null | grep -E ' U (dlopen|dlsym|dlmopen|dlclose)(@.*)?$' || true)
 # Traced on the first build (5.1.0, both targets' source is the same): the only hits are
 # libopencv_core.a:filesystem.cpp.o, which includes utils/plugin_loader.impl.hpp, the DynamicLib class
 # that loads plugins. Its callers are the parallel-backend, VA, highgui, dnn and videoio plugin
@@ -500,7 +543,7 @@ if [ -n "$dl" ]; then
   stray=$(echo "$dl" | grep -vE 'libopencv_core\.a:filesystem\.cpp\.o: +U (dlopen|dlsym|dlclose)$' || true)
   [ -z "$stray" ] || fail "undefined dlopen/dlsym outside core's filesystem.cpp.o (trace each hit to a site in the review's section 5 and show it unreachable before use): $(echo "$stray" | head -n 5 | tr '\n' ';')"
   # shellcheck disable=SC2086
-  users=$(/usr/bin/nm -A -C $libs 2>/dev/null | grep -E ' U .*cv::plugin::impl::DynamicLib' || true)
+  users=$($NM -A -C $libs 2>/dev/null | grep -E ' U .*cv::plugin::impl::DynamicLib' || true)
   [ -z "$users" ] || fail "an installed archive uses cv::plugin::impl::DynamicLib, so core's dlopen is reachable: $(echo "$users" | head -n 3 | tr '\n' ';')"
   [ -n "$stray$users" ] || say "dlopen/dlsym: only in core's filesystem.cpp.o (DynamicLib, the plugin loader), which nothing in the six modules calls"
 fi
@@ -525,14 +568,17 @@ cp "$LOG.configure" "$staged/rover-build/configure.log"
 cp "$PATCH" "$staged/rover-build/"
 chmod -R go-w,a+rX "$staged"
 
-say "installing to $prefix${SUDO:+ (with sudo)}"
-$SUDO mkdir -p "$parent"
-$SUDO rm -rf "$prefix.new" "$prefix.old"
-$SUDO cp -a "$staged" "$prefix.new"
-if [ -n "$SUDO" ]; then $SUDO chown -R root:root "$prefix.new"; fi
-$SUDO chmod -R go-w,a+rX "$prefix.new"
-[ ! -e "$prefix" ] || $SUDO mv "$prefix" "$prefix.old"
-$SUDO mv "$prefix.new" "$prefix"
-$SUDO rm -rf "$prefix.old"
-say "done in $(( $(date +%s) - t_start )) s: OpenCV $VERSION at $prefix"
-sed 's/^/  /' "$prefix/rover-build/manifest"
+# pi-cross: the tree is written to --out, owned by whoever ran the build; the Pi's install step makes it
+# root's (pi/deploy.sh, once it takes binaries). Elsewhere it goes to PREFIX, with sudo where needed.
+dparent=$(dirname "$dest")
+say "installing to $dest${SUDO:+ (with sudo)}"
+$SUDO mkdir -p "$dparent"
+$SUDO rm -rf "$dest.new" "$dest.old"
+$SUDO cp -a "$staged" "$dest.new"
+if [ -n "$SUDO" ]; then $SUDO chown -R root:root "$dest.new"; fi
+$SUDO chmod -R go-w,a+rX "$dest.new"
+[ ! -e "$dest" ] || $SUDO mv "$dest" "$dest.old"
+$SUDO mv "$dest.new" "$dest"
+$SUDO rm -rf "$dest.old"
+say "done in $(( $(date +%s) - t_start )) s: OpenCV $VERSION at $dest${out:+ (for $prefix on the Pi)}"
+sed 's/^/  /' "$dest/rover-build/manifest"
