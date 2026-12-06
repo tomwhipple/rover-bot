@@ -20,6 +20,7 @@
 ## PYTEST_WORKERS=n  pytest-xdist workers for sim-test and roverd-test (default 8, a capped count; 0 = one process)
 ## PREPUSH_SERIAL=1  prepush: run the gates one at a time, not side by side
 ## CROSS_OUT=dir  where cross-build and cross-opencv put what they build (default build/pi)
+## CROSS_DL=dir  the pinned zenoh release zips for cross-build (default ~/.cache/rover-bot/cross-dl, shared by all checkouts; make cross-fetch fills it)
 ## CROSS_WERROR=0|1  cross-build: 1 builds roverd with -Werror (default 0, as deploy builds it on the Pi)
 ## CROSS_VISION=0|1  cross-build: 0 leaves out pi/vision's test and benchmark, which need `make cross-opencv` first (default 1)
 ## ROVERD_SANITIZE=1  build roverd with ASan/UBSan into build/roverd-asan, beside build/roverd (roverd, roverd-test)

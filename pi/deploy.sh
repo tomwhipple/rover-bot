@@ -143,7 +143,13 @@ desc=$(printf '%s' "$ROVER_COMMIT" | cut -c1-7)
 printf 'ROVER_DESCRIPTION_COMMIT=%s\n' "$desc" > "$tmp/deployed.env"
 if put "$tmp/deployed.env" "$share/deployed.env" 644; then roverd_changed=1; fi
 manifest_changed=0
-if put "$man" "$share/manifest" 644; then manifest_changed=1; fi
+# built_at differs on every build: an installed manifest that is the same without that line is kept,
+# so an unchanged build leaves the record alone.
+if [ -r "$share/manifest" ] && [ "$(grep -v '^built_at=' "$share/manifest")" = "$(grep -v '^built_at=' "$man")" ]; then
+  :
+elif put "$man" "$share/manifest" 644; then
+  manifest_changed=1
+fi
 if [ "$roverd_changed" = 1 ] || [ "$rovercam_changed" = 1 ] || [ "$any_changed" = 1 ] || [ "$manifest_changed" = 1 ] || [ ! -e "$share/deployed.json" ]; then
   tf() { [ "$1" = 1 ] && echo true || echo false; }
   cat > "$tmp/deployed.json" <<EOF
