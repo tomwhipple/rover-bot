@@ -255,7 +255,9 @@ What the hardware offers, and what each part of the design does with it.
 - **Recorded drives.** The session recorder keeps 5 frames a second, too few for tracking, so
   `roverslam` can record what it is fed (frames at full rate, State, IMU, on the boot clock) to
   the Pi's disk. The replay tool runs the library over such a recording on any machine; the gate
-  replays a short one and holds the result to bounds.
+  replays a short one and holds the result to bounds. Built: `slam-replay` (`make slam-replay`,
+  `make slam-cv-test`), with the camera front end, the gyro and the head pan; what it measured on
+  the first two recordings is in [2026-12-06-slam-front-end.md](2026-12-06-slam-front-end.md).
 - **Ground truth** is the twin's pose in simulation and the lab cameras' pose of the rover's tag on
   the floor.
 

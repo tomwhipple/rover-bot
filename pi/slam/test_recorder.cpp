@@ -547,6 +547,11 @@ void end_to_end_test() {
   check_eq(static_cast<long long>(info.intent.count), static_cast<long long>(feed.intent.size()), "slam-info: commands");
   check_eq(static_cast<long long>(info.imu_restart_events), 1, "slam-info: IMU restarts");
   check_eq(static_cast<long long>(info.imu_unsolicited_restarts), 1, "slam-info: of which the hub's own");
+  // The recording's meta.txt and slam-info count the same restarts (they once said 0 and 1 for a hub
+  // that restarted by itself: meta.txt counted only the reader's own restarts).
+  check(rd.meta("imu_restarts") == std::to_string(info.imu_restart_events), "meta.txt and slam-info agree on the IMU restarts");
+  check(rd.meta("imu_restarts_by_reader") == "0" && rd.meta("imu_unsolicited_resets") == "1",
+        "and meta.txt says how many the reader made and how many the hub made itself");
   for (int k = 0; k < kInfoImuReports; ++k) {
     check(info.imu[k].t.count > 100, "slam-info: samples of each report", static_cast<long long>(info.imu[k].t.count), 100);
     check(info.imu[k].t.rate_hz() > 80 && info.imu[k].t.rate_hz() <= 101, "slam-info: each report near 100 Hz", static_cast<long long>(info.imu[k].t.rate_hz()), 100);

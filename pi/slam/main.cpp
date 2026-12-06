@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -29,7 +30,12 @@
 #include "boot_clock.hpp"
 #include "frame_source.hpp"
 #include "slam_app.hpp"
+#include "slam_config.hpp"
 #include "summary.hpp"
+
+#if defined(ROVERSLAM_HAVE_OPENCV)
+#include "tracker_factory.hpp"
+#endif
 
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
 #include "tj_decoder.hpp"
@@ -61,6 +67,8 @@ struct Options {
   bool no_record = false;
   double seconds = 0;
   bool decode = true;
+  bool frontend = true;
+  int cv_threads = 2;
   bool imu = true;
   bool bus = true;
   bool quiet = false;
@@ -85,6 +93,8 @@ const char* const kUsage =
     "  --seconds N         stop after N seconds (default: until SIGINT or SIGTERM)\n"
     "  --url URL           the camera's stream (default http://127.0.0.1:<stream_port>/mast.mjpg)\n"
     "  --no-decode         do not decode frames (the core sees none): recording only\n"
+    "  --no-frontend       decode frames but do not track them (the camera front end is off)\n"
+    "  --cv-threads N      OpenCV's threads (default slam_cv_threads, 2; 0 = the calling thread alone)\n"
     "  --no-imu            no IMU\n"
     "  --imu-dev PATH      the IMU's I2C device (default slam_imu_dev, /dev/i2c-1)\n"
     "  --imu-addr N        its address (default slam_imu_addr, 0x4B)\n"
@@ -125,6 +135,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   if (o->url.empty()) o->url = "http://127.0.0.1:" + conf.at("stream_port") + "/mast.mjpg";
   o->imu_dev = conf.at("slam_imu_dev");
   o->imu_addr = std::stoi(conf.at("slam_imu_addr"));
+  o->cv_threads = std::stoi(conf.at("slam_cv_threads"));
   std::uint32_t all_us = 0;
   to_us(conf.at("slam_imu_hz").c_str(), &all_us);
   o->grv_us = o->gyro_us = o->accel_us = all_us;
@@ -134,6 +145,13 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
     const auto val = [&]() -> const char* { return i + 1 < argc ? argv[++i] : nullptr; };
     if (a == "--no-decode") {
       o->decode = false;
+    } else if (a == "--no-frontend") {
+      o->frontend = false;
+    } else if (a == "--cv-threads") {
+      const char* v = val();
+      double d;
+      if (v == nullptr || !to_double(v, &d) || d > 4) return false;
+      o->cv_threads = static_cast<int>(d);
     } else if (a == "--no-imu") {
       no_imu = true;
     } else if (a == "--no-bus") {
@@ -215,8 +233,13 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     const std::string_view a = argv[i];
     if (a == "--version") {
-      std::printf("roverslam %s (turbojpeg %s, bus %s)\n", ROVERSLAM_VERSION,
+      std::printf("roverslam %s (turbojpeg %s, opencv %s, bus %s)\n", ROVERSLAM_VERSION,
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
+                  "yes",
+#else
+                  "no",
+#endif
+#if defined(ROVERSLAM_HAVE_OPENCV)
                   "yes",
 #else
                   "no",
@@ -311,6 +334,18 @@ int main(int argc, char** argv) {
   Parts parts;
   parts.url = url;
   parts.decoder = decoder;
+  parts.core = core_config_from(conf);
+
+  // The camera front end: made here, before any thread runs, so that OpenCV's buffers exist (it
+  // warms them up in its constructor) before the first frame.
+#if defined(ROVERSLAM_HAVE_OPENCV)
+  const int frame_w = (std::stoi(conf.at("stream_width")) + 1) / 2, frame_h = (std::stoi(conf.at("stream_height")) + 1) / 2;
+  const std::unique_ptr<rover::slam::ImageTracker> tracker = rover::slam::make_cv_tracker(parts.core, o.cv_threads, &boot_ns, frame_w, frame_h);
+  if (o.frontend && decoder != nullptr) parts.tracker = tracker.get();
+#else
+  if (o.frontend && o.decode) std::fputs("roverslam: built without OpenCV: no camera front end\n", stderr);
+#endif
+  const bool frontend_on = parts.tracker != nullptr;
   parts.imu.game_rotation_us = o.grv_us;
   parts.imu.gyro_us = o.gyro_us;
   parts.imu.accel_us = o.accel_us;
@@ -338,6 +373,11 @@ int main(int argc, char** argv) {
     writer.meta("robot_id", o.robot_id);
     writer.meta("bus", o.bus ? "on" : "off");
     writer.meta("frame_queue", std::to_string(parts.cap.rec_frames));
+    writer.meta("frontend_status", frontend_on ? "on" : "off");
+    writer.meta("frontend_geometry", geometry_text(parts.core.camera));
+    writer.meta("frontend_cv_threads", std::to_string(o.cv_threads));
+    writer.meta("gyro_sign", std::to_string(static_cast<int>(parts.core.gyro_sign)));
+    writer.meta("pan_sign", std::to_string(static_cast<int>(parts.core.pan_sign)));
     writer.flush();
   }
 
@@ -368,9 +408,10 @@ int main(int argc, char** argv) {
   slam.start();
   pthread_sigmask(SIG_SETMASK, &old, nullptr);
   if (!o.quiet) {
-    std::fprintf(stderr, "roverslam %s: %s%s%s, imu %s, bus %s, decode %s\n", ROVERSLAM_VERSION,
+    std::fprintf(stderr, "roverslam %s: %s%s%s, imu %s, bus %s, decode %s, front end %s\n", ROVERSLAM_VERSION,
                  recording ? "recording to " : "not recording", recording ? o.record.c_str() : "", "",
-                 imu_status.c_str(), o.bus ? "on" : "off", decoder != nullptr ? "on" : "off");
+                 imu_status.c_str(), o.bus ? "on" : "off", decoder != nullptr ? "on" : "off", frontend_on ? "on" : "off");
+    if (frontend_on) std::fprintf(stderr, "roverslam: front end: %s, %d OpenCV threads\n", geometry_text(parts.core.camera).c_str(), o.cv_threads);
   }
 
   // Wait for the end: a signal, the time, or a recording that failed.
@@ -411,7 +452,8 @@ int main(int argc, char** argv) {
   const std::int64_t t_stop = boot_ns();
   const double duration_s = static_cast<double>(t_stop - t_start) / 1e9;
 
-  const Summary s = slam.summary();
+  Summary s = slam.summary();
+  s.frontend_threads = o.cv_threads;
   KeyValues kv = summary_pairs(s, duration_s, writer.bytes_written());
   if (o.bus && !bus_ok.load()) kv.emplace_back("bus_status", bus_error.empty() ? "not opened" : "unavailable: " + bus_error);
   if (recording) {

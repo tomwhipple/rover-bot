@@ -45,15 +45,29 @@ else()
   message(STATUS "roverslam: no turbojpeg.h here; built without the JPEG decode")
 endif()
 
+# OpenCV 5.1.0 for the front end (pi/slam/front_end.hpp), found the way pi/vision does it
+# (pi/vision/CMakeLists.txt defines rover_cv). Without OPENCV_PREFIX, roverslam still builds, without
+# the front end: it then only records and checks its inputs, and the replay tool and the OpenCV tests
+# are not built. The cross-build passes the cross-built OpenCV; `make roverslam` passes this machine's.
+set(OPENCV_PREFIX "" CACHE PATH "where pi/build-opencv.sh installed OpenCV 5.1.0 (empty: build without the front end)")
+if(OPENCV_PREFIX)
+  add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../vision" rover_vision)
+  set(_have_cv ON)
+  message(STATUS "roverslam: front end with OpenCV 5.1.0 at ${OPENCV_PREFIX}")
+else()
+  set(_have_cv OFF)
+  message(STATUS "roverslam: no OPENCV_PREFIX; built without the front end")
+endif()
+
 set(_warn -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion)
 if(ROBO_WERROR)
   list(APPEND _warn -Werror)
 endif()
 
 # The Pi's flags: -O3 and link-time optimisation on top of the cross-build's -march/-mtune
-# (docs/slam.md, "Using the whole Pi").
+# (docs/slam.md, "Using the whole Pi"). Targets that link rover_cv get -O3 -mcpu=cortex-a72 -flto from it.
 set(_fast "")
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64" AND CMAKE_BUILD_TYPE STREQUAL "Release")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64" AND CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT _have_cv)
   set(_fast -O3 -flto)
 endif()
 
@@ -62,6 +76,11 @@ target_compile_definitions(roverslam PRIVATE ROVERSLAM_VERSION="${PROJECT_VERSIO
 target_compile_options(roverslam PRIVATE ${_warn} ${_fast})
 target_link_options(roverslam PRIVATE ${_fast})
 target_link_libraries(roverslam PRIVATE robo_bus Threads::Threads)
+if(_have_cv)
+  target_sources(roverslam PRIVATE tracker_factory.cpp)
+  target_compile_definitions(roverslam PRIVATE ROVERSLAM_HAVE_OPENCV=1)
+  target_link_libraries(roverslam PRIVATE rover_cv)
+endif()
 if(_have_tj)
   target_sources(roverslam PRIVATE tj_decoder.cpp)
   target_compile_definitions(roverslam PRIVATE ROVERSLAM_HAVE_TURBOJPEG=1)
@@ -74,4 +93,51 @@ if(_have_tj)
   target_compile_options(test_tj_decoder PRIVATE ${_warn})
   target_include_directories(test_tj_decoder SYSTEM PRIVATE "${TURBOJPEG_INCLUDE_DIR}")
   target_link_libraries(test_tj_decoder PRIVATE "${TURBOJPEG_LIBRARY}")
+endif()
+
+# slam-cut: a part of a recording into a new one (test data). Plain C++.
+add_executable(slam-cut slam_cut.cpp)
+target_compile_options(slam-cut PRIVATE ${_warn})
+
+if(_have_cv)
+  # A JPEG decoder for the replay: libturbojpeg's where there is one (the Pi's cross-build), else
+  # libjpeg's own API (libjpeg-turbo's jpeglib.h, which the lab server has). Never both: their symbols clash.
+  set(_replay_dec_defs "")
+  set(_replay_dec_src "")
+  set(_replay_dec_libs "")
+  if(_have_tj)
+    set(_replay_dec_defs ROVERSLAM_HAVE_TURBOJPEG=1)
+    set(_replay_dec_src tj_decoder.cpp)
+    set(_replay_dec_libs "${TURBOJPEG_LIBRARY}")
+    set(_replay_dec_inc "${TURBOJPEG_INCLUDE_DIR}")
+  else()
+    find_path(LIBJPEG_INCLUDE_DIR jpeglib.h)
+    find_library(LIBJPEG_LIBRARY jpeg)
+    if(LIBJPEG_INCLUDE_DIR AND LIBJPEG_LIBRARY)
+      set(_replay_dec_defs ROVERSLAM_HAVE_LIBJPEG=1)
+      set(_replay_dec_libs "${LIBJPEG_LIBRARY}")
+      set(_replay_dec_inc "${LIBJPEG_INCLUDE_DIR}")
+    else()
+      message(STATUS "roverslam: no JPEG decoder for the replay (no turbojpeg.h, no jpeglib.h)")
+    endif()
+  endif()
+
+  if(_replay_dec_defs)
+    # slam-replay: the library over a recording (pi/slam/replay.hpp).
+    add_executable(slam-replay slam_replay.cpp ${_replay_dec_src})
+    target_compile_definitions(slam-replay PRIVATE ${_replay_dec_defs})
+    target_compile_options(slam-replay PRIVATE ${_warn})
+    target_include_directories(slam-replay SYSTEM PRIVATE "${_replay_dec_inc}")
+    target_link_libraries(slam-replay PRIVATE rover_cv ${_replay_dec_libs} Threads::Threads)
+
+    # The front end's tests and the replay's: synthetic image pairs, a real recording cut to a few
+    # seconds (pi/slam/testdata), and the allocation count. Run by `make slam-cv-test`.
+    foreach(_t test_front_end test_front_end_alloc test_replay)
+      add_executable(${_t} ${_t}.cpp ${_replay_dec_src})
+      target_compile_definitions(${_t} PRIVATE ${_replay_dec_defs} ROVERSLAM_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata")
+      target_compile_options(${_t} PRIVATE ${_warn})
+      target_include_directories(${_t} SYSTEM PRIVATE "${_replay_dec_inc}")
+      target_link_libraries(${_t} PRIVATE rover_cv ${_replay_dec_libs} Threads::Threads ${CMAKE_DL_LIBS})
+    endforeach()
+  endif()
 endif()

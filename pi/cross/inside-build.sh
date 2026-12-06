@@ -13,6 +13,9 @@
 #   test_capture_stamps, test_mjpeg_reader, test_grid, test_recording, test_bno08x, test_spsc_ring,
 #   test_frame_source, test_recorder  the host tests, plain
 #   roverslam, test_tj_decoder  CMake, Release, -O3 -flto (pi/slam), with libturbojpeg; the decode test is run on the Pi
+#   slam-replay, slam-cut, test_front_end, test_front_end_alloc, test_replay  the same CMake project, against the
+#                        cross-built OpenCV (CROSS_VISION=1), which also gives roverslam its front end;
+#                        test_geometry, test_inputs  plain host tests of the library's pieces
 #   roverd, roverd_units CMake, Release, against robo-control's core/ and schemas/, the Debian arm64
 #                        protobuf 3.21.12 and zenoh-c/zenoh-cpp 1.10.2
 #   cv_selftest, bench   pi/vision against the cross-built OpenCV (make cross-opencv first)
@@ -87,18 +90,40 @@ cp "$work/roverd/roverd" "$work/roverd/roverd_units" "$b/"
 
 # --- pi/vision: the OpenCV self-test and benchmark ---
 # --- roverslam and the turbojpeg decode test (the Pi runs it) ---
-say "roverslam (CMake, Release, -j$jobs)"
-cmake -S "$src/pi/slam" -B "$work/roverslam" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$tc" -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CXX_FLAGS="$cpu $maps" -DROBO_CONTROL_DIR="$rc" -DROBO_WERROR="$werror" \
-  -DCMAKE_PREFIX_PATH="$zroot/usr" -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DCMAKE_SKIP_RPATH=ON >/dev/null
-cmake --build "$work/roverslam" --target roverslam test_tj_decoder --parallel "$jobs"
-cp "$work/roverslam/roverslam" "$work/roverslam/test_tj_decoder" "$b/"
-
-files="rover rovercam imu_dump test_capture_stamps test_mjpeg_reader test_grid test_recording test_bno08x test_spsc_ring test_frame_source test_recorder roverd roverd_units roverslam test_tj_decoder"
+ocv=${OPENCV_DIR:-$out/opencv-5.1.0}
 if [ "$vision" = 1 ]; then
-  ocv=${OPENCV_DIR:-$out/opencv-5.1.0}
   [ -f "$ocv/lib/cmake/opencv5/OpenCVConfig.cmake" ] || \
     die "no cross-built OpenCV at $ocv: run make cross-opencv first (or CROSS_VISION=0)"
+fi
+files="rover rovercam imu_dump test_capture_stamps test_mjpeg_reader test_grid test_recording test_bno08x test_spsc_ring test_frame_source test_recorder roverd roverd_units roverslam test_tj_decoder"
+say "roverslam (CMake, Release, -j$jobs)"
+if [ "$vision" = 1 ]; then
+  # With OpenCV roverslam has its camera front end, and slam-replay, slam-cut and the front end's tests
+  # are built. pi/vision sets its own -O3 -mcpu=cortex-a72 -flto on aarch64 (no -march beside it).
+  cmake -S "$src/pi/slam" -B "$work/roverslam" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$tc" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_CXX_FLAGS="$maps" -DROBO_CONTROL_DIR="$rc" -DROBO_WERROR="$werror" -DOPENCV_PREFIX="$ocv" \
+    -DCMAKE_PREFIX_PATH="$zroot/usr" -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DCMAKE_SKIP_RPATH=ON >/dev/null
+  slam_targets="roverslam test_tj_decoder slam-replay slam-cut test_front_end test_front_end_alloc test_replay"
+else
+  cmake -S "$src/pi/slam" -B "$work/roverslam" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$tc" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_CXX_FLAGS="$cpu $maps" -DROBO_CONTROL_DIR="$rc" -DROBO_WERROR="$werror" \
+    -DCMAKE_PREFIX_PATH="$zroot/usr" -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DCMAKE_SKIP_RPATH=ON >/dev/null
+  slam_targets="roverslam test_tj_decoder"
+fi
+# shellcheck disable=SC2086
+cmake --build "$work/roverslam" --target $slam_targets --parallel "$jobs"
+for t in $slam_targets; do cp "$work/roverslam/$t" "$b/"; done
+[ "$vision" != 1 ] || files="$files slam-replay slam-cut test_front_end test_front_end_alloc test_replay"
+
+# --- the host tests of the library's pieces, plain ---
+say "test_geometry, test_inputs"
+for t in test_geometry:pi/slam/test_geometry.cpp test_inputs:pi/slam/test_inputs.cpp; do
+  # shellcheck disable=SC2086
+  "$cxx" $cxxflags -Wextra -pthread -o "$b/${t%%:*}" "$src/${t#*:}"
+done
+files="$files test_geometry test_inputs"
+
+if [ "$vision" = 1 ]; then
   say "pi/vision (cv_selftest, bench) against the cross-built OpenCV"
   # pi/vision sets its own -O3 -mcpu=cortex-a72 -flto on aarch64; no -march beside it.
   cmake -S "$src/pi/vision" -B "$work/vision" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$tc" -DCMAKE_BUILD_TYPE=Release \

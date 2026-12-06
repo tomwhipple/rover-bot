@@ -29,8 +29,26 @@ inline Conf defaults() {
           {"slam_imu_dev", "/dev/i2c-1"},   // the IMU's I2C device
           {"slam_imu_addr", "75"},          // its address, decimal (75 = 0x4B)
           {"slam_imu_hz", "100"},           // game rotation vector, gyroscope and accelerometer rate; 0 = no IMU
-          {"slam_record_dir", ""}};         // "" = record only on --record; else each run records to a
+          {"slam_record_dir", ""},          // "" = record only on --record; else each run records to a
                                             // new directory named by the time, under this one
+          // roverslam's front end (rover-bot#42). The camera's height and tilt are NOT measured yet
+          // (rover-bot#39): the defaults are placeholders, and slam_cam_calibrated = 0 says so in every
+          // output that depends on them. Set it to 1 only with numbers from a calibration.
+          {"slam_cam_focal_px", "632"},      // focal length in pixels at stream_width (the board sweep, provisional)
+          {"slam_cam_height_mm", "280"},     // the camera's height above the floor (placeholder: the head's)
+          {"slam_cam_tilt_decideg", "0"},    // its pitch down from level, tenths of a degree, may be negative (placeholder: level)
+          {"slam_cam_calibrated", "0"},      // 1 when the two above are measured
+          {"slam_gyro_sign", "1"},           // 1 or -1: the gyro's z rate times this is a turn to the left
+          {"slam_pan_sign", "1"},            // 1 or -1: a rising pan angle times this is a turn of the head to the left
+          {"slam_gyro_gap_ms", "50"},        // no gyro integration across a gap between samples longer than this
+          {"slam_pan_lag_ms", "0"},          // the image shows a pan angle this long after State reported it (the camera's time against the bus's); may be negative
+          {"slam_cv_threads", "2"}};         // OpenCV's threads (0 = the calling thread alone), at most 4
+}
+
+// Settings that may be negative.
+inline bool is_signed_key(const std::string& key) {
+  return key == "drive_trim" || key == "slam_cam_tilt_decideg" || key == "slam_gyro_sign" || key == "slam_pan_sign" ||
+         key == "slam_pan_lag_ms";
 }
 
 // Settings whose value is text (no whole-number check, no '#', not empty unless the default is).
@@ -66,7 +84,7 @@ inline Conf read(const char* prog) {
     size_t eq = line.find('=');
     std::string key = trim(line.substr(0, eq));
     std::string val = eq == std::string::npos ? "" : trim(line.substr(eq + 1));
-    const std::string digits = key == "drive_trim" && val[0] == '-' ? val.substr(1) : val;
+    const std::string digits = is_signed_key(key) && !val.empty() && val[0] == '-' ? val.substr(1) : val;
     bool ok = conf.count(key) && !digits.empty() && val.size() <= 5 &&
               digits.find_first_not_of("0123456789") == std::string::npos;
     if (conf.count(key) && is_text_key(key)) ok = !val.empty() && val.size() <= 200;
@@ -74,6 +92,14 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_imu_hz") ok = std::stoi(val) <= 1000;
     if (ok && key == "camera_rotation") ok = val == "0" || val == "180";
     if (ok && key == "drive_trim") ok = std::abs(std::stoi(val)) <= 300;
+    if (ok && key == "slam_cam_focal_px") ok = std::stoi(val) >= 100 && std::stoi(val) <= 2000;
+    if (ok && key == "slam_cam_height_mm") ok = std::stoi(val) >= 50 && std::stoi(val) <= 2000;
+    if (ok && key == "slam_cam_tilt_decideg") ok = std::abs(std::stoi(val)) <= 600;
+    if (ok && key == "slam_cam_calibrated") ok = val == "0" || val == "1";
+    if (ok && (key == "slam_gyro_sign" || key == "slam_pan_sign")) ok = val == "1" || val == "-1";
+    if (ok && key == "slam_gyro_gap_ms") ok = std::stoi(val) >= 10 && std::stoi(val) <= 1000;
+    if (ok && key == "slam_pan_lag_ms") ok = std::abs(std::stoi(val)) <= 500;
+    if (ok && key == "slam_cv_threads") ok = std::stoi(val) <= 4;
     if (ok && key == "stream_fps") ok = val != "0";
     if (ok && key == "stream_capture_times") ok = val == "0" || val == "1";
     if (!ok) {

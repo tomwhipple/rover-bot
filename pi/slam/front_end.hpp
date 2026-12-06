@@ -1,0 +1,406 @@
+// pi/slam/front_end.hpp: the camera front end of the odometry (rover-bot#42, docs/slam.md "From the
+// camera"), the one part of roverslam's library that uses OpenCV (through pi/vision/cv.hpp only).
+//
+// Per frame, on the half-size grey image:
+//   1. the pyramid (3 levels, 21 px windows, with the Scharr derivatives Lucas-Kanade wants), built
+//      once and handed on to the next frame as "the frame before";
+//   2. pyramidal Lucas-Kanade from the points of the frame before into this one, and back again; a
+//      point is kept when the way back lands within fb_px of where it started and it is still inside
+//      its band;
+//   3. the far field (rows above the horizon): the median of the points' bearing changes is the
+//      image's turn; the floor (rows below it): the points go through the camera model to metres and
+//      a classic RANSAC fits the rover's motion (forward, sideways, turn); "no motion" is the median
+//      shift of all kept points under still_px;
+//   4. new corners: the two bands are cut into a grid of cells, and every cell with no point gets the
+//      strongest Shi-Tomasi corner of its pixels, if it is strong enough (computed here from the pyramid's own
+//      derivatives, so nothing is allocated for it and no second pass over the image is needed).
+// The kept points of this frame, plus the new ones, are the points of the next frame.
+//
+// Allocation. The constructor allocates everything this file owns: the point sets (fixed capacity: one
+// point a cell), the status and error arrays, the fits' scratch, both pyramids (by tracking a blank
+// frame, so that OpenCV's buffers exist before the first real frame). Per frame this code allocates
+// nothing. What still allocates is inside OpenCV: calcOpticalFlowPyrLK builds a std::vector<Mat> of
+// the pyramids' headers on every call (two calls a frame) and a few small buffers of its own; the
+// count per frame is measured and held by test_front_end_alloc, and reported in
+// docs/2026-12-06-slam-front-end.md.
+//
+// The OpenCV thread count is the process's (cv::setNumThreads, set by whoever runs this); the results
+// do not depend on it, and the replay test checks that.
+#ifndef ROVER_SLAM_FRONT_END_HPP
+#define ROVER_SLAM_FRONT_END_HPP
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "../vision/cv.hpp"
+#include "camera_model.hpp"
+#include "frame_result.hpp"
+#include "rigid_fit.hpp"
+#include "slam_lib.hpp"
+
+namespace rover {
+namespace slam {
+
+struct FrontEndParams {
+  // Bands, in pixels of the half-size image. The far band runs from far_top to far_gap_px above the
+  // horizon row; the floor band from floor_gap_px below the horizon (floor beyond about 2 m is too
+  // far for a metre-accurate fit) to bottom_margin_px above the bottom.
+  int far_top = 8;
+  int far_gap_px = 12;
+  int floor_gap_px = 44;
+  int bottom_margin_px = 10;
+  int side_margin_px = 10;
+  // The grid: one point a cell.
+  int far_cell_w = 24, far_cell_h = 25;
+  int floor_cell_w = 18, floor_cell_h = 11;
+  // A corner needs this much min-eigenvalue of its 3 x 3 gradient tensor (mean squared gradient in
+  // grey levels per pixel, squared); below it a cell stays empty (a blank wall gives no corner).
+  // 5 keeps the bare carpet's faint texture (the bench scene: 100 of 160 cells have a corner); a blank wall still gives none.
+  double corner_min_eig = 5.0;
+  // Lucas-Kanade.
+  int lk_levels = 3;
+  int lk_window = 21;
+  double fb_px = 1.0;  // the forward-backward distance a point may have and be kept
+  // The floor fit.
+  double ransac_tol_px = 1.0;
+  double floor_max_range_m = 4.0;
+  // "No motion": the median shift of each band's tracks under still_px. On the bench the noise of a
+  // still scene is 0.009 to 0.017 px (the largest median in 100 s, rec-b, and the same with the wheels
+  // driven), so 0.05 px is three times the largest noise seen; it is about 1 cm/s of travel at 1 m.
+  int min_kept = 20;
+  double still_px = 0.05;
+  // At least this many far points for a turn.
+  int min_far_points = 8;
+};
+
+class CvTracker : public ImageTracker {
+ public:
+  CvTracker(const CameraConfig& cam, const FrontEndParams& prm = FrontEndParams(), int width = 324, int height = 243)
+      : cam_(cam), prm_(prm) {
+    init(width, height);
+  }
+
+  void set_clock(ClockFn c) { clock_ = c; }
+  const CameraModel& model() const { return model_; }
+  const FrontEndParams& params() const { return prm_; }
+  int capacity() const { return static_cast<int>(pts_.capacity()); }
+  int points() const { return static_cast<int>(pts_.size()); }
+  std::uint64_t reinits() const { return reinits_; }
+
+  void track(const FrameIn& f, TrackerOut* out) override {
+    *out = TrackerOut();
+    if (f.grey == nullptr || f.width <= 0 || f.height <= 0) return;
+    if (f.width != w_ || f.height != h_) {  // warm-up again: new buffers, no frame before
+      init(f.width, f.height);
+      ++reinits_;
+    }
+    const std::int64_t t0 = now();
+    const cv::Mat img(h_, w_, CV_8UC1, const_cast<unsigned char*>(f.grey));
+    std::vector<cv::Mat>& cur = pyr_[cur_];
+    std::vector<cv::Mat>& prev = pyr_[1 - cur_];
+
+    std::int64_t t = now();
+    cv::buildOpticalFlowPyramid(img, cur, win_, prm_.lk_levels, true);
+    out->ns_pyramid = now() - t;
+
+    if (have_prev_ && !pts_.empty()) {
+      out->have_prev = true;
+      follow(prev, cur, out);
+    } else {
+      pts_.clear();
+    }
+
+    t = now();
+    out->ns_corners = 0;
+    top_up(cur, out);
+    out->ns_corners = now() - t;
+
+    cur_ = 1 - cur_;  // this frame's pyramid is next frame's "frame before"
+    have_prev_ = true;
+    out->ns_total = now() - t0;
+  }
+
+ private:
+  struct Cell {
+    int x0, y0, x1, y1;  // pixels [x0, x1) x [y0, y1)
+    std::uint8_t band;   // 0 far, 1 floor
+  };
+
+  std::int64_t now() const { return clock_ != nullptr ? clock_() : 0; }
+
+  void init(int width, int height) {
+    w_ = width;
+    h_ = height;
+    model_.set(cam_, w_, h_);
+    win_ = cv::Size(prm_.lk_window, prm_.lk_window);
+    have_prev_ = false;
+    cur_ = 0;
+    build_cells();
+    const std::size_t cap = cells_.size();
+    pts_.clear();
+    pts_.reserve(cap);
+    nxt_.assign(cap, cv::Point2f());
+    back_.assign(cap, cv::Point2f());
+    st_.assign(cap, 0);
+    st2_.assign(cap, 0);
+    err_.assign(cap, 0.f);
+    pts_.reserve(cap);
+    occupied_.assign(cells_.size(), 0);
+    far_d_.assign(cap, 0.f);
+    shift_far_.assign(cap, 0.f);
+    shift_floor_.assign(cap, 0.f);
+    pairs_.assign(cap, FloorPair{0, 0, 0, 0, 0});
+    ransac_ = RigidRansac(cap);
+    seed_ = 1;
+    // Warm-up: let OpenCV make its buffers on a blank frame (two pyramids, and a tracking call), so
+    // that the first real frame allocates no more than any other.
+    blank_.assign(static_cast<std::size_t>(w_) * static_cast<std::size_t>(h_), 128);
+    const cv::Mat b(h_, w_, CV_8UC1, blank_.data());
+    for (int k = 0; k < 2; ++k) cv::buildOpticalFlowPyramid(b, pyr_[k], win_, prm_.lk_levels, true);
+    pts_.assign(1, cv::Point2f(static_cast<float>(w_) / 2, static_cast<float>(h_) / 2));
+    cv::calcOpticalFlowPyrLK(pyr_[0], pyr_[1], pts_, nxt_, st_, err_, win_, prm_.lk_levels);
+    cv::calcOpticalFlowPyrLK(pyr_[1], pyr_[0], nxt_, back_, st2_, err_, win_, prm_.lk_levels);
+    pts_.clear();
+    nxt_.resize(cap);
+    back_.resize(cap);
+    st_.resize(cap);
+    st2_.resize(cap);
+    err_.resize(cap);
+  }
+
+  void build_cells() {
+    cells_.clear();
+    const double hr = model_.horizon_row();
+    const int far_y0 = prm_.far_top;
+    const int far_y1 = static_cast<int>(std::floor(hr)) - prm_.far_gap_px;
+    const int fl_y0 = static_cast<int>(std::ceil(hr)) + prm_.floor_gap_px;
+    const int fl_y1 = h_ - prm_.bottom_margin_px;
+    far_y0_ = far_y0;
+    far_y1_ = far_y1;
+    floor_y0_ = fl_y0;
+    floor_y1_ = fl_y1;
+    const int x0 = prm_.side_margin_px, x1 = w_ - prm_.side_margin_px;
+    far_first_ = 0;
+    if (far_y1 - far_y0 >= prm_.far_cell_h) add_band(0, x0, x1, far_y0, far_y1, prm_.far_cell_w, prm_.far_cell_h, &far_cols_, &far_rows_);
+    floor_first_ = cells_.size();
+    if (fl_y1 - fl_y0 >= prm_.floor_cell_h) add_band(1, x0, x1, fl_y0, fl_y1, prm_.floor_cell_w, prm_.floor_cell_h, &floor_cols_, &floor_rows_);
+  }
+
+  void add_band(std::uint8_t band, int x0, int x1, int y0, int y1, int cw, int ch, int* cols, int* rows) {
+    *cols = std::max(1, (x1 - x0) / cw);
+    *rows = std::max(1, (y1 - y0) / ch);
+    // The cells share the band's width and height evenly.
+    for (int r = 0; r < *rows; ++r) {
+      for (int c = 0; c < *cols; ++c) {
+        Cell cell;
+        cell.x0 = x0 + c * (x1 - x0) / *cols;
+        cell.x1 = x0 + (c + 1) * (x1 - x0) / *cols;
+        cell.y0 = y0 + r * (y1 - y0) / *rows;
+        cell.y1 = y0 + (r + 1) * (y1 - y0) / *rows;
+        cell.band = band;
+        cells_.push_back(cell);
+      }
+    }
+  }
+
+  // The cell of a point, or -1 outside both bands.
+  int cell_of(float x, float y) const {
+    const int xi = static_cast<int>(std::floor(x)), yi = static_cast<int>(std::floor(y));
+    const int x0 = prm_.side_margin_px, x1 = w_ - prm_.side_margin_px;
+    if (xi < x0 || xi >= x1) return -1;
+    if (far_cols_ > 0 && yi >= far_y0_ && yi < far_y1_) {
+      const int c = std::min(far_cols_ - 1, (xi - x0) * far_cols_ / (x1 - x0));
+      const int r = std::min(far_rows_ - 1, (yi - far_y0_) * far_rows_ / (far_y1_ - far_y0_));
+      return r * far_cols_ + c;
+    }
+    if (floor_cols_ > 0 && yi >= floor_y0_ && yi < floor_y1_) {
+      const int c = std::min(floor_cols_ - 1, (xi - x0) * floor_cols_ / (x1 - x0));
+      const int r = std::min(floor_rows_ - 1, (yi - floor_y0_) * floor_rows_ / (floor_y1_ - floor_y0_));
+      return static_cast<int>(floor_first_) + r * floor_cols_ + c;
+    }
+    return -1;
+  }
+
+  // Tracks pts_ (in the frame before) into this frame and back; keeps the good ones in pts_ (now in this
+  // frame's coordinates), fills the per-band counts and the fits.
+  void follow(const std::vector<cv::Mat>& prev, const std::vector<cv::Mat>& cur, TrackerOut* out) {
+    const std::size_t n = pts_.size();
+    nxt_.resize(n);
+    back_.resize(n);
+    st_.resize(n);
+    st2_.resize(n);
+    err_.resize(n);
+
+    std::int64_t t = now();
+    cv::calcOpticalFlowPyrLK(prev, cur, pts_, nxt_, st_, err_, win_, prm_.lk_levels);
+    out->ns_lk_forward = now() - t;
+    t = now();
+    cv::calcOpticalFlowPyrLK(cur, prev, nxt_, back_, st2_, err_, win_, prm_.lk_levels);
+    out->ns_lk_back = now() - t;
+
+    t = now();
+    std::fill(occupied_.begin(), occupied_.end(), std::uint8_t{0});
+    int n_far = 0, n_pairs = 0, n_shift_far = 0, n_shift_floor = 0;
+    std::size_t keep = 0;
+    // pts_ is rewritten in place with this frame's positions, so the earlier positions needed for the
+    // fits go into pairs_ and far_d_ first.
+    for (std::size_t i = 0; i < n; ++i) {
+      const cv::Point2f p = pts_[i];
+      const int band_prev = band_of(p.y);
+      BandCounts& bc = band_prev == 0 ? out->far : out->floor;
+      ++bc.points;
+      if (st_[i] == 0) continue;
+      ++bc.tracked;
+      if (st2_[i] == 0) continue;
+      const cv::Point2f q = nxt_[i];
+      const float fx = back_[i].x - p.x, fy = back_[i].y - p.y;
+      if (fx * fx + fy * fy > static_cast<float>(prm_.fb_px * prm_.fb_px)) continue;
+      const int cell = cell_of(q.x, q.y);
+      if (cell < 0) continue;
+      const int band_cur = cells_[static_cast<std::size_t>(cell)].band;
+      if (band_cur != band_prev) continue;
+      if (occupied_[static_cast<std::size_t>(cell)] != 0) continue;  // one point a cell: the spacing stays
+      occupied_[static_cast<std::size_t>(cell)] = 1;
+      ++bc.kept;
+      const float dx = q.x - p.x, dy = q.y - p.y;
+      const float shift = std::sqrt(dx * dx + dy * dy);
+      if (band_prev == 0) shift_far_[static_cast<std::size_t>(n_shift_far++)] = shift;
+      else shift_floor_[static_cast<std::size_t>(n_shift_floor++)] = shift;
+      if (band_prev == 0) {
+        far_d_[static_cast<std::size_t>(n_far++)] = static_cast<float>(model_.turn_from_shift(p.x, q.x));
+      } else {
+        double ax, ay, bx, by;  // now (q), before (p)
+        if (model_.pixel_to_floor(q.x, q.y, &ax, &ay, prm_.floor_max_range_m) &&
+            model_.pixel_to_floor(p.x, p.y, &bx, &by, prm_.floor_max_range_m)) {
+          FloorPair& fp = pairs_[static_cast<std::size_t>(n_pairs++)];
+          fp.ax = static_cast<float>(ax);
+          fp.ay = static_cast<float>(ay);
+          fp.bx = static_cast<float>(bx);
+          fp.by = static_cast<float>(by);
+          fp.tol = static_cast<float>(prm_.ransac_tol_px * model_.metres_per_pixel(bx));
+        }
+      }
+      pts_[keep++] = q;
+    }
+    pts_.resize(keep);
+
+    out->kept_total = out->far.kept + out->floor.kept;
+    // "No motion": every band that has tracks shows a median shift under still_px (the floor moves with
+    // the rover's travel and the far field with its turn, so a still rover needs both still; the larger
+    // of the two medians is reported).
+    {
+      constexpr int kMinBand = 5;
+      const double med_far = n_shift_far >= kMinBand ? static_cast<double>(median_inplace(shift_far_.data(), n_shift_far)) : 0.0;
+      const double med_floor = n_shift_floor >= kMinBand ? static_cast<double>(median_inplace(shift_floor_.data(), n_shift_floor)) : 0.0;
+      out->median_shift_px = std::max(med_far, med_floor);
+      out->no_motion = out->kept_total >= prm_.min_kept && (n_shift_far >= kMinBand || n_shift_floor >= kMinBand) &&
+                       out->median_shift_px < prm_.still_px;
+    }
+    if (n_far >= prm_.min_far_points) {
+      const float med = median_inplace(far_d_.data(), n_far);
+      for (int i = 0; i < n_far; ++i) far_d_[static_cast<std::size_t>(i)] = std::fabs(far_d_[static_cast<std::size_t>(i)] - med);
+      out->far_valid = true;
+      out->far_turn_rad = static_cast<double>(med);
+      out->far_spread_rad = 1.4826 * static_cast<double>(median_inplace(far_d_.data(), n_far));
+    }
+    out->floor_pairs = n_pairs;
+    RigidFitParams fp;
+    fp.tol_px = prm_.ransac_tol_px;
+    const RigidFit fit = ransac_.fit(pairs_.data(), n_pairs, seed_++, fp);
+    if (fit.ok) {
+      out->floor_valid = true;
+      out->floor_fwd_m = fit.tx;
+      out->floor_left_m = fit.ty;
+      out->floor_turn_rad = fit.psi;
+      out->floor_inliers = fit.inliers;
+      out->floor_quality = fit.quality;
+      out->floor_rms_px = fit.rms_px;
+    }
+    out->ns_fits = now() - t;
+  }
+
+  int band_of(float y) const {
+    const int yi = static_cast<int>(std::floor(y));
+    return (far_cols_ > 0 && yi >= far_y0_ && yi < far_y1_) ? 0 : 1;
+  }
+
+  // A corner in every empty cell that has one.
+  void top_up(const std::vector<cv::Mat>& cur, TrackerOut* out) {
+    std::fill(occupied_.begin(), occupied_.end(), std::uint8_t{0});
+    for (const cv::Point2f& p : pts_) {
+      const int c = cell_of(p.x, p.y);
+      if (c >= 0) occupied_[static_cast<std::size_t>(c)] = 1;
+    }
+    const cv::Mat& d = cur[1];  // CV_16SC2: Scharr dx, dy of the image (a region of the padded buffer)
+    if (d.empty() || d.type() != CV_16SC2 || d.rows < h_ || d.cols < w_) return;
+    const float thresh = static_cast<float>(prm_.corner_min_eig) * 9.0f * 1024.0f;  // 3 x 3 sums, derivative scaled by 32
+    for (std::size_t ci = 0; ci < cells_.size(); ++ci) {
+      if (occupied_[ci] != 0) continue;
+      const Cell& c = cells_[ci];
+      float best = thresh;
+      int bx = -1, by = -1;
+      const int xa = std::max(c.x0 + 2, 1), xb = std::min(c.x1 - 2, w_ - 1);
+      const int ya = std::max(c.y0 + 2, 1), yb = std::min(c.y1 - 2, h_ - 1);
+      for (int y = ya; y < yb; ++y) {
+        for (int x = xa; x < xb; ++x) {
+          std::int64_t sxx = 0, syy = 0, sxy = 0;
+          for (int j = -1; j <= 1; ++j) {
+            const cv::Vec2s* row = d.ptr<cv::Vec2s>(y + j);
+            for (int i = -1; i <= 1; ++i) {
+              const std::int64_t gx = row[x + i][0], gy = row[x + i][1];
+              sxx += gx * gx;
+              syy += gy * gy;
+              sxy += gx * gy;
+            }
+          }
+          const float a = static_cast<float>(sxx), b = static_cast<float>(sxy), cc = static_cast<float>(syy);
+          const float lam = 0.5f * (a + cc - std::sqrt((a - cc) * (a - cc) + 4.0f * b * b));
+          if (lam > best) {
+            best = lam;
+            bx = x;
+            by = y;
+          }
+        }
+      }
+      if (bx >= 0 && pts_.size() < pts_.capacity()) {
+        pts_.emplace_back(static_cast<float>(bx), static_cast<float>(by));
+        if (c.band == 0) ++out->far.fresh;
+        else ++out->floor.fresh;
+      }
+    }
+  }
+
+  CameraConfig cam_;
+  FrontEndParams prm_;
+  CameraModel model_;
+  ClockFn clock_ = nullptr;
+  int w_ = 0, h_ = 0;
+  cv::Size win_;
+
+  std::vector<Cell> cells_;
+  int far_cols_ = 0, far_rows_ = 0, floor_cols_ = 0, floor_rows_ = 0;
+  int far_y0_ = 0, far_y1_ = 0, floor_y0_ = 0, floor_y1_ = 0;
+  std::size_t far_first_ = 0, floor_first_ = 0;
+  std::vector<std::uint8_t> occupied_;
+
+  std::vector<cv::Mat> pyr_[2];
+  int cur_ = 0;
+  bool have_prev_ = false;
+  std::vector<cv::Point2f> pts_, nxt_, back_;
+  std::vector<std::uint8_t> st_, st2_;
+  std::vector<float> err_;
+  std::vector<float> far_d_, shift_far_, shift_floor_;
+  std::vector<FloorPair> pairs_;
+  RigidRansac ransac_;
+  std::uint32_t seed_ = 1;
+  std::vector<unsigned char> blank_;
+  std::uint64_t reinits_ = 0;
+};
+
+}  // namespace slam
+}  // namespace rover
+
+#endif  // ROVER_SLAM_FRONT_END_HPP

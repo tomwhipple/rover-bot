@@ -1,16 +1,33 @@
 // pi/slam/slam_lib.hpp: roverslam's library. It has no bus, camera, clock or file in it: its inputs are
 // frames, IMU samples and bus messages, each with its time in ns on the boot clock, and its outputs
-// are structs. The service feeds it live data, the replay tool will feed it a recording, and the
+// are structs. The service feeds it live data, the replay tool feeds it a recording, and the
 // tests feed it what they build: the same code in all three.
 //
-// For now it only checks what it is fed: per input, how many, the first and last time, the largest
-// gap between consecutive times, and how many times went backwards. The estimator comes later
-// (rover-bot#42) and fills the same Report. Allocates nothing; no input is retained past the call.
+// What it does with them (rover-bot#42, the front end of the odometry):
+//   * every input is checked: per input, how many, the first and last time, the largest gap between
+//     consecutive times, and how many times went backwards (Report);
+//   * every frame goes to the image tracker (front_end.hpp when OpenCV is built in): corners on a
+//     grid, pyramidal Lucas-Kanade with a forward-backward check, the far-field turn and the floor
+//     motion;
+//   * the gyro is integrated between frame times, the head's pan is interpolated from State to the
+//     frame times, and each frame's FrameResult is given to the sink once the State after it (which
+//     the interpolation needs) has arrived, or after a short wait (CoreConfig::result_wait_ns).
+// A result depends only on the inputs by their times, not on the order they were delivered in
+// (body_inputs.hpp), so the replay's answer is the live program's for the same data. Allocates
+// nothing after the constructor (the tracker's own allocations are its own business, see
+// front_end.hpp); no input is retained past the call.
 #ifndef ROVER_SLAM_SLAM_LIB_HPP
 #define ROVER_SLAM_SLAM_LIB_HPP
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
+
+#include "body_inputs.hpp"
+#include "frame_result.hpp"
+#include "messages.hpp"
+#include "state_decode.hpp"
 
 namespace rover {
 namespace slam {
@@ -79,7 +96,50 @@ struct StreamCheck {
   }
 };
 
+// Running sums for the correlation of two series and the slope of the second on the first.
+struct Correlation {
+  std::uint64_t n = 0;
+  double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+  void add(double x, double y) {
+    ++n;
+    sx += x;
+    sy += y;
+    sxx += x * x;
+    syy += y * y;
+    sxy += x * y;
+  }
+  double corr() const {
+    if (n < 3) return 0;
+    const double dn = static_cast<double>(n);
+    const double cov = sxy - sx * sy / dn, vx = sxx - sx * sx / dn, vy = syy - sy * sy / dn;
+    return vx > 0 && vy > 0 ? cov / std::sqrt(vx * vy) : 0.0;
+  }
+  // y = slope x + c through the origin-free least squares.
+  double slope() const {
+    if (n < 3) return 0;
+    const double dn = static_cast<double>(n);
+    const double vx = sxx - sx * sx / dn;
+    return vx > 0 ? (sxy - sx * sy / dn) / vx : 0.0;
+  }
+};
+
 constexpr int kImuStreams = 4;  // accelerometer, gyroscope, game rotation vector, any other
+
+// What the front end did over a run, in sums, for the exit statistics.
+struct FrontEndStats {
+  std::uint64_t frames = 0;           // frames the tracker saw
+  std::uint64_t tracked_frames = 0;   // of them, with a frame before to track from
+  std::int64_t ns_total_sum = 0, ns_total_max = 0;  // the tracker, per frame
+  std::int64_t ns_pyramid_sum = 0, ns_corners_sum = 0, ns_lk_forward_sum = 0, ns_lk_back_sum = 0, ns_fits_sum = 0;
+  std::uint64_t no_motion_frames = 0;
+  std::uint64_t floor_fit_frames = 0;
+  std::uint64_t far_turn_frames = 0;
+  std::uint64_t results = 0;          // FrameResults given out
+  std::uint64_t gyro_valid_frames = 0;
+  std::uint64_t gyro_gap_frames = 0;  // frames whose interval had too little gyro data
+  std::uint64_t pan_valid_frames = 0;
+  std::int64_t core_frame_ns_sum = 0, core_frame_ns_max = 0;  // the whole on_frame call, when the caller times it
+};
 
 struct Report {
   StreamCheck frames;
@@ -87,6 +147,15 @@ struct Report {
   StreamCheck bus;
   std::uint64_t frame_size_changes = 0;  // a frame whose size differs from the one before
   std::uint64_t imu_restarts = 0;
+  std::uint64_t bus_undecoded = 0;       // State or Intent messages that did not parse
+  std::uint64_t gyro_refused = 0;        // gyro samples whose time went backwards
+  FrontEndStats fe;
+  // The camera's turn against the gyro's, over the frames that have both (body turn = far-field turn
+  // less the head's): corr() near +1 says the gyro sign is right, near -1 that it is flipped.
+  Correlation gyro_vs_camera;
+  // The head's pan change against the camera's far-field turn, over the frames where the head moved
+  // by more than half a degree: the pan sign, and the focal length's scale error through slope().
+  Correlation pan_vs_camera;
 };
 
 inline int imu_stream_index(std::uint8_t report_id) {
@@ -100,23 +169,171 @@ inline int imu_stream_index(std::uint8_t report_id) {
 
 class Core {
  public:
+  // Without a tracker the library only checks its inputs, as before.
+  Core() : Core(CoreConfig(), nullptr, nullptr) {}
+
+  Core(const CoreConfig& cfg, ImageTracker* tracker, ResultSink* sink)
+      : cfg_(cfg), tracker_(tracker), sink_(sink) {
+    gyro_.configure(cfg.gyro_sign, cfg.gyro_gap_ns);
+  }
+
   void on_frame(const FrameIn& f) {
     if (r_.frames.count > 0 && (f.width != width_ || f.height != height_)) ++r_.frame_size_changes;
     width_ = f.width;
     height_ = f.height;
     r_.frames.note(f.t_ns);
+    if (tracker_ == nullptr || f.grey == nullptr) return;
+    if (pending_n_ == kMaxPending) finalize(0);  // never reached while inputs keep coming; a bound on the queue
+    Pending& p = pending_[pending_n_];
+    p.r = FrameResult();
+    p.r.t_ns = f.t_ns;
+    p.r.index = f.index;
+    p.r.prev_t_ns = have_prev_frame_ ? prev_frame_ns_ : 0;
+    tracker_->track(f, &p.r.cam);
+    ++pending_n_;
+    prev_frame_ns_ = f.t_ns;
+    have_prev_frame_ = true;
+    advance(f.t_ns);
   }
 
-  void on_imu(const ImuIn& s) { r_.imu[imu_stream_index(s.report_id)].note(s.t_ns); }
+  void on_imu(const ImuIn& s) {
+    r_.imu[imu_stream_index(s.report_id)].note(s.t_ns);
+    if (s.report_id == 0x02) {
+      const std::uint64_t before = gyro_.refused();
+      gyro_.add_sample(s.t_ns, static_cast<double>(s.v[2]));  // the IMU's up axis is +Z
+      r_.gyro_refused += gyro_.refused() - before;
+    }
+    advance(s.t_ns);
+  }
 
-  void on_imu_restart(const ImuRestartIn&) { ++r_.imu_restarts; }
+  void on_imu_restart(const ImuRestartIn& e) {
+    ++r_.imu_restarts;
+    gyro_.add_restart(e.t_ns);
+    advance(e.t_ns);
+  }
 
-  void on_bus(const BusIn& m) { r_.bus.note(m.t_ns); }
+  void on_bus(const BusIn& m) {
+    r_.bus.note(m.t_ns);
+    if (m.kind == kEvState) {
+      BusState s;
+      if (decode_state(m.bytes, m.len, &s)) bus_.add_state(m.t_ns, s);
+      else ++r_.bus_undecoded;
+    } else if (m.kind == kEvIntent) {
+      BusIntent in;
+      if (decode_intent(m.bytes, m.len, &in)) bus_.add_intent(m.t_ns, in);
+      else ++r_.bus_undecoded;
+    }
+    advance(m.t_ns);
+  }
+
+  // The input has ended: gives out every result still waiting.
+  void flush() {
+    while (pending_n_ > 0) finalize(0);
+  }
+
+  // The caller's measure of one whole on_frame call, for the statistics.
+  void note_frame_cost(std::int64_t ns) {
+    r_.fe.core_frame_ns_sum += ns;
+    if (ns > r_.fe.core_frame_ns_max) r_.fe.core_frame_ns_max = ns;
+  }
 
   const Report& report() const { return r_; }
+  const CoreConfig& config() const { return cfg_; }
 
  private:
+  static constexpr std::size_t kMaxPending = 8;
+  struct Pending {
+    FrameResult r;
+  };
+
+  // A result is ready when the State after the pan's query time is in (the interpolation's far end),
+  // or when the inputs have moved on past it by the wait.
+  void advance(std::int64_t t_ns) {
+    if (t_ns > latest_ns_) latest_ns_ = t_ns;
+    while (pending_n_ > 0) {
+      const std::int64_t need = pending_[0].r.t_ns - cfg_.pan_lag_ns;
+      if (bus_.state_after(need) || latest_ns_ >= need + cfg_.result_wait_ns) {
+        finalize(0);
+      } else {
+        break;
+      }
+    }
+  }
+
+  void finalize(std::size_t k) {
+    FrameResult r = pending_[k].r;
+    for (std::size_t i = k + 1; i < pending_n_; ++i) pending_[i - 1] = pending_[i];
+    --pending_n_;
+    const TrackerOut& c = r.cam;
+    r.floor_calibrated = cfg_.camera.calibrated;
+
+    FrontEndStats& fe = r_.fe;
+    ++fe.frames;
+    if (c.have_prev) ++fe.tracked_frames;
+    fe.ns_total_sum += c.ns_total;
+    if (c.ns_total > fe.ns_total_max) fe.ns_total_max = c.ns_total;
+    fe.ns_pyramid_sum += c.ns_pyramid;
+    fe.ns_corners_sum += c.ns_corners;
+    fe.ns_lk_forward_sum += c.ns_lk_forward;
+    fe.ns_lk_back_sum += c.ns_lk_back;
+    fe.ns_fits_sum += c.ns_fits;
+    if (c.no_motion) ++fe.no_motion_frames;
+    if (c.floor_valid) ++fe.floor_fit_frames;
+    if (c.far_valid) ++fe.far_turn_frames;
+
+    if (r.prev_t_ns != 0) {
+      const GyroResult g = gyro_.integrate(r.prev_t_ns, r.t_ns);
+      r.gyro_valid = g.valid;
+      r.gyro_turn_rad = g.angle_rad;
+      r.gyro_covered = g.span_ns > 0 ? static_cast<double>(g.covered_ns) / static_cast<double>(g.span_ns) : 0.0;
+      if (g.valid) ++fe.gyro_valid_frames;
+      else ++fe.gyro_gap_frames;
+
+      double p0 = 0, p1 = 0;
+      if (bus_.pan_at(r.prev_t_ns - cfg_.pan_lag_ns, &p0) && bus_.pan_at(r.t_ns - cfg_.pan_lag_ns, &p1)) {
+        r.pan_valid = true;
+        r.pan_deg = p1;
+        r.pan_change_rad = cfg_.pan_sign * deg_to_rad(p1 - p0);
+        ++fe.pan_valid_frames;
+        if (c.far_valid) {
+          r.body_turn_valid = true;
+          r.cam_minus_head_rad = c.far_turn_rad - r.pan_change_rad;
+          if (std::fabs(r.pan_change_rad) > deg_to_rad(0.5)) r_.pan_vs_camera.add(r.pan_change_rad, c.far_turn_rad);
+          if (r.gyro_valid) r_.gyro_vs_camera.add(r.gyro_turn_rad, r.cam_minus_head_rad);
+        }
+      }
+    }
+
+    BusState st;
+    std::int64_t age = 0;
+    if (bus_.state_at(r.t_ns, &st, &age)) {
+      r.state_valid = st.have_wheels;
+      r.drive_pwm = std::fmax(std::fabs(static_cast<double>(st.left_applied)), std::fabs(static_cast<double>(st.right_applied)));
+      r.state_age_ms = static_cast<double>(age) / 1e6;
+      r.range_valid = st.have_range;
+      r.range_cm = static_cast<double>(st.range_cm);
+    }
+    BusIntent in;
+    if (bus_.intent_at(r.t_ns, &in, &age) && age <= 500000000) {
+      r.command_valid = true;
+      r.cmd_linear = static_cast<double>(in.linear);
+      r.cmd_angular = static_cast<double>(in.angular);
+    }
+    ++fe.results;
+    if (sink_ != nullptr) sink_->on_result(r);
+  }
+
   Report r_;
+  CoreConfig cfg_;
+  ImageTracker* tracker_;
+  ResultSink* sink_;
+  GyroIntegrator gyro_;
+  BusHistory bus_;
+  Pending pending_[kMaxPending];
+  std::size_t pending_n_ = 0;
+  std::int64_t latest_ns_ = 0;
+  std::int64_t prev_frame_ns_ = 0;
+  bool have_prev_frame_ = false;
   int width_ = 0;
   int height_ = 0;
 };

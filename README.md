@@ -116,7 +116,13 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   format; its events are described in `pi/slam/messages.hpp`. `meta.txt` holds the counts (frames
   received, written and dropped, queue high water marks, IMU restarts and gaps, bytes a minute); a
   full disk drops and counts, it never stalls the camera. Its keys in `/etc/rover.conf`:
-  `slam_stream_url`, `slam_imu_dev`, `slam_imu_addr`, `slam_imu_hz`, `slam_record_dir`.
+  `slam_stream_url`, `slam_imu_dev`, `slam_imu_addr`, `slam_imu_hz`, `slam_record_dir`, and for the
+  camera front end (tracking, floor motion, gyro, head pan; built when OpenCV 5.1.0 is, `make opencv`)
+  `slam_cam_focal_px`, `slam_cam_height_mm`, `slam_cam_tilt_decideg` (the last two are placeholders
+  until rover-bot#39; outputs say UNCALIBRATED), `slam_cam_calibrated`, `slam_gyro_sign`,
+  `slam_pan_sign`, `slam_gyro_gap_ms`, `slam_pan_lag_ms`, `slam_cv_threads`. `make slam-replay REC=name
+  ARGS="--csv out.csv --summary out.txt"` runs the same library over a recording (a row per frame;
+  byte-identical on every run); `make slam-cv-test` is its test.
 - `make pi-remove-build-tools` is a dry run that prints what removing the build dependencies this
   project put on the Pi would do: `cmake`, `protobuf-compiler`, `libprotobuf-dev`, the zenoh `-dev`
   packages, `libeigen3-dev`, `libtbb-dev`, `libturbojpeg0-dev` and Debian's OpenCV 4.10 (`libopencv-*`);
