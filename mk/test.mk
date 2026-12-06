@@ -39,9 +39,16 @@ build/test/test_mjpeg_reader: pi/vision/test_mjpeg_reader.cpp pi/vision/mjpeg_re
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -o $@.tmp$$$$ $< && \
 	  mv -f $@.tmp$$$$ $@
 
-pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjpeg_reader ## pi/rover's argument and config handling and pi/rovercam's (its capture times from a stand-in camera), without hardware
+# The recording format's host test (pi/vision/recording.hpp), built and run with the same flags.
+build/test/test_recording: pi/vision/test_recording.cpp pi/vision/recording.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -o $@.tmp$$$$ $< && \
+	  mv -f $@.tmp$$$$ $@
+
+pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjpeg_reader build/test/test_recording ## pi/rover's argument and config handling and pi/rovercam's (its capture times from a stand-in camera), without hardware
 	@build/test/test_capture_stamps
 	@build/test/test_mjpeg_reader
+	@build/test/test_recording
 	@./pi/rover >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: no args should exit 2"; exit 1; }
 	@./pi/rover bogus >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: unknown command should exit 2"; exit 1; }
 	@./pi/rover 2>&1 | grep -q '^usage: rover' || { echo "FAIL: usage text missing"; exit 1; }
