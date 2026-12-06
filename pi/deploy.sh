@@ -12,6 +12,7 @@
 #   * a manifest of a dirty tree (sources that differed from the commit), unless ALLOW_DIRTY=1 (the
 #     record then says "-dirty", as it always has);
 #   * a program that is not in the manifest, was not sent, or whose sha256 is not the manifest's;
+#   * a roverslam built without OpenCV (no roverslam_front_end=1 in the manifest, or `--version` without "opencv yes");
 #   * a program the loader cannot link on this Pi (a library missing: ldd says "not found").
 #
 # Then: installs each program, unit file, the time-source drop-in, the manifest and the deployed
@@ -74,7 +75,9 @@ for p in $progs; do
   fi
 done
 "$in/roverd" --version >/dev/null || die "roverd --version fails"
-"$in/roverslam" --version >/dev/null || die "roverslam --version fails"
+"$in/roverslam" --version > "$tmp/slam-version" || die "roverslam --version fails"
+[ "$(field roverslam_front_end)" = 1 ] || die "the manifest does not say roverslam has its camera front end (roverslam_front_end=1): built without OpenCV, nothing installed"
+grep -q 'opencv yes' "$tmp/slam-version" || die "roverslam --version says it has no OpenCV ($(cat "$tmp/slam-version")): nothing installed"
 
 # --- install what differs ---
 # put SRC DST MODE: install SRC as DST unless identical; true if it installed. Called as a

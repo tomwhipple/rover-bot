@@ -142,7 +142,7 @@ rm -f "$out/manifest"
 for f in $files; do cp "$b/$f" "$out/$f.new"; mv -f "$out/$f.new" "$out/$f"; done
 # (libzenohc.so is not shipped: the Pi has the library, and the build proved it is the same file.)
 # shellcheck disable=SC2086
-CROSS_NOTE="$note" ROVER_DIRTY=${ROVER_DIRTY:-0} RC_DIRTY=${RC_DIRTY:-0} \
+CROSS_NOTE="$note" ROVERSLAM_FRONT_END="$vision" ROVER_DIRTY=${ROVER_DIRTY:-0} RC_DIRTY=${RC_DIRTY:-0} \
 CROSS_IMAGE=${CROSS_IMAGE:-unknown} CROSS_TOOLCHAIN="$(sed -n 1p /usr/share/rover-cross/compiler.txt 2>/dev/null || echo unknown)" \
 CROSS_FLAGS="$cxxflags; cmake Release; ROBO_WERROR=$werror" \
   sh "$here/manifest.sh" "$out" $files

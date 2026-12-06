@@ -20,6 +20,8 @@
 #          cross.sh gate           for the pre-push check: "skipped: no cross image" (exit 0) without the image;
 #                                  else verify, the OpenCV cross tree from the cache (CROSS_OPENCV_ROOT, default
 #                                  ~/.cache/rover-bot/opencv, built once by its key), then build with check-binaries
+#          cross.sh opencv-root    print the cache directory of the cross-built OpenCV (the gate's and `make deploy`'s)
+#          cross.sh opencv-cache   build that cache's OpenCV tree once, when it is missing (gate and deploy run it)
 #
 # CROSS_OPENCV_ROOT: where the cross-built OpenCV lives, by key (opencv, build, gate use ROOT/<key>); unset: CROSS_OUT/opencv-5.1.0.
 #
@@ -47,6 +49,8 @@ dry=${CROSS_DRY_RUN:-0}
 # The cross-built OpenCV's directory name (version, flags hash, target), as for the host's.
 opencv_key() { bash "$root/pi/build-opencv.sh" --print-key pi-cross; }
 opencv_tree() { echo "$CROSS_OPENCV_ROOT/$(opencv_key)"; }
+# The cache shared by the gate and `make deploy` (CROSS_OPENCV_ROOT, else OPENCV_ROOT, else the default).
+opencv_root() { echo "${CROSS_OPENCV_ROOT:-${OPENCV_ROOT:-$HOME/.cache/rover-bot/opencv}}"; }
 # docker takes a bind mount only as an absolute path (a relative one is a volume name).
 for v in out work dl rcdir; do
   eval "p=\$$v"
@@ -54,7 +58,7 @@ for v in out work dl rcdir; do
 done
 
 usage() {
-  echo "usage: cross.sh image | fetch-zenoh | build | opencv | tag | inspect | maint DIR | maint-all DIR | checks | verify | have-image | gate" >&2
+  echo "usage: cross.sh image | fetch-zenoh | build | opencv | tag | inspect | maint DIR | maint-all DIR | checks | verify | have-image | gate | opencv-root | opencv-cache" >&2
   exit 64
 }
 die() { echo "cross: $*" >&2; exit 1; }
@@ -278,15 +282,25 @@ case $cmd in
     verify_image
     check_zenoh
     export CROSS_VERIFIED=1
-    : "${CROSS_OPENCV_ROOT:=${OPENCV_ROOT:-$HOME/.cache/rover-bot/opencv}}"
+    sh "$0" opencv-cache
+    CROSS_OPENCV_ROOT=$(opencv_root) CROSS_VISION=1 sh "$0" build
+    say "gate: the Pi's programs and tests built for the Pi, and check-binaries.sh passed"
+    ;;
+
+  opencv-root) # the cache directory the gate and `make deploy` share
+    [ $# -eq 0 ] || usage
+    opencv_root
+    ;;
+
+  opencv-cache) # the cross-built OpenCV in that cache: built once, by its key, when missing (the gate and `make deploy`)
+    [ $# -eq 0 ] || usage
+    CROSS_OPENCV_ROOT=$(opencv_root)
     export CROSS_OPENCV_ROOT
     tree=$(opencv_tree)
     if [ ! -f "$tree/lib/cmake/opencv5/OpenCVConfig.cmake" ]; then
-      say "gate: no cross-built OpenCV at $tree: building it once (cached by key, about 2 minutes)"
+      say "no cross-built OpenCV at $tree: building it once (cached by key, about 2 minutes)"
       sh "$0" opencv
     fi
-    CROSS_VISION=1 sh "$0" build
-    say "gate: the Pi's programs and tests built for the Pi, and check-binaries.sh passed"
     ;;
 
   maint-all) # maint-all DIR: EVERY maintainer script, triggers and config file of the image, unchanged, into DIR/scripts

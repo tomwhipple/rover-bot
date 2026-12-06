@@ -40,6 +40,11 @@ for p in $progs; do
     echo "$p: DIFFERS from the manifest (commit $short): installed $(printf '%s' "$have" | cut -c1-12), manifest $(printf '%s' "$want" | cut -c1-12)"; bad=1
   fi
 done
+if [ "$(field roverslam_front_end)" = 1 ]; then
+  echo "roverslam: camera front end built in (OpenCV)"
+else
+  echo "roverslam: NO camera front end (built without OpenCV)"; bad=1
+fi
 echo "image: $(field image)"
 echo "built: $(field built_at), toolchain $(field toolchain)"
 [ "$bad" = 0 ]

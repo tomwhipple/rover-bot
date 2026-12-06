@@ -167,7 +167,9 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   `build/pi/` with a `manifest` naming the commits and each file's sha256. `make cross-opencv`
   builds OpenCV 5.1.0 the same way (`pi/build-opencv.sh ... pi-cross`: the Pi's flags and checks) into
   `build/pi/opencv-5.1.0`, the tree for `/opt/rover/opencv-5.1.0`. `make deploy` runs the build (see
-  above); the pre-push check runs `make cross-gate` where the image with the pinned ID exists: the
+  above) with the same cached OpenCV cross tree as `make cross-gate` (built once if missing), so
+  `roverslam` has its camera front end; the manifest says `roverslam_front_end=1`, and
+  `make deploy` and the Pi's install refuse a `roverslam` without it (`make deployed` shows it); the pre-push check runs `make cross-gate` where the image with the pinned ID exists: the
   same build of every program and test (with the vision tests, against the OpenCV cross tree cached by
   key in `~/.cache/rover-bot/opencv/`, built once) and `check-binaries.sh`, so a change that does
   not compile for the Pi fails before a deploy; without the image (the scheduled runs, a Mac) it

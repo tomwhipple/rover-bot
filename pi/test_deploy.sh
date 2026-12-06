@@ -65,14 +65,14 @@ rc1=3333333333333333333333333333333333333333
 
 # mkprog NAME VERSION: a stand-in program (a shell script) whose content is its version.
 mkprog() {
-  printf '#!/bin/sh\n# %s %s\n[ "$1" = --version ] && echo "roverd stub %s"\nexit 0\n' "$1" "$2" "$2" > "$pi/deploy-in/$1"
+  printf '#!/bin/sh\n# %s %s\n[ "$1" = --version ] && echo "roverd stub %s (turbojpeg yes, opencv %s, bus yes)"\nexit 0\n' "$1" "$2" "$2" "${SLAM_CV:-yes}" > "$pi/deploy-in/$1"
   chmod +x "$pi/deploy-in/$1"
 }
 # manifest [FILE...]: the real manifest writer over the files in deploy-in; the environment sets the rest.
 manifest() {
   [ $# -gt 0 ] || set -- rover rovercam imu_dump roverd roverslam
   rm -f "$pi/deploy-in/manifest"
-  ROVER_COMMIT=${MC:-$c1} RC_COMMIT=$rc1 ROVER_DIRTY=${MD:-0} RC_DIRTY=${MRD:-0} CROSS_NOTE=${MNOTE:-} \
+  ROVER_COMMIT=${MC:-$c1} RC_COMMIT=$rc1 ROVER_DIRTY=${MD:-0} RC_DIRTY=${MRD:-0} CROSS_NOTE=${MNOTE:-} ROVERSLAM_FRONT_END=${MFE:-1} \
     CROSS_IMAGE="rover-cross:test sha256:feedface" SOURCE_DATE_EPOCH=${MEPOCH:-1800000000} \
     sh pi/cross/manifest.sh "$pi/deploy-in" "$@" > /dev/null
 }
@@ -214,6 +214,20 @@ deploy
 expect_rc 1 "a manifest with a note"
 has "NOT DEPLOYABLE" "note"
 
+# a roverslam without the camera front end is not installed: by the manifest, and by its own --version
+MFE=0 manifest
+deploy
+expect_rc 1 "a manifest of a roverslam without the front end"
+has "roverslam_front_end=1" "front end manifest"
+cmp -s "$t/roverd.before" "$t/prefix/bin/roverd" || fail "no front end: roverd was installed anyway"
+SLAM_CV=no mkprog roverslam v1
+manifest
+deploy
+expect_rc 1 "a roverslam whose --version says no OpenCV"
+has "no OpenCV" "front end version"
+mkprog roverslam v1
+manifest
+
 printf 'NEEDS_MISSING_LIB\n' >> "$pi/deploy-in/roverd"
 manifest
 deploy
@@ -282,13 +296,16 @@ n_man=$(grep -n 'rsync -c .*/manifest ' "$t/out" | head -n 1 | cut -d: -f1)
 n_ssh=$(grep -n '^+ ssh rover.test "PI_DIR=' "$t/out" | head -n 1 | cut -d: -f1)
 [ -n "$n_verify" ] && [ -n "$n_build" ] && [ -n "$n_prog" ] && [ -n "$n_man" ] && [ -n "$n_ssh" ] || fail "deploy-send: a step is missing from the dry run"
 [ "$n_verify" -lt "$n_build" ] && [ "$n_build" -lt "$n_prog" ] && [ "$n_prog" -lt "$n_man" ] && [ "$n_man" -lt "$n_ssh" ] || fail "deploy-send: the steps are not in the order verify, build, programs, manifest, install"
-has "CROSS_VISION=0" "deploy-send builds without OpenCV"
+has "CROSS_VISION=1" "deploy-send builds with the vision set on"
+lacks "CROSS_VISION=0" "deploy-send"
+has "cross.sh opencv-cache" "deploy-send fills or finds the cached cross OpenCV"
+has "CROSS_OPENCV_ROOT=" "deploy-send builds against the cached cross OpenCV"
 has "CROSS_VERIFIED=1" "deploy-send: the build does not verify twice"
 has "sh -s\" < pi/deploy.sh" "deploy-send runs pi/deploy.sh"
 lacks "g++" "deploy-send"; lacks "cmake" "deploy-send"
 mkdir "$t/sendout"
 for p in rover rovercam imu_dump roverd roverslam; do : > "$t/sendout/$p"; done
-printf 'rover_commit=%s\nrover_dirty=1\nrobo_control_commit=%s\nrobo_control_dirty=0\nfile=rover sha256=x size=0\nfile=rovercam sha256=x size=0\nfile=imu_dump sha256=x size=0\nfile=roverd sha256=x size=0\nfile=roverslam sha256=x size=0\n' "$c1" "$rc1" > "$t/sendout/manifest"
+printf 'rover_commit=%s\nrover_dirty=1\nrobo_control_commit=%s\nrobo_control_dirty=0\nroverslam_front_end=1\nfile=rover sha256=x size=0\nfile=rovercam sha256=x size=0\nfile=imu_dump sha256=x size=0\nfile=roverd sha256=x size=0\nfile=roverslam sha256=x size=0\n' "$c1" "$rc1" > "$t/sendout/manifest"
 send
 expect_rc 1 "deploy-send: a dirty manifest"
 has "dirty tree" "deploy-send dirty"
@@ -302,6 +319,16 @@ printf 'rover_commit=%s\nrover_dirty=0\nnote=NOT DEPLOYABLE: x\nfile=rover sha25
 send
 expect_rc 1 "deploy-send: a manifest with a note"
 has "NOT DEPLOYABLE" "deploy-send note"
+# a roverslam built without OpenCV (a clean manifest otherwise) is not sent
+printf 'rover_commit=%s\nrover_dirty=0\nrobo_control_commit=%s\nrobo_control_dirty=0\nroverslam_front_end=0\nfile=rover sha256=x size=0\nfile=rovercam sha256=x size=0\nfile=imu_dump sha256=x size=0\nfile=roverd sha256=x size=0\nfile=roverslam sha256=x size=0\n' "$c1" "$rc1" > "$t/sendout/manifest"
+send
+expect_rc 1 "deploy-send: roverslam without the front end"
+has "without OpenCV" "deploy-send front end"
+lacks "rsync" "deploy-send: nothing is sent without the front end"
+grep -v '^roverslam_front_end=' "$t/sendout/manifest" > "$t/sendout/m2"; mv -f "$t/sendout/m2" "$t/sendout/manifest"
+send
+expect_rc 1 "deploy-send: a manifest that does not say"
+has "without OpenCV" "deploy-send front end missing"
 
 # --- the gate with no image: skipped, and not a failure ---
 printf '#!/bin/sh\nexit 1\n' > "$t/bin/docker-none"; chmod +x "$t/bin/docker-none"
