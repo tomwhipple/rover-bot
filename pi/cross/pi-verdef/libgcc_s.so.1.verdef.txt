@@ -1,0 +1,21 @@
+  000000: Rev: 1  Flags: BASE  Index: 1  Cnt: 1  Name: libgcc_s.so.1
+  0x001c: Rev: 1  Flags: none  Index: 2  Cnt: 1  Name: GCC_13.0.0
+  0x0038: Rev: 1  Flags: none  Index: 3  Cnt: 1  Name: GLIBC_2.0
+  0x0054: Rev: 1  Flags: none  Index: 4  Cnt: 2  Name: GCC_3.0
+  0x0078: Rev: 1  Flags: none  Index: 5  Cnt: 2  Name: GCC_3.3
+  0x009c: Rev: 1  Flags: none  Index: 6  Cnt: 2  Name: GCC_3.3.1
+  0x00c0: Rev: 1  Flags: none  Index: 7  Cnt: 2  Name: GCC_3.4
+  0x00e4: Rev: 1  Flags: none  Index: 8  Cnt: 2  Name: GCC_3.4.2
+  0x0108: Rev: 1  Flags: none  Index: 9  Cnt: 2  Name: GCC_3.4.4
+  0x012c: Rev: 1  Flags: none  Index: 10  Cnt: 2  Name: GCC_4.0.0
+  0x0150: Rev: 1  Flags: none  Index: 11  Cnt: 2  Name: GCC_4.2.0
+  0x0174: Rev: 1  Flags: none  Index: 12  Cnt: 2  Name: GCC_4.3.0
+  0x0198: Rev: 1  Flags: none  Index: 13  Cnt: 2  Name: GCC_4.5.0
+  0x01bc: Rev: 1  Flags: none  Index: 14  Cnt: 2  Name: GCC_4.7.0
+  0x01e0: Rev: 1  Flags: none  Index: 15  Cnt: 2  Name: GCC_7.0.0
+  0x0204: Rev: 1  Flags: none  Index: 16  Cnt: 1  Name: GCC_11.0
+  0x0220: Rev: 1  Flags: none  Index: 17  Cnt: 1  Name: GCC_14.0
+  0x023c: Rev: 1  Flags: none  Index: 18  Cnt: 2  Name: GCC_14.0.0
+  0x0010:   Name: GLIBC_2.35  Flags: none  Version: 21
+  0x0020:   Name: GLIBC_2.34  Flags: none  Version: 20
+  0x0030:   Name: GLIBC_2.17  Flags: none  Version: 19

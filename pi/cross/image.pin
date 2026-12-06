@@ -1,0 +1,8 @@
+# The one image this repo builds with (rover-bot#56). cross.sh build, opencv and verify refuse any other
+# image ID. A rebuilt image has a new ID and its maintainer scripts must be extracted and read again, so
+# this pin and maintscripts.pin change only by a commit that names that new review.
+#
+# image id, then the sha256 of /usr/share/rover-cross/maintscripts.sha256 in it, then the number of
+# lines of that file (maintainer scripts and triggers files hashed in the image).
+# Review: claude-runs/reviews/rover-bot-56-cross-build.maintainer-scripts.review.md (CLEAR TO USE WITH CONDITIONS)
+sha256:003da587e15502f6c5a24e3c9677b4dde343511c748d84052a5c1324dd3ff0dd 9f339f93adac7a20dd2d82f4cd9c2b369b9c69f16f07a5fef34dea2821b8a481 81

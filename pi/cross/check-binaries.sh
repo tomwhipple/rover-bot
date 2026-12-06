@@ -58,5 +58,21 @@ for f in "$@"; do
     top=$(printf '%s\n%s\n' "$limit" "$newest" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
     [ "$top" = "$limit" ] || fail "$f" "needs ${prefix}_$newest, the Pi has up to ${prefix}_$limit"
   done < "$dir/pi-abi.txt"
+
+  # Every (library, version) the binary needs is defined by that library on the Pi: pi-verdef/ holds
+  # `readelf -V -W` of the Pi's own libc, libm, libstdc++, libgcc_s, libz and libprotobuf (the loader's
+  # versions are glibc's). A file with no fixture is an error, not a pass.
+  "$readelf" -V -W "$f" 2>/dev/null | awk '
+    /^Version needs section/ { s = 1; next }
+    /^Version (symbols|definition)/ { s = 0 }
+    s && /File:/ { x = $0; sub(/.*File: */, "", x); split(x, a, " "); file = a[1]; next }
+    s && /Name:/ { x = $0; sub(/.*Name: */, "", x); split(x, a, " "); print file, a[1] }' | sort -u > "$tmp/needs"
+  while read -r lib ver; do
+    [ -n "$lib" ] || continue
+    fixture=$lib
+    [ "$lib" != ld-linux-aarch64.so.1 ] || fixture=libc.so.6
+    [ -f "$dir/pi-verdef/$fixture.verdef.txt" ] || fail "$f" "needs $ver from $lib, of which there are no Pi version definitions (pi-verdef/$fixture.verdef.txt)"
+    grep -Eq "Name: $ver[[:space:]]*\$" "$dir/pi-verdef/$fixture.verdef.txt" || fail "$f" "needs $ver from $lib, which the Pi's $lib does not define"
+  done < "$tmp/needs"
 done
 echo "check-binaries: $# file(s): AArch64, libraries and symbol versions within the Pi's"

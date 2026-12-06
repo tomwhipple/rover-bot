@@ -1,0 +1,65 @@
+  000000: Rev: 1  Flags: BASE  Index: 1  Cnt: 1  Name: libstdc++.so.6
+  0x001c: Rev: 1  Flags: none  Index: 2  Cnt: 1  Name: GLIBCXX_3.4
+  0x0038: Rev: 1  Flags: none  Index: 3  Cnt: 2  Name: GLIBCXX_3.4.1
+  0x005c: Rev: 1  Flags: none  Index: 4  Cnt: 2  Name: GLIBCXX_3.4.2
+  0x0080: Rev: 1  Flags: none  Index: 5  Cnt: 2  Name: GLIBCXX_3.4.3
+  0x00a4: Rev: 1  Flags: none  Index: 6  Cnt: 2  Name: GLIBCXX_3.4.4
+  0x00c8: Rev: 1  Flags: none  Index: 7  Cnt: 2  Name: GLIBCXX_3.4.5
+  0x00ec: Rev: 1  Flags: none  Index: 8  Cnt: 2  Name: GLIBCXX_3.4.6
+  0x0110: Rev: 1  Flags: none  Index: 9  Cnt: 2  Name: GLIBCXX_3.4.7
+  0x0134: Rev: 1  Flags: none  Index: 10  Cnt: 2  Name: GLIBCXX_3.4.8
+  0x0158: Rev: 1  Flags: none  Index: 11  Cnt: 2  Name: GLIBCXX_3.4.9
+  0x017c: Rev: 1  Flags: none  Index: 12  Cnt: 2  Name: GLIBCXX_3.4.10
+  0x01a0: Rev: 1  Flags: none  Index: 13  Cnt: 2  Name: GLIBCXX_3.4.11
+  0x01c4: Rev: 1  Flags: none  Index: 14  Cnt: 2  Name: GLIBCXX_3.4.12
+  0x01e8: Rev: 1  Flags: none  Index: 15  Cnt: 2  Name: GLIBCXX_3.4.13
+  0x020c: Rev: 1  Flags: none  Index: 16  Cnt: 2  Name: GLIBCXX_3.4.14
+  0x0230: Rev: 1  Flags: none  Index: 17  Cnt: 2  Name: GLIBCXX_3.4.15
+  0x0254: Rev: 1  Flags: none  Index: 18  Cnt: 2  Name: GLIBCXX_3.4.16
+  0x0278: Rev: 1  Flags: none  Index: 19  Cnt: 2  Name: GLIBCXX_3.4.17
+  0x029c: Rev: 1  Flags: none  Index: 20  Cnt: 2  Name: GLIBCXX_3.4.18
+  0x02c0: Rev: 1  Flags: none  Index: 21  Cnt: 2  Name: GLIBCXX_3.4.19
+  0x02e4: Rev: 1  Flags: none  Index: 22  Cnt: 2  Name: GLIBCXX_3.4.20
+  0x0308: Rev: 1  Flags: none  Index: 23  Cnt: 2  Name: GLIBCXX_3.4.21
+  0x032c: Rev: 1  Flags: none  Index: 24  Cnt: 2  Name: GLIBCXX_3.4.22
+  0x0350: Rev: 1  Flags: none  Index: 25  Cnt: 2  Name: GLIBCXX_3.4.23
+  0x0374: Rev: 1  Flags: none  Index: 26  Cnt: 2  Name: GLIBCXX_3.4.24
+  0x0398: Rev: 1  Flags: none  Index: 27  Cnt: 2  Name: GLIBCXX_3.4.25
+  0x03bc: Rev: 1  Flags: none  Index: 28  Cnt: 2  Name: GLIBCXX_3.4.26
+  0x03e0: Rev: 1  Flags: none  Index: 29  Cnt: 2  Name: GLIBCXX_3.4.27
+  0x0404: Rev: 1  Flags: none  Index: 30  Cnt: 2  Name: GLIBCXX_3.4.28
+  0x0428: Rev: 1  Flags: none  Index: 31  Cnt: 2  Name: GLIBCXX_3.4.29
+  0x044c: Rev: 1  Flags: none  Index: 32  Cnt: 2  Name: GLIBCXX_3.4.30
+  0x0470: Rev: 1  Flags: none  Index: 33  Cnt: 2  Name: GLIBCXX_3.4.31
+  0x0494: Rev: 1  Flags: none  Index: 34  Cnt: 2  Name: GLIBCXX_3.4.32
+  0x04b8: Rev: 1  Flags: none  Index: 35  Cnt: 2  Name: GLIBCXX_3.4.33
+  0x04dc: Rev: 1  Flags: none  Index: 36  Cnt: 1  Name: CXXABI_1.3
+  0x04f8: Rev: 1  Flags: none  Index: 37  Cnt: 2  Name: CXXABI_1.3.1
+  0x051c: Rev: 1  Flags: none  Index: 38  Cnt: 2  Name: CXXABI_1.3.2
+  0x0540: Rev: 1  Flags: none  Index: 39  Cnt: 2  Name: CXXABI_1.3.3
+  0x0564: Rev: 1  Flags: none  Index: 40  Cnt: 2  Name: CXXABI_1.3.4
+  0x0588: Rev: 1  Flags: none  Index: 41  Cnt: 2  Name: CXXABI_1.3.5
+  0x05ac: Rev: 1  Flags: none  Index: 42  Cnt: 2  Name: CXXABI_1.3.6
+  0x05d0: Rev: 1  Flags: none  Index: 43  Cnt: 2  Name: CXXABI_1.3.7
+  0x05f4: Rev: 1  Flags: none  Index: 44  Cnt: 2  Name: CXXABI_1.3.8
+  0x0618: Rev: 1  Flags: none  Index: 45  Cnt: 2  Name: CXXABI_1.3.9
+  0x063c: Rev: 1  Flags: none  Index: 46  Cnt: 2  Name: CXXABI_1.3.10
+  0x0660: Rev: 1  Flags: none  Index: 47  Cnt: 2  Name: CXXABI_1.3.11
+  0x0684: Rev: 1  Flags: none  Index: 48  Cnt: 2  Name: CXXABI_1.3.12
+  0x06a8: Rev: 1  Flags: none  Index: 49  Cnt: 2  Name: CXXABI_1.3.13
+  0x06cc: Rev: 1  Flags: none  Index: 50  Cnt: 2  Name: CXXABI_1.3.14
+  0x06f0: Rev: 1  Flags: none  Index: 51  Cnt: 2  Name: CXXABI_1.3.15
+  0x0714: Rev: 1  Flags: none  Index: 52  Cnt: 1  Name: CXXABI_TM_1
+  0x0010:   Name: GLIBC_2.17  Flags: none  Version: 58
+  0x0030:   Name: GLIBC_2.38  Flags: none  Version: 65
+  0x0040:   Name: GLIBC_2.25  Flags: none  Version: 63
+  0x0050:   Name: GLIBC_2.18  Flags: none  Version: 62
+  0x0060:   Name: GLIBC_2.32  Flags: none  Version: 60
+  0x0070:   Name: GLIBC_2.33  Flags: none  Version: 59
+  0x0080:   Name: GLIBC_2.36  Flags: none  Version: 56
+  0x0090:   Name: GLIBC_2.17  Flags: none  Version: 55
+  0x00a0:   Name: GLIBC_2.34  Flags: none  Version: 54
+  0x00c0:   Name: GCC_4.2.0  Flags: none  Version: 64
+  0x00d0:   Name: GCC_3.3  Flags: none  Version: 61
+  0x00e0:   Name: GCC_3.0  Flags: none  Version: 57
+  0x00f0:   Name: GCC_4.5.0  Flags: none  Version: 53
