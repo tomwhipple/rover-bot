@@ -48,7 +48,7 @@ run bash "$script"
 [ "$rc" = 64 ] || fail "no arguments: exit $rc, wanted 64"
 
 # 3. The prefix keys: stable, and different per target.
-k1=$(bash "$script" --print-key host); k2=$(bash "$script" --print-key host); kp=$(bash "$script" --print-key pi)
+k1=$(bash "$script" --print-key host); k2=$(bash "$script" --print-key host); kp=$(bash "$script" --print-key pi); k_cross=$(bash "$script" --print-key pi-cross)
 [ "$k1" = "$k2" ] || fail "--print-key is not stable"
 [ "$k1" != "$kp" ] || fail "--print-key is the same for host and pi"
 case $k1 in 5.1.0-*-host) ;; *) fail "--print-key host: $k1" ;; esac
@@ -90,5 +90,20 @@ run OPENCV_TEST_TARBALL_SHA256="$fake_sha" OPENCV_BUILD_ROOT="$t/build" OPENCV_U
 [ "$rc" != 0 ] || fail "a fake tree was accepted"
 say_has "not the reviewed one" "fake tree"
 [ ! -e "$t/prefix/fresh" ] || fail "a refused build left a prefix"
+
+# 9. pi-cross (#56): the Pi's flags, so the Pi's flags hash, under its own key; --out is required for it
+# and only for it; the reviewed-tarball check comes first and writes nothing to --out.
+[ "${kp%-pi}" = "${k_cross%-pi-cross}" ] || fail "pi-cross has another flags hash than pi: $k_cross vs $kp"
+case $k_cross in 5.1.0-*-pi-cross) ;; *) fail "--print-key pi-cross: $k_cross" ;; esac
+run bash "$script" "$t/fake.tar.gz" /opt/rover/opencv-5.1.0 pi-cross
+[ "$rc" = 64 ] || fail "pi-cross without --out: exit $rc, wanted 64"
+run bash "$script" --out "$t/cross/opencv" "$t/fake.tar.gz" "$t/prefix/opencv" host
+[ "$rc" = 64 ] || fail "--out with host: exit $rc, wanted 64"
+run bash "$script" --out cross/opencv "$t/fake.tar.gz" /opt/rover/opencv-5.1.0 pi-cross
+[ "$rc" = 1 ] || fail "a relative --out: exit $rc, wanted 1"
+run bash "$script" --out "$t/cross/opencv" "$t/fake.tar.gz" /opt/rover/opencv-5.1.0 pi-cross
+[ "$rc" = 1 ] || fail "pi-cross, wrong sha256: exit $rc, wanted 1"
+say_has "Refusing to build it" "pi-cross, wrong sha256"
+[ ! -e "$t/cross" ] || fail "pi-cross, wrong sha256: something was created at --out"
 
 echo "build-opencv: ok"

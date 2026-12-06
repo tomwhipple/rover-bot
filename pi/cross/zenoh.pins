@@ -1,0 +1,8 @@
+# zenoh-c and zenoh-cpp 1.10.2 for the Pi, as the release's Debian packages (zips of .debs): what
+# `libzenohc-dev` and `libzenohcpp-dev` on the Pi are named after (pi/deploy.sh). Not Debian's own
+# packages: Debian has no zenoh. Nothing reads these until the review of them is recorded
+# (~/code/claude-runs/reviews/rover-bot-56-cross-build.request.md, "Part B").
+#
+# sha256 (the release asset digest from the GitHub API)  file name  URL
+52ff50ed232d95d7cdd6fef7732e10ba1a3e2a976c56ac97efb52aa3cee95dad  libzenohc-1.10.2-aarch64-unknown-linux-gnu-debian.zip  https://github.com/eclipse-zenoh/zenoh-c/releases/download/1.10.2/libzenohc-1.10.2-aarch64-unknown-linux-gnu-debian.zip
+82364dfabadee3c12cbabd2d61a59a2a30fed1f07d22c4888ba78ef4ec10f622  zenohcpp-1.10.2-debian.zip  https://github.com/eclipse-zenoh/zenoh-cpp/releases/download/1.10.2/zenohcpp-1.10.2-debian.zip

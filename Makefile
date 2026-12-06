@@ -18,6 +18,9 @@
 ## PY=path        the Python interpreter (default: robo-control's .venv): sim-test, roverd-test, mypy, hw-check
 ## PYTEST_WORKERS=n  pytest-xdist workers for sim-test and roverd-test (default 8, a capped count; 0 = one process)
 ## PREPUSH_SERIAL=1  prepush: run the gates one at a time, not side by side
+## CROSS_OUT=dir  where cross-build and cross-opencv put what they build (default build/pi)
+## CROSS_WERROR=0|1  cross-build: 1 builds roverd with -Werror (default 0, as deploy builds it on the Pi)
+## CROSS_VISION=0|1  cross-build: 0 leaves out pi/vision's test and benchmark, which need `make cross-opencv` first (default 1)
 ## ROVERD_SANITIZE=1  build roverd with ASan/UBSan into build/roverd-asan, beside build/roverd (roverd, roverd-test)
 
 # Everything for the rover is built on the Pi, in ~/$(PI_DIR) there.
@@ -48,4 +51,4 @@ ROBO_CONTROL_DIR ?= ../robo-control
 PY               ?= $(ROBO_CONTROL_DIR)/.venv/bin/python
 SIM              ?= 1
 
-include mk/run.mk mk/build.mk mk/firmware.mk mk/roverd.mk mk/pi.mk mk/opencv.mk mk/test.mk mk/check.mk mk/housekeeping.mk
+include mk/run.mk mk/build.mk mk/firmware.mk mk/roverd.mk mk/pi.mk mk/opencv.mk mk/cross.mk mk/test.mk mk/check.mk mk/housekeeping.mk

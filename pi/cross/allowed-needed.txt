@@ -1,0 +1,13 @@
+# The shared libraries a cross-built program may name as NEEDED (pi/cross/check-binaries.sh). Each is
+# on the Pi: the first five with the system, libprotobuf.so.32 and libturbojpeg.so.0 as Debian
+# packages (libprotobuf32t64, libturbojpeg0), libzenohc.so as the zenoh-c 1.10.2 package. Anything
+# else (a library of the image's that the Pi lacks) is an error.
+libc.so.6
+libm.so.6
+libstdc++.so.6
+libgcc_s.so.1
+ld-linux-aarch64.so.1
+libprotobuf.so.32
+libz.so.1
+libzenohc.so
+libturbojpeg.so.0
