@@ -93,7 +93,9 @@ land and only what they feed rebuilds.
   `make board-clock` runs it alone (`ARGS=--check` only reports). It also runs `pi/board-imu.sh`, which
   makes the `i2c-dev` module load at boot — user programs reach the rover's BNO085 IMU (at 0x4B on
   I2C bus 1) through `/dev/i2c-1`, which exists only while it is loaded — and reports whether the
-  IMU answers; `make board-imu` runs it alone (`ARGS=--check` only reports). The deploy also builds
+  IMU answers. It also sets the I2C bus speed (`dtparam=i2c_arm_baudrate=` in `config.txt`, 400 kHz by
+  default, `BOARD_IMU_BAUD=off` removes the line) and reports the speed the bus runs at; a change takes
+  effect at the next boot. `make board-imu` runs it alone (`ARGS=--check` only reports). The deploy also builds
   and installs `imu_dump` (`pi/imu/`, the BNO085 reader's tool, #43); `make imu-dump ARGS="--seconds 10
   --stats --quiet"` runs it on the Pi (it only reads the IMU: nothing moves, `roverd` is untouched;
   `--raw FILE` saves every packet for the host tests).
