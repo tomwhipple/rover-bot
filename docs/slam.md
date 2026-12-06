@@ -64,6 +64,10 @@ the telemetry.
 
 ## Where the rover is: odometry
 
+*Status 2026-12-06: built in `pi/slam/odometry.hpp` (one shared deadband, a gyro bias, STUCK and SLIP) and
+tested against the twin only; numbers in docs/2026-12-06-slam-odometry-twin.md. The pose is not yet
+published on the bus.*
+
 A filter holds the pose (x, y, heading), the forward and turning speeds, and the **surface
 gains** (below). It predicts from the wheels and is corrected by the camera, the sonar and the
 IMU.

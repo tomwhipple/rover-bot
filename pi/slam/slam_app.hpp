@@ -56,9 +56,25 @@ struct Capacities {
   std::size_t rec_bus = 512;
   std::size_t core_bus = 256;
   std::size_t rec_notes = 64;
+  std::size_t odom_rows = 256;  // the filter's frame results to the main thread (odom.csv): 17 s at 15 Hz; a full queue drops
 };
 
 inline void name_thread(const char* name) { pthread_setname_np(pthread_self(), name); }
+
+// rs-core's results to the main thread, through a queue: never blocks (a full queue drops the result).
+class ResultRing : public ResultSink {
+ public:
+  explicit ResultRing(SpscRing<FrameResult>* ring) : ring_(ring) {}
+  void on_result(const FrameResult& r) override {
+    if (FrameResult* slot = ring_->claim()) {
+      *slot = r;
+      ring_->publish();
+    }
+  }
+
+ private:
+  SpscRing<FrameResult>* ring_;
+};
 
 // The bus thread's way in: a message's kind (EventKind), its arrival time and bytes. The zenoh
 // callbacks may run on several threads at once; the lock serialises them for the two copies into the
@@ -178,6 +194,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         rec_bus_(parts.cap.rec_bus),
         core_bus_(parts.cap.core_bus),
         rec_notes_(parts.cap.rec_notes),
+        odom_rows_(parts.cap.odom_rows),
         ingest_(writer != nullptr ? &rec_bus_ : nullptr, &core_bus_),
         source_(parts.url, stop_, parts.source) {}
 
@@ -186,6 +203,17 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   ~Slam() { stop(); }
 
   BusIngest& ingest() { return ingest_; }
+
+  // The oldest frame result rs-core has made that the caller has not taken, or false. For the thread that
+  // writes odom.csv (one consumer): the core never waits for it, a full queue counts a drop.
+  bool pop_result(FrameResult* out) {
+    FrameResult* r = odom_rows_.front();
+    if (r == nullptr) return false;
+    *out = *r;
+    odom_rows_.pop();
+    return true;
+  }
+  std::uint64_t results_dropped() const { return odom_rows_.dropped(); }
   const std::atomic<bool>& stop_flag() const { return stop_; }
   const FrameSourceStats& source_stats() const { return source_.stats(); }
   const RecorderStats& recorder_stats() const { return rec_stats_; }
@@ -388,7 +416,9 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // ---- core thread ----
   void core_main() {
     name_thread("rs-core");
-    Core core(parts_.core, parts_.tracker, nullptr);
+    ResultRing results(&odom_rows_);
+    Core core(parts_.core, parts_.tracker, &results);
+    core.set_clock(&boot_ns);  // the filter's cost per frame
     for (;;) {
       const bool done = producers_done_.load(std::memory_order_acquire);
       bool any = false;
@@ -471,6 +501,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   SpscRing<BusMsg> rec_bus_;
   SpscRing<BusMsg> core_bus_;
   SpscRing<NoteMsg> rec_notes_;
+  SpscRing<FrameResult> odom_rows_;
   BusIngest ingest_;
 
   std::atomic<bool> stop_{false};

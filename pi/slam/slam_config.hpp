@@ -23,6 +23,9 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
   c.pan_sign = std::stod(conf.at("slam_pan_sign"));
   c.gyro_gap_ns = static_cast<std::int64_t>(std::stoi(conf.at("slam_gyro_gap_ms"))) * 1000000;
   c.pan_lag_ns = static_cast<std::int64_t>(std::stoi(conf.at("slam_pan_lag_ms"))) * 1000000;
+  c.odom.wheel_lag_ns = static_cast<double>(std::stoi(conf.at("slam_wheel_lag_ms"))) * 1e6;
+  c.odom.track_m = std::stod(conf.at("slam_track_mm")) / 1000.0;
+  c.odom.head_ahead_m = std::stod(conf.at("slam_cam_ahead_mm")) / 1000.0 - c.odom.cam_ahead_of_head_m;
   return c;
 }
 
@@ -31,7 +34,7 @@ inline std::string geometry_text(const CameraConfig& c) {
   char buf[200];
   std::snprintf(buf, sizeof buf, "focal %.1f px at %d wide, height %.3f m, tilt %.1f deg down, %s", c.focal_px_full, c.full_width,
                 c.height_m, c.tilt_deg,
-                c.calibrated ? "calibrated" : "UNCALIBRATED (height and tilt are placeholders, rover-bot#39)");
+                c.calibrated ? "calibrated" : "measured by hand, not calibrated (height and tilt: ruler, to about a cm; rover-bot#39)");
   return buf;
 }
 

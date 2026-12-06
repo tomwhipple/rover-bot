@@ -16,9 +16,11 @@ frame before.
 
 ## What the camera's geometry is, and is not
 
-The camera height (0.28 m) and tilt (0, level) are placeholders: rover-bot#39 has not measured
-them. Every floor number below scales with that height and every output row carries
-`floor_calibrated = 0`; `slam-replay` and `roverslam` print "UNCALIBRATED". The focal length is the
+(Updated 2026-12-06: the figures below were taken with the 0.28 m placeholder; the owner has since measured
+the real rover's lens at about 0.165 m, level, by ruler, and the defaults are now those. The twin's own
+camera is still 0.28 m.) The camera height (0.28 m here) and tilt (0, level) were placeholders.
+Every floor number below scales with that height and every output row carries
+`floor_calibrated = 0`; `slam-replay` and `roverslam` print "measured by hand, not calibrated". The focal length is the
 first calibration's 632 px at 648 wide (316 px at the half-size frames). The far-field turn does
 not depend on height or tilt.
 

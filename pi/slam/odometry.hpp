@@ -1,0 +1,829 @@
+// pi/slam/odometry.hpp: where the rover is. The motor model and an extended Kalman filter over the
+// camera front end's measurements, the gyro, the sonar and "no motion seen" (docs/slam.md, "Where the
+// rover is: odometry" and "Surfaces"; rover-bot#42). Plain C++ with fixed-size arrays: no OpenCV, no
+// bus, no clock, no allocation, no exceptions; one step() per camera frame: 2 microseconds on the lab
+// server, 23 on the Pi's Cortex-A72 (docs/2026-12-06-slam-odometry-twin.md).
+//
+// THE STATE (9 numbers; units m, rad, s, V)
+//   x, y, heading    the pose in the odometry frame (starts at the origin, heading 0, x ahead, y left,
+//                    heading counter-clockwise), of the middle of the axle
+//   v, w             forward speed and turning speed (left positive) of the body, at the frame's time
+//   gl, gr           the motor model's gain per side, m/s per volt: the surface decides it
+//   db               the deadband in volts, ONE for both sides (see below)
+//   bias             the gyro's yaw bias, rad/s
+//
+// THE MOTOR MODEL. A wheel's target speed is  gain * (volts - deadband)  while volts exceed the
+// deadband (0 below it), with  volts = (pack - 2.6) * |pwm| / 255  and the sign of the PWM, as in the
+// design. The body's target is v* = (sL + sR)/2 and w* = (sR - sL)/track; the body follows it as a first
+// order lag of time constant tau (the motors and the mass: the twin travels 0.04 to 0.17 m after a
+// command ends). Each piece of a frame's interval that has its own State (PWM and pack) is advanced
+// exactly (the lag's exponential), so the prediction does not depend on where the 20 Hz State samples
+// fall. The PWM that acts at time t is the one State gave at t - wheel_lag (the camera's clock
+// against the bus's: 44 ms measured on the pan, docs/2026-12-06-slam-front-end.md).
+//
+// ONE DEADBAND, TWO GAINS. Both wheels run on the same floor, so the deadband (the rolling and
+// friction torque the motors must beat) is the floor's, not the wheel's; the wheels differ in their
+// motors, which is a gain. Watching one PWM level, a gain and a deadband cannot be told apart (only
+// gain * (volts - deadband) is seen), so a second deadband would be a state nothing measures. The
+// deadband has a prior and moves slowly; the gains absorb a change of floor within seconds
+// (OdomConfig::q_gain) and carry the wheel mismatch of #29 (a curve is gr != gl).
+//
+// THE UPDATE. Every measurement is a scalar with its own noise and a chi-square gate (innovation^2
+// over its variance, OdomConfig::gate), applied one after another in the Joseph form, so the
+// covariance stays symmetric and positive. A measurement may be absent. In order:
+//   gyro         the turn over the frame (w + bias) * dt; noise 0.2 mrad + 2 % of the turn
+//   far turn     the image's far-field turn less the head's: w * dt; noise 0.4 mrad, plus 0.1 rad per
+//                metre driven and 1 times the turn itself (the camera is ahead of the axle: pivoting, the
+//                far points' parallax costs the twin's far turn 7 to 28 % of the turn; straight, it is the
+//                better of the two turns to 0.3 to 0.5 mrad a frame)
+//   floor turn   the same from the floor fit, 2 mrad (scaled by the inliers, the fit's quality and its
+//                residual) plus 10 % of the turn (the twin's fit: 1.4 to 2.4 mrad straight, 2.4 mrad or
+//                more pivoting); used when the head is still
+//   floor left   the camera's sideways motion: not a state, a check of "no skid and the fit is sane":
+//                it is the lever arm (the mast is ahead of the axle) times the turn, with 2 mm noise;
+//                a floor fit that fails it is not used this frame
+//   floor fwd    the camera's forward motion, metres a frame: 1.5 mm scaled by sqrt(40/inliers) and by
+//                the fit's quality, plus 3 % (10 % while the camera height is not calibrated)
+//   sonar        range-rate, as forward motion: only with the head at centre, the reading in range and
+//                on one object (no jump) for a few frames, driving at it (no turning); 1.2 cm noise
+//                plus 10 % (the cone sees a wall's nearest point, not the one ahead)
+//   no motion    the front end says nothing moved: v and w are zero, noise 0.01; the pose does not
+//                advance. While the wheels are driven this is the STUCK signature and the gains are
+//                held (a consider update: the gains' covariance is used, their values do not move),
+//                else a stuck wheel would teach the model a floor of zero grip.
+// A measurement that fails its gate four frames in a row is let in with the noise raised until it just
+// passes: the floor changed under the model (the gain's own step) and the model must follow.
+//
+// FLAGS. STUCK: wheels driven (volts over stuck_min_volts) with the camera saying no motion, the
+// gyro still and the sonar not changing, for stuck_time; it ends when the camera sees motion on two
+// frames or the wheels have been off for a second. SLIP: the floor's forward motion under slip_ratio of
+// what the model, before it learns from this frame, said, for three frames (not stuck); the noise on the
+// speed and gains is raised while it lasts. VISION_LOST: no camera measurement for eight frames.
+// LOST: the pose's standard deviation is over a metre or the heading's over 0.5 rad. Each change of
+// STUCK, SLIP and VISION_LOST is an event for the frame it happened on.
+#ifndef ROVER_SLAM_ODOMETRY_HPP
+#define ROVER_SLAM_ODOMETRY_HPP
+
+#include <cmath>
+#include <cstdint>
+
+namespace rover {
+namespace slam {
+
+constexpr int kOdomN = 9;  // the state's size: OdometryFilter::OdomIndex names its entries
+
+// Flags in OdomOut::flags, and the events (the same bits, `begin` and `end` of each) in OdomOut::events.
+enum OdomFlag : std::uint32_t { kFlagStuck = 1, kFlagSlip = 2, kFlagVisionLost = 4, kFlagLost = 8 };
+enum OdomEvent : std::uint32_t {
+  kEventStuckBegin = 1,
+  kEventStuckEnd = 2,
+  kEventSlipBegin = 4,
+  kEventSlipEnd = 8,
+  kEventVisionLost = 16,
+  kEventVisionRegained = 32,
+};
+
+// The measurements, as bits of OdomOut::used (applied) and OdomOut::gated (offered and refused).
+enum OdomMeasurement : std::uint32_t {
+  kMeasFloorFwd = 1,
+  kMeasFloorLeft = 2,
+  kMeasFloorTurn = 4,
+  kMeasFarTurn = 8,
+  kMeasGyro = 16,
+  kMeasSonar = 32,
+  kMeasNoMotion = 64,
+  kMeasReacquired = 128,  // some measurement was let in with its noise raised after four refusals
+};
+
+struct OdomConfig {
+  // The motor model.
+  double drop_v = 2.6;        // the driver's drop: volts = (pack - drop) * |pwm| / 255
+  double track_m = 0.18;      // the wheels' separation (nominal, the twin's; not measured on the rover)
+  double tau_s = 0.15;        // the body's speed follows the model's target with this time constant
+  double wheel_lag_ns = 44e6; // the PWM acting at t is State's at t - this
+  // Where the camera is, for the floor fit's sideways check and its turn's lever arm: the head's axis
+  // ahead of the axle, and the camera ahead of the head's axis. The twin's; the rover's are not measured.
+  double head_ahead_m = 0.08;
+  double cam_ahead_of_head_m = 0.05;
+
+  // The start: the prior of the states that are not the pose.
+  double gain0 = 0.07, gain_sigma0 = 0.04;          // m/s per volt
+  double deadband0 = 0.8, deadband_sigma0 = 0.3;    // V (real floor-02/03: at two PWM levels gain and deadband ride a ridge, so it is held near its prior)
+  double bias_sigma0 = 0.005;                       // rad/s (0.3 deg/s: a BNO085 after a restart, before it has calibrated)
+  double v_sigma0 = 0.05, w_sigma0 = 0.1;
+  double gain_min = 0.005, gain_max = 0.2, deadband_max = 1.3;
+
+  // Process noise: standard deviation per square root of a second.
+  double q_v = 0.35;        // m/s: what the model does not know of the speed
+  double q_w = 0.6;         // rad/s
+  double q_gain = 0.025;    // m/s/V: how fast the floor may change the gain (tuned: docs/2026-12-06-slam-odometry-twin.md)
+  double q_gain_diff = 0.004;  // m/s/V: how fast the two sides' gains may part (the motors', not the floor's)
+  double q_deadband = 0.004;  // V
+  double q_bias = 2e-5;     // rad/s
+  double q_pose = 1e-4;     // m and rad, per sqrt(s): what the pose integration itself loses
+  double slip_noise_factor = 3.0;  // the speed's and the gains' process noise are this times larger while SLIP
+  double unknown_wheels_factor = 3.0;  // and while State is missing for part of the frame
+
+  // The measurements' noise (see the header).
+  double gyro_sigma = 2e-4, gyro_scale_sigma = 0.02;
+  // The twin's front end (docs/2026-12-06-slam-odometry-twin.md): on a straight drive the far turn is good to
+  // 0.3-0.5 mrad a frame and the floor fit's turn to 1.4-2.4; pivoting, the far turn loses 7-28 % of the turn
+  // (the camera is off the axis: parallax) and the floor fit's turn is good to 2.4 mrad or more.
+  double far_sigma = 4e-4, far_parallax_per_m = 0.1, far_turn_rel = 1.0;
+  double floor_turn_sigma = 2e-3, floor_turn_rel = 0.1;
+  double floor_rms_ok_px = 0.3;  // a fit's residual up to this is clean; above it the noise grows with the residual cubed (up to 30 times)
+  double floor_fwd_sigma = 1.5e-3, floor_rel_sigma = 0.03, floor_rel_sigma_uncalibrated = 0.10;
+  double floor_left_sigma = 2e-3, lever_arm_sigma_m = 0.03;
+  double sonar_sigma_m = 0.012, sonar_rel_sigma = 0.10;
+  double zero_v_sigma = 0.01, zero_w_sigma = 0.01;
+  double floor_min_quality = 0.3;
+  int floor_min_inliers = 12;
+  double pan_still_rad = 0.005;   // the floor fit is used when the head turned less than this over the frame (0.3 deg)
+  double gate = 9.0;              // chi-square, one degree of freedom (3 sigma)
+  int reacquire_after = 4;        // consecutive refusals of one measurement before it is let in with raised noise
+
+  // The sonar's conditions.
+  double sonar_pan_max_rad = 0.05;   // head within 3 deg of straight ahead
+  double sonar_jump_m = 0.06;        // a reading that moved more than this in a frame is another object
+  int sonar_steady_frames = 3;       // consecutive frames of readings without a jump
+  double sonar_min_m = 0.2, sonar_max_m = 3.5;
+  double sonar_min_speed = 0.04;     // driving, m/s
+  double sonar_max_turn = 0.02;      // and not turning: rad per frame
+
+  // The flags.
+  double stuck_floor_speed = 0.02;   // m/s: a floor fit slower than this counts as not moving, for STUCK
+  double stuck_floor_turn = 0.03;    // rad/s
+  double stuck_min_volts = 1.2;     // wheels driven: the larger side's volts over this (PWM about 40 at 11.8 V; the real rover drives at PWM 52)
+  double stuck_rms_unsure_px = 0.35; // a floor fit with a residual over this says nothing about the body for STUCK
+  double stuck_decay = 0.5;         // a frame that breaks the stuck conditions takes this many frames' time off the count (real floor: fits flicker)
+  double stuck_min_speed = 0.04;     // the model's target speed over this: the speed the lag of speeding up is judged against
+  double stuck_time_s = 0.5;
+  double stuck_gyro_still_rad = 0.004;   // per frame, 0.23 deg (3.4 deg/s at 15 Hz: a stuck real rover read 0.7 deg/s mean)
+  double stuck_sonar_still_m = 0.02;
+  double stuck_sonar_other_m = 0.08;     // a jump over this is another object, not a change the stuck rover would see
+  double stuck_release_off_s = 1.0;
+  double slip_ratio = 0.6;
+  int slip_frames = 3;
+  double slip_release_ratio = 0.8;
+  double slip_min_speed = 0.05;
+  double slip_settle_s = 0.5;        // the model's target must have held this long (the lag of speeding up is not slip)
+  int vision_lost_frames = 8;
+  double lost_pos_sigma_m = 1.0, lost_heading_sigma_rad = 0.5;
+  double max_dt_s = 1.0;             // a frame interval longer than this has its process noise scaled by dt/max_dt (never less)
+};
+
+// One piece of a frame's interval with one State: how long, the applied PWM (signed, 0..255 scale) of
+// each wheel, the pack voltage.
+struct WheelSeg {
+  double dt_s = 0;
+  double pwm_l = 0, pwm_r = 0;
+  double pack_v = 0;
+};
+constexpr int kMaxWheelSegs = 24;
+
+// Everything the filter takes for one frame (from the frame before to this one); the library builds it
+// from the front end's output, the gyro, the pan and the bus (slam_lib.hpp).
+struct OdomIn {  // NOLINT(clang-analyzer-optin.performance.Padding)
+  std::int64_t t_ns = 0;
+  double dt_s = 0;          // since the frame before; 0 on the first frame
+  WheelSeg segs[kMaxWheelSegs];
+  int n_segs = 0;
+  bool wheels_known = false;  // State covered the whole interval (else the rest is taken as no drive)
+
+  bool have_prev = false;   // the tracker had a frame before
+  bool no_motion = false;
+  bool floor_valid = false;
+  double floor_fwd_m = 0, floor_left_m = 0, floor_turn_rad = 0;
+  int floor_inliers = 0;
+  double floor_quality = 0;
+  double floor_rms_px = 0;       // the fit's rms residual: 0.1-0.25 on a clean fit on the twin, 0.5-0.7 at a texture boundary
+  bool floor_calibrated = false;
+  bool far_valid = false;
+  double far_turn_rad = 0;
+  bool pan_valid = false;
+  double pan_rad = 0;         // the head's angle over the frame (mean), + to the left
+  double pan_change_rad = 0;  // its change over the frame
+  bool gyro_valid = false;
+  double gyro_turn_rad = 0;
+  bool range_valid = false;   // a reading at both ends of the interval
+  double range_m = 0, range_prev_m = 0;
+};
+
+struct OdomOut {  // NOLINT(clang-analyzer-optin.performance.Padding)
+  bool valid = false;       // the filter has an estimate for this frame
+  std::int64_t t_ns = 0;
+  double x = 0, y = 0, heading = 0;   // m, m, rad in (-pi, pi]
+  double v = 0, w = 0;
+  double gain_l = 0, gain_r = 0, deadband = 0, gyro_bias = 0;
+  double pose_cov[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};  // x, y, heading, row-major
+  double sigma_v = 0, sigma_w = 0, sigma_gain_l = 0, sigma_gain_r = 0, sigma_deadband = 0, sigma_bias = 0;
+  double model_v = 0;       // the motor model's target forward speed over the frame, from the gains before this frame's updates
+  double pred_v = 0;        // the speed the model expected (with the lag), before the measurements
+  double meas_v = 0;        // the floor's forward motion over dt, when one was used
+  double slip_ratio = 0;    // meas_v / pred_v while both are over slip_min_speed, else 0
+  double stuck_s = 0;       // how long the stuck conditions have held
+  std::uint32_t flags = 0, events = 0, used = 0, gated = 0;
+  bool driven = false;
+};
+
+class OdometryFilter {
+ public:
+  // The state's entries: the pose, the forward and turning speed, the gains of the two sides, the deadband, the gyro's bias.
+  enum OdomIndex { kX = 0, kY, kTh, kV, kW, kGL, kGR, kDb, kBias };
+
+  explicit OdometryFilter(const OdomConfig& c = OdomConfig()) : cfg_(c) { reset(); }
+
+  const OdomConfig& config() const { return cfg_; }
+  std::uint64_t resets() const { return resets_; }
+
+  void reset() {
+    for (int i = 0; i < kOdomN; ++i) {
+      x_[i] = 0;
+      for (int j = 0; j < kOdomN; ++j) p_[i][j] = 0;
+    }
+    x_[kGL] = x_[kGR] = cfg_.gain0;
+    x_[kDb] = cfg_.deadband0;
+    p_[kX][kX] = p_[kY][kY] = p_[kTh][kTh] = 1e-8;
+    p_[kV][kV] = cfg_.v_sigma0 * cfg_.v_sigma0;
+    p_[kW][kW] = cfg_.w_sigma0 * cfg_.w_sigma0;
+    p_[kGL][kGL] = p_[kGR][kGR] = cfg_.gain_sigma0 * cfg_.gain_sigma0;
+    p_[kDb][kDb] = cfg_.deadband_sigma0 * cfg_.deadband_sigma0;
+    p_[kBias][kBias] = cfg_.bias_sigma0 * cfg_.bias_sigma0;
+    init_ = false;
+    v_prev_ = w_prev_ = pv_prev_ = pw_prev_ = 0;
+    flags_ = 0;
+    stuck_s_ = off_s_ = steady_s_ = prev_model_v_ = 0;
+    moving_frames_ = slip_frames_ = slip_ok_frames_ = vision_missing_ = steady_ = 0;
+    for (int i = 0; i < kMeasCount; ++i) refused_[i] = 0;
+  }
+
+  // Sets the start values of the gains (e.g. from the map's surface layer); keeps their prior sigma.
+  void set_gains(double gl, double gr) {
+    x_[kGL] = gl;
+    x_[kGR] = gr;
+  }
+
+  // One frame. The first call (dt_s == 0) starts the filter at the origin.
+  void step(const OdomIn& in, OdomOut* out) {
+    used_ = gated_ = events_ = 0;
+    driven_ = false;
+    pred_v_ = model_v_ = meas_v_ = ratio_ = 0;
+    if (!init_) {
+      init_ = true;
+      last_t_ = in.t_ns;
+      fill(in, out);
+      return;
+    }
+    const double dt = in.dt_s;
+    if (!(dt > 1e-4)) {  // time did not advance: nothing to do
+      fill(in, out);
+      return;
+    }
+    last_t_ = in.t_ns;
+    predict(in, dt);
+
+    const bool turning_gyro = in.gyro_valid && std::fabs(in.gyro_turn_rad - x_[kBias] * dt) > 0.004;
+    still_ = in.have_prev && in.no_motion && !turning_gyro;
+    // "Nearly still": the front end's still flag flickers at the noise floor when the body is held (sub-mm
+    // fits); a fit of under stuck_floor_speed, turning less than stuck_floor_turn, counts for the stuck test.
+    // While the head pans the floor fit is not a body measurement (it reads the head's turn as forward motion
+    // and turn: real floor-03), so such a frame says nothing against stillness; the gyro still does.
+    // A fit with a poor residual (real floor-03: the first frames after a sweep, 0.4 to 0.6 px against 0.05 to 0.2
+    // for a still body) is no evidence either way.
+    const bool head_moving = (in.pan_valid && std::fabs(in.pan_change_rad) >= cfg_.pan_still_rad) ||
+                             (in.floor_valid && in.floor_rms_px > cfg_.stuck_rms_unsure_px && !still_);
+    nearly_still_ = still_ || (in.have_prev && !turning_gyro &&
+                               (head_moving || (in.floor_valid && std::fabs(in.floor_fwd_m) < cfg_.stuck_floor_speed * dt &&
+                                                std::fabs(in.floor_turn_rad) < cfg_.stuck_floor_turn * dt)));
+    head_moving_ = head_moving;
+    hold_ = driven_ && nearly_still_;  // wheels driven, nothing moving: the gains must not learn zero grip from it
+    bool camera_used = false;
+    if (still_) {
+      // Nothing moved: v and w are zero. With the wheels driven that is STUCK, and the gains stay.
+      const bool hold = driven_;
+      zero_update(kV, cfg_.zero_v_sigma, hold);
+      zero_update(kW, cfg_.zero_w_sigma, hold);
+      used_ |= kMeasNoMotion;
+      camera_used = true;
+      if (in.gyro_valid) gyro_update(in, dt);
+    } else {
+      if (in.gyro_valid) gyro_update(in, dt);
+      if (in.have_prev) camera_used = camera_updates(in, dt);
+      sonar_update(in, dt);
+    }
+    integrate_pose(dt);
+    sanitize();
+    update_flags(in, dt, camera_used);
+    v_prev_ = still_ ? 0.0 : x_[kV];
+    w_prev_ = still_ ? 0.0 : x_[kW];
+    fill(in, out);
+  }
+
+  // For the tests: the state and covariance.
+  const double* state() const { return x_; }
+  double cov(int i, int j) const { return p_[i][j]; }
+
+ private:
+  static constexpr int kMeasCount = 7;
+  static double wrap(double a) {
+    const double two_pi = 6.283185307179586;
+    a = std::fmod(a + 3.141592653589793, two_pi);
+    if (a < 0) a += two_pi;
+    return a - 3.141592653589793;
+  }
+
+  // ---- prediction ----
+  void predict(const OdomIn& in, double dt) {
+    double dv_dv0 = 1, dw_dw0 = 1;
+    double dv_g[3] = {0, 0, 0}, dw_g[3] = {0, 0, 0};  // wrt gl, gr, db
+    double v = x_[kV], w = x_[kW];
+    const double gl = x_[kGL], gr = x_[kGR], db = x_[kDb];
+    double covered = 0, tv = 0, max_target = 0;
+    bool any_driven = false;
+    for (int s = 0; s < in.n_segs && s < kMaxWheelSegs; ++s) {
+      const WheelSeg& g = in.segs[s];
+      if (g.dt_s <= 0) continue;
+      advance(g.dt_s, g.pwm_l, g.pwm_r, g.pack_v, gl, gr, db, &v, &w, &dv_dv0, &dw_dw0, dv_g, dw_g, &tv, &max_target);
+      covered += g.dt_s;
+    }
+    if (covered < dt - 1e-6) {  // State did not cover the interval: no drive for the rest
+      advance(dt - covered, 0, 0, 0, gl, gr, db, &v, &w, &dv_dv0, &dw_dw0, dv_g, dw_g, &tv, &max_target);
+    }
+    // "Driven" is the wheels' voltage, not the model's speed: a stuck rover teaches the gains toward zero
+    // grip, and its model speed would then say it was never driven.
+    double max_volts = 0;
+    for (int s = 0; s < in.n_segs && s < kMaxWheelSegs; ++s) {
+      const WheelSeg& g = in.segs[s];
+      if (g.dt_s <= 0) continue;
+      const double pw = std::fmax(std::fabs(g.pwm_l), std::fabs(g.pwm_r));
+      max_volts = std::fmax(max_volts, (g.pack_v - cfg_.drop_v) * pw / 255.0);
+    }
+    any_driven = max_volts > cfg_.stuck_min_volts;
+    driven_ = any_driven;
+    model_v_ = tv / dt;
+    pred_v_ = 0.5 * (v_prev_ + v);
+    if (max_target > cfg_.stuck_min_speed && std::fabs(model_v_ - prev_model_v_) <= 0.15 * std::fmax(std::fabs(model_v_), 0.05)) steady_s_ += dt;
+    else steady_s_ = 0;
+    prev_model_v_ = model_v_;
+
+    // F: the identity but for the rows of v and w.
+    double f[kOdomN][kOdomN];
+    for (int i = 0; i < kOdomN; ++i)
+      for (int j = 0; j < kOdomN; ++j) f[i][j] = i == j ? 1.0 : 0.0;
+    f[kV][kV] = dv_dv0;
+    f[kV][kGL] = dv_g[0];
+    f[kV][kGR] = dv_g[1];
+    f[kV][kDb] = dv_g[2];
+    f[kW][kW] = dw_dw0;
+    f[kW][kGL] = dw_g[0];
+    f[kW][kGR] = dw_g[1];
+    f[kW][kDb] = dw_g[2];
+    double fp[kOdomN][kOdomN];
+    for (int i = 0; i < kOdomN; ++i)
+      for (int j = 0; j < kOdomN; ++j) {
+        double a = 0;
+        for (int k = 0; k < kOdomN; ++k) a += f[i][k] * p_[k][j];
+        fp[i][j] = a;
+      }
+    for (int i = 0; i < kOdomN; ++i)
+      for (int j = 0; j < kOdomN; ++j) {
+        double a = 0;
+        for (int k = 0; k < kOdomN; ++k) a += fp[i][k] * f[j][k];
+        p_[i][j] = a;
+      }
+    x_[kV] = v;
+    x_[kW] = w;
+
+    double infl = 1.0;
+    if (flags_ & kFlagSlip) infl = cfg_.slip_noise_factor;
+    if (in.n_segs == 0 || !in.wheels_known) infl *= cfg_.unknown_wheels_factor;
+    const double tscale = dt > cfg_.max_dt_s ? dt / cfg_.max_dt_s : 1.0;
+    const double q = dt * tscale;
+    p_[kV][kV] += cfg_.q_v * cfg_.q_v * q * infl;
+    p_[kW][kW] += cfg_.q_w * cfg_.q_w * q * infl;
+    // The gains move together with the floor (q_gain, fast) and apart only as the motors do (q_gain_diff, slow):
+    // process noise of a common part c on both and a differential part d of opposite sign.
+    const double qc = cfg_.q_gain * cfg_.q_gain * q * infl, qd = cfg_.q_gain_diff * cfg_.q_gain_diff * q * infl;
+    p_[kGL][kGL] += qc + qd;
+    p_[kGR][kGR] += qc + qd;
+    p_[kGL][kGR] += qc - qd;
+    p_[kGR][kGL] += qc - qd;
+    p_[kDb][kDb] += cfg_.q_deadband * cfg_.q_deadband * q;
+    p_[kBias][kBias] += cfg_.q_bias * cfg_.q_bias * q;
+    p_[kX][kX] += cfg_.q_pose * cfg_.q_pose * q;
+    p_[kY][kY] += cfg_.q_pose * cfg_.q_pose * q;
+    p_[kTh][kTh] += cfg_.q_pose * cfg_.q_pose * q;
+    // The previous speed enters the pose through the mean speed; its own variance is not in the state any more.
+    const double sv2 = pv_prev_ * 0.25 * dt * dt;
+    p_[kX][kX] += sv2;
+    p_[kY][kY] += sv2;
+  }
+
+  // Advances v and w over one piece of constant PWM, and their derivatives wrt the previous v and w and
+  // the parameters; adds the model's target forward speed times the time to *tv.
+  void advance(double dt, double pwm_l, double pwm_r, double pack, double gl, double gr, double db, double* v, double* w,
+               double* dv_dv0, double* dw_dw0, double* dv_g, double* dw_g, double* tv, double* max_target) const {
+    const double volts = (pack > cfg_.drop_v ? pack - cfg_.drop_v : 0.0) / 255.0;
+    const double ol = volts * std::fabs(pwm_l) - db, or_ = volts * std::fabs(pwm_r) - db;
+    const double sl = pwm_l < 0 ? -1.0 : 1.0, sr = pwm_r < 0 ? -1.0 : 1.0;
+    const bool on_l = ol > 0, on_r = or_ > 0;
+    const double ul = on_l ? sl * gl * ol : 0.0, ur = on_r ? sr * gr * or_ : 0.0;
+    const double dul_dg = on_l ? sl * ol : 0.0, dur_dg = on_r ? sr * or_ : 0.0;
+    const double dul_dd = on_l ? -sl * gl : 0.0, dur_dd = on_r ? -sr * gr : 0.0;
+    const double uv = 0.5 * (ul + ur), uw = (ur - ul) / cfg_.track_m;
+    const double a = std::exp(-dt / cfg_.tau_s), b = 1.0 - a;
+    *v = a * *v + b * uv;
+    *w = a * *w + b * uw;
+    *dv_dv0 *= a;
+    *dw_dw0 *= a;
+    dv_g[0] = a * dv_g[0] + b * 0.5 * dul_dg;
+    dv_g[1] = a * dv_g[1] + b * 0.5 * dur_dg;
+    dv_g[2] = a * dv_g[2] + b * 0.5 * (dul_dd + dur_dd);
+    dw_g[0] = a * dw_g[0] - b * dul_dg / cfg_.track_m;
+    dw_g[1] = a * dw_g[1] + b * dur_dg / cfg_.track_m;
+    dw_g[2] = a * dw_g[2] + b * (dur_dd - dul_dd) / cfg_.track_m;
+    *tv += uv * dt;
+    const double m = std::fmax(std::fabs(ul), std::fabs(ur));
+    if (m > *max_target) *max_target = m;
+  }
+
+  // ---- the camera's motion model ----
+  // The camera's motion over a frame in its own axes at the start, for the body's mean speed over the
+  // frame: s metres along the heading and dth radians of turn; pan the head's angle. fwd and left, and
+  // their derivatives wrt s and dth.
+  struct CamMotion {
+    double fwd, left, dfwd_ds, dfwd_dth, dleft_ds, dleft_dth;
+  };
+  CamMotion cam_motion(double s, double dth, double pan) const {
+    const double px = cfg_.head_ahead_m + cfg_.cam_ahead_of_head_m * std::cos(pan);
+    const double py = cfg_.cam_ahead_of_head_m * std::sin(pan);
+    const double ch = std::cos(0.5 * dth), sh = std::sin(0.5 * dth);
+    const double dx = s * ch - dth * py - 0.5 * dth * dth * px;
+    const double dy = s * sh + dth * px - 0.5 * dth * dth * py;
+    const double ddx_ds = ch, ddy_ds = sh;
+    const double ddx_dth = -0.5 * s * sh - py - dth * px, ddy_dth = 0.5 * s * ch + px - dth * py;
+    const double cp = std::cos(pan), sp = std::sin(pan);
+    CamMotion m;
+    m.fwd = dx * cp + dy * sp;
+    m.left = -dx * sp + dy * cp;
+    m.dfwd_ds = ddx_ds * cp + ddy_ds * sp;
+    m.dfwd_dth = ddx_dth * cp + ddy_dth * sp;
+    m.dleft_ds = -ddx_ds * sp + ddy_ds * cp;
+    m.dleft_dth = -ddx_dth * sp + ddy_dth * cp;
+    return m;
+  }
+
+  // ---- updates ----
+  // A scalar update: h the row of the measurement's Jacobian, innov = z - h(x), r its variance. consider
+  // keeps the gains' and the deadband's values (their covariance is still used). kind indexes the refusal
+  // count (-1: none); gate_it false takes the measurement whatever the innovation. Returns whether it was applied.
+  bool update(const double (&h)[kOdomN], double innov, double r, int kind, bool gate_it, bool consider, double* nis_out = nullptr) {
+    double a[kOdomN];
+    double s = r;
+    for (int i = 0; i < kOdomN; ++i) {
+      double t = 0;
+      for (int j = 0; j < kOdomN; ++j) t += p_[i][j] * h[j];
+      a[i] = t;
+      s += h[i] * t;
+    }
+    if (!(s > 1e-18) || !std::isfinite(s) || !std::isfinite(innov)) return false;
+    double nis = innov * innov / s;
+    if (nis_out != nullptr) *nis_out = nis;
+    if (gate_it && nis > cfg_.gate) {
+      if (kind >= 0 && ++refused_[kind] >= cfg_.reacquire_after) {
+        // Let it in, with the noise raised until it just passes.
+        const double r2 = innov * innov / cfg_.gate - (s - r);
+        if (r2 > r) {
+          s = s - r + r2;
+          used_ |= kMeasReacquired;
+        } else {
+          return false;
+        }
+      } else {
+        return false;
+      }
+    }
+    if (kind >= 0) refused_[kind] = 0;
+    double k[kOdomN];
+    for (int i = 0; i < kOdomN; ++i) k[i] = a[i] / s;
+    if (consider || hold_) k[kGL] = k[kGR] = k[kDb] = 0;
+    // The pose is only dead-reckoned from the speeds: a measurement of this frame's speed must not reach back
+    // into the pose of the frames before (their speeds were integrated as if known). Its covariance is still used.
+    k[kX] = k[kY] = k[kTh] = 0;
+    for (int i = 0; i < kOdomN; ++i) x_[i] += k[i] * innov;
+    // Joseph form for any gain K: P - K a' - a K' + s K K'
+    double np[kOdomN][kOdomN];
+    for (int i = 0; i < kOdomN; ++i)
+      for (int j = 0; j < kOdomN; ++j) np[i][j] = p_[i][j] - k[i] * a[j] - a[i] * k[j] + s * k[i] * k[j];
+    for (int i = 0; i < kOdomN; ++i)
+      for (int j = 0; j <= i; ++j) {
+        const double m = 0.5 * (np[i][j] + np[j][i]);
+        p_[i][j] = p_[j][i] = m;
+      }
+    return true;
+  }
+
+  void zero_update(int idx, double sigma, bool consider) {
+    double h[kOdomN] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    h[idx] = 1;
+    update(h, 0.0 - x_[idx], sigma * sigma, -1, false, consider);
+  }
+
+  void gyro_update(const OdomIn& in, double dt) {
+    double h[kOdomN] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    h[kW] = 0.5 * dt;
+    h[kBias] = dt;
+    const double pred = 0.5 * dt * (w_prev_ + x_[kW]) + dt * x_[kBias];
+    const double sig = cfg_.gyro_sigma;
+    const double r = sig * sig + sq(cfg_.gyro_scale_sigma * in.gyro_turn_rad) + 0.25 * dt * dt * pw_prev_;
+    mark(kMeasGyro, update(h, in.gyro_turn_rad - pred, r, 4, true, false));
+  }
+
+  static double sq(double v) { return v * v; }
+
+  // Marks a measurement used or gated (not both).
+  void mark(int bit, bool applied) {
+    if (applied) used_ |= static_cast<std::uint32_t>(bit);
+    else gated_ |= static_cast<std::uint32_t>(bit);
+  }
+
+  bool camera_updates(const OdomIn& in, double dt) {
+    bool used_any = false;
+    const bool pan_still = !in.pan_valid || std::fabs(in.pan_change_rad) < cfg_.pan_still_rad;
+    const double pan = in.pan_valid ? in.pan_rad : 0.0;
+    const double pc = in.pan_valid ? in.pan_change_rad : 0.0;
+
+    // The turn from the far field (the better source standing still)...
+    if (in.far_valid) {
+      const double s_pred = dt * 0.5 * (v_prev_ + x_[kV]);
+      double h[kOdomN] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+      h[kW] = 0.5 * dt;
+      const double pred = 0.5 * dt * (w_prev_ + x_[kW]);
+      const double turn_mag = std::fmax(std::fabs(0.5 * dt * (w_prev_ + x_[kW])), std::fabs(in.floor_turn_rad));
+      const double r = sq(cfg_.far_sigma) + sq(cfg_.far_parallax_per_m * std::fabs(s_pred)) +
+                       sq(cfg_.far_turn_rel * turn_mag) + 0.25 * dt * dt * pw_prev_;
+      const bool ok = update(h, in.far_turn_rad - pc - pred, r, 3, true, false);
+      mark(kMeasFarTurn, ok);
+      used_any = used_any || ok;
+    }
+    // ...then the floor fit: its sideways motion must be what the turn and the lever arm say, or the fit
+    // is not trusted this frame; if it passes, its turn (when the far field gave none) and its forward motion.
+    const bool floor_ok = in.floor_valid && pan_still && in.floor_inliers >= cfg_.floor_min_inliers &&
+                          in.floor_quality >= cfg_.floor_min_quality;
+    if (!floor_ok) return used_any;
+    const double inl = 40.0 / static_cast<double>(in.floor_inliers > 0 ? in.floor_inliers : 1);
+    // A fit whose residual is far above a clean one's is a poor fit whatever its inlier count: at the twin's
+    // patch edge the residual was 0.5-0.7 px (clean: 0.1-0.25) while the speed read 2-3 times the true one.
+    const double rms_f = in.floor_rms_px > cfg_.floor_rms_ok_px ? in.floor_rms_px / cfg_.floor_rms_ok_px : 1.0;
+    const double scale = std::sqrt(inl > 1.0 ? inl : 1.0) * (1.0 + 2.0 * (1.0 - in.floor_quality)) *
+                         (rms_f * rms_f * rms_f < 30.0 ? rms_f * rms_f * rms_f : 30.0);
+    {
+      const double dth = dt * 0.5 * (w_prev_ + x_[kW]);
+      const double s = dt * 0.5 * (v_prev_ + x_[kV]);
+      const CamMotion m = cam_motion(s, dth, pan);
+      double h[kOdomN] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+      h[kV] = m.dleft_ds * 0.5 * dt;
+      h[kW] = m.dleft_dth * 0.5 * dt;
+      const double r = sq(cfg_.floor_left_sigma * scale) + sq(cfg_.lever_arm_sigma_m * dth);
+      // gated, never let in after refusals: a fit that fails the check is dropped
+      const bool ok = update(h, in.floor_left_m - m.left, r, -1, true, false);
+      mark(kMeasFloorLeft, ok);
+      if (!ok) return used_any;
+    }
+    {
+      double h[kOdomN] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+      h[kW] = 0.5 * dt;
+      const double pred = 0.5 * dt * (w_prev_ + x_[kW]);
+      const double turn_mag = std::fmax(std::fabs(pred), std::fabs(in.floor_turn_rad));
+      const double r = sq(cfg_.floor_turn_sigma * scale) + sq(cfg_.floor_turn_rel * turn_mag) + 0.25 * dt * dt * pw_prev_;
+      const bool ok = update(h, in.floor_turn_rad - pc - pred, r, 2, true, false);
+      mark(kMeasFloorTurn, ok);
+      used_any = used_any || ok;
+    }
+    {
+      const double dth = dt * 0.5 * (w_prev_ + x_[kW]);
+      const double s = dt * 0.5 * (v_prev_ + x_[kV]);
+      const CamMotion m = cam_motion(s, dth, pan);
+      double h[kOdomN] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+      h[kV] = m.dfwd_ds * 0.5 * dt;
+      h[kW] = m.dfwd_dth * 0.5 * dt;
+      const double rel = in.floor_calibrated ? cfg_.floor_rel_sigma : cfg_.floor_rel_sigma_uncalibrated;
+      const double r = sq(cfg_.floor_fwd_sigma * scale) + sq(rel * std::fabs(in.floor_fwd_m)) + 0.25 * dt * dt * pv_prev_;
+      meas_v_ = in.floor_fwd_m / dt;
+      // Against the model's target speed, once the target has held for a while (the lag of the speeding up
+      // is not slip); the gains in it are the ones learned before this frame.
+      const bool comparable = steady_s_ >= cfg_.slip_settle_s && std::fabs(model_v_) > cfg_.slip_min_speed;
+      if (comparable) ratio_ = meas_v_ / model_v_;
+      const bool ok = update(h, in.floor_fwd_m - m.fwd, r, 0, true, false);
+      mark(kMeasFloorFwd, ok);
+      used_any = used_any || ok;
+    }
+    return used_any;
+  }
+
+  void sonar_update(const OdomIn& in, double dt) {
+    // Conditions (docs/slam.md): head at centre, a reading on one object (no jump for a few frames),
+    // driving roughly at it.
+    bool ok = in.range_valid && (!in.pan_valid || std::fabs(in.pan_rad) < cfg_.sonar_pan_max_rad) &&
+              in.range_m > cfg_.sonar_min_m && in.range_m < cfg_.sonar_max_m;
+    if (ok) {
+      const double d = in.range_m - in.range_prev_m;
+      if (std::fabs(d) > cfg_.sonar_jump_m) {
+        steady_ = 0;
+        ok = false;
+      } else {
+        ++steady_;
+      }
+    } else {
+      steady_ = 0;
+    }
+    if (!ok || steady_ < cfg_.sonar_steady_frames) return;
+    const double dth = dt * 0.5 * (w_prev_ + x_[kW]);
+    const double s = dt * 0.5 * (v_prev_ + x_[kV]);
+    if (std::fabs(s / dt) < cfg_.sonar_min_speed || std::fabs(dth) > cfg_.sonar_max_turn) return;
+    // Driving at the surface: the range falls by the distance driven. Backing away, it grows.
+    const double z = in.range_prev_m - in.range_m;
+    double h[kOdomN] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    h[kV] = 0.5 * dt;
+    const double r = sq(cfg_.sonar_sigma_m) + sq(cfg_.sonar_rel_sigma * s) + 0.25 * dt * dt * pv_prev_;
+    mark(kMeasSonar, update(h, z - s, r, 5, true, false));
+  }
+
+  // ---- the pose ----
+  void integrate_pose(double dt) {
+    double vbar, wbar;
+    double half = 0.5 * dt;  // d(vbar)/d(v), d(wbar)/d(w): the average of the speeds before and after
+    if (still_) {
+      vbar = wbar = 0;
+      half = 0;
+    } else {
+      vbar = 0.5 * (v_prev_ + x_[kV]);
+      wbar = 0.5 * (w_prev_ + x_[kW]);
+    }
+    const double s = vbar * dt, dth = wbar * dt;
+    const double thm = x_[kTh] + 0.5 * dth;
+    const double c = std::cos(thm), sn = std::sin(thm);
+    x_[kX] += s * c;
+    x_[kY] += s * sn;
+    x_[kTh] = wrap(x_[kTh] + dth);
+    double f[kOdomN][kOdomN];
+    for (int i = 0; i < kOdomN; ++i)
+      for (int j = 0; j < kOdomN; ++j) f[i][j] = i == j ? 1.0 : 0.0;
+    f[kX][kTh] = -s * sn;
+    f[kX][kV] = half * c;
+    f[kX][kW] = -s * sn * 0.25 * dt * (half > 0 ? 1.0 : 0.0);
+    f[kY][kTh] = s * c;
+    f[kY][kV] = half * sn;
+    f[kY][kW] = s * c * 0.25 * dt * (half > 0 ? 1.0 : 0.0);
+    f[kTh][kW] = half;
+    double fp[kOdomN][kOdomN];
+    for (int i = 0; i < kOdomN; ++i)
+      for (int j = 0; j < kOdomN; ++j) {
+        double a = 0;
+        for (int k = 0; k < kOdomN; ++k) a += f[i][k] * p_[k][j];
+        fp[i][j] = a;
+      }
+    for (int i = 0; i < kOdomN; ++i)
+      for (int j = 0; j <= i; ++j) {
+        double a = 0;
+        for (int k = 0; k < kOdomN; ++k) a += fp[i][k] * f[j][k];
+        p_[i][j] = p_[j][i] = a;
+      }
+    // the speed's variance, kept for the next frame's mean of the two speeds
+    pv_prev_ = p_[kV][kV];
+    pw_prev_ = p_[kW][kW];
+    if (still_) {
+      x_[kV] = x_[kW] = 0;
+    }
+  }
+
+  void sanitize() {
+    bool bad = false;
+    for (int i = 0; i < kOdomN; ++i) {
+      if (!std::isfinite(x_[i])) bad = true;
+      for (int j = 0; j < kOdomN; ++j)
+        if (!std::isfinite(p_[i][j])) bad = true;
+    }
+    if (bad) {
+      const std::uint64_t n = resets_ + 1;
+      reset();
+      resets_ = n;
+      init_ = true;
+      return;
+    }
+    for (int i = 0; i < kOdomN; ++i)
+      if (p_[i][i] < 1e-14) p_[i][i] = 1e-14;
+    if (x_[kGL] < cfg_.gain_min) x_[kGL] = cfg_.gain_min;
+    if (x_[kGR] < cfg_.gain_min) x_[kGR] = cfg_.gain_min;
+    if (x_[kGL] > cfg_.gain_max) x_[kGL] = cfg_.gain_max;
+    if (x_[kGR] > cfg_.gain_max) x_[kGR] = cfg_.gain_max;
+    if (x_[kDb] < 0) x_[kDb] = 0;
+    if (x_[kDb] > cfg_.deadband_max) x_[kDb] = cfg_.deadband_max;
+  }
+
+  // ---- the flags ----
+  void update_flags(const OdomIn& in, double dt, bool camera_used) {
+    const std::uint32_t before = flags_;
+    // STUCK
+    const bool gyro_still = !in.gyro_valid || std::fabs(in.gyro_turn_rad - x_[kBias] * dt) < cfg_.stuck_gyro_still_rad;
+    bool sonar_still = true;
+    if (in.range_valid) {
+      const double d = std::fabs(in.range_m - in.range_prev_m);
+      sonar_still = d < cfg_.stuck_sonar_still_m || d > cfg_.stuck_sonar_other_m;
+    }
+    // A frame with the head panning proves nothing either way about the floor (its fit is the head's): the count
+    // keeps its value; only the gyro and the sonar can end it.
+    if (driven_ && nearly_still_ && gyro_still && sonar_still) {
+      if (!head_moving_ || (flags_ & kFlagStuck)) stuck_s_ += dt;
+    } else if (!(flags_ & kFlagStuck)) stuck_s_ = driven_ ? std::fmax(0.0, stuck_s_ - cfg_.stuck_decay * dt) : 0.0;
+    if (!(flags_ & kFlagStuck)) {
+      if (stuck_s_ >= cfg_.stuck_time_s) flags_ |= kFlagStuck;
+    } else {
+      const bool moving = in.have_prev && !nearly_still_ && !head_moving_ && (in.floor_valid || in.far_valid);
+      moving_frames_ = moving ? moving_frames_ + 1 : 0;
+      off_s_ = driven_ ? 0.0 : off_s_ + dt;
+      if (moving_frames_ >= 2 || off_s_ >= cfg_.stuck_release_off_s) {
+        flags_ &= ~kFlagStuck;
+        stuck_s_ = 0;
+        off_s_ = 0;
+        moving_frames_ = 0;
+      }
+    }
+    // SLIP: the floor moved less than the model expected, over a few frames, but it moved
+    const bool low = ratio_ != 0 && ratio_ < cfg_.slip_ratio && !(flags_ & kFlagStuck) && !still_;
+    if (low) {
+      ++slip_frames_;
+      slip_ok_frames_ = 0;
+      if (slip_frames_ >= cfg_.slip_frames) flags_ |= kFlagSlip;
+    } else {
+      slip_frames_ = 0;
+      const bool fine = ratio_ >= cfg_.slip_release_ratio || !driven_ || still_;
+      slip_ok_frames_ = fine ? slip_ok_frames_ + 1 : 0;
+      if ((flags_ & kFlagSlip) && slip_ok_frames_ >= cfg_.slip_frames) flags_ &= ~kFlagSlip;
+    }
+    // VISION_LOST
+    vision_missing_ = camera_used ? 0 : vision_missing_ + 1;
+    if (vision_missing_ >= cfg_.vision_lost_frames) flags_ |= kFlagVisionLost;
+    else if (camera_used) flags_ &= ~kFlagVisionLost;
+    // LOST
+    const double ps = std::sqrt(std::fmax(p_[kX][kX], p_[kY][kY]));
+    if (ps > cfg_.lost_pos_sigma_m || std::sqrt(p_[kTh][kTh]) > cfg_.lost_heading_sigma_rad) flags_ |= kFlagLost;
+    else flags_ &= ~kFlagLost;
+    const std::uint32_t d = before ^ flags_;
+    if (d & kFlagStuck) events_ |= (flags_ & kFlagStuck) ? kEventStuckBegin : kEventStuckEnd;
+    if (d & kFlagSlip) events_ |= (flags_ & kFlagSlip) ? kEventSlipBegin : kEventSlipEnd;
+    if (d & kFlagVisionLost) events_ |= (flags_ & kFlagVisionLost) ? kEventVisionLost : kEventVisionRegained;
+  }
+
+  void fill(const OdomIn& in, OdomOut* o) const {
+    o->valid = init_;
+    o->t_ns = in.t_ns;
+    o->x = x_[kX];
+    o->y = x_[kY];
+    o->heading = x_[kTh];
+    o->v = x_[kV];
+    o->w = x_[kW];
+    o->gain_l = x_[kGL];
+    o->gain_r = x_[kGR];
+    o->deadband = x_[kDb];
+    o->gyro_bias = x_[kBias];
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) o->pose_cov[i * 3 + j] = p_[i][j];
+    o->sigma_v = std::sqrt(p_[kV][kV]);
+    o->sigma_w = std::sqrt(p_[kW][kW]);
+    o->sigma_gain_l = std::sqrt(p_[kGL][kGL]);
+    o->sigma_gain_r = std::sqrt(p_[kGR][kGR]);
+    o->sigma_deadband = std::sqrt(p_[kDb][kDb]);
+    o->sigma_bias = std::sqrt(p_[kBias][kBias]);
+    o->model_v = model_v_;
+    o->pred_v = pred_v_;
+    o->meas_v = meas_v_;
+    o->slip_ratio = ratio_;
+    o->stuck_s = stuck_s_;
+    o->flags = flags_;
+    o->events = events_;
+    o->used = used_;
+    o->gated = gated_;
+    o->driven = driven_;
+  }
+
+  OdomConfig cfg_;
+  double x_[kOdomN];
+  double p_[kOdomN][kOdomN];
+  bool init_ = false;
+  std::int64_t last_t_ = 0;
+  double v_prev_ = 0, w_prev_ = 0;
+  double pv_prev_ = 0, pw_prev_ = 0;  // their variances after the last frame
+  std::uint32_t flags_ = 0, events_ = 0, used_ = 0, gated_ = 0;
+  bool driven_ = false, still_ = false, nearly_still_ = false, hold_ = false, head_moving_ = false;
+  double pred_v_ = 0, model_v_ = 0, meas_v_ = 0, ratio_ = 0;
+  double stuck_s_ = 0, off_s_ = 0, steady_s_ = 0, prev_model_v_ = 0;
+  int moving_frames_ = 0, slip_frames_ = 0, slip_ok_frames_ = 0, vision_missing_ = 0, steady_ = 0;
+  int refused_[kMeasCount];
+  std::uint64_t resets_ = 0;
+};
+
+}  // namespace slam
+}  // namespace rover
+
+#endif  // ROVER_SLAM_ODOMETRY_HPP

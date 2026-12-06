@@ -555,9 +555,12 @@ def test_reopen_slave(twin):
 
 def read_part(resp):
     buf = b""
-    while b"\r\n\r\n" not in buf or not buf.startswith(b"--frame"):
-        buf += resp.read(1)
-    head, _, _ = buf.partition(b"\r\n\r\n")
+    # (the CRLF after a previous part's body is skipped; at end of stream this fails instead of spinning)
+    while b"\r\n\r\n" not in buf or not buf.lstrip().startswith(b"--frame"):
+        c = resp.read(1)
+        assert c, "stream ended"
+        buf += c
+    head, _, _ = buf.lstrip().partition(b"\r\n\r\n")
     hd = dict(l.split(": ", 1) for l in head.decode().split("\r\n")[1:])
     body = resp.read(int(hd["Content-Length"]))
     return hd, body
@@ -579,9 +582,43 @@ def test_render_streams(lib, tmp_path):
             hd, body = read_part(r)
             ts = int(hd["X-Timestamp-Ns"])
             assert abs(time.time_ns() - ts) < 5e9
+            # the capture time on the boot clock, as rovercam sends it (roverslam's fusion uses it)
+            boot = int(hd["X-Sensor-Boot-Ns"])
+            assert abs(time.clock_gettime_ns(time.CLOCK_BOOTTIME) - boot) < 5e9
             im = Image.open(io.BytesIO(body))
             assert im.size == (640, 480)
             assert np.asarray(im).std() > 8
             c.close()
     finally:
         t.close()
+
+
+def test_truth_log_matches_the_streams_frames(lib, tmp_path):
+    """--truth-log: one row per mast frame, keyed by the frame's X-Sensor-Boot-Ns, with the true pose and the PWM;
+    --jpeg-quality and --jpeg-gray shrink the JPEGs (sim/slam_drive.py records them with roverslam)."""
+    from PIL import Image
+    log = tmp_path / "truth.csv"
+    try:
+        t = Twin(lib, tmp_path, "--start", "-1", "0.5", "30", "--truth-log", str(log), "--jpeg-quality", "10",
+                 "--jpeg-gray", render=True)
+    except RuntimeError as e:
+        pytest.skip("rendering unavailable: %s" % e)
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", t.http_port, timeout=20)
+        c.request("GET", "/mast.mjpg")
+        r = c.getresponse()
+        boots = []
+        for _ in range(4):
+            hd, body = read_part(r)
+            boots.append(int(hd["X-Sensor-Boot-Ns"]))
+            assert Image.open(io.BytesIO(body)).mode == "L"
+        c.close()
+    finally:
+        t.close()
+    rows = [l.split(",") for l in log.read_text().splitlines()]
+    assert rows[0] == ["boot_ns", "sim_t", "x", "y", "yaw", "pan_deg", "left_pwm", "right_pwm"]
+    by_boot = {int(r[0]): r for r in rows[1:]}
+    for b in boots:
+        row = by_boot[b]  # every delivered frame has its row
+        assert abs(float(row[2]) + 1.0) < 0.05 and abs(float(row[3]) - 0.5) < 0.05
+        assert abs(float(row[4]) - math.radians(30)) < 0.05

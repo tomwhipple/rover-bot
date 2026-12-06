@@ -19,6 +19,7 @@
 #ifndef ROVER_SLAM_SLAM_LIB_HPP
 #define ROVER_SLAM_SLAM_LIB_HPP
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -139,6 +140,14 @@ struct FrontEndStats {
   std::uint64_t gyro_gap_frames = 0;  // frames whose interval had too little gyro data
   std::uint64_t pan_valid_frames = 0;
   std::int64_t core_frame_ns_sum = 0, core_frame_ns_max = 0;  // the whole on_frame call, when the caller times it
+  // The odometry filter (odometry.hpp): its step per frame, timed when the library has a clock.
+  std::uint64_t odom_steps = 0;
+  std::int64_t ns_odom_sum = 0, ns_odom_max = 0;
+  std::uint64_t odom_meas_used[8] = {0, 0, 0, 0, 0, 0, 0, 0};   // per measurement (OdomMeasurement bit order)
+  std::uint64_t odom_meas_gated[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+  std::uint64_t odom_stuck_events = 0, odom_slip_events = 0, odom_vision_lost_events = 0;
+  std::uint64_t odom_stuck_frames = 0, odom_slip_frames = 0;
+  std::uint64_t odom_resets = 0;
 };
 
 struct Report {
@@ -173,9 +182,12 @@ class Core {
   Core() : Core(CoreConfig(), nullptr, nullptr) {}
 
   Core(const CoreConfig& cfg, ImageTracker* tracker, ResultSink* sink)
-      : cfg_(cfg), tracker_(tracker), sink_(sink) {
+      : cfg_(cfg), tracker_(tracker), sink_(sink), odom_(cfg.odom) {
     gyro_.configure(cfg.gyro_sign, cfg.gyro_gap_ns);
   }
+
+  // A clock for timing the odometry step (the library has none of its own); without one it is not timed.
+  void set_clock(ClockFn clock) { clock_ = clock; }
 
   void on_frame(const FrameIn& f) {
     if (r_.frames.count > 0 && (f.width != width_ || f.height != height_)) ++r_.frame_size_changes;
@@ -250,8 +262,10 @@ class Core {
   // or when the inputs have moved on past it by the wait.
   void advance(std::int64_t t_ns) {
     if (t_ns > latest_ns_) latest_ns_ = t_ns;
+    // The State after the earliest time a result looks up: the pan's, t - pan_lag, and the wheels'.
+    const std::int64_t lag = std::min(cfg_.pan_lag_ns, static_cast<std::int64_t>(cfg_.odom.wheel_lag_ns));
     while (pending_n_ > 0) {
-      const std::int64_t need = pending_[0].r.t_ns - cfg_.pan_lag_ns;
+      const std::int64_t need = pending_[0].r.t_ns - lag;
       if (bus_.state_after(need) || latest_ns_ >= need + cfg_.result_wait_ns) {
         finalize(0);
       } else {
@@ -319,8 +333,70 @@ class Core {
       r.cmd_linear = static_cast<double>(in.linear);
       r.cmd_angular = static_cast<double>(in.angular);
     }
+    run_odometry(&r);
     ++fe.results;
-    if (sink_ != nullptr) sink_->on_result(r);
+    if (sink_ != nullptr) {
+      if (r.odom.events != 0) sink_->on_odom_event(r, r.odom.events);
+      sink_->on_result(r);
+    }
+  }
+
+  // The odometry filter's step for one finished frame result.
+  void run_odometry(FrameResult* rp) {
+    FrameResult& r = *rp;
+    const TrackerOut& c = r.cam;
+    OdomIn in;
+    in.t_ns = r.t_ns;
+    const bool have_interval = r.prev_t_ns != 0 && r.t_ns > r.prev_t_ns;
+    if (have_interval) {
+      in.dt_s = static_cast<double>(r.t_ns - r.prev_t_ns) * 1e-9;
+      const std::int64_t lag = static_cast<std::int64_t>(cfg_.odom.wheel_lag_ns);
+      bool known = false;
+      in.n_segs = bus_.wheel_segments(r.prev_t_ns - lag, r.t_ns - lag, in.segs, kMaxWheelSegs, &known, cfg_.pack_default_v);
+      in.wheels_known = known;
+    }
+    in.have_prev = c.have_prev;
+    in.no_motion = c.no_motion;
+    in.floor_valid = c.floor_valid;
+    in.floor_fwd_m = c.floor_fwd_m;
+    in.floor_left_m = c.floor_left_m;
+    in.floor_turn_rad = c.floor_turn_rad;
+    in.floor_inliers = c.floor_inliers;
+    in.floor_quality = c.floor_quality;
+    in.floor_rms_px = c.floor_rms_px;
+    in.floor_calibrated = cfg_.camera.calibrated;
+    in.far_valid = c.far_valid;
+    in.far_turn_rad = c.far_turn_rad;
+    in.pan_valid = r.pan_valid;
+    in.pan_change_rad = r.pan_change_rad;
+    in.pan_rad = r.pan_valid ? cfg_.pan_sign * deg_to_rad(r.pan_deg) - 0.5 * r.pan_change_rad : 0.0;
+    in.gyro_valid = r.gyro_valid;
+    in.gyro_turn_rad = r.gyro_turn_rad;
+    in.range_valid = r.range_valid && prev_range_valid_;
+    in.range_m = r.range_cm * 0.01;
+    in.range_prev_m = prev_range_cm_ * 0.01;
+    prev_range_valid_ = r.range_valid;
+    prev_range_cm_ = r.range_cm;
+
+    const std::int64_t t0 = clock_ != nullptr ? clock_() : 0;
+    odom_.step(in, &r.odom);
+    FrontEndStats& fe = r_.fe;
+    if (clock_ != nullptr) {
+      const std::int64_t dt = clock_() - t0;
+      fe.ns_odom_sum += dt;
+      if (dt > fe.ns_odom_max) fe.ns_odom_max = dt;
+    }
+    ++fe.odom_steps;
+    for (int k = 0; k < 8; ++k) {
+      if (r.odom.used & (1u << k)) ++fe.odom_meas_used[k];
+      if (r.odom.gated & (1u << k)) ++fe.odom_meas_gated[k];
+    }
+    if (r.odom.events & kEventStuckBegin) ++fe.odom_stuck_events;
+    if (r.odom.events & kEventSlipBegin) ++fe.odom_slip_events;
+    if (r.odom.events & kEventVisionLost) ++fe.odom_vision_lost_events;
+    if (r.odom.flags & kFlagStuck) ++fe.odom_stuck_frames;
+    if (r.odom.flags & kFlagSlip) ++fe.odom_slip_frames;
+    fe.odom_resets = odom_.resets();
   }
 
   Report r_;
@@ -329,6 +405,10 @@ class Core {
   ResultSink* sink_;
   GyroIntegrator gyro_;
   BusHistory bus_;
+  OdometryFilter odom_;
+  ClockFn clock_ = nullptr;
+  bool prev_range_valid_ = false;
+  double prev_range_cm_ = 0;
   Pending pending_[kMaxPending];
   std::size_t pending_n_ = 0;
   std::int64_t latest_ns_ = 0;

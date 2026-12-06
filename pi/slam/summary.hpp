@@ -136,6 +136,24 @@ inline KeyValues summary_pairs(const Summary& s, double duration_s, std::uint64_
     add("frontend_gyro_vs_camera_corr", dec(s.core.gyro_vs_camera.corr(), 4));
     add("frontend_cv_threads", num(static_cast<std::int64_t>(s.frontend_threads)));
   }
+  // The odometry filter (odometry.hpp): its cost per frame, the measurements it used and refused, the flags.
+  if (fe.odom_steps > 0) {
+    const double m = static_cast<double>(fe.odom_steps);
+    add("odom_steps", num(fe.odom_steps));
+    add("odom_cost_mean_us", dec(static_cast<double>(fe.ns_odom_sum) / m / 1e3, 2));
+    add("odom_cost_max_us", dec(static_cast<double>(fe.ns_odom_max) / 1e3, 2));
+    static const char* const kNames[8] = {"floor_fwd", "floor_left", "floor_turn", "far_turn", "gyro", "sonar", "no_motion", "reacquired"};
+    for (int k = 0; k < 8; ++k) {
+      add((std::string("odom_used_") + kNames[k]).c_str(), num(fe.odom_meas_used[k]));
+      if (k < 7) add((std::string("odom_gated_") + kNames[k]).c_str(), num(fe.odom_meas_gated[k]));
+    }
+    add("odom_stuck_events", num(fe.odom_stuck_events));
+    add("odom_stuck_frames", num(fe.odom_stuck_frames));
+    add("odom_slip_events", num(fe.odom_slip_events));
+    add("odom_slip_frames", num(fe.odom_slip_frames));
+    add("odom_vision_lost_events", num(fe.odom_vision_lost_events));
+    add("odom_resets", num(fe.odom_resets));
+  }
   return kv;
 }
 

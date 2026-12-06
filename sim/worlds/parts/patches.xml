@@ -9,10 +9,10 @@
 <mujoco>
   <worldbody>
     <!-- a deep-pile carpet: grips, and resists rolling (0.006 m: about 0.13 m/s at PWM 100 against 0.24 on the unpatched floor) -->
-    <geom name="patch_carpet" type="box" pos="-1.6 -1.0 -0.0095" size="1.2 0.4 0.01" material="rug" priority="1"
+    <geom name="patch_carpet" type="box" pos="-1.6 -1.0 -0.0095" size="1.2 0.4 0.01" material="pile" priority="1"
           condim="6" friction="1.0 0.005 0.006"/>
     <!-- a hard, slick floor (tile): less grip (0.6), next to no rolling resistance: as fast as the unpatched floor -->
-    <geom name="patch_hard" type="box" pos="-1.6 1.0 -0.0095" size="1.2 0.4 0.01" material="tile" priority="1"
+    <geom name="patch_hard" type="box" pos="-1.6 1.0 -0.0095" size="1.2 0.4 0.01" material="slate" priority="1"
           condim="6" friction="0.6 0.005 0.00005"/>
   </worldbody>
 </mujoco>

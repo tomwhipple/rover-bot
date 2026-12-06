@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Drives a scripted scenario on the simulated twin and records it the way the rover is recorded.
+
+The chain is the rover's own, each part the real program: the twin (rover_twin.py: firmware core, MuJoCo
+rover, its mast camera as an MJPEG stream) behind a pty, `roverd` on that pty publishing State on a
+loopback Zenoh session, this script as the controller sending Intents, and `roverslam --record` taking
+the stream and the bus into a recording. So the recording's format has one source, roverslam's recorder
+(pi/slam/recorder.hpp, pi/vision/recording.hpp), and State is the one roverd encodes. Next to the
+recording the twin's `--truth-log` writes the true pose at every frame it rendered, on the same boot
+clock as the frame's X-Sensor-Boot-Ns.
+
+    slam_drive.py SCENARIO OUTDIR [--roverd PATH] [--roverslam PATH]    (one scenario, in real time)
+    slam_drive.py --list
+
+OUTDIR/SCENARIO/ gets `rec/` (the recording), `truth.csv` (see rover_twin.py --truth-log), `run.txt`
+(the scenario's settings and what the run did). Needs the repo's Python (mujoco, zenoh, PIL, protobuf's
+robo_v1_pb2 on PYTHONPATH: `make slam-twin-data` sets all that), the firmware library and roverd and
+roverslam built (`make rover-core-lib roverd roverslam`). Rendering is the twin's: CPU EGL (Mesa llvmpipe)
+works here. One scenario at a time: it runs in real time and renders.
+"""
+import argparse
+import json
+import math
+import os
+import pathlib
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+HERE = pathlib.Path(__file__).resolve().parent
+REPO = HERE.parent
+
+PWM_MAX = 150  # the firmware's (roverd: linear 1.0 is 150)
+
+# Scenario = world (sim/worlds/NAME.xml), start pose, wheel mismatch and a script of steps. Steps:
+#   ("wait", s)                       stopped
+#   ("fwd", level, s)                 straight at level (-1..1) for s seconds
+#   ("fwd_to", level, "x"|"y", v)     straight until the true x (or y) passes v (either direction), at most 40 s
+#   ("turn_to", yaw_deg)              pivot to this heading (true pose, closed loop), then stop
+#   ("pan", deg)                      the head
+# Room A of the doorway world: x -3..0, y -2..2; the carpet patch is x -2.8..-0.4, y -1.4..-0.6, the hard
+# one x -2.8..-0.4, y 0.6..1.4 (sim/worlds/parts/patches.xml). Level 0.6 is PWM 90.
+L = 0.6
+SCENARIOS = {
+    # a straight line, 1.6 m, on each floor: the bare floor of room A, the carpet patch and the hard patch
+    "line_bare": dict(world="patches", start=(-2.7, 0.0, 0.0),
+                      script=[("wait", 1.5), ("fwd_to", L, "x", -1.1), ("wait", 1.5)]),
+    "line_carpet": dict(world="patches", start=(-2.7, -1.0, 0.0),
+                        script=[("wait", 1.5), ("fwd_to", L, "x", -1.1), ("wait", 1.5)]),
+    "line_hard": dict(world="patches", start=(-2.7, 1.0, 0.0),
+                      script=[("wait", 1.5), ("fwd_to", L, "x", -1.1), ("wait", 1.5)]),
+    # a square, four legs and four left turns of 90 degrees
+    # (the squares start at x -1.9: from x -2.5 the third leg ended 0.5 m from the west wall, where the floor
+    # fit was lost and the third pivot ran on the wheels alone, which says more about the wall than the filter)
+    "square_bare": dict(world="patches", start=(-1.9, -0.4, 0.0),
+                        script=[("wait", 1.5)] + [s for k in range(4) for s in (
+                            ("fwd", L, 3.5), ("turn_to", 90.0 * (k + 1)))] + [("wait", 1.5)]),
+    "square_carpet": dict(world="patches", start=(-1.9, -1.3, 0.0),
+                          script=[("wait", 1.5)] + [s for k in range(4) for s in (
+                              ("fwd", L, 3.5), ("turn_to", 90.0 * (k + 1)))] + [("wait", 1.5)]),
+    "square_hard": dict(world="patches", start=(-1.9, 0.7, 0.0),
+                        script=[("wait", 1.5)] + [s for k in range(4) for s in (
+                            ("fwd", L, 3.0), ("turn_to", 90.0 * (k + 1)))] + [("wait", 1.5)]),
+    # south across the carpet patch's width (bare floor, carpet, bare floor) and back: two entries, two exits
+    "edge_cross": dict(world="patches", start=(-1.5, -0.1, -90.0),
+                       script=[("wait", 1.5), ("fwd_to", L, "y", -1.65), ("wait", 0.8),
+                               ("fwd_to", -L, "y", -0.1), ("wait", 1.5)]),
+    # the right wheel 8 % weak: a straight line and a square on the bare floor
+    "mismatch_line": dict(world="patches", start=(-2.7, 0.0, 0.0), mismatch=0.08,
+                          script=[("wait", 1.5), ("fwd_to", L, "x", -1.1), ("wait", 1.5)]),
+    "mismatch_square": dict(world="patches", start=(-1.9, -0.4, 0.0), mismatch=0.08,
+                            script=[("wait", 1.5)] + [s for k in range(4) for s in (
+                                ("fwd", L, 3.5), ("turn_to", 90.0 * (k + 1)))] + [("wait", 1.5)]),
+    # into a 3 cm kerb across the path, driven for 4 s after the body stops against it
+    "kerb": dict(world="kerb", start=(-2.5, 0.0, 0.0),
+                 script=[("wait", 1.5), ("fwd", L, 8.0), ("wait", 1.5)]),
+}
+
+
+def read_pose(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+class Controller:
+    """The controller on the bus: takes control of roverd and sends Intents at 20 Hz."""
+
+    def __init__(self, endpoint, ns, pose_file):
+        import zenoh
+        import robo_v1_pb2 as pb
+        self.pb = pb
+        cfg = zenoh.Config()
+        cfg.insert_json5("mode", '"peer"')
+        cfg.insert_json5("connect/endpoints", json.dumps([endpoint]))
+        cfg.insert_json5("scouting/multicast/enabled", "false")
+        cfg.insert_json5("scouting/gossip/enabled", "false")
+        self.session = zenoh.open(cfg)
+        self.prefix = "%s/robot/rover/" % ns
+        self.seq = {}
+        self.pose_file = pose_file
+        self.cid = "slam_drive"
+        self.log = []
+
+    def _header(self, topic):
+        self.seq[topic] = self.seq.get(topic, 0) + 1
+        return self.pb.Header(source_time_ns=time.time_ns(), seq=self.seq[topic])
+
+    def take(self):
+        pb = self.pb
+        self.session.put(self.prefix + "control/request", pb.ControlRequest(
+            header=self._header("control/request"), controller_id=self.cid, role=pb.ROLE_AGENT,
+            action=pb.ControlRequest.ACTION_TAKE, label="slam_drive").SerializeToString())
+        time.sleep(0.5)
+
+    def intent(self, linear=0.0, angular=0.0, pan=None):
+        ch = {"linear": linear, "angular": angular}
+        if pan is not None:
+            ch["pan"] = pan
+        self.session.put(self.prefix + "cmd/intent", self.pb.Intent(
+            header=self._header("cmd/intent"), controller_id=self.cid, channels=ch).SerializeToString())
+
+    def hold(self, seconds, linear=0.0, angular=0.0, pan=None, until=None):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.intent(linear, angular, pan)
+            time.sleep(0.05)
+            if until is not None and until():
+                return True
+        return False
+
+    def pose(self):
+        for _ in range(40):
+            p = read_pose(self.pose_file)
+            if p:
+                return p
+            time.sleep(0.05)
+        raise RuntimeError("no pose from the twin")
+
+    def run(self, steps):
+        for st in steps:
+            kind = st[0]
+            self.log.append("%.2f %s %s" % (time.monotonic(), kind, st[1:]))
+            if kind == "wait":
+                self.hold(st[1])
+            elif kind == "fwd":
+                self.hold(st[2], linear=st[1])
+            elif kind == "fwd_to":
+                lvl, axis, v = st[1], st[2], st[3]
+                p0 = self.pose()[axis]
+                sign = 1 if v > p0 else -1
+                self.hold(40.0, linear=lvl, until=lambda: sign * (self.pose()[axis] - v) >= 0)
+            elif kind == "turn_to":
+                self.turn_to(st[1])
+            elif kind == "pan":
+                self.hold(1.5, pan=st[1])
+            else:
+                raise ValueError(kind)
+
+    def turn_to(self, target_deg):
+        """Pivot to a heading on the true pose: fast while far, slow near, stop short of it by the coast."""
+        for _ in range(4):
+            def err():
+                e = target_deg - self.pose()["yaw_deg"]
+                return (e + 180.0) % 360.0 - 180.0
+            e = err()
+            if abs(e) < 2.0:
+                break
+            level = 0.45 if abs(e) > 25 else 0.3
+            # positive angular = left (the right wheel faster)
+            self.hold(12.0, angular=math.copysign(level, e),
+                      until=lambda: abs(err()) < (6.0 if level > 0.4 else 3.0) or err() * e < 0)
+            self.hold(0.7)
+
+
+def start(cmd, env, log_path, **kw):
+    fh = open(log_path, "wb")
+    return subprocess.Popen(cmd, env=env, stdout=kw.get("stdout", fh), stderr=fh), fh
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("scenario", nargs="?")
+    ap.add_argument("outdir", nargs="?")
+    ap.add_argument("--list", action="store_true")
+    ap.add_argument("--roverd", default=str(REPO / "build/roverd/roverd"))
+    ap.add_argument("--roverslam", default=str(REPO / "build/roverslam/roverslam"))
+    ap.add_argument("--lib", default=str(REPO / "build/librover_core.so"))
+    ap.add_argument("--jpeg-quality", type=int, default=80)
+    ap.add_argument("--jpeg-gray", action="store_true", help="grey JPEGs (smaller; the front end decodes grey)")
+    ap.add_argument("--wheel-mismatch", type=float, default=None)
+    ap.add_argument("--pan-noise", type=float, default=0.0)
+    args = ap.parse_args()
+    if args.list:
+        for k, v in SCENARIOS.items():
+            print("%-16s world %-8s start %s mismatch %s" % (k, v["world"], v["start"], v.get("mismatch", 0)))
+        return 0
+    if args.scenario not in SCENARIOS or not args.outdir:
+        ap.error("SCENARIO (see --list) and OUTDIR")
+    sc = SCENARIOS[args.scenario]
+    out = pathlib.Path(args.outdir) / args.scenario
+    out.mkdir(parents=True, exist_ok=False)
+    ns = "slamdrive" + uuid.uuid4().hex[:8]
+    # Ports and the pty are this run's; nothing is shared with a roverd or twin of anyone else's.
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        zport = s.getsockname()[1]
+    env = dict(os.environ, ROBO_NS=ns, ROBO_ZENOH_MODE="peer", ROBO_ZENOH_SCOUTING="0",
+               ROBO_ZENOH_LISTEN="tcp/127.0.0.1:%d" % zport, ROVER_CONF="/dev/null")
+    env.pop("ROBO_ZENOH_CONNECT", None)
+    pose_file = str(out / "pose.json")
+    twin_cmd = [sys.executable, str(HERE / "rover_twin.py"), "--lib", args.lib, "--world", sc["world"],
+                "--start", *[str(v) for v in sc["start"]], "--dump-pose-file", pose_file, "--pose-period", "0.05",
+                "--truth-log", str(out / "truth.csv"), "--jpeg-quality", str(args.jpeg_quality),
+                "--wheel-mismatch", str(args.wheel_mismatch if args.wheel_mismatch is not None else sc.get("mismatch", 0.0)),
+                "--pan-noise", str(args.pan_noise)]
+    if args.jpeg_gray:
+        twin_cmd.append("--jpeg-gray")
+    procs = []
+    try:
+        twin, twin_log = start(twin_cmd, env, out / "twin.log", stdout=subprocess.PIPE)
+        procs.append(twin)
+        line = twin.stdout.readline().decode()
+        m = re.match(r"READY pty=(\S+) http=(\d+)", line)
+        if not m:
+            raise RuntimeError("twin did not start: %r (see %s)" % (line, out / "twin.log"))
+        pty, http = m.group(1), int(m.group(2))
+        roverd, _ = start([args.roverd, "--serial", pty, "--camera", "mast=http://127.0.0.1:%d/mast.mjpg" % http,
+                           "--simulated", "--description-commit", "slam_drive"], env, out / "roverd.log")
+        procs.append(roverd)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", zport), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        ctl = Controller("tcp/127.0.0.1:%d" % zport, ns, pose_file)
+        ctl.take()
+        # roverslam is a client of roverd's session: connects, never listens (the same port is roverd's)
+        slam_env = {k: v for k, v in env.items() if k != "ROBO_ZENOH_LISTEN"}
+        slam, _ = start([args.roverslam, "--record", str(out / "rec"), "--url", "http://127.0.0.1:%d/mast.mjpg" % http,
+                         "--no-imu", "--bus-connect", "tcp/127.0.0.1:%d" % zport, "--status", "0"], slam_env,
+                        out / "roverslam.log")
+        procs.append(slam)
+        time.sleep(1.0)
+        t0 = time.monotonic()
+        ctl.run(sc["script"])
+        ctl.hold(0.3)
+        elapsed = time.monotonic() - t0
+        slam.send_signal(signal.SIGTERM)
+        try:
+            slam.wait(15)
+        except subprocess.TimeoutExpired:
+            slam.kill()
+        end = ctl.pose()
+        (out / "run.txt").write_text("scenario %s\nworld %s\nstart %s\nmismatch %s\nscript %s\nran %.1f s\nend pose %s\n"
+                                     % (args.scenario, sc["world"], sc["start"], sc.get("mismatch", 0), sc["script"],
+                                        elapsed, end))
+        print("%s: %.1f s, end pose x %.3f y %.3f yaw %.1f" % (args.scenario, elapsed, end["x"], end["y"], end["yaw_deg"]))
+    finally:
+        for p in reversed(procs):
+            if p.poll() is None:
+                p.send_signal(signal.SIGTERM)
+        for p in procs:
+            try:
+                p.wait(10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

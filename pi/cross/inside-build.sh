@@ -13,9 +13,9 @@
 #   test_capture_stamps, test_mjpeg_reader, test_grid, test_recording, test_bno08x, test_spsc_ring,
 #   test_frame_source, test_recorder  the host tests, plain
 #   roverslam, test_tj_decoder  CMake, Release, -O3 -flto (pi/slam), with libturbojpeg; the decode test is run on the Pi
-#   slam-replay, slam-cut, test_front_end, test_front_end_alloc, test_replay  the same CMake project, against the
+#   slam-replay, slam-cut, test_front_end, test_front_end_alloc, test_replay, test_odometry_twin  the same CMake project, against the
 #                        cross-built OpenCV (CROSS_VISION=1), which also gives roverslam its front end;
-#                        test_geometry, test_inputs  plain host tests of the library's pieces
+#                        test_geometry, test_inputs, test_odometry  plain host tests of the library's pieces
 #   roverd, roverd_units CMake, Release, against robo-control's core/ and schemas/, the Debian arm64
 #                        protobuf 3.21.12 and zenoh-c/zenoh-cpp 1.10.2
 #   cv_selftest, bench   pi/vision against the cross-built OpenCV (make cross-opencv first)
@@ -103,7 +103,7 @@ if [ "$vision" = 1 ]; then
   cmake -S "$src/pi/slam" -B "$work/roverslam" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$tc" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_CXX_FLAGS="$maps" -DROBO_CONTROL_DIR="$rc" -DROBO_WERROR="$werror" -DOPENCV_PREFIX="$ocv" \
     -DCMAKE_PREFIX_PATH="$zroot/usr" -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DCMAKE_SKIP_RPATH=ON >/dev/null
-  slam_targets="roverslam test_tj_decoder slam-replay slam-cut test_front_end test_front_end_alloc test_replay"
+  slam_targets="roverslam test_tj_decoder slam-replay slam-cut test_front_end test_front_end_alloc test_replay test_odometry_twin"
 else
   cmake -S "$src/pi/slam" -B "$work/roverslam" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$tc" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_CXX_FLAGS="$cpu $maps" -DROBO_CONTROL_DIR="$rc" -DROBO_WERROR="$werror" \
@@ -113,15 +113,15 @@ fi
 # shellcheck disable=SC2086
 cmake --build "$work/roverslam" --target $slam_targets --parallel "$jobs"
 for t in $slam_targets; do cp "$work/roverslam/$t" "$b/"; done
-[ "$vision" != 1 ] || files="$files slam-replay slam-cut test_front_end test_front_end_alloc test_replay"
+[ "$vision" != 1 ] || files="$files slam-replay slam-cut test_front_end test_front_end_alloc test_replay test_odometry_twin"
 
 # --- the host tests of the library's pieces, plain ---
-say "test_geometry, test_inputs"
-for t in test_geometry:pi/slam/test_geometry.cpp test_inputs:pi/slam/test_inputs.cpp; do
+say "test_geometry, test_inputs, test_odometry"
+for t in test_geometry:pi/slam/test_geometry.cpp test_inputs:pi/slam/test_inputs.cpp test_odometry:pi/slam/test_odometry.cpp; do
   # shellcheck disable=SC2086
   "$cxx" $cxxflags -Wextra -pthread -o "$b/${t%%:*}" "$src/${t#*:}"
 done
-files="$files test_geometry test_inputs"
+files="$files test_geometry test_inputs test_odometry"
 
 if [ "$vision" = 1 ]; then
   say "pi/vision (cv_selftest, bench) against the cross-built OpenCV"

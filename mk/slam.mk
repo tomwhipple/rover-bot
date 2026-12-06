@@ -1,5 +1,5 @@
 ##@ roverslam (docs/slam.md): the recorder runs on the Pi, slam-info on recordings here; slam-record, slam-fetch and slam-list act on PI_HOST over ssh
-.PHONY: roverslam roverslam-test slam-cv-test slam-replay slam-info slam-record slam-fetch slam-list _roverslam_force
+.PHONY: roverslam roverslam-test slam-cv-test slam-twin-data slam-replay slam-info slam-record slam-fetch slam-list _roverslam_force
 
 # roverslam is built like roverd: CMake, against robo-control's core/ (the bus session) and zenoh-cpp.
 # Here, where there is no turbojpeg.h, it builds without the JPEG decode; the cross-build (make
@@ -53,18 +53,30 @@ build/test/test_inputs: pi/slam/test_inputs.cpp $(SLAM_HEADERS)
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs
+build/test/test_odometry: pi/slam/test_odometry.cpp $(SLAM_HEADERS)
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+SLAM_TESTS := build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry
 
 # The tests and tools that need OpenCV (the front end, the replay tool): CMake, in roverslam's build
 # directory, run here. Skipped with a message until `make opencv` has built the prefix.
-SLAM_CV_TESTS := test_front_end test_front_end_alloc test_replay
-slam-cv-test: $(ROVERSLAM_BIN) ## the front end on synthetic image pairs, its allocation count, and a replay of 3 s of a real recording (twice, byte-identical); skipped with a message until `make opencv`
+SLAM_CV_TESTS := test_front_end test_front_end_alloc test_replay test_odometry_twin
+slam-cv-test: $(ROVERSLAM_BIN) ## the front end on synthetic image pairs, its allocation count, a replay of 3 s of a real recording (twice, byte-identical), and the odometry filter on short twin drives and a real stuck clip against truth; skipped with a message until `make opencv`
 	@if [ -z "$(_slam_cv)" ]; then \
 	  echo "slam-cv-test: SKIPPED: OpenCV 5.1.0 is not built at $(OPENCV_PREFIX) (make opencv builds it)"; \
 	else \
 	  cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-replay slam-cut $(SLAM_CV_TESTS) && \
 	  for t in $(SLAM_CV_TESTS); do $(ROVERSLAM_BUILD)/$$t || exit 1; done; \
 	fi
+
+# The twin recordings the gate replays (pi/slam/testdata/twin): real-time drives on the simulated twin, one
+# render at a time (about 10 minutes); the bounds in pi/slam/test_odometry_twin.cpp go with them.
+slam-twin-data: $(ROVERSLAM_BIN) $(ROVERD_BIN) rover-core-lib $(_roverd_py)/robo_v1_pb2.py ## regenerate pi/slam/testdata/twin from the simulated twin (slow: renders in real time; check with make slam-cv-test)
+	@test -n "$(_slam_cv)" || { echo "slam-twin-data: needs OpenCV 5.1.0 for slam-cut (make opencv)"; exit 1; }
+	cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-cut >/dev/null
+	MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONPATH=$(abspath $(_roverd_py)) PYTHONDONTWRITEBYTECODE=1 \
+	  $(PY) sim/slam_twin_data.py pi/slam/testdata/twin --slam-cut $(ROVERSLAM_BUILD)/slam-cut
 
 # slam-replay: runs the library over a recording the way roverslam would (docs/slam.md "Building it
 # without the rover"): make slam-replay REC=name ARGS="--csv out.csv".

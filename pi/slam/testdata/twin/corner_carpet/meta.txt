@@ -1,0 +1,11 @@
+format=1
+roverslam=0.1.0
+cut_from=/tmp/sf/td2/square_carpet/rec
+cut_start_s=2.2
+cut_end_s=8.2
+host=mira
+imu_status=off
+robot_id=rover
+stream_url=http://127.0.0.1:32925/mast.mjpg
+frames_in_cut=89
+events_in_cut=139

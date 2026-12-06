@@ -13,8 +13,9 @@
 //     camera turns left.
 //   * tilt is the camera's pitch down from level, positive down.
 //
-// The height and the tilt are NOT measured yet (rover-bot#39): CameraConfig carries placeholders and
-// says so (calibrated = false); every output that depends on them is marked.
+// The height and the tilt are the owner's ruler measurement of the real rover (about a centimetre; "about"
+// level), not a calibration (rover-bot#39 is to come): CameraConfig says so (calibrated = false) and every
+// output that depends on them is marked "measured by hand, not calibrated".
 #ifndef ROVER_SLAM_CAMERA_MODEL_HPP
 #define ROVER_SLAM_CAMERA_MODEL_HPP
 
@@ -31,9 +32,9 @@ struct CameraConfig {
   // Measured, provisionally (the board sweep of 2026-12-04): 632 px at the stream's 648 x 486.
   double focal_px_full = 632.0;
   int full_width = 648;  // the width focal_px_full belongs to (the decoded image is half of it)
-  // NOT measured (rover-bot#39). The head carries the camera 0.28 m above the floor (docs/slam.md)
-  // and it is described as level; both are placeholders until the board-on-the-floor calibration.
-  double height_m = 0.28;
+  // Measured by hand (ruler, to about a centimetre) on the real rover: the lens is 0.165 m above the floor and
+  // faces straight out; not calibrated (rover-bot#39). The twin sets its own true geometry.
+  double height_m = 0.165;
   double tilt_deg = 0.0;
   bool calibrated = false;  // true only when height and tilt come from a calibration
 };
