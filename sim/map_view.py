@@ -38,7 +38,7 @@ def main():
     cell, x0, y1 = info["cell_m"], int(info["x0"]), int(info["y1"])
     img = Image.open(d / ("path.png" if a.path else "map.png")).convert("RGB")
     s = a.scale
-    img = img.resize((img.width * s, img.height * s), Image.NEAREST)
+    img = img.resize((img.width * s, img.height * s), Image.Resampling.NEAREST)
     dr = ImageDraw.Draw(img)
 
     def px(mx, my):  # metres in the map frame -> pixel in the enlarged picture

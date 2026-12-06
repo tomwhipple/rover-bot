@@ -13,7 +13,7 @@ Needs mujoco (the repo's Python).
 import pathlib
 import sys
 
-import mujoco  # type: ignore[import-untyped]
+import mujoco
 
 SONAR_Z = 0.24
 HERE = pathlib.Path(__file__).resolve().parent
