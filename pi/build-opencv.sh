@@ -312,7 +312,7 @@ dest=$prefix
 manifest=$dest/rover-build/manifest
 if [ -f "$manifest" ] && [ -f "$dest/lib/cmake/opencv5/OpenCVConfig.cmake" ]; then
   want=$(inputs "$target")
-  have=$(grep -E '^(opencv|tarball_sha256|patch_sha256|flags_sha256|target|compiler)=' "$manifest" || true)
+  have=$(grep -E '^(opencv|tarball_sha256|patch_sha256|flags_sha256|target|compiler|toolchain_sha256)=' "$manifest" || true)
   if [ "$want" = "$have" ]; then
     say "OpenCV $VERSION is already built at $dest with these inputs; nothing to do"
     sed 's/^/  /' "$manifest"
