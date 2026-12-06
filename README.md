@@ -10,8 +10,9 @@ project in `hardware/` (`hardware/gen_schematic.py` regenerates it).
 
 Status: runs in simulation. On hardware the sketch runs on the aLaMode and `roverd` on the Pi, and the
 console receives the rover's state (2026-11-27); it has not been driven. With the drive motors unpowered,
-the command path passes `make hw-check` (2026-11-28). `roverd` and `rovercam` run there as services, installed by
-`make deploy`.
+the command path passes `make hw-check` (2026-11-28). `roverd`, `rovercam` and `roverslam` run there as
+services, installed by `make deploy` (`roverslam`'s service is built and tested on the twin and the cross-build,
+and has not run on the Pi yet).
 
 ## Layout
 
@@ -106,8 +107,19 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   installs `imu_dump` (`pi/imu/`, the BNO085 reader's tool, #43); `make imu-dump ARGS="--seconds 10
   --stats --quiet"` runs it on the Pi (it only reads the IMU: nothing moves, `roverd` is untouched;
   `--raw FILE` saves every packet for the host tests).
-- `roverslam` (`pi/slam/`, #38) is installed by the deploy too (a tool for now: no service, no unit).
-  It records what the SLAM will replay: every camera frame as the JPEG the camera sent, every IMU
+- `roverslam` (`pi/slam/`, #38, #42) is installed by the deploy as a service, `pi/roverslam.service`: enabled at
+  boot, started after `roverd` and `rovercam` (it reads their State and camera stream), run as `robot`, started
+  again after a failure (`Restart=on-failure`, with no limit on tries), restarted with `roverd`, never
+  recording (`--no-record`, whatever `slam_record_dir` says) and exiting when it cannot open the bus
+  (`--require-bus`) so that systemd starts it again. It runs the camera front end and the odometry filter and
+  publishes the pose on the bus, `robot/rover/pose` (robo-control's `PoseEstimate`, 15 a second: one for each
+  frame the filter ran on; docs/slam.md "On the bus"). `make deployed` shows its state, restarts and last
+  journal lines; `journalctl -u roverslam` its status every minute. `robot` joins the `i2c` group (the deploy
+  does it, once) for the IMU. Only one `roverslam` may use the IMU's I2C bus: a second one refuses to start,
+  saying so. That is why a recording steps the service aside: `make slam-record` stops the service, records
+  with a `roverslam` of its own (which publishes the pose too) and starts the service again when that ends,
+  however it ends, if it was running when the recording began.
+  The recording holds what the SLAM will replay: every camera frame as the JPEG the camera sent, every IMU
   sample (the three reports), and every State, command and control message from the bus, each with
   its boot-clock time. A drive: `make slam-record REC=floor1 ARGS="--seconds 120"` (Ctrl-C ends it
   too; it needs `imu_dump` stopped, since the IMU has one I2C client), then `make slam-fetch REC=floor1`

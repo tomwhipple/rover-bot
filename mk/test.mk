@@ -22,8 +22,13 @@ test: host sim-test roverd-test roverslam-test slam-cv-test pi-test opencv-test 
 
 host: $(CORE_BUILD)/.host.ok ## the firmware core's host test, under ASan/UBSan
 
-sim-test: rover-core-lib $(_roverd_py)/robo_v1_pb2.py ## the simulated twin's tests, in parallel workers (ROVER_CORE_LIB=path picks another firmware library; the generated robo_v1_pb2 is for the twin's pose on the bus)
-	$(call run_pytest,PYTHONPATH=$(abspath $(_roverd_py)) PYTHONDONTWRITEBYTECODE=1,sim/tests)
+# Besides the twin itself, sim/tests drives roverslam against it (test_pose_bus.py: the chain twin, roverd, roverslam,
+# a robo-control Python client on the pose topic; real time, rendered on the CPU) and checks the pose message's
+# bytes against robo-control's generated classes (test_pose_wire.py), so on Linux it builds roverd, roverslam and
+# the encoder's test binary first. roverslam needs OpenCV (`make opencv`) for the live test, which says so and skips without.
+_sim_pose_deps = $(if $(ON_LINUX),$(ROVERD_BIN) $(ROVERSLAM_BIN) build/test/test_pose_encode)
+sim-test: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(_sim_pose_deps) ## the simulated twin's tests, in parallel workers (ROVER_CORE_LIB=path picks another firmware library; the generated robo_v1_pb2 is for the twin's pose on the bus); includes roverslam's pose on the bus against the twin's truth
+	$(call run_pytest,PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)),sim/tests)
 
 roverd-test: _roverd_units $(_roverd_py)/robo_v1_pb2.py ## build roverd and run its unit tests, then its bus tests in parallel workers
 	$(ROVERD_BUILD)/roverd_units
@@ -69,6 +74,8 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	@build/test/test_bno08x
 	@build/test/test_spsc_ring
 	@build/test/test_odometry
+	@build/test/test_pose_encode
+	@build/test/test_single_owner
 	@build/test/test_frame_source
 	@build/test/test_recorder
 	@build/test/test_geometry

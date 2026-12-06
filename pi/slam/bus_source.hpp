@@ -7,6 +7,9 @@
 //
 // The callbacks run on zenoh's own threads and allocate the message's payload string once (zenoh's
 // as_string); that is the bus thread's cost, not the frame path's.
+//
+// It also publishes: put_pose() puts the already-encoded PoseEstimate (pose_encode.hpp) on the robot's
+// pose topic, best effort, called only from the bus thread (main.cpp) with bytes encoded into its own buffer.
 #ifndef ROVER_SLAM_BUS_SOURCE_HPP
 #define ROVER_SLAM_BUS_SOURCE_HPP
 
@@ -14,6 +17,7 @@
 #include <exception>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "robo/bus_env.hpp"
@@ -36,10 +40,14 @@ class ZenohBus {
   // Opens the session and subscribes. roverd, on this machine, listens on tcp/[::]:7447: without
   // ROBO_ZENOH_CONNECT in the environment this connects there. False, with a message, when the
   // session cannot be opened.
-  bool open(const std::string& robot_id, BusIngest* ingest, const std::string& connect, std::string* err) {
+  // With `publish_pose` it also declares the publisher of robot/<id>/pose (best effort, dropped on
+  // congestion, as robo-control's bus_env.hpp says for that topic).
+  bool open(const std::string& robot_id, BusIngest* ingest, const std::string& connect, std::string* err,
+            bool publish_pose = false) {
     try {
       if (!connect.empty()) ::setenv("ROBO_ZENOH_CONNECT", connect.c_str(), 0);
       session_.emplace(robo::bus::open_session_from_env());
+      if (publish_pose) pose_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, robo::bus::TOPIC_POSE));
       struct Topic {
         const char* name;
         std::uint16_t kind;
@@ -67,14 +75,26 @@ class ZenohBus {
     }
   }
 
-  // Undeclares the subscribers (waiting for callbacks in flight), then closes the session.
+  // One PoseEstimate (already serialised) on robot/<id>/pose. Call from one thread (the bus thread):
+  // zenoh copies the bytes once. False when there is no publisher or zenoh refused it.
+  bool put_pose(const unsigned char* data, std::size_t len) {
+    if (!pose_pub_) return false;
+    zenoh::ZResult err = 0;
+    pose_pub_->put(zenoh::Bytes(std::string_view(reinterpret_cast<const char*>(data), len)),
+                   zenoh::Publisher::PutOptions::create_default(), &err);
+    return err == 0;
+  }
+
+  // Undeclares the subscribers (waiting for callbacks in flight) and the publisher, then closes the session.
   void close() {
     subs_.clear();
+    pose_pub_.reset();
     session_.reset();
   }
 
  private:
   std::optional<zenoh::Session> session_;
+  std::optional<zenoh::Publisher> pose_pub_;
   std::vector<zenoh::Subscriber<void>> subs_;
 };
 

@@ -244,5 +244,5 @@ wheels' volts). Nothing was held out.
   in real time, and `square_bare` ended 7 to 30 deg off on three runs of two geometries).
 - Whether the filter's numbers are the same on the Pi and here: the Pi's `test_odometry` passes; the
   replay's pose was not compared across the two.
-- The pose is not published on the bus: `roverslam` only listens now, and a publisher needs the
-  protobuf build in its CMake and a bus test; left for the next step of #42.
+- ~~The pose is not published on the bus~~: it is now, without linking protobuf (a hand-written encoder held to
+  the library's bytes by a test); see docs/2026-12-06-slam-pose-on-the-bus.md.

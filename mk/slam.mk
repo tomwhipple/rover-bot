@@ -57,7 +57,17 @@ build/test/test_odometry: pi/slam/test_odometry.cpp $(SLAM_HEADERS)
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry
+# The pose message's encoder and publisher (no protobuf, zenoh or OpenCV). `--emit` is what sim/tests/test_pose_wire.py
+# decodes with robo-control's Python classes; sim-test builds it first.
+build/test/test_pose_encode: pi/slam/test_pose_encode.cpp $(SLAM_HEADERS)
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+build/test/test_single_owner: pi/slam/test_single_owner.cpp pi/slam/single_owner.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+SLAM_TESTS := build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner
 
 # The tests and tools that need OpenCV (the front end, the replay tool): CMake, in roverslam's build
 # directory, run here. Skipped with a message until `make opencv` has built the prefix.
@@ -101,14 +111,25 @@ slam-info: build/slam-info ## say what a recording holds: duration, frames, IMU,
 	  [ -n "$$d" ] || { echo "slam-info: DIR=recording-directory (or REC=name in $(SLAM_LOCAL))"; exit 2; }; \
 	  build/slam-info "$$d"
 
-# roverslam only reads: the camera's stream, the IMU, the bus. It needs no roverd or rovercam restart,
-# and imu_dump must not run at the same time (one I2C client). Without REC the recording is named by
-# the time on the Pi. Ctrl-C ends it cleanly (ssh -t passes it on); ARGS="--seconds 60" ends it by itself.
-slam-record: ## record on PI_HOST into ~/rover-recordings/REC (default: the time): ARGS="--seconds 60" or Ctrl-C ends it; SLAM_BIN=path of roverslam there (default /usr/local/bin/roverslam)
+# roverslam runs on the Pi as a service (pi/roverslam.service), and only one roverslam may use the IMU's
+# I2C bus (and the tracking). So a recording steps the service aside: this stops it, runs a roverslam of
+# its own with --record (which publishes the pose too, so the console sees no gap beyond the restart),
+# and starts the service again when that ends, however it ends (Ctrl-C, ARGS="--seconds 60", a failure),
+# if it was running when this began. It needs no roverd or rovercam restart; imu_dump must not run at the
+# same time (one I2C client). Without REC the recording is named by the time on the Pi. Ctrl-C ends it
+# cleanly (ssh -t passes it on: roverslam finishes the recording, then the service comes back).
+slam-record: ## record on PI_HOST into ~/rover-recordings/REC (default: the time): stops the roverslam service for the run and starts it again after; ARGS="--seconds 60" or Ctrl-C ends it; SLAM_BIN=path of roverslam there (default /usr/local/bin/roverslam)
 	ssh $(_slam_tty) $(PI_HOST) '[ -x $(SLAM_BIN) ] || { echo "slam-record: $(SLAM_BIN) is not installed on $(PI_HOST): make deploy"; exit 1; }; \
 	  rec=$(if $(REC),$(REC),$$(date +%Y%m%d-%H%M%S)); \
+	  was=$$(systemctl is-active roverslam 2>/dev/null || true); \
+	  if [ "$$was" = active ]; then \
+	    echo "slam-record: stopping the roverslam service for the recording (it starts again when this ends)"; \
+	    sudo systemctl stop roverslam || { echo "slam-record: cannot stop the roverslam service"; exit 1; }; \
+	    trap "echo slam-record: starting the roverslam service again; sudo systemctl start roverslam" EXIT; \
+	    trap "exit 130" INT TERM HUP; \
+	  fi; \
 	  echo "slam-record: recording to ~/$(SLAM_REC_DIR)/$$rec (fetch it with: make slam-fetch REC=$$rec)"; \
-	  exec $(SLAM_BIN) --record $(SLAM_REC_DIR)/$$rec $(ARGS)'
+	  $(SLAM_BIN) --record $(SLAM_REC_DIR)/$$rec $(ARGS); rc=$$?; exit $$rc'
 
 slam-fetch: build/slam-info ## copy the recording REC from PI_HOST to ~/rover-data/recordings/REC (rsync, resumable) and say what it holds
 	@test -n "$(REC)" || { echo "slam-fetch: REC=name of the recording (make slam-list shows them)"; exit 2; }

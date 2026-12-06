@@ -23,17 +23,19 @@ deploy: ## cross-build rover, rovercam, imu_dump, roverd and roverslam here (ver
 deploy-dry-run: ## print what `make deploy` would run, run nothing (no docker, no rsync, no ssh)
 	DEPLOY_DRY_RUN=1 $(DEPLOY_ENV) sh pi/deploy-send.sh
 
-deployed: ## what PI_HOST runs: each program's commit and whether the installed file matches the manifest, the image, the record, roverd's version and arguments, the firmware's hello, the services, the clock
+deployed: ## what PI_HOST runs: each program's commit and whether the installed file matches the manifest, the image, the record, roverd's version and arguments, the firmware's hello, the services (roverd, rovercam, roverslam with its restarts and last journal lines), the clock
 	@ssh $(PI_HOST) 'PREFIX=$(PI_PREFIX) sh -s' < pi/deployed.sh || true
 	@ssh $(PI_HOST) 'cat $(PI_PREFIX)/share/rover/deployed.json 2>/dev/null || echo "no deployed record"; \
 	  $(PI_PREFIX)/bin/roverd --version; \
 	  echo "running: $$(ps -o args= -C roverd)"; \
+	  echo "running: $$(ps -o args= -C roverslam)"; \
 	  echo "imu_dump: $$([ -x $(PI_PREFIX)/bin/imu_dump ] && echo installed || echo "not installed (make deploy)")"; \
 	  echo "roverslam: $$([ -x $(PI_PREFIX)/bin/roverslam ] && $(PI_PREFIX)/bin/roverslam --version || echo "not installed (make deploy)")"; \
 	  echo "firmware: $$(journalctl -u roverd --no-pager -o cat | grep "FIRMWARE_HELLO" | tail -1)"; \
-	  for s in roverd rovercam; do \
+	  for s in roverd rovercam roverslam; do \
 	    echo "$$s: $$(systemctl is-active $$s), $$(systemctl is-enabled $$s), since $$(systemctl show -P ActiveEnterTimestamp $$s)"; \
 	  done; \
+	  echo "roverslam: restarted $$(systemctl show -P NRestarts roverslam) time(s) since it started; last words: $$(journalctl -u roverslam --no-pager -o cat -n 2 | tr "\n" " ")"; \
 	  echo "clock: synchronised $$(timedatectl show -P NTPSynchronized), server $$(timedatectl show-timesync -P ServerName 2>/dev/null)"'
 	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-clock.sh || true
 	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-imu.sh || true

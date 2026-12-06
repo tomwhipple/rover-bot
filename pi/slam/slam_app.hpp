@@ -34,6 +34,7 @@
 #include "boot_clock.hpp"
 #include "frame_source.hpp"
 #include "messages.hpp"
+#include "pose_publisher.hpp"
 #include "recorder.hpp"
 #include "slam_lib.hpp"
 #include "spsc_ring.hpp"
@@ -57,23 +58,30 @@ struct Capacities {
   std::size_t core_bus = 256;
   std::size_t rec_notes = 64;
   std::size_t odom_rows = 256;  // the filter's frame results to the main thread (odom.csv): 17 s at 15 Hz; a full queue drops
+  std::size_t pose_rows = 64;   // and to the bus thread (the pose message): 4 s at 15 Hz; a full queue drops
 };
 
 inline void name_thread(const char* name) { pthread_setname_np(pthread_self(), name); }
 
-// rs-core's results to the main thread, through a queue: never blocks (a full queue drops the result).
+// rs-core's results to the main thread (odom.csv) and to the bus thread (the pose message), each through a
+// queue of its own: never blocks (a full queue drops the result and counts it).
 class ResultRing : public ResultSink {
  public:
-  explicit ResultRing(SpscRing<FrameResult>* ring) : ring_(ring) {}
+  ResultRing(SpscRing<FrameResult>* rows, SpscRing<FrameResult>* pose) : rows_(rows), pose_(pose) {}
   void on_result(const FrameResult& r) override {
-    if (FrameResult* slot = ring_->claim()) {
-      *slot = r;
-      ring_->publish();
-    }
+    push(rows_, r);
+    push(pose_, r);
   }
 
  private:
-  SpscRing<FrameResult>* ring_;
+  static void push(SpscRing<FrameResult>* ring, const FrameResult& r) {
+    if (FrameResult* slot = ring->claim()) {
+      *slot = r;
+      ring->publish();
+    }
+  }
+  SpscRing<FrameResult>* rows_;
+  SpscRing<FrameResult>* pose_;
 };
 
 // The bus thread's way in: a message's kind (EventKind), its arrival time and bytes. The zenoh
@@ -165,6 +173,10 @@ struct Summary {
   std::int64_t core_frame_latency_sum_ns = 0;
   std::uint64_t core_frames_taken = 0;
   int frontend_threads = 0;  // OpenCV's thread count, set by the caller that chose it
+  // the pose message (pose_publisher.hpp), set by the caller that runs the publisher on the bus thread
+  bool pose_on = false;
+  PoseStats pose;
+  std::uint64_t pose_dropped_queue = 0;  // results rs-core could not hand over: the queue was full
 };
 
 struct Parts {
@@ -195,6 +207,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         core_bus_(parts.cap.core_bus),
         rec_notes_(parts.cap.rec_notes),
         odom_rows_(parts.cap.odom_rows),
+        pose_rows_(parts.cap.pose_rows),
         ingest_(writer != nullptr ? &rec_bus_ : nullptr, &core_bus_),
         source_(parts.url, stop_, parts.source) {}
 
@@ -214,6 +227,15 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return true;
   }
   std::uint64_t results_dropped() const { return odom_rows_.dropped(); }
+  // The same for the bus thread's pose message (one consumer: that thread).
+  bool pop_pose(FrameResult* out) {
+    FrameResult* r = pose_rows_.front();
+    if (r == nullptr) return false;
+    *out = *r;
+    pose_rows_.pop();
+    return true;
+  }
+  std::uint64_t poses_dropped() const { return pose_rows_.dropped(); }
   const std::atomic<bool>& stop_flag() const { return stop_; }
   const FrameSourceStats& source_stats() const { return source_.stats(); }
   const RecorderStats& recorder_stats() const { return rec_stats_; }
@@ -416,7 +438,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // ---- core thread ----
   void core_main() {
     name_thread("rs-core");
-    ResultRing results(&odom_rows_);
+    ResultRing results(&odom_rows_, &pose_rows_);
     Core core(parts_.core, parts_.tracker, &results);
     core.set_clock(&boot_ns);  // the filter's cost per frame
     for (;;) {
@@ -502,6 +524,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   SpscRing<BusMsg> core_bus_;
   SpscRing<NoteMsg> rec_notes_;
   SpscRing<FrameResult> odom_rows_;
+  SpscRing<FrameResult> pose_rows_;
   BusIngest ingest_;
 
   std::atomic<bool> stop_{false};

@@ -154,6 +154,25 @@ inline KeyValues summary_pairs(const Summary& s, double duration_s, std::uint64_
     add("odom_vision_lost_events", num(fe.odom_vision_lost_events));
     add("odom_resets", num(fe.odom_resets));
   }
+  // The pose message on the bus (pose_publisher.hpp): what the bus thread did with the filter's results.
+  add("pose_published_on_bus", s.pose_on ? "yes" : "no");
+  if (s.pose_on) {
+    const PoseStats& p = s.pose;
+    const std::int64_t np = static_cast<std::int64_t>(p.published > 0 ? p.published : 1);
+    add("pose_published", num(p.published));
+    add("pose_per_s", dec(duration_s > 0 ? static_cast<double>(p.published) / duration_s : 0, 2));
+    add("pose_skipped", num(p.skipped));
+    add("pose_invalid", num(p.invalid));
+    add("pose_dropped_queue", num(s.pose_dropped_queue));
+    add("pose_encode_failures", num(p.encode_failures));
+    add("pose_put_failures", num(p.put_failures));
+    add("pose_encode_mean_us", dec(static_cast<double>(p.encode_ns_sum) / static_cast<double>(np) / 1e3, 2));
+    add("pose_encode_max_us", dec(static_cast<double>(p.encode_ns_max) / 1e3, 2));
+    add("pose_put_mean_us", dec(static_cast<double>(p.put_ns_sum) / static_cast<double>(np) / 1e3, 2));
+    add("pose_put_max_us", dec(static_cast<double>(p.put_ns_max) / 1e3, 2));
+    add("pose_frame_to_bus_mean_ms", ms(p.lag_ns_sum / np));
+    add("pose_frame_to_bus_max_ms", ms(p.lag_ns_max));
+  }
   return kv;
 }
 
