@@ -594,13 +594,12 @@ class Mapper {
       const RunPt& l = run_[run_n_ - 1];
       const double dr = pt.r - l.r;
       const double db = wrap(pt.bearing - l.bearing);
-      if (pt.t - l.t > cfg_.run_gap_ns) {
-        run_close(false);
-      } else if (std::fabs(dr) > cfg_.run_step_m) {
+      const bool gap = pt.t - l.t > cfg_.run_gap_ns;
+      const bool wandered = std::fabs(pt.r - run_[0].r) > cfg_.run_span_m || run_n_ >= kMaxRun ||
+                            (run_dir_ != 0 && db * run_dir_ < -kReverse);
+      if (!gap && std::fabs(dr) > cfg_.run_step_m) {
         run_close(dr > 0);  // a rise: the object left the cone; a drop: something nearer came in, the end is not the object's own
-      } else if (std::fabs(pt.r - run_[0].r) > cfg_.run_span_m || run_n_ >= kMaxRun) {
-        run_close(false);
-      } else if (run_dir_ != 0 && db * run_dir_ < -kReverse) {
+      } else if (gap || wandered) {
         run_close(false);
       } else {
         if (run_dir_ == 0 && std::fabs(db) > kReverse) run_dir_ = db > 0 ? 1 : -1;
