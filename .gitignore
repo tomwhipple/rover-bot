@@ -12,6 +12,7 @@ fp-info-cache
 build/
 __pycache__/
 pi/rovercam
+pi/imu/imu_dump
 
 # Python
 __pycache__/
