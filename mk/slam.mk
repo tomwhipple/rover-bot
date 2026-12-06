@@ -1,5 +1,5 @@
 ##@ roverslam (docs/slam.md): the recorder runs on the Pi, slam-info on recordings here; slam-record, slam-fetch and slam-list act on PI_HOST over ssh
-.PHONY: roverslam roverslam-test slam-info slam-record slam-fetch slam-list _roverslam_force
+.PHONY: roverslam roverslam-test slam-cv-test slam-replay slam-info slam-record slam-fetch slam-list _roverslam_force
 
 # roverslam is built like roverd: CMake, against robo-control's core/ (the bus session) and zenoh-cpp.
 # Here, where there is no turbojpeg.h, it builds without the JPEG decode; the cross-build (make
@@ -7,7 +7,12 @@
 ROVERSLAM_BUILD := $(ROBO_CONTROL_BUILD)/roverslam
 ROVERSLAM_BIN   := $(ROVERSLAM_BUILD)/roverslam
 _slam_src       := $(CURDIR)/pi/slam
-_slam_flags     := -DROBO_CONTROL_DIR=$(_roverd_rc) -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+# With this machine's OpenCV 5.1.0 (make opencv) roverslam has its camera front end and the replay tool
+# is built; without it roverslam builds as the recorder it was and slam-cv-test says it was skipped.
+# (Recursive on purpose: mk/opencv.mk, which defines OPENCV_PREFIX, is included after this file.)
+_slam_cv        = $(wildcard $(OPENCV_PREFIX)/lib/cmake/opencv5/OpenCVConfig.cmake)
+_slam_flags     = -DROBO_CONTROL_DIR=$(_roverd_rc) -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+                   $(if $(_slam_cv),-DOPENCV_PREFIX=$(OPENCV_PREFIX))
 SLAM_HEADERS    := $(wildcard pi/slam/*.hpp) pi/vision/mjpeg_reader.hpp pi/vision/recording.hpp pi/imu/bno08x.hpp pi/rover_conf.hpp
 _slam_deps      := $(SLAM_HEADERS) $(wildcard pi/slam/*.cpp) pi/slam/CMakeLists.txt \
                    $(_roverd_rc)/core/CMakeLists.txt $(wildcard $(_roverd_rc)/core/src/*.cpp $(_roverd_rc)/core/include/robo/*.hpp)
@@ -40,7 +45,34 @@ build/test/test_recorder: pi/slam/test_recorder.cpp $(SLAM_HEADERS)
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder
+build/test/test_geometry: pi/slam/test_geometry.cpp $(SLAM_HEADERS)
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+build/test/test_inputs: pi/slam/test_inputs.cpp $(SLAM_HEADERS)
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+SLAM_TESTS := build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs
+
+# The tests and tools that need OpenCV (the front end, the replay tool): CMake, in roverslam's build
+# directory, run here. Skipped with a message until `make opencv` has built the prefix.
+SLAM_CV_TESTS := test_front_end test_front_end_alloc test_replay
+slam-cv-test: $(ROVERSLAM_BIN) ## the front end on synthetic image pairs, its allocation count, and a replay of 3 s of a real recording (twice, byte-identical); skipped with a message until `make opencv`
+	@if [ -z "$(_slam_cv)" ]; then \
+	  echo "slam-cv-test: SKIPPED: OpenCV 5.1.0 is not built at $(OPENCV_PREFIX) (make opencv builds it)"; \
+	else \
+	  cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-replay slam-cut $(SLAM_CV_TESTS) && \
+	  for t in $(SLAM_CV_TESTS); do $(ROVERSLAM_BUILD)/$$t || exit 1; done; \
+	fi
+
+# slam-replay: runs the library over a recording the way roverslam would (docs/slam.md "Building it
+# without the rover"): make slam-replay REC=name ARGS="--csv out.csv".
+slam-replay: $(ROVERSLAM_BIN) ## replay a recording (DIR=path or REC=name under ~/rover-data/recordings) through the front end: ARGS="--csv out.csv --summary out.txt"; needs `make opencv`
+	@test -n "$(_slam_cv)" || { echo "slam-replay: needs OpenCV 5.1.0 (make opencv)"; exit 1; }
+	@d='$(if $(DIR),$(DIR),$(if $(REC),$(SLAM_LOCAL)/$(REC)))'; \
+	  [ -n "$$d" ] || { echo "slam-replay: DIR=recording-directory (or REC=name in $(SLAM_LOCAL))"; exit 2; }; \
+	  cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-replay >/dev/null && $(ROVERSLAM_BUILD)/slam-replay "$$d" $(ARGS)
 
 # slam-info, the tool that says what a recording holds (it only reads).
 build/slam-info: pi/slam/slam_info.cpp $(SLAM_HEADERS)

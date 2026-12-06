@@ -1,0 +1,208 @@
+// pi/slam/body_inputs.hpp: what the front end knows about the body between camera frames, kept in
+// fixed rings and asked about by time: the gyro (integrated between two frame times, with the gaps and
+// restarts of the IMU left out), and the bus's State and Intent (the head's pan angle interpolated to
+// a frame time, the wheels' applied PWM, the commands).
+//
+// Everything answers from the data with times at or before the question's time, plus the one State
+// after it that interpolation needs: so the answer is the same whether the data arrive in the order
+// of the boot clock (the replay) or with the IMU a little ahead of the frames (the live program). No
+// clock, no I/O, no allocation after construction. Tested in test_inputs.cpp.
+#ifndef ROVER_SLAM_BODY_INPUTS_HPP
+#define ROVER_SLAM_BODY_INPUTS_HPP
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "state_decode.hpp"
+
+namespace rover {
+namespace slam {
+
+// A ring of (time, value) in time order. Times that do not advance are refused and counted.
+template <class T>
+class TimeRing {
+ public:
+  explicit TimeRing(std::size_t capacity = 128) : t_(capacity), v_(capacity) {}
+
+  bool push(std::int64_t t_ns, const T& v) {
+    if (n_ > 0 && t_ns < last_time()) {
+      ++refused_;
+      return false;
+    }
+    std::size_t idx;
+    if (n_ < t_.size()) {
+      idx = (start_ + n_) % t_.size();
+      ++n_;
+    } else {  // full: the oldest is overwritten
+      idx = start_;
+      start_ = (start_ + 1) % t_.size();
+    }
+    t_[idx] = t_ns;
+    v_[idx] = v;
+    return true;
+  }
+
+  std::size_t size() const { return n_; }
+  std::uint64_t refused() const { return refused_; }
+  std::int64_t time(std::size_t k) const { return t_[(start_ + k) % t_.size()]; }  // k = 0 is the oldest
+  const T& value(std::size_t k) const { return v_[(start_ + k) % t_.size()]; }
+  std::int64_t last_time() const { return time(n_ - 1); }
+
+  // The index of the newest entry with time <= t_ns, or -1.
+  long at_or_before(std::int64_t t_ns) const {
+    std::size_t lo = 0, hi = n_;  // first index with time > t_ns
+    while (lo < hi) {
+      const std::size_t mid = (lo + hi) / 2;
+      if (time(mid) <= t_ns) lo = mid + 1;
+      else hi = mid;
+    }
+    return static_cast<long>(lo) - 1;
+  }
+
+ private:
+  std::vector<std::int64_t> t_;
+  std::vector<T> v_;
+  std::size_t start_ = 0, n_ = 0;
+  std::uint64_t refused_ = 0;
+};
+
+struct GyroResult {
+  double angle_rad = 0;          // the integral of the yaw rate over the parts of the interval that had data
+  std::int64_t covered_ns = 0;   // how much of the interval that was
+  std::int64_t span_ns = 0;
+  bool valid = false;            // covered at least min_cover of the span: the angle can be used
+};
+
+// The gyro's yaw rate (rad/s, positive to the left after the sign is applied), integrated by the
+// trapezoid rule between its samples. A stretch between two samples is left out when it is longer than
+// gap_ns (the IMU stopped reporting) or an IMU restart came inside it (the hub's state started over);
+// after the last sample the rate is held, but for no longer than gap_ns.
+class GyroIntegrator {
+ public:
+  explicit GyroIntegrator(std::size_t capacity = 512) : ring_(capacity), restarts_(16) {}
+
+  void configure(double sign, std::int64_t gap_ns, double min_cover = 0.9) {
+    sign_ = sign;
+    gap_ns_ = gap_ns;
+    min_cover_ = min_cover;
+  }
+
+  // The rate is the sensor's z rate in rad/s (the IMU's up axis is +Z); the sign comes from configure.
+  void add_sample(std::int64_t t_ns, double wz_rad_s) { ring_.push(t_ns, wz_rad_s * sign_); }
+  void add_restart(std::int64_t t_ns) { restarts_.push(t_ns, 0); }
+
+  std::uint64_t refused() const { return ring_.refused(); }
+  std::size_t samples() const { return ring_.size(); }
+
+  // The integral over [t0, t1], using samples with times <= t1 only.
+  GyroResult integrate(std::int64_t t0, std::int64_t t1) const {
+    GyroResult r;
+    r.span_ns = t1 - t0;
+    if (t1 <= t0 || ring_.size() == 0) return r;
+    double sum = 0;
+    std::int64_t covered = 0;
+    const long last = ring_.at_or_before(t1);
+    for (long i = 0; i <= last; ++i) {
+      const std::size_t k = static_cast<std::size_t>(i);
+      const std::int64_t ti = ring_.time(k);
+      const bool has_next = i < last;
+      const std::int64_t te = has_next ? ring_.time(k + 1) : t1;
+      if (te <= t0 || te <= ti) continue;
+      if (te - ti > gap_ns_) continue;
+      if (restart_between(ti, te)) continue;
+      const double wi = ring_.value(k);
+      const double we = has_next ? ring_.value(k + 1) : wi;
+      const std::int64_t a = std::max(ti, t0);
+      const double dt_seg = static_cast<double>(te - ti);
+      const double wa = wi + (we - wi) * static_cast<double>(a - ti) / dt_seg;
+      sum += 0.5 * (wa + we) * static_cast<double>(te - a) * 1e-9;
+      covered += te - a;
+    }
+    r.angle_rad = sum;
+    r.covered_ns = covered;
+    r.valid = static_cast<double>(covered) >= min_cover_ * static_cast<double>(r.span_ns);
+    return r;
+  }
+
+ private:
+  // A restart noticed in (a, b].
+  bool restart_between(std::int64_t a, std::int64_t b) const {
+    for (std::size_t k = 0; k < restarts_.size(); ++k) {
+      const std::int64_t t = restarts_.time(k);
+      if (t > a && t <= b) return true;
+    }
+    return false;
+  }
+
+  TimeRing<double> ring_;
+  TimeRing<int> restarts_;
+  double sign_ = 1.0;
+  std::int64_t gap_ns_ = 50000000;
+  double min_cover_ = 0.9;
+};
+
+// The State and Intent messages by time.
+class BusHistory {
+ public:
+  BusHistory() : states_(128), intents_(64) {}
+
+  void add_state(std::int64_t t_ns, const BusState& s) { states_.push(t_ns, s); }
+  void add_intent(std::int64_t t_ns, const BusIntent& i) { intents_.push(t_ns, i); }
+
+  // The head's pan angle (degrees, the firmware's applied value) at t_ns, interpolated between the
+  // State before and the State after. With none after, the last is held for hold_ns at most.
+  bool pan_at(std::int64_t t_ns, double* deg, std::int64_t hold_ns = 150000000) const {
+    const long i = states_.at_or_before(t_ns);
+    if (i < 0) return false;
+    // Skip States without a pan.
+    long a = i;
+    while (a >= 0 && !states_.value(static_cast<std::size_t>(a)).have_pan) --a;
+    if (a < 0) return false;
+    const std::size_t ka = static_cast<std::size_t>(a);
+    long b = i + 1;
+    while (b < static_cast<long>(states_.size()) && !states_.value(static_cast<std::size_t>(b)).have_pan) ++b;
+    const double va = states_.value(ka).pan_applied_deg;
+    if (b >= static_cast<long>(states_.size())) {
+      if (t_ns - states_.time(ka) > hold_ns) return false;
+      *deg = va;
+      return true;
+    }
+    const std::size_t kb = static_cast<std::size_t>(b);
+    const double vb = states_.value(kb).pan_applied_deg;
+    const double span = static_cast<double>(states_.time(kb) - states_.time(ka));
+    const double f = span > 0 ? static_cast<double>(t_ns - states_.time(ka)) / span : 0.0;
+    *deg = va + (vb - va) * f;
+    return true;
+  }
+
+  // The newest State at or before t_ns, and its age; false when there is none.
+  bool state_at(std::int64_t t_ns, BusState* s, std::int64_t* age_ns) const {
+    const long i = states_.at_or_before(t_ns);
+    if (i < 0) return false;
+    *s = states_.value(static_cast<std::size_t>(i));
+    *age_ns = t_ns - states_.time(static_cast<std::size_t>(i));
+    return true;
+  }
+
+  bool intent_at(std::int64_t t_ns, BusIntent* in, std::int64_t* age_ns) const {
+    const long i = intents_.at_or_before(t_ns);
+    if (i < 0) return false;
+    *in = intents_.value(static_cast<std::size_t>(i));
+    *age_ns = t_ns - intents_.time(static_cast<std::size_t>(i));
+    return true;
+  }
+
+  // Whether a State exists after t_ns (the interpolation's far end).
+  bool state_after(std::int64_t t_ns) const { return states_.size() > 0 && states_.last_time() > t_ns; }
+
+ private:
+  TimeRing<BusState> states_;
+  TimeRing<BusIntent> intents_;
+};
+
+}  // namespace slam
+}  // namespace rover
+
+#endif  // ROVER_SLAM_BODY_INPUTS_HPP

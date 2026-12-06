@@ -61,7 +61,10 @@ inline KeyValues summary_pairs(const Summary& s, double duration_s, std::uint64_
     add("imu_dropped_recorder_queue", num(s.imu_dropped_recorder));
     add("imu_dropped_core_queue", num(s.imu_dropped_core));
     add("queue_high_water_recorder_imu", num(s.rec_imu_high_water));
-    add("imu_restarts", num(s.imu_stats.restarts));
+    // Every restart there was, as slam-info counts them in the recording (each makes one restart
+    // event): the reader starting the hub over, and the hub restarting by itself.
+    add("imu_restarts", num(s.imu_stats.restarts + s.imu_stats.unsolicited_resets));
+    add("imu_restarts_by_reader", num(s.imu_stats.restarts));
     add("imu_unsolicited_resets", num(s.imu_stats.unsolicited_resets));
     add("imu_attempts", num(s.imu_stats.attempts));
     add("imu_restart_events_written", num(s.rec_imu_restarts_written));
@@ -107,6 +110,32 @@ inline KeyValues summary_pairs(const Summary& s, double duration_s, std::uint64_
       num(s.core.imu[0].backwards + s.core.imu[1].backwards + s.core.imu[2].backwards + s.core.imu[3].backwards));
   add("core_bus_max_gap_ms", ms(s.core.bus.max_gap_ns));
   add("core_bus_times_backwards", num(s.core.bus.backwards));
+  // The front end (rover-bot#42): its cost per frame against the budget of 14 ms on two OpenCV threads.
+  const FrontEndStats& fe = s.core.fe;
+  const std::int64_t n = static_cast<std::int64_t>(fe.frames > 0 ? fe.frames : 1);
+  add("frontend", fe.frames > 0 ? "on" : "off");
+  if (fe.frames > 0) {
+    add("frontend_frames", num(fe.frames));
+    add("frontend_frames_with_previous", num(fe.tracked_frames));
+    add("frontend_cost_mean_ms", ms(fe.ns_total_sum / n));
+    add("frontend_cost_max_ms", ms(fe.ns_total_max));
+    add("frontend_pyramid_mean_ms", ms(fe.ns_pyramid_sum / n));
+    add("frontend_corners_mean_ms", ms(fe.ns_corners_sum / n));
+    add("frontend_lk_forward_mean_ms", ms(fe.ns_lk_forward_sum / n));
+    add("frontend_lk_back_mean_ms", ms(fe.ns_lk_back_sum / n));
+    add("frontend_fits_mean_ms", ms(fe.ns_fits_sum / n));
+    add("core_frame_cost_mean_ms", ms(fe.core_frame_ns_sum / n));
+    add("core_frame_cost_max_ms", ms(fe.core_frame_ns_max));
+    add("frontend_no_motion_frames", num(fe.no_motion_frames));
+    add("frontend_floor_fit_frames", num(fe.floor_fit_frames));
+    add("frontend_far_turn_frames", num(fe.far_turn_frames));
+    add("frontend_results", num(fe.results));
+    add("frontend_gyro_valid_frames", num(fe.gyro_valid_frames));
+    add("frontend_gyro_gap_frames", num(fe.gyro_gap_frames));
+    add("frontend_gyro_vs_camera_n", num(static_cast<std::uint64_t>(s.core.gyro_vs_camera.n)));
+    add("frontend_gyro_vs_camera_corr", dec(s.core.gyro_vs_camera.corr(), 4));
+    add("frontend_cv_threads", num(static_cast<std::int64_t>(s.frontend_threads)));
+  }
   return kv;
 }
 

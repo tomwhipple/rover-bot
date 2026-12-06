@@ -148,6 +148,7 @@ struct Summary {
   std::int64_t core_frame_latency_max_ns = 0;  // from the sensor time to the core taking the frame
   std::int64_t core_frame_latency_sum_ns = 0;
   std::uint64_t core_frames_taken = 0;
+  int frontend_threads = 0;  // OpenCV's thread count, set by the caller that chose it
 };
 
 struct Parts {
@@ -157,12 +158,14 @@ struct Parts {
   bno08x::Config imu;
   bool imu_keep_on = false;         // leave the reports on at the end (default: turn them off)
   Capacities cap;
+  CoreConfig core;                  // the library's settings (camera geometry, gyro and pan signs)
+  ImageTracker* tracker = nullptr;  // the front end (front_end.hpp), or null: the library only checks its inputs
 };
 
 // Writer: RecordingWriter-like (recorder.hpp), or null (nothing is recorded). ImuBus: LinuxI2c-like
 // plus sleep_until(boot_ns), or null (no IMU).
 template <class Writer, class ImuBus>
-class Slam {
+class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
  public:
   Slam(const Parts& parts, Writer* writer, ImuBus* imu_bus)
       : parts_(parts),
@@ -385,26 +388,13 @@ class Slam {
   // ---- core thread ----
   void core_main() {
     name_thread("rs-core");
-    Core core;
+    Core core(parts_.core, parts_.tracker, nullptr);
     for (;;) {
       const bool done = producers_done_.load(std::memory_order_acquire);
       bool any = false;
-      while (GreySlot* g = core_frames_.front()) {
-        any = true;
-        const std::int64_t now = boot_ns();
-        const std::int64_t lat = now - g->t_ns;
-        core_latency_sum_ += lat;
-        if (lat > core_latency_max_) core_latency_max_ = lat;
-        ++core_frames_taken_;
-        FrameIn in;
-        in.t_ns = g->t_ns;
-        in.index = g->index;
-        in.grey = g->data;
-        in.width = g->width;
-        in.height = g->height;
-        core.on_frame(in);
-        core_frames_.pop();
-      }
+      // The IMU and the bus first: a frame's result wants the gyro and the State up to its time, and
+      // those are ahead of the frame by its decode and queue. (The library answers by time, so the
+      // order only decides how soon a result is complete.)
       while (ImuMsg* m = core_imu_.front()) {
         any = true;
         if (m->kind == 0) {
@@ -434,9 +424,27 @@ class Slam {
         core.on_bus(in);
         core_bus_.pop();
       }
+      if (GreySlot* g = core_frames_.front()) {
+        any = true;
+        const std::int64_t now = boot_ns();
+        const std::int64_t lat = now - g->t_ns;
+        core_latency_sum_ += lat;
+        if (lat > core_latency_max_) core_latency_max_ = lat;
+        ++core_frames_taken_;
+        FrameIn in;
+        in.t_ns = g->t_ns;
+        in.index = g->index;
+        in.grey = g->data;
+        in.width = g->width;
+        in.height = g->height;
+        core.on_frame(in);
+        core.note_frame_cost(boot_ns() - now);
+        core_frames_.pop();  // one frame, then the inputs again: a long frame must not leave the IMU queue unread
+      }
       if (done && !any) break;
       if (!any) sleep_for_ns(1000000);
     }
+    core.flush();
     core_report_ = core.report();
   }
 

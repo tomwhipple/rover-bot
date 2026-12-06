@@ -1,0 +1,122 @@
+// pi/slam/frame_result.hpp: the front end's interfaces and outputs, with no OpenCV in them: what the
+// image tracker says about one frame (TrackerOut), what the library says about it once the gyro, the
+// head's pan and the wheels are added (FrameResult), the tracker's interface (ImageTracker, which
+// front_end.hpp implements with OpenCV and the tests can fake), and the library's settings
+// (CoreConfig). Every angle is in radians and positive to the left (camera_model.hpp); every length in
+// metres. All plain data: nothing here allocates.
+#ifndef ROVER_SLAM_FRAME_RESULT_HPP
+#define ROVER_SLAM_FRAME_RESULT_HPP
+
+#include <cstdint>
+
+#include "camera_model.hpp"
+
+namespace rover {
+namespace slam {
+
+struct FrameIn;  // slam_lib.hpp
+
+// A clock the front end may read for its stage times. The library has none of its own: whoever runs
+// it may hand one over (the service gives the boot clock; the tests give none).
+using ClockFn = std::int64_t (*)();
+
+struct BandCounts {
+  int points = 0;   // points followed from the frame before (before any check)
+  int tracked = 0;  // the forward Lucas-Kanade found them
+  int kept = 0;     // and the backward pass came back to within the check's distance, inside the band
+  int fresh = 0;    // new corners found in this frame to follow into the next
+};
+
+// What the image alone says about one frame, compared with the frame before.
+struct TrackerOut {
+  bool have_prev = false;  // there was a frame before to track from (false for the first, and after a size change)
+  BandCounts far, floor;
+
+  // The far field: the image's turn, from the horizontal shift of points above the horizon.
+  bool far_valid = false;
+  double far_turn_rad = 0;    // median over the kept far points, to the left
+  double far_spread_rad = 0;  // 1.4826 x the median absolute deviation about it
+
+  // The floor: the rover's motion over the ground, from a rigid RANSAC fit of the floor points.
+  bool floor_valid = false;
+  double floor_fwd_m = 0;    // metres ahead (earlier frame's axes)
+  double floor_left_m = 0;   // metres to the left
+  double floor_turn_rad = 0;
+  int floor_pairs = 0;       // pairs given to the fit
+  int floor_inliers = 0;
+  double floor_quality = 0;  // 0..1: inlier share, with enough of them
+  double floor_rms_px = 0;   // rms residual of the inliers, in pixels' worth
+
+  // "No motion seen": at least min_kept tracks over the whole image and their median shift under
+  // still_px. Independent of the camera's height and tilt.
+  bool no_motion = false;
+  int kept_total = 0;
+  double median_shift_px = 0;
+
+  // Stage times in ns, zero without a clock.
+  std::int64_t ns_total = 0, ns_pyramid = 0, ns_lk_forward = 0, ns_lk_back = 0, ns_fits = 0, ns_corners = 0;
+};
+
+class ImageTracker {
+ public:
+  virtual ~ImageTracker() = default;
+  // One frame, in time order. Fills out completely.
+  virtual void track(const FrameIn& f, TrackerOut* out) = 0;
+};
+
+// The library's output for one frame: the tracker's, and what the body was doing meanwhile. Complete
+// when the data it interpolates have arrived (slam_lib.hpp, Core).
+struct FrameResult {  // NOLINT(clang-analyzer-optin.performance.Padding): grouped by meaning, one per frame
+  std::int64_t t_ns = 0;
+  std::uint64_t index = 0;
+  std::int64_t prev_t_ns = 0;  // the frame before it (0 for the first)
+  TrackerOut cam;
+
+  // The gyro, integrated from the previous frame's time to this one's.
+  bool gyro_valid = false;
+  double gyro_turn_rad = 0;
+  double gyro_covered = 0;  // the share of the interval that had gyro data, 0..1
+
+  // The head's pan from State, at the two frame times (interpolated, with the configured lag).
+  bool pan_valid = false;
+  double pan_deg = 0;         // at this frame
+  double pan_change_rad = 0;  // since the previous frame, positive to the left (after the pan sign)
+  // The camera's far-field turn less the head's: the rover's own turn, when both are valid.
+  bool body_turn_valid = false;
+  double cam_minus_head_rad = 0;
+
+  // The body's drive, from the bus at the frame time.
+  bool state_valid = false;
+  double drive_pwm = 0;       // the larger of the two wheels' applied |PWM|
+  double state_age_ms = 0;
+  bool range_valid = false;
+  double range_cm = 0;
+  bool command_valid = false;
+  double cmd_linear = 0, cmd_angular = 0;  // the newest Intent no older than half a second
+
+  // The uncalibrated geometry flag: the floor numbers depend on a height and tilt not yet measured.
+  bool floor_calibrated = false;
+};
+
+class ResultSink {
+ public:
+  virtual ~ResultSink() = default;
+  virtual void on_result(const FrameResult& r) = 0;
+};
+
+// The library's settings. The defaults are the placeholders and provisional numbers of the first
+// calibration (docs/2026-12-04-slam-measurements.md): see CameraConfig.
+struct CoreConfig {
+  CameraConfig camera;
+  double gyro_sign = 1.0;               // multiplies the gyro's z rate; the right sign is read off a floor turn
+  double pan_sign = 1.0;                // multiplies the pan angle's change: a positive pan is a turn to the left when +1
+  std::int64_t gyro_gap_ns = 50000000;  // no integration across a gap longer than this between gyro samples
+  std::int64_t pan_lag_ns = 0;          // the image shows a pan angle this long after State reported it: the image at
+                                        // time t is paired with the pan State gave at t - pan_lag (measured on a pan sweep)
+  std::int64_t result_wait_ns = 60000000;  // a result is given up on waiting for the next State after this
+};
+
+}  // namespace slam
+}  // namespace rover
+
+#endif  // ROVER_SLAM_FRAME_RESULT_HPP
