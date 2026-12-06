@@ -66,7 +66,7 @@ ifeq ($(ON_LINUX),)
 pi-test:
 	@echo "pi-test: SKIPPED: the Pi's programs are Linux-only; they are built and tested on Linux"
 else
-pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x $(SLAM_TESTS) ##pi/rover's argument and config handling and pi/rovercam's (its capture times from a stand-in camera), the vision, IMU and roverslam pieces (queues, frame source, recorder), without hardware
+pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x $(SLAM_TESTS) ##pi/rover's argument and config handling and pi/rovercam's (its capture times from a stand-in camera), the vision, IMU and roverslam pieces (queues, frame source, recorder, frontiers), without hardware
 	@build/test/test_capture_stamps
 	@build/test/test_mjpeg_reader
 	@build/test/test_grid
@@ -81,6 +81,8 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	@build/test/test_recorder
 	@build/test/test_geometry
 	@build/test/test_inputs
+	@build/test/test_frontier
+	@build/test/test_frontier_accept
 	@./pi/rover >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: no args should exit 2"; exit 1; }
 	@./pi/rover bogus >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: unknown command should exit 2"; exit 1; }
 	@./pi/rover 2>&1 | grep -q '^usage: rover' || { echo "FAIL: usage text missing"; exit 1; }
