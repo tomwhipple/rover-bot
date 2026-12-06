@@ -7,7 +7,12 @@ generated: robo-control pi _roverd_units ## everything the tests build from: the
 # The contract with the robo-control repo (its docs/interfaces.md section 3): what its console needs.
 robo-control: rover-core-lib roverd ## what the robo-control console needs: the twin's firmware library and roverd
 
-pi: pi/rover pi/rovercam pi/imu/imu_dump ## build pi/rover, pi/rovercam and pi/imu/imu_dump locally (a compile check off the Pi)
+ifeq ($(ON_LINUX),)
+pi:
+	@echo "pi: SKIPPED: the Pi's programs are Linux-only; they are built and tested on Linux"
+else
+pi: pi/rover pi/rovercam pi/imu/imu_dump ## build pi/rover, pi/rovercam and pi/imu/imu_dump locally (a compile check off the Pi; Linux only)
+endif
 
 # Several robo-control checkouts' gates build and run from this checkout at once (robo-control#67).
 # What does not depend on their checkout (pi/rover, pi/rovercam, the firmware core's library and host

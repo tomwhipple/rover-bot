@@ -98,13 +98,17 @@ The rover: firmware for the aLaMode (`firmware/`), `roverd`, `rovercam` and the 
 
 The adapter builds against robo-control's `core/` and `schemas/`, and the Python checks run in
 robo-control's venv, from the checkout `ROBO_CONTROL_DIR` names (default `../robo-control`). Work that
-needs both repos follows each repo's own rules. robo-control's gate builds the rover checkout beside
-it (its `robots.json`) with `make robo-control` and runs its `make test`, both with `ROBO_CONTROL_BUILD`
-naming a build directory of its own checkout: gates in several robo-control worktrees run from this
-checkout at once. So what builds against robo-control goes under `ROBO_CONTROL_BUILD`, what does not is
+needs both repos follows each repo's own rules, and neither repo's tests gate the other: robo-control's
+gate builds the rover checkout beside it (its `robots.json`) with `make robo-control` and runs its own
+tests against the twin, with `ROBO_CONTROL_BUILD` naming a build directory of its own checkout (its
+`make robots-test` runs this repo's `make test` on demand): gates in several robo-control worktrees run
+from this checkout at once. So what builds against robo-control goes under `ROBO_CONTROL_BUILD`, what does not is
 renamed into place when rebuilt, and a test's scratch files are its own (README, Use).
 
 ## Gate
+
+The Pi's programs (`pi/`) are Linux-only: they are built and tested on Linux, and on the Mac `make pi`,
+`pi-test` and `roverslam-test` say SKIPPED. The rest runs on both.
 
 `make prepush` (`tools/prepush.sh`) first checks the common rules above (`make common-rules`), then
 builds and runs every check that can run off the rover: compile, tests, cppcheck, clang-tidy, mypy;

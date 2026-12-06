@@ -57,6 +57,10 @@ build/test/test_bno08x: pi/imu/test_bno08x.cpp pi/imu/bno08x.hpp pi/imu/capture_
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -o $@.tmp$$$$ $< && \
 	  mv -f $@.tmp$$$$ $@
 
+ifeq ($(ON_LINUX),)
+pi-test:
+	@echo "pi-test: SKIPPED: the Pi's programs are Linux-only; they are built and tested on Linux"
+else
 pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x $(SLAM_TESTS) ##pi/rover's argument and config handling and pi/rovercam's (its capture times from a stand-in camera), the vision, IMU and roverslam pieces (queues, frame source, recorder), without hardware
 	@build/test/test_capture_stamps
 	@build/test/test_mjpeg_reader
@@ -96,3 +100,4 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	@sh pi/test_deploy.sh
 	@sh pi/test_remove_build_tools.sh
 	@echo "pi/rover: ok"
+endif
