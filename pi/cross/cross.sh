@@ -37,6 +37,11 @@ pins=${CROSS_ZENOH_PINS:-$here/zenoh.pins}
 rcdir=${ROBO_CONTROL_DIR:-$root/../robo-control}
 opencv_tarball=${OPENCV_TARBALL:-$HOME/rover-data/opencv-src/5.1.0/opencv-5.1.0.tar.gz}
 dry=${CROSS_DRY_RUN:-0}
+# docker takes a bind mount only as an absolute path (a relative one is a volume name).
+for v in out work dl rcdir; do
+  eval "p=\$$v"
+  case $p in /*) ;; *) mkdir -p "$p" && eval "$v=$(cd "$p" && pwd)" ;; esac
+done
 
 usage() {
   echo "usage: cross.sh image | fetch-zenoh | build | opencv | tag | inspect | maint DIR | maint-all DIR | checks | verify" >&2

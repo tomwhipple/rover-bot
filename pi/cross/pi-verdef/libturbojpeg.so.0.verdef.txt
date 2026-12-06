@@ -1,0 +1,9 @@
+  000000: Rev: 1  Flags: BASE  Index: 1  Cnt: 1  Name: libturbojpeg.so.0
+  0x001c: Rev: 1  Flags: none  Index: 2  Cnt: 1  Name: TURBOJPEG_1.0
+  0x0038: Rev: 1  Flags: none  Index: 3  Cnt: 2  Name: TURBOJPEG_1.1
+  0x005c: Rev: 1  Flags: none  Index: 4  Cnt: 2  Name: TURBOJPEG_1.2
+  0x0080: Rev: 1  Flags: none  Index: 5  Cnt: 2  Name: TURBOJPEG_1.3
+  0x00a4: Rev: 1  Flags: none  Index: 6  Cnt: 2  Name: TURBOJPEG_1.4
+  0x00c8: Rev: 1  Flags: none  Index: 7  Cnt: 2  Name: TURBOJPEG_2.0
+  0x0010:   Name: GLIBC_2.17  Flags: none  Version: 9
+  0x0030:   Name: GLIBC_2.17  Flags: none  Version: 8

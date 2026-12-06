@@ -24,7 +24,8 @@ trap 'rm -rf "$tmp"' EXIT
 
 grep -Ev '^[[:space:]]*(#|$)' "$dir/allowed-needed.txt" | sort -u > "$tmp/allowed"
 
-for f in "$@"; do
+check_one() {
+  f=$1
   [ ! -L "$f" ] || fail "$f" "is a symlink"
   [ -f "$f" ] || fail "$f" "not a regular file"
   "$readelf" -h "$f" > "$tmp/h" 2>/dev/null || fail "$f" "not an ELF file"
@@ -72,7 +73,15 @@ for f in "$@"; do
     fixture=$lib
     [ "$lib" != ld-linux-aarch64.so.1 ] || fixture=libc.so.6
     [ -f "$dir/pi-verdef/$fixture.verdef.txt" ] || fail "$f" "needs $ver from $lib, of which there are no Pi version definitions (pi-verdef/$fixture.verdef.txt)"
-    grep -Eq "Name: $ver[[:space:]]*\$" "$dir/pi-verdef/$fixture.verdef.txt" || fail "$f" "needs $ver from $lib, which the Pi's $lib does not define"
+    # Only the definition lines (they carry "Rev:"); the fixtures also hold the library's own needs.
+    grep -E 'Rev:' "$dir/pi-verdef/$fixture.verdef.txt" | grep -Eq "Name: $ver[[:space:]]*\$" || fail "$f" "needs $ver from $lib, which the Pi's $lib does not define"
   done < "$tmp/needs"
+  echo "  ok: $f ($(wc -l < "$tmp/needed" | tr -d ' ') libraries, $(wc -l < "$tmp/needs" | tr -d ' ') symbol versions)"
+}
+# Every file is checked, and every failure is reported; the exit status is 1 if any failed.
+bad=0
+for f in "$@"; do
+  ( check_one "$f" ) || bad=$((bad + 1))
 done
+[ "$bad" = 0 ] || { echo "check-binaries: $bad of $# file(s) failed" >&2; exit 1; }
 echo "check-binaries: $# file(s): AArch64, libraries and symbol versions within the Pi's"
