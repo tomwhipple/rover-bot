@@ -49,17 +49,22 @@ struct Case {
   double max_false_frac;     // of the occupied cells, farther than 10 cm from any surface
   double max_thick_p90_cm;
   std::size_t min_occupied;
+  std::uint64_t min_used;  // readings the mapper must have put on the map
 };
 
+// With the true pose the map is scored and bounded. With the filter's pose only the counts and the path are
+// asserted: the twin has no gyro, so the filter's heading sd grows quickly and the mapper (rightly) holds most
+// readings back, leaving 15 to 16 occupied cells, too few for a share to mean anything. The scores of those runs
+// are printed and are in docs/2026-12-06-sonar-map.md; they are limited by the twin, not asserted.
 const Case kCases[] = {
-    // measured 2026-12-06: 92.7 %, 5.6 %, 8.8 cm, 36 cells
-    {"map_a", true, 0.80, 0.12, 12.0, 25},
-    // the filter's heading sd on the twin (no gyro) grows fast, so most readings are held back: 49.1 %, 13.3 %, 8.8 cm, 15 cells
-    {"map_a", false, 0.35, 0.25, 12.0, 10},
-    // held out: 21.7 %, 18.9 %, 12.5 cm, 37 cells
-    {"map_b", true, 0.15, 0.30, 18.0, 25},
-    // 21.7 %, 43.8 %, 8.8 cm, 16 cells: few readings used, few cells, a third of them wrong; the bound is the measured value, not a goal
-    {"map_b", false, 0.15, 0.60, 12.0, 10},
+    // measured 2026-12-06: 92.7 %, 5.6 %, 8.8 cm, 36 cells; 409 readings used
+    {"map_a", true, 0.80, 0.12, 12.0, 25, 300},
+    // filter pose: 45 readings used
+    {"map_a", false, 0, 0, 0, 0, 25},
+    // held out: 21.7 %, 18.9 %, 12.5 cm, 37 cells; 439 used
+    {"map_b", true, 0.15, 0.30, 18.0, 25, 300},
+    // filter pose: 139 used
+    {"map_b", false, 0, 0, 0, 0, 80},
 };
 
 const std::string& data_dir() {
@@ -121,6 +126,19 @@ int main() {
                 100 * s.axis_recall10, s.thick_p90_cm, static_cast<unsigned long long>(st.runs_two_edges),
                 static_cast<unsigned long long>(st.runs_one_edge));
     check(s.axis >= 20, "the clip has wall points on the axis", static_cast<double>(s.axis), 20);
+    // The path the pose took: no pose of it lies on an occupied cell (the rover was there), and some of it is in the
+    // swept free area.
+    int on_occupied = 0, on_free = 0, n_path = 0;
+    for (const PathPoint& p : feed.path()) {
+      const int v = mapper.grid().get(mapper.grid().cell_of(static_cast<float>(p.x)), mapper.grid().cell_of(static_cast<float>(p.y)));
+      ++n_path;
+      if (v >= sc.occupied_at) ++on_occupied;
+      if (v < 0) ++on_free;
+    }
+    std::printf("       path %d poses, %d on free cells, %d on occupied cells\n", n_path, on_free, on_occupied);
+    check(on_occupied == 0, "the path is on no occupied cell", on_occupied, 0);
+    check(st.used >= c.min_used, "readings used", static_cast<double>(st.used), static_cast<double>(c.min_used));
+    if (!c.true_pose) continue;  // see the note by kCases: the filter-pose numbers are printed, not asserted
     check(s.axis_recall10 >= c.min_axis_recall10, "axis recall within 10 cm", s.axis_recall10, c.min_axis_recall10);
     check(s.false_frac <= c.max_false_frac, "false occupied share", s.false_frac, c.max_false_frac);
     check(s.thick_p90_cm <= c.max_thick_p90_cm, "wall thickness p90", s.thick_p90_cm, c.max_thick_p90_cm);

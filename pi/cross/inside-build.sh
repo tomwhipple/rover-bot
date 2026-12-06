@@ -13,7 +13,7 @@
 #   test_capture_stamps, test_mjpeg_reader, test_grid, test_recording, test_bno08x, test_spsc_ring,
 #   test_frame_source, test_recorder  the host tests, plain
 #   roverslam, test_tj_decoder  CMake, Release, -O3 -flto (pi/slam), with libturbojpeg; the decode test is run on the Pi
-#   slam-replay, slam-cut, test_front_end, test_front_end_alloc, test_replay, test_odometry_twin  the same CMake project, against the
+#   slam-replay, slam-cut, test_front_end, test_front_end_alloc, test_replay, test_odometry_twin, test_mapper_twin  the same CMake project, against the
 #                        cross-built OpenCV (CROSS_VISION=1), which also gives roverslam its front end;
 #                        test_geometry, test_inputs, test_odometry, test_pose_encode  plain host tests of the library's pieces
 #                        (test_pose_encode run on the Pi also prints the pose encoder's cost there)
@@ -104,7 +104,7 @@ if [ "$vision" = 1 ]; then
   cmake -S "$src/pi/slam" -B "$work/roverslam" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$tc" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_CXX_FLAGS="$maps" -DROBO_CONTROL_DIR="$rc" -DROBO_WERROR="$werror" -DOPENCV_PREFIX="$ocv" \
     -DCMAKE_PREFIX_PATH="$zroot/usr" -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DCMAKE_SKIP_RPATH=ON >/dev/null
-  slam_targets="roverslam test_tj_decoder slam-replay slam-cut test_front_end test_front_end_alloc test_replay test_odometry_twin"
+  slam_targets="roverslam test_tj_decoder slam-replay slam-cut test_front_end test_front_end_alloc test_replay test_odometry_twin test_mapper_twin"
 else
   cmake -S "$src/pi/slam" -B "$work/roverslam" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$tc" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_CXX_FLAGS="$cpu $maps" -DROBO_CONTROL_DIR="$rc" -DROBO_WERROR="$werror" \
@@ -114,7 +114,7 @@ fi
 # shellcheck disable=SC2086
 cmake --build "$work/roverslam" --target $slam_targets --parallel "$jobs"
 for t in $slam_targets; do cp "$work/roverslam/$t" "$b/"; done
-[ "$vision" != 1 ] || files="$files slam-replay slam-cut test_front_end test_front_end_alloc test_replay test_odometry_twin"
+[ "$vision" != 1 ] || files="$files slam-replay slam-cut test_front_end test_front_end_alloc test_replay test_odometry_twin test_mapper_twin"
 
 # --- the host tests of the library's pieces, plain ---
 say "test_geometry, test_inputs, test_odometry, test_pose_encode, test_single_owner"
