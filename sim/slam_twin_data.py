@@ -32,6 +32,9 @@ CUTS = {
     "corner_bare": ("square_bare", 2.2, 7.8),
     "corner_carpet": ("square_carpet", 2.2, 8.2),
     "corner_hard": ("square_hard", 2.2, 7.8),
+    # two stations of a mapping tour each (a head sweep, a leg, a head sweep): pi/slam/test_mapper_twin.cpp
+    "map_a": ("tour_a", 0.5, 21.0),
+    "map_b": ("tour_b", 0.5, 22.5),
 }
 
 

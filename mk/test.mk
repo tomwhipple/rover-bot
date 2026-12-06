@@ -76,6 +76,7 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	@build/test/test_odometry
 	@build/test/test_pose_encode
 	@build/test/test_single_owner
+	@build/test/test_mapper
 	@build/test/test_frame_source
 	@build/test/test_recorder
 	@build/test/test_geometry

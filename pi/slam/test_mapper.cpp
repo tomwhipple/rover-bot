@@ -1,0 +1,449 @@
+// Host test of the sonar mapper (mapper.hpp) and its files (map_files.hpp) on synthetic inputs, without OpenCV.
+// A plane wall is the world: the reading at each pan angle is what the twin's sonar reports for it (the nearest
+// point of the wall within 30 deg of the axis, whole centimetres), and the poses are made here. Held to:
+//   * a sweep across a wall puts the wall's foot on the map and nothing in free space, not an arc across the
+//     whole beam: no occupied cell farther than 10 cm from the wall, and the cone in front of it is free;
+//   * evidence saturates (clamped at +100) and a wall that has gone is carved away again by later free readings;
+//   * LOST poses, a pose gap and a beam turning fast put nothing (or no arc) on the map, and say so in the counts;
+//   * two objects in the cone that the reading flips between do not clear each other;
+//   * the sink gets each changed tile once, with its revision, and only the changed ones after that, and the
+//     bounds; the tile files read back the same and the PNGs decode to the cells;
+//   * on_pose, on_state and publish allocate nothing.
+// Built with the sanitizers (mk/slam.mk).
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <new>
+#include <string>
+#include <vector>
+
+#include "map_files.hpp"
+#include "mapper.hpp"
+
+namespace {
+
+using namespace rover::slam;
+using rover::TileGrid;
+
+int failures = 0;
+void check(bool ok, const char* what, double got = 0, double want = 0) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s (got %.6g, want %.6g)\n", what, got, want);
+    ++failures;
+  }
+}
+
+std::uint64_t g_allocs = 0;
+bool g_count = false;
+
+}  // namespace
+
+void* operator new(std::size_t n) {
+  if (g_count) ++g_allocs;
+  void* p = std::malloc(n > 0 ? n : 1);
+  if (p == nullptr) throw std::bad_alloc();
+  return p;
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+// A sensor at the head's axis with no offset and no lag: the bearing is the pan angle.
+MapConfig plain() {
+  MapConfig c;
+  c.head_ahead_m = 0;
+  c.sonar_ahead_m = 0;
+  c.axis_offset_deg = 0;
+  c.pan_lag_ns = 0;
+  return c;
+}
+
+// What the twin's sonar says of a plane wall at x = d (a sensor at (sx, sy), axis at `axis` rad): the nearest point of
+// the wall in the cone, whole cm. 373 beyond 3.7 m (no echo).
+double wall_range_cm(double d, double sx, double axis, double half_rad = 30.0 * kPi / 180.0) {
+  const double dx = d - sx;
+  double best = 1e9;
+  for (int k = -30; k <= 30; ++k) {
+    const double a = axis + k * half_rad / 30.0;
+    const double c = std::cos(a);
+    if (c <= 1e-6) continue;
+    best = std::min(best, dx / c);
+  }
+  if (best > 3.7) return 373.0;
+  return std::round(best * 100.0);
+}
+
+struct Rig {
+  explicit Rig(const MapConfig& cfg) : m(cfg), c(cfg) {}
+  Mapper m;
+  MapConfig c;
+  std::int64_t t_ns = 1000000000;
+
+  // The poses: constant (x, y, h) with turning speed w, one per 66 ms; the States: one per 50 ms with the pan sweeping
+  // from p0 to p1 degrees at rate deg/s, the range from range_of(pan_deg, t_s).
+  template <class F>
+  void run(double secs, double x, double y, double h, double w, double p0, double p1, double rate, F range_of, std::uint32_t flags = 0, double var = 1e-8) {
+    const std::int64_t end = t_ns + static_cast<std::int64_t>(secs * 1e9);
+    std::int64_t next_state = t_ns, next_pose = t_ns;
+    const double span = std::fabs(p1 - p0);
+    const double dur = rate > 0 ? span / rate : 1e9;
+    const std::int64_t t0 = t_ns;
+    while (next_state < end || next_pose < end) {
+      if (next_state <= next_pose && next_state < end) {
+        const double ts = static_cast<double>(next_state - t0) * 1e-9;
+        const double f = dur > 0 ? std::min(1.0, ts / dur) : 1.0;
+        const double pan = p0 + (p1 - p0) * f;
+        m.on_state(next_state, true, pan, true, range_of(pan, ts));
+        next_state += 50000000;
+      } else if (next_pose < end) {
+        PoseIn p;
+        p.t_ns = next_pose;
+        p.valid = true;
+        p.x = x;
+        p.y = y;
+        p.heading = h;
+        p.w = w;
+        p.var_x = p.var_y = p.var_h = var;
+        p.flags = flags;
+        m.on_pose(p);
+        next_pose += 66000000;
+      } else {
+        break;
+      }
+    }
+    t_ns = end;
+  }
+};
+
+// The cells at or above the occupied threshold: their number, and how far from the wall plane x = d the farthest is.
+struct Occ {
+  int n = 0;
+  double max_off = 0;
+};
+Occ occupied_around(const TileGrid& g, double d, int at, int box = 80) {
+  Occ o;
+  for (int cy = -box; cy <= box; ++cy)
+    for (int cx = -box; cx <= box; ++cx)
+      if (g.get(cx, cy) >= at) {
+        ++o.n;
+        o.max_off = std::max(o.max_off, std::fabs((cx + 0.5) * 0.05 - d));
+      }
+  return o;
+}
+
+void test_sweep_marks_the_wall_and_nothing_else() {
+  Rig r(plain());
+  const double d = 2.0;
+  r.run(6.0, 0, 0, 0, 0, -60, 60, 55, [&](double pan, double) { return wall_range_cm(d, 0, pan * kPi / 180.0); });
+  r.run(2.5, 0, 0, 0, 0, 60, -60, 55, [&](double pan, double) { return wall_range_cm(d, 0, pan * kPi / 180.0); });
+  r.m.finish();
+  const TileGrid& g = r.m.grid();
+  const Occ o = occupied_around(g, d, r.c.occupied_at);
+  check(o.n >= 3, "the wall's foot is occupied", o.n, 3);
+  check(o.max_off <= 0.10, "no occupied cell more than 10 cm from the wall", o.max_off, 0.10);
+  check(g.get(g.cell_of(1.0f), 0) <= r.c.free_at, "the cone in front of the wall is free", g.get(g.cell_of(1.0f), 0), r.c.free_at);
+  check(g.get(g.cell_of(1.5f), g.cell_of(0.4f)) <= r.c.free_at, "off the axis too", g.get(g.cell_of(1.5f), g.cell_of(0.4f)), r.c.free_at);
+  check(g.get(g.cell_of(2.4f), 0) == 0, "nothing beyond the wall", g.get(g.cell_of(2.4f), 0), 0);
+  const MapStats& s = r.m.stats();
+  check(s.runs_two_edges + s.runs_one_edge >= 1, "a window was placed", static_cast<double>(s.runs_two_edges + s.runs_one_edge), 1);
+  check(s.used > 100, "readings used", static_cast<double>(s.used), 100);
+}
+
+void test_saturation_and_carving() {
+  Rig r(plain());
+  auto wall = [&](double d) {
+    return [d](double pan, double) { return wall_range_cm(d, 0, pan * kPi / 180.0); };
+  };
+  for (int k = 0; k < 8; ++k) {
+    r.run(5.0, 0, 0, 0, 0, -60, 60, 55, wall(2.0));
+    r.run(5.0, 0, 0, 0, 0, 60, -60, 55, wall(2.0));
+  }
+  r.m.finish();
+  const TileGrid& g = r.m.grid();
+  int top = 0, below = 0;
+  for (int cy = -40; cy <= 40; ++cy)
+    for (int cx = 30; cx <= 50; ++cx) {
+      const int v = g.get(cx, cy);
+      top = std::max(top, v);
+      below = std::min(below, v);
+    }
+  check(top == r.c.clamp_hi, "evidence saturates at the clamp", top, r.c.clamp_hi);
+  check(below >= r.c.clamp_lo, "free evidence stops at its clamp", below, r.c.clamp_lo);
+  // the wall moves back to 3 m: its old foot is in the cone of every reading now
+  for (int k = 0; k < 3; ++k) {
+    r.run(5.0, 0, 0, 0, 0, -60, 60, 55, wall(3.0));
+    r.run(5.0, 0, 0, 0, 0, 60, -60, 55, wall(3.0));
+  }
+  r.m.finish();
+  const int foot = g.get(g.cell_of(2.0f), 0);
+  check(foot <= 0, "the old wall is carved away by free readings", foot, 0);
+}
+
+void test_lost_gap_and_turning() {
+  const auto wall = [](double pan, double) { return wall_range_cm(2.0, 0, pan * kPi / 180.0); };
+  {
+    Rig r(plain());
+    r.run(6.0, 0, 0, 0, 0, -60, 60, 55, wall, kFlagLost);
+    r.m.finish();
+    check(r.m.grid().tiles() == 0, "LOST: nothing is drawn", static_cast<double>(r.m.grid().tiles()), 0);
+    check(r.m.stats().skip_lost > 50, "LOST: counted", static_cast<double>(r.m.stats().skip_lost), 50);
+  }
+  {
+    Rig r(plain());  // the filter's covariance grew over the last 6 s by a metre: nothing believable
+    for (int k = 0; k < 40; ++k) {
+      r.run(0.5, 0, 0, 0, 0, 0, 0, 0, wall, 0, 1e-8 + k * 0.2);
+    }
+    r.m.finish();
+    check(r.m.stats().skip_uncertain > 20, "uncertain pose: dropped and counted", static_cast<double>(r.m.stats().skip_uncertain), 20);
+  }
+  {
+    Rig r(plain());  // body turning at 200 deg/s with the head still: free only, no arc
+    r.run(3.0, 0, 0, 0, 200.0 * kPi / 180.0, 0, 0, 0, wall);
+    r.m.finish();
+    check(r.m.stats().hits_dropped_turn > 20, "fast turn: arcs dropped", static_cast<double>(r.m.stats().hits_dropped_turn), 20);
+    check(r.m.stats().skip_turn == 0, "200 deg/s still clears", static_cast<double>(r.m.stats().skip_turn), 0);
+    check(r.m.grid().get(r.m.grid().cell_of(1.0f), 0) < 0, "the cone is freed", r.m.grid().get(r.m.grid().cell_of(1.0f), 0), -1);
+  }
+  {
+    Rig r(plain());  // 300 deg/s: the reading is dropped
+    r.run(2.0, 0, 0, 0, 300.0 * kPi / 180.0, 0, 0, 0, wall);
+    r.m.finish();
+    check(r.m.stats().skip_turn > 20, "very fast turn: dropped", static_cast<double>(r.m.stats().skip_turn), 20);
+    check(r.m.grid().tiles() == 0, "very fast turn: nothing drawn", static_cast<double>(r.m.grid().tiles()), 0);
+  }
+  {
+    Rig r(plain());  // poses 1 s apart: no interpolation across the gap
+    for (int k = 0; k < 6; ++k) {
+      PoseIn p;
+      p.t_ns = r.t_ns + k * 1000000000LL;
+      p.valid = true;
+      p.var_x = p.var_y = p.var_h = 1e-8;
+      r.m.on_pose(p);
+      r.m.on_state(p.t_ns + 500000000, true, 0, true, 200);
+    }
+    r.m.finish();
+    check(r.m.stats().skip_pose_gap >= 4, "pose gap counted", static_cast<double>(r.m.stats().skip_pose_gap), 4);
+    check(r.m.stats().used == 0, "pose gap: nothing used", static_cast<double>(r.m.stats().used), 0);
+  }
+}
+
+void test_two_objects_flip() {
+  // The head still, the reading flipping between an object at 1.8 m and one at 2.45 m, as the real sonar does with two
+  // objects in the cone. The far reading must not clear the near object.
+  auto run_case = [](double jump_m) {
+    MapConfig c = plain();
+    c.jump_m = jump_m;
+    Rig r(c);
+    r.run(8.0, 0, 0, 0, 0, 0, 0, 0, [](double, double ts) { return static_cast<int>(ts * 10) % 2 == 0 ? 180.0 : 245.0; });
+    r.m.finish();
+    return static_cast<int>(r.m.grid().get(r.m.grid().cell_of(1.8f), 0));
+  };
+  const int with = run_case(0.15), without = run_case(10.0);
+  check(with >= 0, "the near object is not cleared by the flipping with the rule", with, 0);
+  check(without < with, "and without the rule the far readings clear it", without, with);
+}
+
+class RecordSink : public MapSink {
+ public:
+  struct Tile {
+    int tx, ty;
+    std::uint64_t rev;
+    std::int8_t first, last;
+  };
+  void on_tile(int tx, int ty, std::uint64_t rev, const std::int8_t* cells) override {
+    if (n < 64) tiles[n] = Tile{tx, ty, rev, cells[0], cells[TileGrid::kTileCells - 1]};
+    ++n;
+  }
+  void on_published(std::uint64_t rev, const MapBounds& b) override {
+    ++publishes;
+    last_rev = rev;
+    bounds = b;
+  }
+  Tile tiles[64];
+  int n = 0, publishes = 0;
+  std::uint64_t last_rev = 0;
+  MapBounds bounds;
+};
+
+void test_sink_revisions() {
+  Rig r(plain());
+  RecordSink sink;
+  r.m.set_sink(&sink);
+  r.m.publish();
+  check(sink.n == 0 && sink.publishes == 1 && sink.bounds.empty, "an empty map publishes no tile and says so", sink.n, 0);
+  const auto wall = [](double pan, double) { return wall_range_cm(2.0, 0, pan * kPi / 180.0); };
+  r.run(4.0, 0, 0, 0, 0, -40, 40, 55, wall);
+  r.m.finish();
+  r.m.publish();
+  check(sink.n >= 1, "tiles published", sink.n, 1);
+  check(!sink.bounds.empty && sink.bounds.tx0 <= -0 && sink.bounds.tx1 >= 0, "bounds cover the origin's tile", sink.bounds.tx0, 0);
+  bool revs_ok = sink.last_rev > 0;
+  for (int i = 0; i < sink.n && i < 64; ++i) revs_ok = revs_ok && sink.tiles[i].rev >= 1 && sink.tiles[i].rev <= sink.last_rev;
+  check(revs_ok, "every tile's revision is between 1 and the map's");
+  const int first_n = sink.n;
+  const std::uint64_t first_rev = sink.last_rev;
+  r.m.publish();
+  check(sink.n == first_n, "nothing changed, nothing published", sink.n, first_n);
+  check(sink.last_rev == first_rev, "revision unchanged", static_cast<double>(sink.last_rev), static_cast<double>(first_rev));
+  // a change far from the origin: only its tile
+  r.run(3.0, 20.0, 0, 0, 0, 0, 0, 0, wall);
+  r.m.finish();
+  const int before = sink.n;
+  r.m.publish();
+  check(sink.n - before >= 1 && sink.n - before <= 4, "only the tiles that changed", sink.n - before, 1);
+  for (int i = before; i < sink.n && i < 64; ++i) check(sink.tiles[i].tx >= 0, "they are the new ones", sink.tiles[i].tx, 0);
+  check(sink.last_rev > first_rev, "revision advanced", static_cast<double>(sink.last_rev), static_cast<double>(first_rev));
+}
+
+std::string make_temp_dir() {
+  char tmpl[] = "/tmp/test_mapper.XXXXXX";
+  const char* d = mkdtemp(tmpl);
+  return d != nullptr ? std::string(d) : std::string();
+}
+
+// The scanlines of a stored-deflate PNG as written by write_png: the IHDR size and the pixels.
+bool read_png(const std::string& path, int* w, int* h, int* ch, std::vector<unsigned char>* pix) {
+  std::FILE* f = std::fopen(path.c_str(), "rb");
+  if (f == nullptr) return false;
+  std::vector<unsigned char> b;
+  unsigned char buf[4096];
+  std::size_t n;
+  while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) b.insert(b.end(), buf, buf + n);
+  std::fclose(f);
+  static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+  if (b.size() < 33 || std::memcmp(b.data(), sig, 8) != 0) return false;
+  auto be32 = [&](std::size_t o) { return (static_cast<std::uint32_t>(b[o]) << 24) | (static_cast<std::uint32_t>(b[o + 1]) << 16) | (static_cast<std::uint32_t>(b[o + 2]) << 8) | b[o + 3]; };
+  *w = static_cast<int>(be32(16));
+  *h = static_cast<int>(be32(20));
+  *ch = b[25] == 0 ? 1 : 3;
+  std::vector<unsigned char> z;
+  for (std::size_t o = 8; o + 12 <= b.size();) {
+    const std::uint32_t len = be32(o);
+    const std::string type(reinterpret_cast<const char*>(&b[o + 4]), 4);
+    if (o + 12 + len > b.size()) return false;
+    const std::uint32_t crc = map_files_detail::crc32(&b[o + 4], len + 4);
+    if (crc != be32(o + 8 + len)) return false;
+    if (type == "IDAT") z.insert(z.end(), b.begin() + static_cast<long>(o + 8), b.begin() + static_cast<long>(o + 8 + len));
+    o += 12 + len;
+  }
+  std::vector<unsigned char> raw;
+  for (std::size_t o = 2; o + 5 <= z.size();) {  // after the zlib header: stored blocks
+    const bool last = (z[o] & 1) != 0;
+    const std::size_t len = z[o + 1] | (static_cast<std::size_t>(z[o + 2]) << 8);
+    raw.insert(raw.end(), z.begin() + static_cast<long>(o + 5), z.begin() + static_cast<long>(o + 5 + len));
+    o += 5 + len;
+    if (last) break;
+  }
+  pix->clear();
+  const std::size_t row = static_cast<std::size_t>(*w) * static_cast<std::size_t>(*ch);
+  if (raw.size() != (row + 1) * static_cast<std::size_t>(*h)) return false;
+  for (int y = 0; y < *h; ++y) pix->insert(pix->end(), raw.begin() + static_cast<long>(static_cast<std::size_t>(y) * (row + 1) + 1), raw.begin() + static_cast<long>((static_cast<std::size_t>(y) + 1) * (row + 1)));
+  return true;
+}
+
+void test_files() {
+  Rig r(plain());
+  const auto wall = [](double pan, double) { return wall_range_cm(2.0, 0, pan * kPi / 180.0); };
+  r.run(6.0, 0, 0, 0, 0, -60, 60, 55, wall);
+  r.m.finish();
+  const std::string dir = make_temp_dir();
+  check(!dir.empty(), "a temporary directory");
+  if (dir.empty()) return;
+  FileMapSink sink(dir + "/map", r.c.cell_m);
+  check(sink.ok(), "the sink made its directory");
+  r.m.set_sink(&sink);
+  r.m.publish();
+  check(sink.ok() && sink.tiles_written() >= 1, "tiles written", static_cast<double>(sink.tiles_written()), 1);
+  // each tile file reads back as the grid's tile
+  int tiles_checked = 0;
+  r.m.grid().for_each_changed_since(0, [&](int tx, int ty, const std::int8_t* cells) {
+    TileFileHeader h;
+    std::vector<std::int8_t> c;
+    char name[64];
+    std::snprintf(name, sizeof name, "/map/tiles/t_%d_%d.bin", tx, ty);
+    const bool ok = read_tile_file(dir + name, &h, &c);
+    check(ok, "a tile file reads back");
+    if (ok) {
+      check(h.tx == tx && h.ty == ty, "its coordinates", h.tx, tx);
+      check(h.revision() == r.m.grid().tile_revision(tx, ty), "its revision", static_cast<double>(h.revision()), static_cast<double>(r.m.grid().tile_revision(tx, ty)));
+      check(std::memcmp(c.data(), cells, TileGrid::kTileCells) == 0, "its cells");
+    }
+    ++tiles_checked;
+  });
+  check(tiles_checked == static_cast<int>(sink.tiles_written()), "one file per tile", tiles_checked, static_cast<double>(sink.tiles_written()));
+  // the images: one pixel a cell, and the path in colour
+  std::vector<PathPoint> path = {{0.0, 0.0}, {0.3, 0.2}, {0.3, -0.2}};
+  check(write_map_images(r.m.grid(), path, dir + "/map"), "images written");
+  int w = 0, h = 0, ch = 0;
+  std::vector<unsigned char> pix;
+  check(read_png(dir + "/map/map.png", &w, &h, &ch, &pix) && ch == 1, "map.png decodes");
+  if (ch == 1 && !pix.empty()) {
+    // the wall's foot is dark and the free cone light, at the cells the image text says
+    std::FILE* f = std::fopen((dir + "/map/image.txt").c_str(), "r");
+    int x0 = 0, y1 = 0, iw = 0, ih = 0;
+    double cm = 0;
+    if (f != nullptr) {
+      if (std::fscanf(f, "cell_m %lf\nx0 %d\ny1 %d\nwidth %d\nheight %d\n", &cm, &x0, &y1, &iw, &ih) != 5) x0 = y1 = iw = ih = -1;
+      std::fclose(f);
+    }
+    check(iw == w && ih == h, "image.txt agrees with the picture", iw, w);
+    int dark = 0, light = 0;
+    for (int cy = y1 - h + 1; cy <= y1; ++cy)
+      for (int cx = x0; cx < x0 + w; ++cx) {
+        const unsigned char p = pix[static_cast<std::size_t>(y1 - cy) * static_cast<std::size_t>(w) + static_cast<std::size_t>(cx - x0)];
+        check(p == map_grey(r.m.grid().get(cx, cy)), "a pixel is its cell's grey", p, map_grey(r.m.grid().get(cx, cy)));
+        if (p <= map_grey(r.c.occupied_at)) ++dark;
+        if (p > 200) ++light;
+      }
+    check(dark >= 3 && light >= 100, "dark foot, light cone", dark, 3);
+  }
+  check(read_png(dir + "/map/path.png", &w, &h, &ch, &pix) && ch == 3, "path.png decodes");
+  bool red = false;
+  for (std::size_t i = 0; i + 2 < pix.size(); i += 3) red = red || (pix[i] == 230 && pix[i + 1] == 20 && pix[i + 2] == 20);
+  check(red, "the path is drawn");
+}
+
+void test_no_allocation() {
+  Rig r(plain());
+  const auto wall = [](double pan, double) { return wall_range_cm(2.0, 0, pan * kPi / 180.0); };
+  RecordSink sink;
+  r.m.set_sink(&sink);
+  r.run(2.0, 0, 0, 0, 0, -60, 60, 55, wall);  // warm: the first tiles are made in the constructor, nothing is lazily sized
+  g_allocs = 0;
+  g_count = true;
+  for (int k = 0; k < 10; ++k) {
+    r.run(5.0, 0.01 * k, 0, 0, 0, -60, 60, 55, wall);
+    r.run(2.0, 0.01 * k, 0, 0.1, 0.1, 60, -60, 55, [](double, double ts) { return 150.0 + static_cast<int>(ts * 10) % 2 * 90.0; });
+    r.m.publish();
+  }
+  r.m.finish();
+  g_count = false;
+  check(g_allocs == 0, "the mapper allocates nothing after its constructor", static_cast<double>(g_allocs), 0);
+  check(r.m.stats().used > 1000, "and it was working", static_cast<double>(r.m.stats().used), 1000);
+}
+
+}  // namespace
+
+int main() {
+  test_sweep_marks_the_wall_and_nothing_else();
+  test_saturation_and_carving();
+  test_lost_gap_and_turning();
+  test_two_objects_flip();
+  test_sink_revisions();
+  test_files();
+  test_no_allocation();
+  if (failures != 0) {
+    std::fprintf(stderr, "test_mapper: %d failures\n", failures);
+    return 1;
+  }
+  std::puts("test_mapper: ok");
+  return 0;
+}

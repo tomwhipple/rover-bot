@@ -1,0 +1,11 @@
+format=1
+roverslam=0.1.0
+cut_from=/tmp/sm/twin/tour_a/rec
+cut_start_s=0.5
+cut_end_s=21.0
+host=mira
+imu_status=off
+robot_id=rover
+stream_url=http://127.0.0.1:36329/mast.mjpg
+frames_in_cut=306
+events_in_cut=458

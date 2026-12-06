@@ -57,6 +57,33 @@ class TileGrid {
     return add_at(find(tile_of(cx), tile_of(cy)), cx, cy, delta);
   }
 
+  // ---- direct tile access, for update loops that weight and clamp per cell (pi/slam/mapper.hpp) ----
+  // (additive: nothing else in this header uses them)
+
+  // The cell size in metres.
+  float cell_m() const { return cell_m_; }
+
+  // A tile's 4096 cells, row-major with x fastest, writable; creates the tile (all zero, stamped with the
+  // current revision) when it does not exist. nullptr, counted in refused(), when all max_tiles are used.
+  // Changing cells through the pointer does not stamp the tile: call mark_changed() when it did change.
+  std::int8_t* tile_cells(int tx, int ty) {
+    const std::size_t i = find(tx, ty);
+    if (table_[i].slot < 0 && !add_at(i, tx * kTileSide, ty * kTileSide, 0)) return nullptr;
+    return &tiles_[static_cast<std::size_t>(table_[i].slot) * kTileCells];
+  }
+
+  // Stamps an existing tile with the current revision (it changed in it).
+  void mark_changed(int tx, int ty) {
+    const std::size_t i = find(tx, ty);
+    if (table_[i].slot >= 0) table_[i].revision = revision_;
+  }
+
+  // The revision a tile was last stamped with (creation, add(), cone() or mark_changed()); 0 when it does not exist.
+  std::uint64_t tile_revision(int tx, int ty) const {
+    const std::size_t i = find(tx, ty);
+    return table_[i].slot < 0 ? 0 : table_[i].revision;
+  }
+
   // Tiles in use.
   std::size_t tiles() const { return tiles_used_; }
 
