@@ -1,0 +1,135 @@
+// The sonar map on two mapping tours of the simulated twin, scored against the world's walls.
+//
+// pi/slam/testdata/twin/map_a and map_b are cuts of the scenarios tour_a and tour_b of sim/slam_drive.py
+// (head sweeps at three stations, legs between; the real chain: the twin, roverd, roverslam's recorder), with
+// the twin's true pose track (truth.csv) and the world's shapes (doorway.walls, from sim/world_walls.py).
+// Each is mapped twice (docs/2026-12-06-sonar-map.md): with the twin's true pose, which scores the mapper
+// alone, and with the filter's pose, which adds the odometry's error. The map is scored on:
+//   * the share of the wall points on the sonar's axis (within 3 m) that have an occupied cell within 5 cm;
+//   * the occupied cells farther than 10 cm from any surface, as a share of the occupied cells;
+//   * the thickness of the occupied band on the free side of the walls (90th percentile).
+// The bounds are the measured values with margin. map_a is the clip the mapper's few parameters were tuned
+// on; map_b was held out of the tuning (it still says the mapper does not regress, not that it generalises
+// beyond two rooms' worth of walls). The twin's camera: height 0.267 m, calibrated, as in test_odometry_twin.
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#include "map_feed.hpp"
+#include "map_score.hpp"
+#include "replay.hpp"
+#if defined(ROVERSLAM_HAVE_TURBOJPEG)
+#include "tj_decoder.hpp"
+#endif
+#if defined(ROVERSLAM_HAVE_LIBJPEG)
+#include "jpeg_decoder.hpp"
+#endif
+
+#ifndef ROVERSLAM_TESTDATA_DIR
+#error "ROVERSLAM_TESTDATA_DIR"
+#endif
+
+namespace {
+
+using namespace rover::slam;
+
+int failures = 0;
+void check(bool ok, const char* what, double got = 0, double want = 0) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s (got %.6g, want %.6g)\n", what, got, want);
+    ++failures;
+  }
+}
+
+struct Case {
+  const char* name;
+  bool true_pose;
+  double min_axis_recall10;  // fraction of axis points with an occupied cell within 10 cm
+  double max_false_frac;     // of the occupied cells, farther than 10 cm from any surface
+  double max_thick_p90_cm;
+  std::size_t min_occupied;
+};
+
+const Case kCases[] = {
+    // measured 2026-12-06: 92.7 %, 5.6 %, 8.8 cm, 36 cells
+    {"map_a", true, 0.80, 0.12, 12.0, 25},
+    // the filter's heading sd on the twin (no gyro) grows fast, so most readings are held back: 49.1 %, 13.3 %, 8.8 cm, 15 cells
+    {"map_a", false, 0.35, 0.25, 12.0, 10},
+    // held out: 21.7 %, 18.9 %, 12.5 cm, 37 cells
+    {"map_b", true, 0.15, 0.30, 18.0, 25},
+    // 21.7 %, 43.8 %, 8.8 cm, 16 cells: few readings used, few cells, a third of them wrong; the bound is the measured value, not a goal
+    {"map_b", false, 0.15, 0.60, 12.0, 10},
+};
+
+const std::string& data_dir() {
+  static const std::string d = [] {
+    const char* env = std::getenv("ROVERSLAM_TESTDATA");
+    return std::string(env != nullptr ? env : ROVERSLAM_TESTDATA_DIR);
+  }();
+  return d;
+}
+
+}  // namespace
+
+int main() {
+#if defined(ROVERSLAM_HAVE_TURBOJPEG)
+  TjDecoder dec;
+  if (!dec.ok()) {
+    std::fputs("test_mapper_twin: turbojpeg unusable\n", stderr);
+    return 1;
+  }
+#else
+  LibjpegDecoder dec;
+#endif
+  World world;
+  if (!world.load(data_dir() + "/twin/doorway.walls")) {
+    std::fputs("FAIL: no world\n", stderr);
+    return 1;
+  }
+  std::printf("%-6s %-6s %8s %8s %8s %8s %9s %8s %6s %6s\n", "clip", "pose", "readings", "used", "occupied", "false%", "axis10%", "p90_cm", "win2", "win1");
+  for (const Case& c : kCases) {
+    const std::string dir = data_dir() + "/twin/" + c.name;
+    std::vector<TruthRow> truth;
+    if (!load_truth(dir + "/truth.csv", &truth)) {
+      std::fprintf(stderr, "FAIL: no truth for %s\n", c.name);
+      ++failures;
+      continue;
+    }
+    ReplayOptions opt;
+    opt.decoder = &dec;
+    opt.threads = 2;
+    opt.core.camera.height_m = 0.267;
+    opt.core.camera.calibrated = true;
+    Mapper mapper(map_config_from(opt.core));
+    MapFeed feed(&mapper);
+    feed.set_truth(truth, c.true_pose);
+    opt.state_tap = &feed;
+    const ReplayResult r = replay_recording(dir, opt, &feed);
+    mapper.finish();
+    if (!r.ok || !feed.have_origin()) {
+      std::fprintf(stderr, "FAIL: replay of %s: %s\n", dir.c_str(), r.error.c_str());
+      ++failures;
+      continue;
+    }
+    ScoreConfig sc;
+    sc.occupied_at = mapper.config().occupied_at;
+    const MapScore s = score_map(mapper.grid(), world, feed.frames(), feed.origin(), sc);
+    const MapStats& st = mapper.stats();
+    std::printf("%-6s %-6s %8llu %8llu %8zu %8.1f %9.1f %8.1f %6llu %6llu\n", c.name, c.true_pose ? "true" : "filter",
+                static_cast<unsigned long long>(st.readings), static_cast<unsigned long long>(st.used), s.occupied, 100 * s.false_frac,
+                100 * s.axis_recall10, s.thick_p90_cm, static_cast<unsigned long long>(st.runs_two_edges),
+                static_cast<unsigned long long>(st.runs_one_edge));
+    check(s.axis >= 20, "the clip has wall points on the axis", static_cast<double>(s.axis), 20);
+    check(s.axis_recall10 >= c.min_axis_recall10, "axis recall within 10 cm", s.axis_recall10, c.min_axis_recall10);
+    check(s.false_frac <= c.max_false_frac, "false occupied share", s.false_frac, c.max_false_frac);
+    check(s.thick_p90_cm <= c.max_thick_p90_cm, "wall thickness p90", s.thick_p90_cm, c.max_thick_p90_cm);
+    check(s.occupied >= c.min_occupied, "occupied cells", static_cast<double>(s.occupied), static_cast<double>(c.min_occupied));
+  }
+  if (failures != 0) {
+    std::fprintf(stderr, "test_mapper_twin: %d failures\n", failures);
+    return 1;
+  }
+  std::puts("test_mapper_twin: ok");
+  return 0;
+}

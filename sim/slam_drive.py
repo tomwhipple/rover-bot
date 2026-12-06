@@ -80,6 +80,21 @@ SCENARIOS: "dict[str, dict[str, typing.Any]]" = {
     "mismatch_square": dict(world="patches", start=(-1.9, -0.4, 0.0), mismatch=0.08,
                             script=[("wait", 1.5)] + [s for k in range(4) for s in (
                                 ("fwd", L, 3.5), ("turn_to", 90.0 * (k + 1)))] + [("wait", 1.5)]),
+    # Mapping tours of room A of the doorway world (x -3..0, y -2..2, table legs by the north wall, the
+    # partition with its 0.32 m doorway at x = 0): stop, sweep the head +-70 degrees at 55 deg/s, drive a
+    # leg, stop and sweep again, as the real wanders do (docs/2026-12-06-sonar-map.md). "tour_a" is the one
+    # the mapper was tuned on, "tour_b" was held out.
+    "tour_a": dict(world="doorway", start=(-2.5, 0.0, 0.0),
+                   script=[("wait", 1.0), ("sweep", 70.0, 55.0),
+                           ("fwd_to", L, "x", -1.7), ("wait", 0.8), ("sweep", 70.0, 55.0),
+                           ("turn_to", 90.0), ("fwd_to", L, "y", 0.9), ("wait", 0.8), ("sweep", 70.0, 55.0),
+                           ("turn_to", 180.0), ("fwd_to", L, "x", -2.4), ("wait", 0.8), ("sweep", 70.0, 55.0),
+                           ("turn_to", -90.0), ("fwd_to", L, "y", -0.9), ("wait", 0.8), ("sweep", 70.0, 55.0)]),
+    "tour_b": dict(world="doorway", start=(-1.0, -1.2, 90.0),
+                   script=[("wait", 1.0), ("sweep", 70.0, 55.0),
+                           ("fwd_to", L, "y", 0.0), ("wait", 0.8), ("turn_to", 0.0), ("wait", 0.5), ("sweep", 70.0, 55.0),
+                           ("fwd_to", L, "x", -0.7), ("wait", 0.8), ("sweep", 70.0, 55.0),
+                           ("turn_to", 90.0), ("fwd_to", L, "y", 1.1), ("wait", 0.8), ("sweep", 70.0, 55.0)]),
     # into a 3 cm kerb across the path, driven for 4 s after the body stops against it
     "kerb": dict(world="kerb", start=(-2.5, 0.0, 0.0),
                  script=[("wait", 1.5), ("fwd", L, 8.0), ("wait", 1.5)]),
@@ -118,6 +133,7 @@ class Controller:
         self.pose_file = pose_file
         self.cid = "slam_drive"
         self.log = []
+        self.pan = None  # the head's last commanded angle, degrees (None: never asked)
 
     def _header(self, topic):
         self.seq[topic] = self.seq.get(topic, 0) + 1
@@ -133,7 +149,9 @@ class Controller:
     def intent(self, linear=0.0, angular=0.0, pan=None):
         ch = {"linear": linear, "angular": angular}
         if pan is not None:
-            ch["pan"] = pan
+            self.pan = pan
+        if self.pan is not None:  # the head keeps the angle last asked for through the drive's Intents
+            ch["pan"] = self.pan
         self.session.put(self.prefix + "cmd/intent", self.pb.Intent(
             header=self._header("cmd/intent"), controller_id=self.cid, channels=ch).SerializeToString())
 
@@ -171,8 +189,25 @@ class Controller:
                 self.turn_to(st[1])
             elif kind == "pan":
                 self.hold(1.5, pan=st[1])
+            elif kind == "sweep":
+                self.sweep(st[1], st[2])
             else:
                 raise ValueError(kind)
+
+    def pan_to(self, deg, rate):
+        """Moves the commanded pan to deg at rate degrees a second, in 50 ms steps, the wheels stopped."""
+        start = self.pan if self.pan is not None else 0.0
+        steps = max(1, int(abs(deg - start) / rate / 0.05))
+        for k in range(1, steps + 1):
+            self.intent(pan=start + (deg - start) * k / steps)
+            time.sleep(0.05)
+
+    def sweep(self, half_deg, rate):
+        """A head sweep standing still, as in the real wanders: centre, to -half, to +half, back to centre."""
+        self.pan_to(-half_deg, rate)
+        self.pan_to(half_deg, rate)
+        self.pan_to(0.0, rate)
+        self.hold(0.3)
 
     def turn_to(self, target_deg):
         """Pivot to a heading on the true pose: fast while far, slow near, stop short of it by the coast."""

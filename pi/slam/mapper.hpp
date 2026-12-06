@@ -1,0 +1,736 @@
+// pi/slam/mapper.hpp: the map from the sonar at the odometry filter's pose (rover-bot#44, first slice).
+// Plain C++ with fixed storage: the tile grid, the rings and every table are allocated in the constructor;
+// on_pose(), on_state() and publish() allocate nothing, throw nothing and read no clock of their own.
+//
+// WHAT GOES IN. Two streams, each by its own boot-clock time: the filter's pose per camera frame
+// (PoseIn, from OdomOut) and every State's sonar range and pan angle (on_state; State comes at 20 Hz).
+// A reading is put on the map when a pose at or after its time has arrived: its pose is interpolated
+// between the two frames around it (position and heading linearly, the heading the short way round). The
+// map frame is the odometry frame (the first frame's axes); stations and corrections are #45.
+//
+// WHERE THE BEAM POINTS. The sonar's axis is the head's pan direction turned axis_offset_deg to the left
+// (8 deg, measured 2026-12-04), and its beam reaches beam_half 30 deg to each side. State's pan is the
+// firmware's applied angle and the head follows it pan_lag later (44 ms, measured; the camera frame at t
+// shows State's pan from t - lag): the beam at time T points where State's pan was at T - pan_lag. The
+// reading itself is taken at T, so the pose is the pose at T.
+//
+// THE EVIDENCE (docs/2026-12-06-sonar-map.md has the numbers). One reading says: nothing nearer than r
+// anywhere in the cone, and something at r somewhere on the arc. A cell's log-odds (the grid's signed
+// byte) gets, by its angle off the axis:
+//   free   each reading, at once: the cells nearer than r - 1 cell, -2 between 18 and 30 deg off the axis,
+//          -4 between 9 and 18, -6 within 9 (the table `layers`: nested cones, their deltas summed)
+//   hit    on the arc at r, within half a cell: NOT at the reading's own axis. Every cell at distance r
+//          from a sweep of readings is on some reading's arc, so arcs marked at every axis draw a circle
+//          that leaves a flat wall by 13 % of the range at 30 deg off its normal (measured on the twin:
+//          43 % of the occupied cells came out in free space). The sweep gives a window instead: while an
+//          object is in the cone the reading holds its range, 60 deg of pan across, and the object's
+//          nearest point is at the window's centre. So a reading's arc waits in a run of readings of one
+//          range (see "WINDOWS" below); a run whose window can be placed marks one arc, +6 within 9 deg of
+//          the window's centre and +24 more within 6; a run that cannot be (driving, a head that does not
+//          sweep, no end of the window seen) marks each reading's own arc weakly (weak_hit: +1 and +2).
+//   nothing beyond r, and nothing on the arc of a reading at the no-echo range (>= no_echo_m: it only
+//          clears, up to clear_reach_m, where a sonar's "nothing" stops being believable)
+// Cells are clamped to [clamp_lo, clamp_hi] = [-50, +100] after every update, not at the byte's +-127,
+// so that evidence from somewhere else can carve a wrongly marked arc away again in a pass or two: a
+// cell at the top needs about 17 free readings of the core to reach zero, and a sweep that passes over
+// it gives about 20. (Repeated readings of one wall from one place saturate at +100; they do not keep
+// growing, which would make a mistake permanent.)
+//
+// WHAT IT DOES NOT TRUST
+//   LOST (or no valid pose)   the reading is dropped. Nothing is drawn while the filter says it does not know.
+//   pose uncertainty          the pose's covariance only grows in the odometry frame, so the absolute number says
+//                             nothing about whether this reading agrees with the map just built. What matters is
+//                             the growth over the last rel_window_s (6 s): sigma_rel^2 = sigma_now^2 - sigma_6s_ago^2
+//                             in position and in heading, and the beam's sideways uncertainty at range r is
+//                             sqrt(sigma_pos^2 + (r sigma_heading)^2). All evidence of the reading is scaled by
+//                             1 below sigma0 (3 cm), falling linearly to 0 at sigma1 (12 cm), then rounded to
+//                             whole log-odds units, so a weak weight is dropped by the rounding.
+//   a turning beam            the beam's angular rate is the body's turn plus the head's. Over hit_rate_max (90 deg/s)
+//                             only free evidence is used (a reading is held 50 ms: 4.5 deg of smear at 90 deg/s, the
+//                             size of the core), over free_rate_max (240 deg/s) the reading is dropped.
+//   a jump between objects    a reading more than jump_m (15 cm) farther than the nearest one of the last 250 ms
+//                             within 8 deg of pan is another object (the real sonar flips between two objects in the cone while
+//                             nothing moves): it frees only up to the nearer reading's range, so the far reading cannot
+//                             clear the near object. Its own arc is marked as usual.
+//   a gap in the poses        no interpolation across more than 250 ms between two frames: the reading is dropped.
+//
+// WHAT IT SAYS ABOUT THE MAP. Every tile has a revision (the grid's): the map's revision is bumped by each
+// reading that is applied, and the tiles it changed are stamped with it. publish() gives a MapSink the tiles
+// changed since the last publish (their own revisions) and then the revision and the tile bounds; the
+// caller decides how often (at most once a second on the bus, later). Nothing here sends anything.
+#ifndef ROVER_SLAM_MAPPER_HPP
+#define ROVER_SLAM_MAPPER_HPP
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <utility>
+
+#include "../vision/grid.hpp"
+#include "body_inputs.hpp"
+#include "odometry.hpp"
+
+namespace rover {
+namespace slam {
+
+// One beam layer: the cone of this half-width adds free_delta (subtracted) to the cells it holds that are
+// freed by the reading, and hit_delta to the cells on the arc. Layers are nested and sum: list them widest first.
+struct MapLayer {
+  double half_deg;
+  int free_delta;
+  int hit_delta;
+};
+
+struct MapConfig {
+  // Geometry (the twin's numbers where the rover's are not measured: the sonar's place on the head).
+  double head_ahead_m = 0.08;    // the head's axis ahead of the axle (CoreConfig::odom.head_ahead_m)
+  double sonar_ahead_m = 0.055;  // the sonar ahead of the head's axis, along the pan direction (the twin's; not measured on the rover)
+  double pan_sign = 1.0;         // +1: a rising pan angle turns the head to the left
+  double axis_offset_deg = 8.0;  // the sonar's axis left of the pan direction (measured 2026-12-04)
+
+  // The beam: nested cones, widest first. The widest is the beam's reach (30 deg, measured on a 30 cm bin at 0.87 m).
+  // free_delta is each reading's free evidence; hit_delta is the evidence of a window's arc (see "WINDOWS").
+  static constexpr int kMaxLayers = 5;
+  int n_layers = 5;
+  MapLayer layers[kMaxLayers] = {{30.0, 2, 0}, {18.0, 2, 0}, {9.0, 2, 0}, {9.0, 0, 6}, {6.0, 0, 24}};
+  // What a reading alone marks on its arc when it is not part of a window that can be placed (driving, a head
+  // that does not sweep): per layer, added to the cells on the arc. Weak, because on a flat wall the arc of a
+  // reading off the wall's normal is in front of the wall, not on it.
+  int weak_hit[kMaxLayers] = {0, 0, 0, 1, 2};
+
+  // Windows: a run of readings with one range as the beam sweeps across an object (docs/slam.md, "What is
+  // around it: the map"). The run's ends are where the object enters and leaves the cone.
+  std::int64_t run_gap_ns = 130000000;  // a longer silence between readings ends the run (a reading or two may be skipped)
+  double run_step_m = 0.06;             // a change between consecutive readings above this is a jump
+  double run_span_m = 0.30;             // a run does not wander more than this from its first range
+  double run_flat_m = 0.015;            // the window is the part of a run within this of its nearest range (readings are whole cm)
+  double run_min_width_deg = 35.0, run_max_width_deg = 100.0;  // both ends seen: the window across the beam is 60 deg, and the flat part of a wall's run reaches a few degrees past it
+  double run_one_edge_min_deg = 8.0;    // one end seen: the run must cover this much, and the object sits half a beam in from that end
+  double run_moved_m = 0.05;            // the sensor moved more than this over the run: no window, the readings count one by one
+  double run_one_edge_scale = 0.5;      // a window placed from one end is half as sure
+
+  // Time. The beam points where State's pan was this long before T (the head's lag, 44 ms measured); the
+  // pose is looked up at T + pose_offset_ns (0).
+  std::int64_t pan_lag_ns = 44000000;
+  std::int64_t pose_offset_ns = 0;
+  std::int64_t max_pose_gap_ns = 250000000;  // no interpolation across a longer gap between two frames
+
+  // Range.
+  double min_range_m = 0.04;     // nearer than this is the body, not the world
+  double no_echo_m = 3.70;       // a reading at or beyond this is "no echo": it clears and marks nothing (real: 373 cm, 13 of 2094)
+  double clear_reach_m = 3.00;   // free evidence stops here (the sensor's rated reach)
+
+  // Cells.
+  float cell_m = 0.05f;
+  std::size_t max_tiles = 256;
+  int clamp_lo = -50, clamp_hi = 100;
+  int occupied_at = 24;   // a cell at or above this counts as occupied in the maps' images and scores
+  int free_at = -8;       // at or below: free
+
+  // What it does not trust.
+  double hit_rate_max_dps = 90.0, free_rate_max_dps = 240.0;
+  double rel_window_s = 6.0;
+  double sigma0_m = 0.03, sigma1_m = 0.12;
+  double jump_m = 0.15;
+  std::int64_t jump_dt_ns = 250000000;
+  double jump_pan_deg = 8.0;
+};
+
+// The filter's pose at one frame, the part the mapper needs.
+struct PoseIn {
+  std::int64_t t_ns = 0;
+  bool valid = false;
+  double x = 0, y = 0, heading = 0;  // the axle's middle, odometry frame, rad
+  double w = 0;                      // turning speed, rad/s, left positive
+  double var_x = 0, var_y = 0, var_h = 0;
+  std::uint32_t flags = 0;           // OdomFlag
+};
+
+inline PoseIn pose_from(const OdomOut& o) {
+  PoseIn p;
+  p.t_ns = o.t_ns;
+  p.valid = o.valid;
+  p.x = o.x;
+  p.y = o.y;
+  p.heading = o.heading;
+  p.w = o.w;
+  p.var_x = o.pose_cov[0];
+  p.var_y = o.pose_cov[4];
+  p.var_h = o.pose_cov[8];
+  p.flags = o.flags;
+  return p;
+}
+
+// The tiles a map's change consists of: a revision, the tile, and the tile's 4096 cells.
+struct MapBounds {
+  bool empty = true;
+  int tx0 = 0, ty0 = 0, tx1 = 0, ty1 = 0;  // inclusive, in tiles
+};
+
+class MapSink {
+ public:
+  virtual ~MapSink() = default;
+  // A tile that changed since the last publish: its coordinates (tile units), its revision, its cells (4096
+  // signed bytes, row-major, x fastest; valid for the call).
+  virtual void on_tile(int tx, int ty, std::uint64_t revision, const std::int8_t* cells) = 0;
+  // After the tiles of one publish: the map's revision and the extent of its tiles.
+  virtual void on_published(std::uint64_t revision, const MapBounds& bounds) = 0;
+};
+
+struct MapStats {
+  std::uint64_t states = 0;          // State samples taken in
+  std::uint64_t readings = 0;        // of them with a range
+  std::uint64_t used = 0;            // readings put on the map
+  std::uint64_t hits = 0;            // of those, with an arc marked
+  std::uint64_t clear_only = 0;      // of those, at no-echo range
+  std::uint64_t hits_dropped_turn = 0;  // used, but the beam turned too fast for an arc
+  std::uint64_t jumps = 0;           // used, with free evidence cut at the nearer reading
+  std::uint64_t weakened = 0;        // used, with its evidence scaled down by pose uncertainty
+  std::uint64_t skip_no_pan = 0, skip_no_pose = 0, skip_pose_gap = 0, skip_lost = 0, skip_range = 0, skip_turn = 0,
+                skip_uncertain = 0;
+  std::uint64_t runs_two_edges = 0, runs_one_edge = 0, runs_unplaced = 0;  // windows put on the map as an arc (both ends seen, one end seen) and runs read reading by reading
+  std::uint64_t dropped_pending = 0;   // readings lost because the pose never came and the ring wrapped
+  std::uint64_t tiles_refused = 0;     // a tile was needed and max_tiles were in use
+  std::uint64_t cells_changed = 0;
+  std::int64_t ns_sum = 0, ns_max = 0;  // per applied reading, when a clock was given
+  std::uint64_t timed = 0;
+};
+
+using MapClockFn = std::int64_t (*)();
+
+class Mapper {
+ public:
+  explicit Mapper(const MapConfig& cfg = MapConfig())
+      : cfg_(cfg), grid_(cfg.cell_m, cfg.max_tiles), poses_(128), states_(256) {
+    // Nested layers need to be widest first: sort by width (insertion, at most four).
+    for (int i = 1; i < cfg_.n_layers; ++i)
+      for (int j = i; j > 0 && cfg_.layers[j].half_deg > cfg_.layers[j - 1].half_deg; --j) std::swap(cfg_.layers[j], cfg_.layers[j - 1]);
+    for (int k = 0; k < cfg_.n_layers; ++k) {
+      const double h = cfg_.layers[k].half_deg * kPi / 180.0 + 1e-6;
+      lsin_[k] = std::sin(h);
+      lcos_[k] = std::cos(h);
+    }
+  }
+
+  void set_sink(MapSink* s) { sink_ = s; }
+  void set_clock(MapClockFn c) { clock_ = c; }
+
+  // The filter's pose at a frame, in time order (an earlier time than the last is refused).
+  void on_pose(const PoseIn& p) {
+    if (poses_.push(p.t_ns, p)) drain(false);
+  }
+
+  // One State: its time on the boot clock, and the pan angle and the range it carried (either may be absent).
+  void on_state(std::int64_t t_ns, bool have_pan, double pan_deg, bool have_range, double range_cm) {
+    ++stats_.states;
+    Sample s;
+    s.have_pan = have_pan;
+    s.pan_deg = pan_deg;
+    s.have_range = have_range;
+    s.range_cm = range_cm;
+    if (states_.push(t_ns, s)) ++pushed_;
+    drain(false);
+  }
+
+  // The input has ended: puts on the map what the last pose allows and gives up on the rest.
+  void finish() {
+    drain(true);
+    run_close(false);
+  }
+
+  // The tiles changed since the last publish go to the sink, then the revision and bounds.
+  void publish() {
+    if (sink_ == nullptr) return;
+    const std::uint64_t since = published_rev_;
+    grid_.for_each_changed_since(since, [&](int tx, int ty, const std::int8_t* cells) {
+      sink_->on_tile(tx, ty, grid_.tile_revision(tx, ty), cells);
+    });
+    published_rev_ = grid_.revision();
+    sink_->on_published(published_rev_, bounds_);
+  }
+
+  const TileGrid& grid() const { return grid_; }
+  const MapBounds& bounds() const { return bounds_; }
+  const MapStats& stats() const { return stats_; }
+  const MapConfig& config() const { return cfg_; }
+
+ private:
+  static constexpr double kPi = 3.14159265358979323846;
+
+  static constexpr int kMaxRun = 160;  // 8 s of readings; a longer run is closed unplaced
+  struct RunPt {
+    std::int64_t t = 0, prev_t = 0;
+    double sx = 0, sy = 0, bearing = 0, r = 0, wgt = 0;
+    double hx = 0, hy = 0;  // the head's axis (the sonar's place turns with the pan; the body's motion is the head's)
+    double prev_r = -1;     // the range of the reading just before this one (< 0: none)
+  };
+
+  struct Sample {
+    bool have_pan = false;
+    double pan_deg = 0;
+    bool have_range = false;
+    double range_cm = 0;
+  };
+
+  static double wrap(double a) {
+    while (a > kPi) a -= 2 * kPi;
+    while (a <= -kPi) a += 2 * kPi;
+    return a;
+  }
+
+  // State's pan angle at t_ns, interpolated; the last is held for 150 ms. False when there is none.
+  bool pan_at(std::int64_t t_ns, double* deg) const {
+    long a = states_.at_or_before(t_ns);
+    while (a >= 0 && !states_.value(static_cast<std::size_t>(a)).have_pan) --a;
+    if (a < 0) return false;
+    long b = a + 1;
+    while (b < static_cast<long>(states_.size()) && !states_.value(static_cast<std::size_t>(b)).have_pan) ++b;
+    const std::size_t ka = static_cast<std::size_t>(a);
+    const double va = states_.value(ka).pan_deg;
+    if (b >= static_cast<long>(states_.size())) {
+      if (t_ns - states_.time(ka) > 150000000) return false;
+      *deg = va;
+      return true;
+    }
+    const std::size_t kb = static_cast<std::size_t>(b);
+    const double span = static_cast<double>(states_.time(kb) - states_.time(ka));
+    const double f = span > 0 ? static_cast<double>(t_ns - states_.time(ka)) / span : 0.0;
+    *deg = va + (states_.value(kb).pan_deg - va) * f;
+    return true;
+  }
+
+  void drain(bool final) {
+    while (pushed_ > done_) {
+      const std::uint64_t oldest = pushed_ - states_.size();
+      if (done_ < oldest) {  // the ring wrapped over readings still waiting for a pose
+        stats_.dropped_pending += oldest - done_;
+        done_ = oldest;
+        continue;
+      }
+      const std::size_t k = static_cast<std::size_t>(done_ - oldest);
+      const std::int64_t tq = states_.time(k) + cfg_.pose_offset_ns;
+      if (poses_.size() == 0 || tq > poses_.last_time()) {
+        if (!final) return;  // the pose after it has not come yet
+        if (states_.value(k).have_range) {
+          ++stats_.readings;
+          ++stats_.skip_no_pose;
+        }
+        ++done_;
+        continue;
+      }
+      if (states_.value(k).have_range) apply(k, tq);
+      ++done_;
+    }
+  }
+
+  // Puts the reading at ring index k, whose pose time is tq, on the map.
+  void apply(std::size_t k, std::int64_t tq) {
+    ++stats_.readings;
+    const std::int64_t t0 = clock_ != nullptr ? clock_() : 0;
+    const std::int64_t tt = states_.time(k);
+    const Sample& s = states_.value(k);
+    const double r = s.range_cm * 0.01;
+    if (!(r >= cfg_.min_range_m)) {
+      ++stats_.skip_range;
+      return;
+    }
+
+    // The pose at tq, between the frames around it.
+    const long ia = poses_.at_or_before(tq);
+    if (ia < 0) {
+      ++stats_.skip_no_pose;
+      return;
+    }
+    const PoseIn& a = poses_.value(static_cast<std::size_t>(ia));
+    const std::int64_t ta = poses_.time(static_cast<std::size_t>(ia));
+    PoseIn p = a;
+    if (ta != tq) {
+      if (static_cast<std::size_t>(ia) + 1 >= poses_.size()) {
+        ++stats_.skip_no_pose;
+        return;
+      }
+      const PoseIn& b = poses_.value(static_cast<std::size_t>(ia) + 1);
+      const std::int64_t tb = poses_.time(static_cast<std::size_t>(ia) + 1);
+      if (tb - ta > cfg_.max_pose_gap_ns) {
+        ++stats_.skip_pose_gap;
+        return;
+      }
+      if (!b.valid || (b.flags & kFlagLost)) {
+        ++stats_.skip_lost;
+        return;
+      }
+      const double f = static_cast<double>(tq - ta) / static_cast<double>(tb - ta);
+      p.x = a.x + (b.x - a.x) * f;
+      p.y = a.y + (b.y - a.y) * f;
+      p.heading = wrap(a.heading + wrap(b.heading - a.heading) * f);
+      p.w = a.w + (b.w - a.w) * f;
+      p.var_x = std::max(a.var_x, b.var_x);
+      p.var_y = std::max(a.var_y, b.var_y);
+      p.var_h = std::max(a.var_h, b.var_h);
+    }
+    if (!a.valid || (a.flags & kFlagLost)) {
+      ++stats_.skip_lost;
+      return;
+    }
+
+    // The beam: where the head was, and how fast it turns.
+    const std::int64_t tp = tt - cfg_.pan_lag_ns;
+    double pan = 0, pan_a = 0, pan_b = 0;
+    if (!pan_at(tp, &pan)) {
+      ++stats_.skip_no_pan;
+      return;
+    }
+    const double dt_rate = 0.05;
+    const std::int64_t half = static_cast<std::int64_t>(dt_rate * 1e9);
+    const bool ok_a = pan_at(tp - half, &pan_a), ok_b = pan_at(tp + half, &pan_b);
+    double pan_rate = 0;  // deg/s
+    if (ok_a && ok_b) pan_rate = (pan_b - pan_a) / (2 * dt_rate);
+    else if (ok_a) pan_rate = (pan - pan_a) / dt_rate;
+    else if (ok_b) pan_rate = (pan_b - pan) / dt_rate;
+    const double rate_dps = std::fabs(p.w * 180.0 / kPi + cfg_.pan_sign * pan_rate);
+    if (rate_dps > cfg_.free_rate_max_dps) {
+      ++stats_.skip_turn;
+      return;
+    }
+    const bool arc_ok = rate_dps <= cfg_.hit_rate_max_dps;
+
+    const double pan_rad = cfg_.pan_sign * pan * kPi / 180.0;
+    const double hx = p.x + cfg_.head_ahead_m * std::cos(p.heading);
+    const double hy = p.y + cfg_.head_ahead_m * std::sin(p.heading);
+    const double sx = hx + cfg_.sonar_ahead_m * std::cos(p.heading + pan_rad);
+    const double sy = hy + cfg_.sonar_ahead_m * std::sin(p.heading + pan_rad);
+    const double bearing = wrap(p.heading + pan_rad + cfg_.axis_offset_deg * kPi / 180.0);
+
+    // The range's meaning.
+    const bool no_echo = r >= cfg_.no_echo_m;
+    double free_to = std::min(r, cfg_.clear_reach_m) - static_cast<double>(cfg_.cell_m);
+    const double hit_r = no_echo ? 0.0 : r;
+    bool jumped = false;
+    // The nearest range of the last jump_dt at about this pan stands for the near object: every farther reading in
+    // that time is cut at it, not only the first after the flip.
+    if (have_prev_ && tt - near_t_ < cfg_.jump_dt_ns && std::fabs(pan - near_pan_) < cfg_.jump_pan_deg &&
+        r - near_r_ > cfg_.jump_m) {
+      jumped = true;
+      free_to = std::min(free_to, near_r_ - static_cast<double>(cfg_.cell_m));
+    } else if (!have_prev_ || r <= near_r_ + cfg_.jump_m || tt - near_t_ >= cfg_.jump_dt_ns ||
+               std::fabs(pan - near_pan_) >= cfg_.jump_pan_deg) {
+      near_r_ = r;
+      near_t_ = tt;
+      near_pan_ = pan;
+    }
+    const double before_r = have_prev_ ? prev_r_ : -1.0;
+    const std::int64_t before_t = prev_t_;
+    have_prev_ = true;
+    prev_t_ = tt;
+    prev_r_ = r;
+    prev_pan_ = pan;
+
+    // The pose's uncertainty grown over the last rel_window_s, at the beam's reach.
+    const long io = poses_.at_or_before(tq - static_cast<std::int64_t>(cfg_.rel_window_s * 1e9));
+    const PoseIn& o = poses_.value(static_cast<std::size_t>(io < 0 ? 0 : io));
+    const double vpos = std::max(0.0, 0.5 * (p.var_x + p.var_y) - 0.5 * (o.var_x + o.var_y));
+    const double vh = std::max(0.0, p.var_h - o.var_h);
+    const double reach = std::min(r, cfg_.clear_reach_m);
+    const double sigma = std::sqrt(vpos + reach * reach * vh);
+    double wgt = 1.0;
+    if (sigma > cfg_.sigma0_m) wgt = std::max(0.0, (cfg_.sigma1_m - sigma) / (cfg_.sigma1_m - cfg_.sigma0_m));
+    if (wgt <= 0.0) {
+      ++stats_.skip_uncertain;
+      return;
+    }
+
+    // The reading's own evidence: the free cone now; its arc is the window's (below) or, when no window can be
+    // placed, the weak one. The pose's weight is whole units, so a weak weight is dropped by the rounding.
+    int fk[MapConfig::kMaxLayers] = {0, 0, 0, 0, 0};
+    const int no_hit[MapConfig::kMaxLayers] = {0, 0, 0, 0, 0};
+    bool any = false;
+    for (int i = 0; i < cfg_.n_layers; ++i) {
+      fk[i] = static_cast<int>(std::lround(cfg_.layers[i].free_delta * wgt));
+      any = any || fk[i] != 0;
+    }
+    if (!any) {
+      ++stats_.skip_uncertain;
+      return;
+    }
+    ++stats_.used;
+    const bool arc = hit_r > 0 && arc_ok;
+    if (arc) ++stats_.hits;
+    if (no_echo) ++stats_.clear_only;
+    if (hit_r > 0 && !arc_ok) ++stats_.hits_dropped_turn;
+    if (jumped) ++stats_.jumps;
+    if (wgt < 1.0) ++stats_.weakened;
+
+    cone_update(sx, sy, bearing, free_to, 0.0, fk, no_hit, 0);
+    if (arc) {
+      RunPt pt;
+      pt.t = tt;
+      pt.sx = sx;
+      pt.sy = sy;
+      pt.hx = hx;
+      pt.hy = hy;
+      pt.bearing = bearing;
+      pt.r = hit_r;
+      pt.wgt = wgt;
+      pt.prev_r = before_r;
+      pt.prev_t = before_t;
+      run_add(pt);
+    } else {
+      run_close(no_echo);  // the range rose to nothing: the object left the cone; a turning head ends the run unseen
+    }
+    if (clock_ != nullptr) {
+      const std::int64_t dt = clock_() - t0;
+      stats_.ns_sum += dt;
+      if (dt > stats_.ns_max) stats_.ns_max = dt;
+      ++stats_.timed;
+    }
+  }
+
+  // The cone: cells whose centre is nearer than free_to are freed, cells whose centre is within half a cell of
+  // hit_r (when hit_r > 0) are marked, each by the layers whose cone holds the cell. Squared distances and a
+  // dot and cross product against the bearing, as TileGrid::cone: no atan2 and no sqrt per cell, and the tile
+  // table is consulted only when a row of cells enters another tile.
+  // The layers from l0 on are the ones that count (the cone of layer l0 bounds the work: a hit-only update
+  // passes the first layer that has a hit and visits only the arc of that width).
+  void cone_update(double sx, double sy, double bearing, double free_to, double hit_r, const int* fk, const int* hk, int l0) {
+    const double cell = static_cast<double>(cfg_.cell_m);
+    const double half_cell = 0.5 * cell;
+    const double free2 = free_to > 0 ? free_to * free_to : 0.0;
+    const bool hit = hit_r > 0;
+    const double hlo = hit_r - half_cell - 1e-5, hhi = hit_r + half_cell + 1e-5;
+    const double hlo2 = hlo > 0 ? hlo * hlo : -1.0, hhi2 = hhi * hhi;
+    const double outer2 = hit ? std::max(hhi2, free2) : free2;
+    if (!(outer2 > 0)) return;
+    const double reach = std::sqrt(outer2) + half_cell;
+    const double c0 = std::cos(bearing), s0 = std::sin(bearing);
+    const int nl = cfg_.n_layers;
+
+    // The bounding box of the sector: the origin, the axis tip, both edge tips and the cardinal extremes inside the cone.
+    const double hw = std::atan2(lsin_[l0], lcos_[l0]);
+    double minx = sx, maxx = sx, miny = sy, maxy = sy;
+    auto extend = [&](double ux, double uy) {
+      const double px = sx + reach * ux, py = sy + reach * uy;
+      minx = std::min(minx, px);
+      maxx = std::max(maxx, px);
+      miny = std::min(miny, py);
+      maxy = std::max(maxy, py);
+    };
+    auto in_cone = [&](double ux, double uy) { return lsin_[l0] * (ux * c0 + uy * s0) - lcos_[l0] * std::fabs(ux * s0 - uy * c0) >= 0.0; };
+    extend(c0, s0);
+    extend(std::cos(bearing - hw), std::sin(bearing - hw));
+    extend(std::cos(bearing + hw), std::sin(bearing + hw));
+    if (in_cone(1, 0)) extend(1, 0);
+    if (in_cone(-1, 0)) extend(-1, 0);
+    if (in_cone(0, 1)) extend(0, 1);
+    if (in_cone(0, -1)) extend(0, -1);
+    const int ix0 = TileGrid::cell_of(static_cast<float>(minx), cfg_.cell_m) - 1, ix1 = TileGrid::cell_of(static_cast<float>(maxx), cfg_.cell_m) + 1;
+    const int iy0 = TileGrid::cell_of(static_cast<float>(miny), cfg_.cell_m) - 1, iy1 = TileGrid::cell_of(static_cast<float>(maxy), cfg_.cell_m) + 1;
+
+    grid_.begin_revision();
+    std::int8_t* tile = nullptr;
+    int tcx0 = 1, tcx1 = 0, tty = 0;  // the cells the current tile covers in x, its tile row: an empty range at first
+    int cur_tx = 0;
+    bool changed = false;
+    auto flush = [&] {
+      if (tile != nullptr && changed) {
+        grid_.mark_changed(cur_tx, tty);
+        note_tile(cur_tx, tty);
+      }
+      changed = false;
+    };
+    for (int cy = iy0; cy <= iy1; ++cy) {
+      const double dy = (static_cast<double>(cy) + 0.5) * cell - sy;
+      const double dy2 = dy * dy;
+      if (dy2 > outer2) continue;
+      for (int cx = ix0; cx <= ix1; ++cx) {
+        const double dx = (static_cast<double>(cx) + 0.5) * cell - sx;
+        const double d2 = dx * dx + dy2;
+        if (d2 > outer2) continue;
+        const bool is_free = d2 < free2;
+        const bool is_hit = hit && d2 >= hlo2 && d2 <= hhi2;
+        if (!is_free && !is_hit) continue;
+        const double dot = dx * c0 + dy * s0;
+        const double cr = std::fabs(dx * s0 - dy * c0);
+        int delta = 0;
+        for (int i = l0; i < nl; ++i) {
+          if (lsin_[i] * dot - lcos_[i] * cr < 0.0) break;  // outside this layer, so outside the narrower ones
+          delta += is_free ? -fk[i] : hk[i];
+        }
+        if (delta == 0) continue;
+        if (cx < tcx0 || cx > tcx1 || TileGrid::tile_of(cy) != tty) {
+          flush();
+          cur_tx = TileGrid::tile_of(cx);
+          tty = TileGrid::tile_of(cy);
+          tcx0 = cur_tx * TileGrid::kTileSide;
+          tcx1 = tcx0 + TileGrid::kTileSide - 1;
+          tile = grid_.tile_cells(cur_tx, tty);
+          if (tile == nullptr) ++stats_.tiles_refused;
+        }
+        if (tile == nullptr) continue;
+        std::int8_t& c = tile[TileGrid::in_tile(cy) * TileGrid::kTileSide + TileGrid::in_tile(cx)];
+        int v = static_cast<int>(c) + delta;
+        v = std::min(cfg_.clamp_hi, std::max(cfg_.clamp_lo, v));
+        if (v != static_cast<int>(c)) {
+          c = static_cast<std::int8_t>(v);
+          changed = true;
+          ++stats_.cells_changed;
+        }
+      }
+    }
+    flush();
+  }
+
+  // ---- windows ----
+  // As the beam sweeps across one object, the reading holds the object's range for as long as the object is in the
+  // cone: a window about 60 deg across, entered where the range DROPS onto it and left where it RISES off it. The
+  // nearest point of the object is at the window's centre, whatever the object's width (a flat wall's foot, a pole),
+  // so the arc is marked there and nowhere else: marking it at every reading's own axis would draw a circle of the
+  // range's radius, which leaves a wall by 13 % of the range at 30 deg off its normal. A window whose far end is lost
+  // (the head turned round, a reading missing) but whose near end was seen is placed half a beam in from that end;
+  // a run with no end seen, or taken while the sensor moved, is not a window: its readings are marked one by one, weakly.
+  static constexpr double kReverse = 0.5 * 3.14159265358979323846 / 180.0;  // bearing jitter that is not a turn back
+
+  void run_add(const RunPt& pt) {
+    if (run_n_ > 0) {
+      const RunPt& l = run_[run_n_ - 1];
+      const double dr = pt.r - l.r;
+      const double db = wrap(pt.bearing - l.bearing);
+      if (pt.t - l.t > cfg_.run_gap_ns) {
+        run_close(false);
+      } else if (std::fabs(dr) > cfg_.run_step_m) {
+        run_close(dr > 0);  // a rise: the object left the cone; a drop: something nearer came in, the end is not the object's own
+      } else if (std::fabs(pt.r - run_[0].r) > cfg_.run_span_m || run_n_ >= kMaxRun) {
+        run_close(false);
+      } else if (run_dir_ != 0 && db * run_dir_ < -kReverse) {
+        run_close(false);
+      } else {
+        if (run_dir_ == 0 && std::fabs(db) > kReverse) run_dir_ = db > 0 ? 1 : -1;
+        run_[run_n_++] = pt;
+        return;
+      }
+    }
+    run_[0] = pt;
+    run_n_ = 1;
+    run_dir_ = 0;
+    run_start_real_ = pt.prev_r >= 0 && pt.t - pt.prev_t <= cfg_.run_gap_ns && pt.prev_r - pt.r > cfg_.run_step_m;
+  }
+
+  // Ends the run. end_real: its last reading was followed by a rise (the object left the cone).
+  void run_close(bool end_real) {
+    const int n = run_n_;
+    if (n == 0) return;
+    run_n_ = 0;
+    // The window is the flat part of the run: the readings within run_flat_m of its nearest range, around the
+    // nearest. A flat wall's reading does not jump when the foot leaves the cone: it rises slowly (D / cos of the
+    // angle beyond the edge), so the flat part reaches a few degrees past the true window on each side, and an end
+    // inside the run (readings farther than the flat part before or after it) is an end seen.
+    double rmin = run_[0].r;
+    int m = 0;
+    for (int i = 1; i < n; ++i)
+      if (run_[i].r < rmin) {
+        rmin = run_[i].r;
+        m = i;
+      }
+    int i0 = m, i1 = m;
+    while (i0 > 0 && run_[i0 - 1].r <= rmin + cfg_.run_flat_m) --i0;
+    while (i1 < n - 1 && run_[i1 + 1].r <= rmin + cfg_.run_flat_m) ++i1;
+    const bool start_gradual = i0 > 0, end_gradual = i1 < n - 1;
+    const bool start_seen = start_gradual || run_start_real_, end_seen = end_gradual || end_real;
+    const RunPt& first = run_[i0];
+    const RunPt& last = run_[i1];
+    const double span = wrap(last.bearing - first.bearing);
+    const double extent = std::fabs(span) * 180.0 / kPi;
+    const bool moved = std::hypot(last.hx - first.hx, last.hy - first.hy) > cfg_.run_moved_m;
+    double centre = 0, scale = 1.0;
+    bool placed = false;
+    if (!moved) {
+      if (start_seen && end_seen && extent >= cfg_.run_min_width_deg && extent <= cfg_.run_max_width_deg) {
+        centre = first.bearing + 0.5 * span;
+        placed = true;
+        ++stats_.runs_two_edges;
+      } else if (start_seen != end_seen && run_dir_ != 0 && extent >= cfg_.run_one_edge_min_deg && i1 - i0 + 1 >= 3) {
+        // The object is half a beam in from the end that was seen (and, where the end is a slow rise, a little more:
+        // the flat part reaches past the edge by the angle at which D / cos(x) is run_flat_m longer than D).
+        const bool gradual = start_seen ? start_gradual : end_gradual;
+        const double slack = gradual ? std::acos(rmin / (rmin + cfg_.run_flat_m)) : 0.0;
+        const double half = cfg_.layers[0].half_deg * kPi / 180.0 + slack;
+        centre = start_seen ? first.bearing + run_dir_ * half : last.bearing - run_dir_ * half;
+        scale = cfg_.run_one_edge_scale;
+        placed = true;
+        ++stats_.runs_one_edge;
+      }
+    }
+    int hk[MapConfig::kMaxLayers] = {0, 0, 0, 0, 0};
+    const int no_free[MapConfig::kMaxLayers] = {0, 0, 0, 0, 0};
+    if (placed) {
+      int best = i0;  // the flat part's reading nearest the centre: the sensor's place; the flat part's median range
+      double best_d = 1e9, rs[kMaxRun];
+      for (int i = i0; i <= i1; ++i) {
+        const double d = std::fabs(wrap(run_[i].bearing - centre));
+        if (d < best_d) {
+          best_d = d;
+          best = i;
+        }
+        int j = i - i0;  // insertion sort of the ranges
+        for (; j > 0 && rs[j - 1] > run_[i].r; --j) rs[j] = rs[j - 1];
+        rs[j] = run_[i].r;
+      }
+      int l0 = cfg_.n_layers;
+      for (int k = 0; k < cfg_.n_layers; ++k) {
+        hk[k] = static_cast<int>(std::lround(cfg_.layers[k].hit_delta * run_[best].wgt * scale));
+        if (hk[k] != 0 && l0 == cfg_.n_layers) l0 = k;
+      }
+      if (l0 < cfg_.n_layers) cone_update(run_[best].sx, run_[best].sy, centre, 0.0, rs[(i1 - i0 + 1) / 2], no_free, hk, l0);
+      return;
+    }
+    ++stats_.runs_unplaced;
+    for (int i = 0; i < n; ++i) {
+      int l0 = cfg_.n_layers;
+      for (int k = 0; k < cfg_.n_layers; ++k) {
+        hk[k] = static_cast<int>(std::lround(cfg_.weak_hit[k] * run_[i].wgt));
+        if (hk[k] != 0 && l0 == cfg_.n_layers) l0 = k;
+      }
+      if (l0 < cfg_.n_layers) cone_update(run_[i].sx, run_[i].sy, run_[i].bearing, 0.0, run_[i].r, no_free, hk, l0);
+    }
+  }
+
+  void note_tile(int tx, int ty) {
+    if (bounds_.empty) {
+      bounds_.empty = false;
+      bounds_.tx0 = bounds_.tx1 = tx;
+      bounds_.ty0 = bounds_.ty1 = ty;
+      return;
+    }
+    bounds_.tx0 = std::min(bounds_.tx0, tx);
+    bounds_.tx1 = std::max(bounds_.tx1, tx);
+    bounds_.ty0 = std::min(bounds_.ty0, ty);
+    bounds_.ty1 = std::max(bounds_.ty1, ty);
+  }
+
+  MapConfig cfg_;
+  TileGrid grid_;
+  TimeRing<PoseIn> poses_;
+  TimeRing<Sample> states_;
+  std::uint64_t pushed_ = 0, done_ = 0;  // States kept in the ring so far, and how many of them are dealt with
+  double lsin_[MapConfig::kMaxLayers] = {0, 0, 0, 0, 0};
+  double lcos_[MapConfig::kMaxLayers] = {1, 1, 1, 1, 1};
+
+  // The run of readings now being followed (see "WINDOWS").
+  RunPt run_[kMaxRun];
+  int run_n_ = 0, run_dir_ = 0;  // readings in it; the way the beam turns over it (+1 left, -1 right, 0 not yet known)
+  bool run_start_real_ = false;  // it began with the range dropping onto it: the object entered the cone there
+  bool have_prev_ = false;
+  std::int64_t prev_t_ = 0;
+  double prev_r_ = 0, prev_pan_ = 0;
+  double near_r_ = 0, near_pan_ = 0;  // the nearest range of the last jump_dt (the jump rule's near object)
+  std::int64_t near_t_ = 0;
+  MapBounds bounds_;
+  std::uint64_t published_rev_ = 0;
+  MapSink* sink_ = nullptr;
+  MapClockFn clock_ = nullptr;
+  MapStats stats_;
+};
+
+}  // namespace slam
+}  // namespace rover
+
+#endif  // ROVER_SLAM_MAPPER_HPP

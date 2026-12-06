@@ -66,6 +66,14 @@ struct BusIn {
   std::size_t len = 0;
 };
 
+// Whoever wants every State that parses, as it arrives (the mapper wants each sample's range and pan, not
+// the ones nearest the frames). Called from on_bus, in the order the bus messages were given.
+class StateTap {
+ public:
+  virtual ~StateTap() = default;
+  virtual void on_state(std::int64_t t_ns, const BusState& s) = 0;
+};
+
 // ---- outputs ----
 
 // What one input looked like: its count and its times.
@@ -189,6 +197,9 @@ class Core {
   // A clock for timing the odometry step (the library has none of its own); without one it is not timed.
   void set_clock(ClockFn clock) { clock_ = clock; }
 
+  // Every State that parses goes to the tap too (not owned; may be null).
+  void set_state_tap(StateTap* tap) { state_tap_ = tap; }
+
   void on_frame(const FrameIn& f) {
     if (r_.frames.count > 0 && (f.width != width_ || f.height != height_)) ++r_.frame_size_changes;
     width_ = f.width;
@@ -228,8 +239,12 @@ class Core {
     r_.bus.note(m.t_ns);
     if (m.kind == kEvState) {
       BusState s;
-      if (decode_state(m.bytes, m.len, &s)) bus_.add_state(m.t_ns, s);
-      else ++r_.bus_undecoded;
+      if (decode_state(m.bytes, m.len, &s)) {
+        bus_.add_state(m.t_ns, s);
+        if (state_tap_ != nullptr) state_tap_->on_state(m.t_ns, s);
+      } else {
+        ++r_.bus_undecoded;
+      }
     } else if (m.kind == kEvIntent) {
       BusIntent in;
       if (decode_intent(m.bytes, m.len, &in)) bus_.add_intent(m.t_ns, in);
@@ -407,6 +422,7 @@ class Core {
   BusHistory bus_;
   OdometryFilter odom_;
   ClockFn clock_ = nullptr;
+  StateTap* state_tap_ = nullptr;
   bool prev_range_valid_ = false;
   double prev_range_cm_ = 0;
   Pending pending_[kMaxPending];

@@ -32,6 +32,7 @@ struct ReplayOptions {
   bool timing = false;              // read the clock for the stage times (makes the output differ run to run)
   GreyDecoder* decoder = nullptr;   // required
   double from_s = 0, to_s = 0;      // replay only this part of the recording, seconds from its first item (0 = to the end)
+  StateTap* state_tap = nullptr;    // gets every State that parses (the mapper's feed); not owned
 };
 
 struct ReplayResult {
@@ -141,6 +142,7 @@ inline ReplayResult replay_recording(const std::string& dir, const ReplayOptions
   if (opt.timing) tracker.set_clock(&boot_ns);
   Core core(opt.core, &tracker, sink);
   if (opt.timing) core.set_clock(&boot_ns);
+  core.set_state_tap(opt.state_tap);
 
   Item it;
   bool first = true;

@@ -3,12 +3,13 @@
 // reads; it never writes into the recording.
 //
 //   slam-replay DIR [--csv FILE] [--summary FILE] [--conf FILE] [--threads N] [--time]
-//                   [--from S] [--to S] [--decoder tj|libjpeg]
+//                   [--from S] [--to S] [--decoder tj|libjpeg] [--map OUT [--truth FILE [--true-pose] [--world FILE]]]
 //
 // The JPEG decode is libturbojpeg's where turbojpeg.h was there to build with (the Pi's cross-build),
 // and libjpeg's own API (jpeglib.h, the same libjpeg-turbo code) where only that exists (the lab
 // server): the same half-size grey image either way. Two runs give byte-identical files; --time adds
 // the stage times, which are the machine's and differ from run to run.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "map_feed.hpp"
 #include "replay.hpp"
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
 #include "tj_decoder.hpp"
@@ -41,7 +43,17 @@ const char* const kUsage =
     "  --set KEY=VALUE a setting of /etc/rover.conf for this run (e.g. slam_pan_lag_ms=40, slam_gyro_sign=-1); may repeat\n"
     "  --param K=V     a front-end parameter (FrontEndParams in front_end.hpp: corner_min_eig, fb_px, still_px,\n"
     "                  ransac_tol_px, min_kept, floor_gap_px, far_gap_px, the cell sizes, lk_levels, lk_window); may repeat\n"
-    "  --decoder NAME  tj (libturbojpeg) or libjpeg, whichever this build has (default: tj, else libjpeg)\n";
+    "  --decoder NAME  tj (libturbojpeg) or libjpeg, whichever this build has (default: tj, else libjpeg)\n"
+    "  --map OUT       make the sonar map (pi/slam/mapper.hpp) at the filter's pose and write it to the directory OUT:\n"
+    "                  tiles/ (one file per tile, see map_files.hpp), map.txt, map.png and path.png (one pixel a cell),\n"
+    "                  and the mapper's counts in the summary\n"
+    "  --map-param K=V a mapper setting (mapper.hpp MapConfig: pan_lag_ms, pose_offset_ms, axis_offset_deg, sonar_ahead_m,\n"
+    "                  hit_rate_max_dps, free_rate_max_dps, sigma0_m, sigma1_m, rel_window_s, jump_m, no_echo_m,\n"
+    "                  clear_reach_m, clamp_lo, clamp_hi, layers, layerN_half, layerN_free, layerN_hit for N 0..4, run_one_edge_scale, run_step_m,\n"
+    "                  run_min_width_deg, run_max_width_deg); may repeat\n"
+    "  --truth FILE    a twin's truth.csv (sim/slam_drive.py): the frames' true poses, for --true-pose and --world\n"
+    "  --true-pose     with --truth: feed the mapper the true pose in place of the filter's (the map's own error alone)\n"
+    "  --world FILE    with --truth: score the map against the twin's world (sim/world_walls.py writes FILE)\n";
 
 bool to_double(const char* s, double* out) {
   char* end = nullptr;
@@ -76,6 +88,50 @@ bool set_param(rover::slam::FrontEndParams* p, const std::string& kv) {
   return true;
 }
 
+// "name=value" for one of the mapper's settings (rover::slam::MapConfig); false when the name or value is not one.
+bool set_map_param(rover::slam::MapConfig* m, const std::string& kv) {
+  const std::size_t eq = kv.find('=');
+  if (eq == std::string::npos) return false;
+  const std::string k = kv.substr(0, eq);
+  char* end = nullptr;
+  const double d = std::strtod(kv.c_str() + eq + 1, &end);
+  if (end == kv.c_str() + eq + 1 || *end != '\0') return false;
+  const int i = static_cast<int>(d);
+  if (k == "pan_lag_ms") m->pan_lag_ns = static_cast<std::int64_t>(d * 1e6);
+  else if (k == "pose_offset_ms") m->pose_offset_ns = static_cast<std::int64_t>(d * 1e6);
+  else if (k == "axis_offset_deg") m->axis_offset_deg = d;
+  else if (k == "sonar_ahead_m") m->sonar_ahead_m = d;
+  else if (k == "hit_rate_max_dps") m->hit_rate_max_dps = d;
+  else if (k == "free_rate_max_dps") m->free_rate_max_dps = d;
+  else if (k == "sigma0_m") m->sigma0_m = d;
+  else if (k == "sigma1_m") m->sigma1_m = d;
+  else if (k == "rel_window_s") m->rel_window_s = d;
+  else if (k == "jump_m") m->jump_m = d;
+  else if (k == "no_echo_m") m->no_echo_m = d;
+  else if (k == "clear_reach_m") m->clear_reach_m = d;
+  else if (k == "run_one_edge_scale") m->run_one_edge_scale = d;
+  else if (k == "run_step_m") m->run_step_m = d;
+  else if (k == "run_span_m") m->run_span_m = d;
+  else if (k == "run_flat_m") m->run_flat_m = d;
+  else if (k == "run_min_width_deg") m->run_min_width_deg = d;
+  else if (k == "run_max_width_deg") m->run_max_width_deg = d;
+  else if (k == "weak_core") m->weak_hit[4] = i;
+  else if (k == "clamp_lo") m->clamp_lo = i;
+  else if (k == "clamp_hi") m->clamp_hi = i;
+  else if (k == "layers") m->n_layers = std::max(1, std::min(rover::slam::MapConfig::kMaxLayers, i));
+  else if (k.size() >= 9 && k.compare(0, 5, "layer") == 0 && k[5] >= '0' && k[5] <= '4' && k[6] == '_') {
+    rover::slam::MapLayer& l = m->layers[k[5] - '0'];
+    const std::string f = k.substr(7);
+    if (f == "half") l.half_deg = d;
+    else if (f == "free") l.free_delta = i;
+    else if (f == "hit") l.hit_delta = i;
+    else return false;
+  } else {
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -84,7 +140,9 @@ int main(int argc, char** argv) {
     std::fputs(kUsage, argc < 2 ? stderr : stdout);
     return argc < 2 ? 2 : 0;
   }
-  std::string dir = argv[1], csv, odom_csv, summary, conf_path, decoder_name;
+  std::string dir = argv[1], csv, odom_csv, summary, conf_path, decoder_name, map_dir, truth_path, world_path;
+  bool true_pose = false;
+  std::vector<std::string> map_params;
   bool timing = false;
   rover::slam::FrontEndParams front;
   std::vector<std::pair<std::string, std::string>> overrides;
@@ -112,6 +170,23 @@ int main(int argc, char** argv) {
         return 2;
       }
       overrides.emplace_back(kv.substr(0, eq), kv.substr(eq + 1));
+    } else if (a == "--true-pose") {
+      true_pose = true;
+    } else if (a == "--map" || a == "--truth" || a == "--world") {
+      v = val();
+      if (v == nullptr || *v == '\0') {
+        std::fputs(kUsage, stderr);
+        return 2;
+      }
+      (a == "--map" ? map_dir : a == "--truth" ? truth_path : world_path) = v;
+    } else if (a == "--map-param") {
+      v = val();
+      rover::slam::MapConfig probe;
+      if (v == nullptr || !set_map_param(&probe, v)) {
+        std::fputs(kUsage, stderr);
+        return 2;
+      }
+      map_params.emplace_back(v);
     } else if (a == "--param") {
       v = val();
       if (v == nullptr || !set_param(&front, v)) {
@@ -192,7 +267,41 @@ int main(int argc, char** argv) {
   if (odom_file != nullptr) odom_sink = std::make_unique<OdomCsvSink>(odom_file);
   TeeSink tee(csv_sink.get(), odom_sink.get());
 
-  const ReplayResult r = replay_recording(dir, opt, &tee);
+  // The sonar map (mapper.hpp), when asked for: it takes the filter's pose from the results and every State.
+  std::unique_ptr<Mapper> mapper;
+  std::unique_ptr<MapFeed> feed;
+  std::unique_ptr<TeeSink> tee_map;
+  std::vector<TruthRow> truth;
+  World world;
+  if (!map_dir.empty()) {
+    MapConfig mc = map_config_from(opt.core);
+    for (const std::string& kv : map_params) set_map_param(&mc, kv);
+    mapper = std::make_unique<Mapper>(mc);
+    if (timing) mapper->set_clock(&boot_ns);
+    feed = std::make_unique<MapFeed>(mapper.get());
+    if (!truth_path.empty()) {
+      if (!load_truth(truth_path, &truth)) {
+        std::fprintf(stderr, "slam-replay: cannot read the truth %s\n", truth_path.c_str());
+        return 1;
+      }
+      feed->set_truth(truth, true_pose);
+    } else if (true_pose || !world_path.empty()) {
+      std::fputs("slam-replay: --true-pose and --world need --truth\n", stderr);
+      return 2;
+    }
+    if (!world_path.empty() && !world.load(world_path)) {
+      std::fprintf(stderr, "slam-replay: cannot read the world %s\n", world_path.c_str());
+      return 1;
+    }
+    tee_map = std::make_unique<TeeSink>(&tee, feed.get());
+    opt.state_tap = feed.get();
+  } else if (!truth_path.empty() || true_pose || !world_path.empty() || !map_params.empty()) {
+    std::fputs("slam-replay: --truth, --true-pose, --world and --map-param go with --map\n", stderr);
+    return 2;
+  }
+
+  const ReplayResult r = replay_recording(dir, opt, tee_map ? static_cast<ResultSink*>(tee_map.get()) : &tee);
+  if (mapper) mapper->finish();
   if (csv_file != nullptr && csv_file != stdout) std::fclose(csv_file);
   if (odom_file != nullptr && odom_file != stdout) std::fclose(odom_file);
   if (!r.ok) {
@@ -208,6 +317,23 @@ int main(int argc, char** argv) {
     }
   }
   print_replay_summary(out, dir, opt, r);
+  int status = 0;
+  if (mapper) {
+    FileMapSink sink(map_dir, mapper->config().cell_m);
+    mapper->set_sink(&sink);
+    mapper->publish();
+    if (!sink.ok() || !write_map_images(mapper->grid(), feed->path(), map_dir)) {
+      std::fprintf(stderr, "slam-replay: could not write the map to %s\n", map_dir.c_str());
+      status = 1;
+    }
+    print_map_summary(out, *mapper, sink.tiles_written(), timing);
+    if (!world_path.empty() && feed->have_origin()) {
+      ScoreConfig scfg;
+      scfg.occupied_at = mapper->config().occupied_at;
+      const MapScore sc = score_map(mapper->grid(), world, feed->frames(), feed->origin(), scfg);
+      print_map_score(out, sc);
+    }
+  }
   if (out != stdout) std::fclose(out);
-  return 0;
+  return status;
 }
