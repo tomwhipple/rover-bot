@@ -199,8 +199,9 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
                  wheel_mismatch=None, pan_noise=0.0, service=False, on_bus_ready=None, quiet=False, slam_conf=None):
     """Runs one scenario in real time and returns {"out": its directory, "ns": the bus namespace, "end": the
     twin's end pose}. `service` runs roverslam as the unit on the Pi does (no recording, the bus required);
-    otherwise it records to OUTDIR/SCENARIO/rec. `on_bus_ready(ns, endpoint)` is called once roverd's session
-    is up and before roverslam starts, so that a subscriber is there for its first pose. `slam_conf` is a
+    otherwise it records to OUTDIR/SCENARIO/rec. `on_bus_ready(ns, endpoints)` is called once roverd's session
+    is up and before roverslam starts (endpoints: roverd's and roverslam's, to connect to), so that a subscriber
+    is there for its first pose. `slam_conf` is a
     dict of /etc/rover.conf settings for roverslam alone (the twin's camera, see TWIN_CAMERA)."""
     sc = SCENARIOS[scenario]
     out = pathlib.Path(outdir) / scenario
@@ -245,14 +246,19 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
                 time.sleep(0.1)
         ctl = Controller("tcp/127.0.0.1:%d" % zport, ns, pose_file)
         ctl.take()
-        # roverslam is a client of roverd's session: connects, never listens (the same port is roverd's)
-        slam_env = {k: v for k, v in env.items() if k != "ROBO_ZENOH_LISTEN"}
+        # roverslam connects to roverd's session and listens on a loopback port of its own (the same port is
+        # roverd's): peers reach each other directly, so a subscriber that is not roverd (a test's client) needs
+        # no gossip, which only advertises addresses on real interfaces (the gate's network namespace has none)
+        with socket.socket() as s2:
+            s2.bind(("127.0.0.1", 0))
+            sport = s2.getsockname()[1]
+        slam_env = dict(env, ROBO_ZENOH_LISTEN="tcp/127.0.0.1:%d" % sport)
         if slam_conf:
             conf_path = out / "slam.conf"
             conf_path.write_text("".join("%s = %s\n" % kv for kv in slam_conf.items()))
             slam_env["ROVER_CONF"] = str(conf_path)
         if on_bus_ready is not None:
-            on_bus_ready(ns, "tcp/127.0.0.1:%d" % zport)
+            on_bus_ready(ns, ["tcp/127.0.0.1:%d" % zport, "tcp/127.0.0.1:%d" % sport])
         # The unit's arguments on the Pi are `--no-record --require-bus --status 60` (pi/roverslam.service); the
         # twin has no IMU, so --no-imu. Otherwise it records, as it always did here.
         mode = ["--no-record", "--require-bus"] if service else ["--record", str(out / "rec")]
