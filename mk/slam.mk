@@ -1,0 +1,92 @@
+##@ roverslam (docs/slam.md): the recorder runs on the Pi, slam-info on recordings here; slam-record, slam-fetch and slam-list act on PI_HOST over ssh
+.PHONY: roverslam roverslam-test slam-info slam-record slam-fetch slam-list _roverslam_force
+
+# roverslam is built like roverd: CMake, against robo-control's core/ (the bus session) and zenoh-cpp.
+# Here, where there is no turbojpeg.h, it builds without the JPEG decode; the cross-build (make
+# cross-build, make deploy) builds the one for the Pi, with it. Its host tests are plain g++ (below).
+ROVERSLAM_BUILD := $(ROBO_CONTROL_BUILD)/roverslam
+ROVERSLAM_BIN   := $(ROVERSLAM_BUILD)/roverslam
+_slam_src       := $(CURDIR)/pi/slam
+_slam_flags     := -DROBO_CONTROL_DIR=$(_roverd_rc) -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+SLAM_HEADERS    := $(wildcard pi/slam/*.hpp) pi/vision/mjpeg_reader.hpp pi/vision/recording.hpp pi/imu/bno08x.hpp pi/rover_conf.hpp
+_slam_deps      := $(SLAM_HEADERS) $(wildcard pi/slam/*.cpp) pi/slam/CMakeLists.txt \
+                   $(_roverd_rc)/core/CMakeLists.txt $(wildcard $(_roverd_rc)/core/src/*.cpp $(_roverd_rc)/core/include/robo/*.hpp)
+
+$(ROVERSLAM_BUILD)/.vars: _roverslam_force
+	@mkdir -p $(@D)
+	@echo '$(_slam_src) $(_slam_flags)' | cmp -s - $@ || echo '$(_slam_src) $(_slam_flags)' > $@
+
+$(ROVERSLAM_BIN): $(_slam_deps) $(ROVERSLAM_BUILD)/.vars
+	@grep -qsxF 'CMAKE_HOME_DIRECTORY:INTERNAL=$(_slam_src)' $(ROVERSLAM_BUILD)/CMakeCache.txt || \
+	  rm -rf $(ROVERSLAM_BUILD)/CMakeCache.txt $(ROVERSLAM_BUILD)/CMakeFiles
+	cmake -S pi/slam -B $(ROVERSLAM_BUILD) $(_slam_flags) >/dev/null
+	cmake --build $(ROVERSLAM_BUILD) --parallel --target roverslam
+	@touch $@
+
+roverslam: $(ROVERSLAM_BIN) ## build roverslam here (no JPEG decode without turbojpeg.h) into build/roverslam (ROBO_CONTROL_BUILD=dir: dir/roverslam)
+
+# What the host tests of the slam pieces are built with: the repo's flags, ASan and UBSan, threads.
+SLAM_TEST_FLAGS = $(CXXFLAGS) $(PI_WARN) -g -pthread -fsanitize=address,undefined -fno-sanitize-recover=all
+
+build/test/test_spsc_ring: pi/slam/test_spsc_ring.cpp pi/slam/spsc_ring.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+build/test/test_frame_source: pi/slam/test_frame_source.cpp $(SLAM_HEADERS)
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+build/test/test_recorder: pi/slam/test_recorder.cpp $(SLAM_HEADERS)
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+SLAM_TESTS := build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder
+
+# slam-info, the tool that says what a recording holds (it only reads).
+build/slam-info: pi/slam/slam_info.cpp $(SLAM_HEADERS)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(PI_WARN) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+SLAM_LOCAL   ?= $(HOME)/rover-data/recordings
+SLAM_BIN     ?= $(PI_PREFIX)/bin/roverslam
+SLAM_REC_DIR ?= rover-recordings
+_slam_tty    := $(shell [ -t 0 ] && echo -t)
+
+slam-info: build/slam-info ## say what a recording holds: duration, frames, IMU, State, size (DIR=path, or REC=name under ~/rover-data/recordings)
+	@d='$(if $(DIR),$(DIR),$(if $(REC),$(SLAM_LOCAL)/$(REC)))'; \
+	  [ -n "$$d" ] || { echo "slam-info: DIR=recording-directory (or REC=name in $(SLAM_LOCAL))"; exit 2; }; \
+	  build/slam-info "$$d"
+
+# roverslam only reads: the camera's stream, the IMU, the bus. It needs no roverd or rovercam restart,
+# and imu_dump must not run at the same time (one I2C client). Without REC the recording is named by
+# the time on the Pi. Ctrl-C ends it cleanly (ssh -t passes it on); ARGS="--seconds 60" ends it by itself.
+slam-record: ## record on PI_HOST into ~/rover-recordings/REC (default: the time): ARGS="--seconds 60" or Ctrl-C ends it; SLAM_BIN=path of roverslam there (default /usr/local/bin/roverslam)
+	ssh $(_slam_tty) $(PI_HOST) '[ -x $(SLAM_BIN) ] || { echo "slam-record: $(SLAM_BIN) is not installed on $(PI_HOST): make deploy"; exit 1; }; \
+	  rec=$(if $(REC),$(REC),$$(date +%Y%m%d-%H%M%S)); \
+	  echo "slam-record: recording to ~/$(SLAM_REC_DIR)/$$rec (fetch it with: make slam-fetch REC=$$rec)"; \
+	  exec $(SLAM_BIN) --record $(SLAM_REC_DIR)/$$rec $(ARGS)'
+
+slam-fetch: build/slam-info ## copy the recording REC from PI_HOST to ~/rover-data/recordings/REC (rsync, resumable) and say what it holds
+	@test -n "$(REC)" || { echo "slam-fetch: REC=name of the recording (make slam-list shows them)"; exit 2; }
+	mkdir -p $(SLAM_LOCAL)
+	rsync -a --partial $(PI_HOST):$(SLAM_REC_DIR)/$(REC)/ $(SLAM_LOCAL)/$(REC)/
+	build/slam-info $(SLAM_LOCAL)/$(REC)
+
+slam-list: ## the recordings on PI_HOST and their sizes
+	ssh $(PI_HOST) 'cd $(SLAM_REC_DIR) 2>/dev/null && du -sh * || echo "no recordings in ~/$(SLAM_REC_DIR)"'
+
+# roverslam's arguments and its failures without the rover: no camera, no IMU, no bus.
+roverslam-test: $(ROVERSLAM_BIN) ## roverslam's arguments, --version, and a run with no camera, IMU or bus that leaves a recording with its counts
+	@$(ROVERSLAM_BIN) --version | grep -q '^roverslam ' || { echo "FAIL: roverslam --version"; exit 1; }
+	@$(ROVERSLAM_BIN) --help | grep -q '^usage: roverslam' || { echo "FAIL: roverslam --help"; exit 1; }
+	@$(ROVERSLAM_BIN) --bogus >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: roverslam: an unknown option should exit 2"; exit 1; }
+	@$(ROVERSLAM_BIN) --url ftp://x/ --no-bus >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: roverslam: a bad URL should exit 2"; exit 1; }
+	@$(ROVERSLAM_BIN) --imu-addr 0x68 >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: roverslam: the clock chip's address should exit 2"; exit 1; }
+	@mkdir -p build/test && t=$$(mktemp -d build/test/roverslam.XXXXXX) && trap 'rm -f "$$t"/out "$$t"/rec/frames.bin "$$t"/rec/frames.idx "$$t"/rec/events.bin "$$t"/rec/meta.txt; rmdir "$$t"/rec "$$t" 2>/dev/null' EXIT && \
+	  export ROVER_CONF=/dev/null && \
+	  $(ROVERSLAM_BIN) --record "$$t/rec" --seconds 0.5 --no-bus --no-imu --url http://127.0.0.1:1/mast.mjpg --status 0 >"$$t/out" 2>&1; rc=$$?; \
+	  test $$rc -eq 0 || { echo "FAIL: roverslam with no camera should exit 0, not $$rc"; cat "$$t/out"; exit 1; }; \
+	  grep -q '^frames_received=0$$' "$$t/rec/meta.txt" && grep -q '^recorder_failed=no$$' "$$t/rec/meta.txt" || { echo "FAIL: roverslam left no counts in meta.txt"; cat "$$t/out"; exit 1; }; \
+	  grep -q 'WARNING: no frame was received' "$$t/out" || { echo "FAIL: roverslam did not warn about no frames"; exit 1; }; \
+	  $(ROVERSLAM_BIN) --record "$$t/rec" --seconds 0.1 --no-bus --no-imu --url http://127.0.0.1:1/ >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: roverslam: a recording that already exists should exit 1"; exit 1; }
+	@echo "roverslam: ok"

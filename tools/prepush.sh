@@ -4,7 +4,7 @@
 # First, that AGENTS.md's common rules are the ones the robot repos share (tools/check_common_rules.sh).
 # Then, one after another and alone, what every gate reads: `make generated` (the Pi programs, the
 # firmware core library, roverd and its unit-test binary) and the firmware core's host test binary.
-# Then the gates, which share nothing, at the same time: host, sim-test, roverd-test, pi-test, opencv-test,
+# Then the gates, which share nothing, at the same time: host, sim-test, roverd-test, roverslam-test, pi-test, opencv-test,
 # cppcheck, tidy, mypy, and sketch-compile where arduino-cli is installed, and cross-gate (the Pi's
 # programs cross-built and checked) where the cross image exists. Each gate is `make <gate>`
 # with its output in its own log, build/prepush-logs/<stamp>-<pid>/<gate>.log; a one-line PASS or
@@ -130,6 +130,7 @@ esac
 gate host
 gate sim-test
 gate roverd-test
+gate roverslam-test
 gate pi-test
 gate opencv-test   # builds pi/vision against the mira OpenCV build when there is one; says "SKIPPED" when not
 gate cppcheck cppcheck cppcheck "brew install cppcheck  (apt install cppcheck)"

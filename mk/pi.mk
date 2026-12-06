@@ -17,7 +17,7 @@ ALLOW_DIRTY ?= 0
 DEPLOY_ENV = PI_HOST=$(PI_HOST) PI_DIR=$(PI_DIR) PI_PREFIX=$(PI_PREFIX) PI_CONF=$(PI_CONF) PI_OPENCV=$(PI_OPENCV) \
   ROBO_CONTROL_DIR=$(ROBO_CONTROL_DIR) ALLOW_DIRTY=$(ALLOW_DIRTY)
 
-deploy: ## cross-build rover, rovercam, imu_dump and roverd here (verified image, checked binaries), send them with their manifest to PI_HOST, which installs what differs and restarts what changed; nothing is compiled on the Pi (ALLOW_DIRTY=1: allow a dirty tree)
+deploy: ## cross-build rover, rovercam, imu_dump, roverd and roverslam here (verified image, checked binaries), send them with their manifest to PI_HOST, which installs what differs and restarts what changed; nothing is compiled on the Pi (ALLOW_DIRTY=1: allow a dirty tree)
 	$(DEPLOY_ENV) sh pi/deploy-send.sh
 
 deploy-dry-run: ## print what `make deploy` would run, run nothing (no docker, no rsync, no ssh)
@@ -29,6 +29,7 @@ deployed: ## what PI_HOST runs: each program's commit and whether the installed 
 	  $(PI_PREFIX)/bin/roverd --version; \
 	  echo "running: $$(ps -o args= -C roverd)"; \
 	  echo "imu_dump: $$([ -x $(PI_PREFIX)/bin/imu_dump ] && echo installed || echo "not installed (make deploy)")"; \
+	  echo "roverslam: $$([ -x $(PI_PREFIX)/bin/roverslam ] && $(PI_PREFIX)/bin/roverslam --version || echo "not installed (make deploy)")"; \
 	  echo "firmware: $$(journalctl -u roverd --no-pager -o cat | grep "FIRMWARE_HELLO" | tail -1)"; \
 	  for s in roverd rovercam; do \
 	    echo "$$s: $$(systemctl is-active $$s), $$(systemctl is-enabled $$s), since $$(systemctl show -P ActiveEnterTimestamp $$s)"; \

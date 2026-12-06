@@ -1,0 +1,120 @@
+// pi/slam/summary.hpp: a run's Summary as "key=value" lines, for meta.txt and for the text printed on
+// exit, so that the two say the same.
+#ifndef ROVER_SLAM_SUMMARY_HPP
+#define ROVER_SLAM_SUMMARY_HPP
+
+#include <cstdio>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "slam_app.hpp"
+
+namespace rover {
+namespace slam {
+
+using KeyValues = std::vector<std::pair<std::string, std::string>>;
+
+namespace summary_detail {
+
+inline std::string num(std::uint64_t v) { return std::to_string(v); }
+inline std::string num(std::int64_t v) { return std::to_string(v); }
+inline std::string dec(double v, int digits = 3) {
+  char buf[64];
+  std::snprintf(buf, sizeof buf, "%.*f", digits, v);
+  return buf;
+}
+inline std::string ms(std::int64_t ns) { return dec(static_cast<double>(ns) / 1e6, 2); }
+
+}  // namespace summary_detail
+
+// duration_s: the run, from the first thread's start to the last one's end. bytes: what the recording
+// holds (0 when nothing was recorded).
+inline KeyValues summary_pairs(const Summary& s, double duration_s, std::uint64_t bytes) {
+  using namespace summary_detail;
+  KeyValues kv;
+  const auto add = [&](const char* k, const std::string& v) { kv.emplace_back(k, v); };
+  add("duration_s", dec(duration_s));
+  add("frames_received", num(s.frames_received));
+  add("frames_per_s", dec(duration_s > 0 ? static_cast<double>(s.frames_received) / duration_s : 0, 2));
+  add("frames_without_sensor_time", num(s.frames_without_sensor_time));
+  add("frames_written", num(s.rec_frames_written));
+  add("frames_dropped_recorder_queue", num(s.frames_dropped_recorder));
+  add("frames_dropped_core_queue", num(s.frames_dropped_core));
+  add("frames_decoded", num(s.frames_decoded));
+  add("decode_failures", num(s.decode_failures));
+  add("decode_mean_ms", ms(s.frames_decoded > 0 ? s.decode_total_ns / static_cast<std::int64_t>(s.frames_decoded) : 0));
+  add("decode_max_ms", ms(s.decode_max_ns));
+  add("queue_high_water_recorder_frames", num(s.rec_frames_high_water));
+  add("queue_high_water_core_frames", num(s.core_frames_high_water));
+  add("stream_connects", num(s.stream_connects));
+  add("stream_disconnects", num(s.stream_disconnects));
+  add("stream_failed_connects", num(s.stream_failed_connects));
+  add("stream_refused", num(s.stream_refused));
+  add("stream_stalls", num(s.stream_stalls));
+  add("stream_parts_dropped", num(s.stream_parts_dropped));
+  add("stream_bytes", num(s.stream_bytes));
+  add("imu", s.imu_present ? "yes" : "no");
+  if (s.imu_present) {
+    add("imu_samples", num(s.imu_samples));
+    add("imu_samples_written", num(s.rec_imu_written));
+    add("imu_dropped_recorder_queue", num(s.imu_dropped_recorder));
+    add("imu_dropped_core_queue", num(s.imu_dropped_core));
+    add("queue_high_water_recorder_imu", num(s.rec_imu_high_water));
+    add("imu_restarts", num(s.imu_stats.restarts));
+    add("imu_unsolicited_resets", num(s.imu_stats.unsolicited_resets));
+    add("imu_attempts", num(s.imu_stats.attempts));
+    add("imu_restart_events_written", num(s.rec_imu_restarts_written));
+    add("imu_read_errors", num(s.imu_stats.read_errors));
+    add("imu_bad_packets", num(s.imu_stats.bad_packets));
+    add("imu_implausible", num(s.imu_stats.implausible));
+    const struct {
+      const char* name;
+      std::uint8_t id;
+    } reports[] = {{"game_rv", bno08x::kReportGameRotationVector},
+                   {"gyro", bno08x::kReportGyroscope},
+                   {"accel", bno08x::kReportAccelerometer}};
+    for (const auto& r : reports) {
+      const bno08x::ReportStats& rs = s.imu_stats.report[r.id];
+      const std::string p = std::string("imu_") + r.name + "_";
+      kv.emplace_back(p + "count", num(rs.count));
+      kv.emplace_back(p + "lost", num(rs.lost));
+      kv.emplace_back(p + "hub_interval_us", num(static_cast<std::uint64_t>(rs.interval_us)));
+      kv.emplace_back(p + "max_gap_ms", ms(rs.max_sample_gap_ns));
+    }
+  }
+  add("bus_messages", num(s.bus_received));
+  add("bus_messages_written", num(s.rec_bus_written));
+  add("bus_oversize", num(s.bus_oversize));
+  add("bus_dropped_recorder_queue", num(s.bus_dropped_recorder));
+  add("queue_high_water_recorder_bus", num(s.rec_bus_high_water));
+  add("recording", s.recording ? "yes" : "no");
+  add("recorder_failed", s.rec_failed ? "yes" : "no");
+  add("recorder_lost_after_failure", num(s.rec_lost_to_failure));
+  add("recorder_max_write_ms", ms(s.rec_max_write_ns));
+  add("recorder_slow_writes", num(s.rec_slow_writes));
+  add("stream_notes_written", num(s.rec_notes_written));
+  add("bytes_written", num(bytes));
+  add("bytes_per_min", dec(duration_s > 0 ? static_cast<double>(bytes) / duration_s * 60.0 : 0, 0));
+  add("core_frames_taken", num(s.core_frames_taken));
+  add("core_frame_latency_mean_ms",
+      ms(s.core_frames_taken > 0 ? s.core_frame_latency_sum_ns / static_cast<std::int64_t>(s.core_frames_taken) : 0));
+  add("core_frame_latency_max_ms", ms(s.core_frame_latency_max_ns));
+  add("core_frame_max_gap_ms", ms(s.core.frames.max_gap_ns));
+  add("core_frame_times_backwards", num(s.core.frames.backwards));
+  add("core_frame_size_changes", num(s.core.frame_size_changes));
+  add("core_imu_times_backwards",
+      num(s.core.imu[0].backwards + s.core.imu[1].backwards + s.core.imu[2].backwards + s.core.imu[3].backwards));
+  add("core_bus_max_gap_ms", ms(s.core.bus.max_gap_ns));
+  add("core_bus_times_backwards", num(s.core.bus.backwards));
+  return kv;
+}
+
+inline void print_summary(std::FILE* out, const KeyValues& kv) {
+  for (const auto& p : kv) std::fprintf(out, "  %s = %s\n", p.first.c_str(), p.second.c_str());
+}
+
+}  // namespace slam
+}  // namespace rover
+
+#endif  // ROVER_SLAM_SUMMARY_HPP

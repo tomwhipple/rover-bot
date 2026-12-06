@@ -106,6 +106,17 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   installs `imu_dump` (`pi/imu/`, the BNO085 reader's tool, #43); `make imu-dump ARGS="--seconds 10
   --stats --quiet"` runs it on the Pi (it only reads the IMU: nothing moves, `roverd` is untouched;
   `--raw FILE` saves every packet for the host tests).
+- `roverslam` (`pi/slam/`, #38) is installed by the deploy too (a tool for now: no service, no unit).
+  It records what the SLAM will replay: every camera frame as the JPEG the camera sent, every IMU
+  sample (the three reports), and every State, command and control message from the bus, each with
+  its boot-clock time. A drive: `make slam-record REC=floor1 ARGS="--seconds 120"` (Ctrl-C ends it
+  too; it needs `imu_dump` stopped, since the IMU has one I2C client), then `make slam-fetch REC=floor1`
+  (rsync to `~/rover-data/recordings/floor1`, then it runs `slam-info`); `make slam-info REC=floor1`
+  shows it again, `make slam-list` lists the Pi's. The recording is `pi/vision/recording.hpp`'s
+  format; its events are described in `pi/slam/messages.hpp`. `meta.txt` holds the counts (frames
+  received, written and dropped, queue high water marks, IMU restarts and gaps, bytes a minute); a
+  full disk drops and counts, it never stalls the camera. Its keys in `/etc/rover.conf`:
+  `slam_stream_url`, `slam_imu_dev`, `slam_imu_addr`, `slam_imu_hz`, `slam_record_dir`.
 - `make pi-remove-build-tools` is a dry run that prints what removing the build dependencies this
   project put on the Pi would do: `cmake`, `protobuf-compiler`, `libprotobuf-dev`, the zenoh `-dev`
   packages, `libeigen3-dev`, `libtbb-dev`, `libturbojpeg0-dev` and Debian's OpenCV 4.10 (`libopencv-*`);

@@ -1,0 +1,438 @@
+// roverslam: the rover's on-board SLAM program (docs/slam.md). This first piece takes in everything
+// the estimator will need, on the boot clock (the camera's frames at 15 a second, the BNO085's three
+// reports at 100 Hz, the rover's State and commands from the bus), checks it, and records it to a
+// directory that the replay tool and the tests read back (pi/vision/recording.hpp, pi/slam/
+// messages.hpp). The estimator itself comes later (rover-bot#42).
+//
+//   roverslam --record DIR [--seconds N] [options]
+//   roverslam --version | --help
+//
+// Run as a tool for now: nothing starts it at boot (make slam-record runs it over ssh).
+#include <pthread.h>
+#include <signal.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cerrno>
+#include <cmath>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <string>
+#include <string_view>
+#include <thread>
+
+#include "../rover_conf.hpp"
+#include "../vision/recording.hpp"
+#include "boot_clock.hpp"
+#include "frame_source.hpp"
+#include "slam_app.hpp"
+#include "summary.hpp"
+
+#if defined(ROVERSLAM_HAVE_TURBOJPEG)
+#include "tj_decoder.hpp"
+#endif
+#if defined(ROVERSLAM_HAVE_ZENOH)
+#include "bus_source.hpp"
+#endif
+
+#ifndef ROVERSLAM_VERSION
+#define ROVERSLAM_VERSION "0.1.0"
+#endif
+
+namespace {
+
+using namespace rover::slam;
+
+volatile std::sig_atomic_t g_signal = 0;
+void on_signal(int) { g_signal = 1; }
+
+// The IMU on the Pi's I2C bus; its pauses are on the boot clock.
+class PiImuBus : public rover::bno08x::LinuxI2c {
+ public:
+  void sleep_until(std::int64_t t_ns) { sleep_until_boot(t_ns); }
+};
+
+struct Options {
+  std::string url;
+  std::string record;
+  bool no_record = false;
+  double seconds = 0;
+  bool decode = true;
+  bool imu = true;
+  bool bus = true;
+  bool quiet = false;
+  double status_s = 10;
+  std::string robot_id = "rover";
+  std::string connect = "tcp/127.0.0.1:7447";
+  std::string imu_dev;
+  int imu_addr = 0x4B;
+  std::uint32_t grv_us = 0, gyro_us = 0, accel_us = 0;
+  double poll_ms = 4;
+  bool keep_imu = false;
+};
+
+const char* const kUsage =
+    "usage: roverslam [--record DIR] [--seconds N] [options]\n"
+    "       roverslam --version | --help\n"
+    "Takes in the camera's frames, the IMU's reports and the rover's State and commands, each with its\n"
+    "boot-clock time, and records them (every frame as received, no re-encoding).\n"
+    "\n"
+    "  --record DIR        write a recording to DIR (created; it must not hold one)\n"
+    "  --no-record         record nothing, even if slam_record_dir is set in /etc/rover.conf\n"
+    "  --seconds N         stop after N seconds (default: until SIGINT or SIGTERM)\n"
+    "  --url URL           the camera's stream (default http://127.0.0.1:<stream_port>/mast.mjpg)\n"
+    "  --no-decode         do not decode frames (the core sees none): recording only\n"
+    "  --no-imu            no IMU\n"
+    "  --imu-dev PATH      the IMU's I2C device (default slam_imu_dev, /dev/i2c-1)\n"
+    "  --imu-addr N        its address (default slam_imu_addr, 0x4B)\n"
+    "  --imu-rate HZ       the three reports' rate (default slam_imu_hz, 100); 0 = no IMU\n"
+    "  --imu-grv-rate HZ, --imu-gyro-rate HZ, --imu-accel-rate HZ   one report's rate (0 turns it off)\n"
+    "  --imu-poll-ms MS    the IMU poll period (default 4)\n"
+    "  --imu-keep          leave the IMU's reports on at the end\n"
+    "  --no-bus            no State or commands from the bus\n"
+    "  --robot-id ID       the robot's id on the bus (default rover)\n"
+    "  --bus-connect EP    zenoh endpoint to connect to (default tcp/127.0.0.1:7447, roverd's; the\n"
+    "                      environment's ROBO_ZENOH_CONNECT wins)\n"
+    "  --status S          print a status line every S seconds (default 10; 0 = never)\n"
+    "  --quiet             print nothing but errors and the final summary\n"
+    "Exit status: 0 ran; 1 could not start; 2 usage; 4 the recording failed (disk full or gone).\n";
+
+bool to_double(const char* s, double* out) {
+  char* end = nullptr;
+  *out = std::strtod(s, &end);
+  return end != s && *end == '\0' && *out >= 0 && *out < 1e9;
+}
+
+bool to_us(const char* s, std::uint32_t* us) {
+  double hz;
+  if (!to_double(s, &hz)) return false;
+  if (hz == 0) {
+    *us = 0;
+    return true;
+  }
+  if (hz > 1000) return false;
+  *us = static_cast<std::uint32_t>(std::lround(1e6 / hz));
+  return true;
+}
+
+// Fills o from the arguments over the settings in conf; false (a usage error) when an argument is
+// wrong.
+bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
+  o->url = conf.at("slam_stream_url");
+  if (o->url.empty()) o->url = "http://127.0.0.1:" + conf.at("stream_port") + "/mast.mjpg";
+  o->imu_dev = conf.at("slam_imu_dev");
+  o->imu_addr = std::stoi(conf.at("slam_imu_addr"));
+  std::uint32_t all_us = 0;
+  to_us(conf.at("slam_imu_hz").c_str(), &all_us);
+  o->grv_us = o->gyro_us = o->accel_us = all_us;
+  bool no_imu = false;
+  for (int i = 1; i < argc; ++i) {
+    const std::string_view a = argv[i];
+    const auto val = [&]() -> const char* { return i + 1 < argc ? argv[++i] : nullptr; };
+    if (a == "--no-decode") {
+      o->decode = false;
+    } else if (a == "--no-imu") {
+      no_imu = true;
+    } else if (a == "--no-bus") {
+      o->bus = false;
+    } else if (a == "--no-record") {
+      o->no_record = true;
+    } else if (a == "--imu-keep") {
+      o->keep_imu = true;
+    } else if (a == "--quiet") {
+      o->quiet = true;
+    } else if (a == "--record" || a == "--url" || a == "--imu-dev" || a == "--robot-id" || a == "--bus-connect") {
+      const char* v = val();
+      if (v == nullptr || *v == '\0') return false;
+      if (a == "--record") o->record = v;
+      else if (a == "--url") o->url = v;
+      else if (a == "--imu-dev") o->imu_dev = v;
+      else if (a == "--robot-id") o->robot_id = v;
+      else o->connect = v;
+    } else if (a == "--seconds" || a == "--status" || a == "--imu-poll-ms") {
+      const char* v = val();
+      double d;
+      if (v == nullptr || !to_double(v, &d)) return false;
+      if (a == "--seconds") o->seconds = d;
+      else if (a == "--status") o->status_s = d;
+      else if (d < 0.2) return false;
+      else o->poll_ms = d;
+    } else if (a == "--imu-addr") {
+      const char* v = val();
+      if (v == nullptr) return false;
+      char* end = nullptr;
+      const long n = std::strtol(v, &end, 0);
+      if (end == v || *end != '\0' || n < 0x08 || n > 0x77) return false;
+      if (n == 0x68) {
+        std::fputs("roverslam: 0x68 is the board's clock chip, owned by the kernel: refused\n", stderr);
+        return false;
+      }
+      o->imu_addr = static_cast<int>(n);
+    } else if (a == "--imu-rate" || a == "--imu-grv-rate" || a == "--imu-gyro-rate" || a == "--imu-accel-rate") {
+      const char* v = val();
+      std::uint32_t us;
+      if (v == nullptr || !to_us(v, &us)) return false;
+      if (a == "--imu-rate") {
+        o->grv_us = o->gyro_us = o->accel_us = us;
+      } else if (a == "--imu-grv-rate") {
+        o->grv_us = us;
+      } else if (a == "--imu-gyro-rate") {
+        o->gyro_us = us;
+      } else {
+        o->accel_us = us;
+      }
+    } else {
+      return false;
+    }
+  }
+  // An IMU is wanted when some report has a rate, unless --no-imu said otherwise.
+  o->imu = !no_imu && (o->grv_us != 0 || o->gyro_us != 0 || o->accel_us != 0);
+  return true;
+}
+
+// "20261206-134501" in UTC, for a recording's directory name.
+std::string stamp_utc() {
+  const std::time_t t = std::time(nullptr);
+  std::tm tm;
+  gmtime_r(&t, &tm);
+  char buf[32];
+  std::strftime(buf, sizeof buf, "%Y%m%d-%H%M%S", &tm);
+  return buf;
+}
+
+std::string hostname() {
+  char buf[128] = {};
+  if (gethostname(buf, sizeof buf - 1) != 0) return "";
+  return buf;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  for (int i = 1; i < argc; ++i) {
+    const std::string_view a = argv[i];
+    if (a == "--version") {
+      std::printf("roverslam %s (turbojpeg %s, bus %s)\n", ROVERSLAM_VERSION,
+#if defined(ROVERSLAM_HAVE_TURBOJPEG)
+                  "yes",
+#else
+                  "no",
+#endif
+#if defined(ROVERSLAM_HAVE_ZENOH)
+                  "yes"
+#else
+                  "no"
+#endif
+      );
+      return 0;
+    }
+    if (a == "-h" || a == "--help") {
+      std::fputs(kUsage, stdout);
+      return 0;
+    }
+  }
+  const rover_conf::Conf conf = rover_conf::read("roverslam");
+  Options o;
+  if (!parse(argc, argv, conf, &o)) {
+    std::fputs(kUsage, stderr);
+    return 2;
+  }
+  if (o.record.empty() && !o.no_record && !conf.at("slam_record_dir").empty()) {
+    o.record = conf.at("slam_record_dir") + "/" + stamp_utc();
+  }
+  if (o.no_record) o.record.clear();
+
+  StreamUrl url;
+  std::string err;
+  if (!parse_stream_url(o.url, &url, &err)) {
+    std::fprintf(stderr, "roverslam: %s: %s\n", o.url.c_str(), err.c_str());
+    return 2;
+  }
+
+  // Signals are blocked while the threads are made, so that they inherit the mask and only this thread
+  // takes SIGINT and SIGTERM.
+  sigset_t block, old;
+  sigemptyset(&block);
+  sigaddset(&block, SIGINT);
+  sigaddset(&block, SIGTERM);
+  pthread_sigmask(SIG_BLOCK, &block, &old);
+  struct sigaction sa;
+  std::memset(&sa, 0, sizeof sa);
+  sa.sa_handler = on_signal;
+  sigaction(SIGINT, &sa, nullptr);
+  sigaction(SIGTERM, &sa, nullptr);
+  signal(SIGPIPE, SIG_IGN);
+
+  // The recording.
+  rover::RecordingWriter writer;
+  if (!o.record.empty()) {
+    if (!writer.open(o.record, err)) {
+      std::fprintf(stderr, "roverslam: %s\n", err.c_str());
+      return 1;
+    }
+  }
+  const bool recording = !o.record.empty();
+
+  // The decoder.
+  GreyDecoder* decoder = nullptr;
+#if defined(ROVERSLAM_HAVE_TURBOJPEG)
+  TjDecoder tj;
+  if (o.decode) {
+    if (!tj.ok()) {
+      std::fprintf(stderr, "roverslam: libturbojpeg could not be initialised\n");
+      return 1;
+    }
+    decoder = &tj;
+  }
+#else
+  if (o.decode) {
+    std::fputs("roverslam: built without libturbojpeg: frames are recorded, not decoded (--no-decode)\n", stderr);
+  }
+#endif
+
+  // The IMU.
+  PiImuBus imu_bus;
+  PiImuBus* imu = nullptr;
+  std::string imu_status = "off";
+  if (o.imu) {
+    if (imu_bus.open(o.imu_dev.c_str(), o.imu_addr)) {
+      imu = &imu_bus;
+      imu_status = "on";
+    } else {
+      imu_status = std::string("unavailable: cannot open ") + o.imu_dev + " at " + std::to_string(o.imu_addr) + ": " +
+                   std::strerror(errno);
+      std::fprintf(stderr, "roverslam: warning: no IMU (%s)\n", imu_status.c_str());
+    }
+  }
+
+  Parts parts;
+  parts.url = url;
+  parts.decoder = decoder;
+  parts.imu.game_rotation_us = o.grv_us;
+  parts.imu.gyro_us = o.gyro_us;
+  parts.imu.accel_us = o.accel_us;
+  parts.imu.poll_ns = static_cast<std::int64_t>(o.poll_ms * 1e6);
+  parts.imu_keep_on = o.keep_imu;
+
+  Slam<rover::RecordingWriter, PiImuBus> slam(parts, recording ? &writer : nullptr, imu);
+
+  // The recording's first meta lines, on disk before anything runs, so that a run that dies leaves
+  // them.
+  const std::int64_t t_start = boot_ns();
+  if (recording) {
+    writer.meta("roverslam", ROVERSLAM_VERSION);
+    writer.meta("host", hostname());
+    writer.meta("started_boot_ns", std::to_string(t_start));
+    writer.meta("started_wall_ns", std::to_string(wall_ns()));
+    writer.meta("stream_url", o.url);
+    writer.meta("imu_status", imu_status);
+    writer.meta("imu_dev", o.imu_dev);
+    writer.meta("imu_addr", std::to_string(o.imu_addr));
+    writer.meta("imu_grv_interval_us", std::to_string(o.grv_us));
+    writer.meta("imu_gyro_interval_us", std::to_string(o.gyro_us));
+    writer.meta("imu_accel_interval_us", std::to_string(o.accel_us));
+    writer.meta("imu_poll_ms", std::to_string(o.poll_ms));
+    writer.meta("robot_id", o.robot_id);
+    writer.meta("bus", o.bus ? "on" : "off");
+    writer.meta("frame_queue", std::to_string(parts.cap.rec_frames));
+    writer.flush();
+  }
+
+  // The bus thread: opens the session and keeps it until told to stop.
+  std::atomic<bool> bus_stop{false};
+  std::atomic<bool> bus_ok{false};
+  std::string bus_error;
+  std::thread bus_thread;
+#if defined(ROVERSLAM_HAVE_ZENOH)
+  if (o.bus) {
+    bus_thread = std::thread([&] {
+      name_thread("rs-bus");
+      ZenohBus bus;
+      std::string e;
+      if (!bus.open(o.robot_id, &slam.ingest(), o.connect, &e)) {
+        bus_error = e;
+        return;
+      }
+      bus_ok.store(true);
+      while (!bus_stop.load()) sleep_for_ns(50000000);
+      bus.close();
+    });
+  }
+#else
+  if (o.bus) std::fputs("roverslam: built without the bus: no State or commands (--no-bus)\n", stderr);
+#endif
+
+  slam.start();
+  pthread_sigmask(SIG_SETMASK, &old, nullptr);
+  if (!o.quiet) {
+    std::fprintf(stderr, "roverslam %s: %s%s%s, imu %s, bus %s, decode %s\n", ROVERSLAM_VERSION,
+                 recording ? "recording to " : "not recording", recording ? o.record.c_str() : "", "",
+                 imu_status.c_str(), o.bus ? "on" : "off", decoder != nullptr ? "on" : "off");
+  }
+
+  // Wait for the end: a signal, the time, or a recording that failed.
+  const std::int64_t t_end = o.seconds > 0 ? t_start + static_cast<std::int64_t>(o.seconds * 1e9) : 0;
+  std::int64_t next_status = o.status_s > 0 ? t_start + static_cast<std::int64_t>(o.status_s * 1e9) : 0;
+  std::uint64_t last_frames = 0;
+  while (g_signal == 0) {
+    const std::int64_t now = boot_ns();
+    if (t_end != 0 && now >= t_end) break;
+    if (slam.recorder_stats().failed.load()) {
+      std::fprintf(stderr, "roverslam: the recording failed: %s\n", writer.error().c_str());
+      break;
+    }
+    if (next_status != 0 && now >= next_status) {
+      const Summary s = slam.summary();
+      if (!o.quiet) {
+        std::fprintf(stderr,
+                     "roverslam: %.0f s: frames %llu (+%llu, written %llu, dropped %llu), imu %llu (written %llu, dropped %llu), "
+                     "bus %llu (written %llu)\n",
+                     static_cast<double>(now - t_start) / 1e9, static_cast<unsigned long long>(s.frames_received),
+                     static_cast<unsigned long long>(s.frames_received - last_frames),
+                     static_cast<unsigned long long>(s.rec_frames_written),
+                     static_cast<unsigned long long>(s.frames_dropped_recorder),
+                     static_cast<unsigned long long>(s.imu_samples), static_cast<unsigned long long>(s.rec_imu_written),
+                     static_cast<unsigned long long>(s.imu_dropped_recorder),
+                     static_cast<unsigned long long>(s.bus_received), static_cast<unsigned long long>(s.rec_bus_written));
+      }
+      last_frames = s.frames_received;
+      next_status += static_cast<std::int64_t>(o.status_s * 1e9);
+    }
+    sleep_for_ns(100000000);
+  }
+
+  // Stop in order: the bus, then the producers, then the core and the recorder, which drain.
+  bus_stop.store(true);
+  if (bus_thread.joinable()) bus_thread.join();
+  slam.stop();
+  const std::int64_t t_stop = boot_ns();
+  const double duration_s = static_cast<double>(t_stop - t_start) / 1e9;
+
+  const Summary s = slam.summary();
+  KeyValues kv = summary_pairs(s, duration_s, writer.bytes_written());
+  if (o.bus && !bus_ok.load()) kv.emplace_back("bus_status", bus_error.empty() ? "not opened" : "unavailable: " + bus_error);
+  if (recording) {
+    // bytes_written counts what the recording holds before these closing lines; they are a few KB.
+    writer.meta("stopped_boot_ns", std::to_string(t_stop));
+    for (const auto& p : kv) writer.meta(p.first, p.second);
+    writer.close();
+  }
+  std::fprintf(stderr, "roverslam: stopped after %.1f s%s%s\n", duration_s, recording ? ", recording in " : "",
+               recording ? o.record.c_str() : "");
+  print_summary(stderr, kv);
+
+  if (s.frames_received == 0) {
+    std::fputs("roverslam: WARNING: no frame was received: is rovercam running and the URL right?\n", stderr);
+  }
+  if (o.bus && s.bus_received == 0) {
+    std::fputs("roverslam: WARNING: no message came from the bus: is roverd running?\n", stderr);
+  }
+  if (s.rec_failed) {
+    std::fprintf(stderr, "roverslam: the recording failed: %s\n", writer.error().c_str());
+    return 4;
+  }
+  return 0;
+}

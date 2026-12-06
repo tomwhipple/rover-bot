@@ -59,7 +59,7 @@ if [ "$ROVER_DIRTY" = 1 ] || [ "$RC_DIRTY" = 1 ]; then
   [ "${ALLOW_DIRTY:-0}" = 1 ] || die "the programs were built from a dirty tree (rover dirty=$ROVER_DIRTY, robo-control dirty=$RC_DIRTY): commit first, or make deploy ALLOW_DIRTY=1"
 fi
 
-progs="rover rovercam imu_dump roverd"
+progs="rover rovercam imu_dump roverd roverslam"
 # want PROGRAM: its sha256 in the manifest (empty if it is not there).
 want() { sed -n "s/^file=$1 sha256=\([0-9a-f]\{64\}\) size=.*/\1/p" "$man" | head -n 1; }
 for p in $progs; do
@@ -74,6 +74,7 @@ for p in $progs; do
   fi
 done
 "$in/roverd" --version >/dev/null || die "roverd --version fails"
+"$in/roverslam" --version >/dev/null || die "roverslam --version fails"
 
 # --- install what differs ---
 # put SRC DST MODE: install SRC as DST unless identical; true if it installed. Called as a
@@ -97,6 +98,7 @@ units_changed=0
 any_changed=0
 put_prog rover && any_changed=1 || true
 put_prog imu_dump && any_changed=1 || true   # a tool, not a service: nothing to restart
+put_prog roverslam && any_changed=1 || true  # likewise (no service yet)
 if put_prog rovercam; then rovercam_changed=1; any_changed=1; fi
 if put_prog roverd; then roverd_changed=1; any_changed=1; fi
 if put "$src/roverd.service" "$units/roverd.service" 644; then roverd_changed=1; units_changed=1; fi
@@ -166,6 +168,7 @@ if [ "$roverd_changed" = 1 ] || [ "$rovercam_changed" = 1 ] || [ "$any_changed" 
   "rovercam_sha256": "$(sha256sum "$PREFIX/bin/rovercam" | cut -d' ' -f1)",
   "rover_sha256": "$(sha256sum "$PREFIX/bin/rover" | cut -d' ' -f1)",
   "imu_dump_sha256": "$(sha256sum "$PREFIX/bin/imu_dump" | cut -d' ' -f1)",
+  "roverslam_sha256": "$(sha256sum "$PREFIX/bin/roverslam" | cut -d' ' -f1)",
   "deployed_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 EOF

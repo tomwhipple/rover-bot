@@ -1,0 +1,679 @@
+// Host test of roverslam end to end (pi/slam/slam_app.hpp, recorder.hpp): the real threads and queues
+// and the real recorder, fed by fakes of the three sources:
+//   * a fake rovercam on a local port (a multipart stream at a steady rate, each frame's sensor time
+//     being the boot clock when it was sent),
+//   * a fake BNO085 (a bus that answers the driver's bring-up and then streams the three reports in
+//     real time, and can restart itself the way the real one does),
+//   * a fake State feed (two threads calling BusIngest::on_message, as zenoh's callbacks do).
+// What was fed is compared exactly with what RecordingReader reads back; then a recorder whose disk
+// takes 100 ms per frame (frames must be dropped and counted, the frame thread must not wait), one
+// whose disk fails (the producers must go on), and `slam-info` over the recording.
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "recording_info.hpp"
+#include "slam_app.hpp"
+#include "summary.hpp"
+
+namespace {
+
+using namespace rover::slam;
+
+int failures = 0;
+
+void check(bool ok, const char* what, long long got = 0, long long want = 0) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s (got %lld, want %lld)\n", what, got, want);
+    ++failures;
+  }
+}
+void check_eq(long long got, long long want, const char* what) { check(got == want, what, got, want); }
+
+// ---------------------------------------------------------------------------------------------
+// The fake camera
+
+std::string jpeg_of(std::uint64_t k) {
+  const std::size_t n = 500 + static_cast<std::size_t>(k * 37 % 3000);
+  std::string s(n, '\0');
+  for (std::size_t i = 0; i < n; ++i) s[i] = static_cast<char>((i * 131 + k * 17 + 5) & 0xff);
+  return s;
+}
+
+class FakeCamera {
+ public:
+  explicit FakeCamera(int period_us) : period_us_(period_us) {
+    fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    int on = 1;
+    setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+    sockaddr_in a;
+    std::memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (::bind(fd_, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0 || ::listen(fd_, 2) != 0) {
+      std::perror("fake camera");
+      std::exit(1);
+    }
+    socklen_t len = sizeof a;
+    getsockname(fd_, reinterpret_cast<sockaddr*>(&a), &len);
+    port_ = ntohs(a.sin_port);
+    thread_ = std::thread([this] { serve(); });
+  }
+  ~FakeCamera() {
+    quit_.store(true);
+    ::shutdown(fd_, SHUT_RDWR);
+    ::close(fd_);
+    thread_.join();
+  }
+  std::string url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/mast.mjpg"; }
+  // The sensor times of the frames sent so far (frame k has bytes jpeg_of(k)).
+  std::vector<std::int64_t> sent() {
+    std::lock_guard<std::mutex> l(mu_);
+    return sent_;
+  }
+
+ private:
+  void serve() {
+    const int c = ::accept(fd_, nullptr, nullptr);
+    if (c < 0) return;
+    char req[512];
+    if (::recv(c, req, sizeof req, 0) <= 0) {
+      ::close(c);
+      return;
+    }
+    const char* head = "HTTP/1.0 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n\r\n";
+    ::send(c, head, std::strlen(head), MSG_NOSIGNAL);
+    for (std::uint64_t k = 0; !quit_.load(); ++k) {
+      const std::int64_t t = boot_ns();
+      const std::string j = jpeg_of(k);
+      std::string p = "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + std::to_string(j.size()) + "\r\n";
+      p += "X-Sensor-Boot-Ns: " + std::to_string(t) + "\r\n\r\n" + j + "\r\n";
+      {
+        std::lock_guard<std::mutex> l(mu_);
+        sent_.push_back(t);
+      }
+      std::size_t off = 0;
+      while (off < p.size()) {
+        const ssize_t w = ::send(c, p.data() + off, p.size() - off, MSG_NOSIGNAL);
+        if (w <= 0) {
+          ::close(c);
+          return;
+        }
+        off += static_cast<std::size_t>(w);
+      }
+      usleep(static_cast<useconds_t>(period_us_));
+    }
+    ::close(c);
+  }
+
+  int period_us_;
+  int fd_ = -1;
+  int port_ = 0;
+  std::atomic<bool> quit_{false};
+  std::mutex mu_;
+  std::vector<std::int64_t> sent_;
+  std::thread thread_;
+};
+
+// ---------------------------------------------------------------------------------------------
+// The fake decoder: grey of a fixed size, and the time of each call (the frame thread's own clock).
+
+class FakeDecoder : public GreyDecoder {
+ public:
+  bool decode_half_grey(const unsigned char* jpeg, std::size_t n, unsigned char* out, std::size_t cap, int* w,
+                        int* h) override {
+    if (n == 0 || cap < std::size_t{324} * 243) return false;
+    out[0] = jpeg[0];
+    *w = 324;
+    *h = 243;
+    const std::int64_t t = boot_ns();
+    if (calls_ == 0) first_ = t;
+    if (calls_ > 0 && t - last_ > max_gap_) max_gap_ = t - last_;
+    last_ = t;
+    ++calls_;
+    return true;
+  }
+  std::int64_t max_gap_ns() const { return max_gap_; }
+  std::int64_t mean_gap_ns() const { return calls_ > 1 ? (last_ - first_) / static_cast<std::int64_t>(calls_ - 1) : 0; }
+  std::uint64_t calls() const { return calls_; }
+
+ private:
+  std::int64_t first_ = 0, last_ = 0, max_gap_ = 0;
+  std::uint64_t calls_ = 0;
+};
+
+// ---------------------------------------------------------------------------------------------
+// The fake BNO085, in real time
+
+class FakeImuBus {
+ public:
+  std::int64_t now_ns() { return boot_ns(); }
+  void sleep_until(std::int64_t t) { sleep_until_boot(t); }
+  void inject_restart() { restart_.store(true); }
+  int set_features_seen() const { return set_features_.load(); }
+
+  rover::bno08x::ReadResult read_packet(std::uint8_t* buf, std::size_t cap) {
+    generate();
+    rover::bno08x::ReadResult r;
+    r.time_ns = boot_ns();
+    if (head_ == tail_) {
+      r.status = rover::bno08x::IoStatus::kNone;
+      return r;
+    }
+    const Slot& s = q_[head_ % kQueue];
+    if (s.len > cap) {
+      r.status = rover::bno08x::IoStatus::kOversize;
+      r.length = s.len;
+      return r;
+    }
+    std::memcpy(buf, s.b, s.len);
+    r.status = rover::bno08x::IoStatus::kOk;
+    r.length = s.len;
+    ++head_;
+    return r;
+  }
+
+  bool write_packet(const std::uint8_t* pkt, std::size_t len) {
+    rover::bno08x::Header h;
+    rover::bno08x::parse_header(pkt, len, &h);
+    const std::uint8_t first = len > 4 ? pkt[4] : 0;
+    if (h.channel == rover::bno08x::kChannelExecutable && first == 0x01) {
+      reboot();
+    } else if (h.channel == rover::bno08x::kChannelControl && first == rover::bno08x::kReportProductIdRequest) {
+      static const std::uint8_t a[20] = {0x14, 0x80, 0x02, 0x03, 0xf8, 0x02, 0x03, 0x02, 0xb4, 0xa6,
+                                         0x98, 0x00, 0x06, 0x00, 0x00, 0x00, 0x0d, 0x00, 0x00, 0x00};
+      push(a, sizeof a);
+    } else if (h.channel == rover::bno08x::kChannelControl && first == rover::bno08x::kReportSetFeature) {
+      const std::uint8_t id = pkt[5];
+      const std::uint32_t interval = rover::bno08x::get_u32(pkt + 9);
+      set_features_.fetch_add(1);
+      std::uint8_t p[21] = {0x15, 0x80, 0x02, 0x07, rover::bno08x::kReportGetFeatureResponse, id, 0, 0, 0};
+      rover::bno08x::put_u32(p + 9, interval);
+      push(p, sizeof p);
+      enabled_[id] = interval != 0;
+      interval_us_[id] = interval;
+      next_ns_[id] = boot_ns() + static_cast<std::int64_t>(interval) * 1000;
+    }
+    return true;
+  }
+
+ private:
+  static constexpr std::size_t kQueue = 64;
+  struct Slot {
+    std::uint8_t b[320];
+    std::size_t len;
+  };
+
+  void push(const std::uint8_t* p, std::size_t len) {
+    if (head_ + kQueue == tail_) ++head_;
+    Slot& s = q_[tail_ % kQueue];
+    s.len = len;
+    std::memcpy(s.b, p, len);
+    ++tail_;
+  }
+
+  // The hub restarts by itself: its reports are off and it says so (the advertisement, then "reset
+  // complete" on the executable channel).
+  void reboot() {
+    head_ = tail_ = 0;
+    for (bool& e : enabled_) e = false;
+    static const std::uint8_t adv[24] = {0x18, 0x81, 0x00, 0x01, 0x00, 0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x80,
+                                         0x06, 0x31, 0x2e, 0x30, 0x2e, 0x30, 0x00, 0x02, 0x02, 0x00, 0x01, 0x03};
+    static const std::uint8_t rc[5] = {0x05, 0x80, 0x01, 0x01, 0x01};
+    push(adv, sizeof adv);
+    push(rc, sizeof rc);
+  }
+
+  void generate() {
+    if (restart_.exchange(false)) reboot();
+    const std::int64_t now = boot_ns();
+    std::uint8_t p[320];
+    std::size_t n = 4;
+    p[2] = rover::bno08x::kChannelSensor;
+    p[3] = 0;
+    p[n++] = rover::bno08x::kReportTimebase;
+    rover::bno08x::put_u32(p + n, 30);
+    n += 4;
+    bool any = false;
+    for (std::uint8_t id = 0; id < 0x30; ++id) {
+      if (!enabled_[id]) continue;
+      while (next_ns_[id] <= now && n + 14 < sizeof p) {
+        const std::uint8_t seq = seq_[id]++;
+        p[n++] = id;
+        p[n++] = seq;
+        p[n++] = 3;  // accuracy high
+        p[n++] = 0;  // delay
+        // The game rotation vector (0, 0, 0, 1); the gyroscope at rest; the accelerometer's gravity.
+        std::uint16_t v[4] = {0, 0, 0, 0};
+        std::size_t values = 3;
+        if (id == rover::bno08x::kReportGameRotationVector) {
+          v[3] = 16384;
+          values = 4;
+        } else if (id == rover::bno08x::kReportAccelerometer) {
+          v[2] = 2511;
+        }
+        for (std::size_t k = 0; k < values; ++k) {
+          rover::bno08x::put_u16(p + n, v[k]);
+          n += 2;
+        }
+        next_ns_[id] += static_cast<std::int64_t>(interval_us_[id]) * 1000;
+        any = true;
+      }
+    }
+    if (!any) return;
+    p[0] = static_cast<std::uint8_t>(n & 0xff);
+    p[1] = static_cast<std::uint8_t>(((n >> 8) & 0x7f) | 0x80);
+    push(p, n);
+  }
+
+  std::atomic<bool> restart_{false};
+  std::atomic<int> set_features_{0};
+  Slot q_[kQueue] = {};
+  std::size_t head_ = 0, tail_ = 0;
+  bool enabled_[0x30] = {};
+  std::int64_t next_ns_[0x30] = {};
+  std::uint32_t interval_us_[0x30] = {};
+  std::uint8_t seq_[0x30] = {};
+};
+
+// ---------------------------------------------------------------------------------------------
+// The disks
+
+// A recording writer whose frame() takes `slow_ns` (a disk that cannot keep up), or fails after
+// `fail_after` frames.
+class FaultyWriter {
+ public:
+  FaultyWriter(std::int64_t slow_ns, std::uint64_t fail_after) : slow_ns_(slow_ns), fail_after_(fail_after) {}
+  bool open(const std::string& dir, std::string& err) { return w_.open(dir, err); }
+  bool meta(const std::string& k, const std::string& v) { return w_.meta(k, v); }
+  bool frame(const unsigned char* jpeg, std::size_t size, std::int64_t sensor, std::int64_t arrival) {
+    if (slow_ns_ > 0) sleep_for_ns(slow_ns_);
+    if (fail_after_ != 0 && frames_ >= fail_after_) {
+      err_ = "the disk is full (fake)";
+      return false;
+    }
+    ++frames_;
+    return w_.frame(jpeg, size, sensor, arrival);
+  }
+  bool event(std::uint16_t kind, std::int64_t t, const void* p, std::uint32_t len) { return w_.event(kind, t, p, len); }
+  bool flush() { return w_.flush(); }
+  void close() { w_.close(); }
+  std::uint64_t bytes_written() const { return w_.bytes_written(); }
+  const std::string& error() const { return err_.empty() ? w_.error() : err_; }
+
+ private:
+  rover::RecordingWriter w_;
+  std::int64_t slow_ns_;
+  std::uint64_t fail_after_;
+  std::uint64_t frames_ = 0;
+  std::string err_;
+};
+
+// ---------------------------------------------------------------------------------------------
+// The recording's place
+
+std::string make_temp_dir() {
+  ::mkdir("build", 0777);
+  ::mkdir("build/test", 0777);
+  char tmpl[] = "build/test/slam-rec.XXXXXX";
+  const char* d = ::mkdtemp(tmpl);
+  if (d == nullptr) {
+    std::perror("mkdtemp");
+    std::exit(1);
+  }
+  return d;
+}
+
+void remove_recording(const std::string& parent) {
+  for (const char* f : {"frames.bin", "frames.idx", "events.bin", "meta.txt"}) ::unlink((parent + "/rec/" + f).c_str());
+  ::rmdir((parent + "/rec").c_str());
+  ::rmdir(parent.c_str());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The feeds
+
+struct StateFeed {
+  std::mutex mu;
+  std::vector<std::pair<std::int64_t, std::string>> state, intent;
+};
+
+// Two threads, as zenoh's callbacks are: State every 10 ms, an Intent every 40 ms.
+void feed_bus(BusIngest* ingest, StateFeed* feed, const std::atomic<bool>* quit) {
+  std::thread a([=] {
+    for (int k = 0; !quit->load(); ++k) {
+      std::string p = "state:" + std::to_string(k);
+      p.append(static_cast<std::size_t>(k % 200), static_cast<char>(k));
+      const std::int64_t t = boot_ns();
+      {
+        std::lock_guard<std::mutex> l(feed->mu);
+        feed->state.emplace_back(t, p);
+      }
+      ingest->on_message(kEvState, t, reinterpret_cast<const unsigned char*>(p.data()), p.size());
+      usleep(10000);
+    }
+  });
+  std::thread b([=] {
+    for (int k = 0; !quit->load(); ++k) {
+      const std::string p = "intent:" + std::to_string(k);
+      const std::int64_t t = boot_ns();
+      {
+        std::lock_guard<std::mutex> l(feed->mu);
+        feed->intent.emplace_back(t, p);
+      }
+      ingest->on_message(kEvIntent, t, reinterpret_cast<const unsigned char*>(p.data()), p.size());
+      usleep(40000);
+    }
+  });
+  a.join();
+  b.join();
+}
+
+// ---------------------------------------------------------------------------------------------
+// The tests
+
+void end_to_end_test() {
+  std::printf("end to end\n");
+  FakeCamera camera(15000);
+  FakeDecoder decoder;
+  FakeImuBus imu;
+  const std::string parent = make_temp_dir();
+  const std::string dir = parent + "/rec";
+  rover::RecordingWriter writer;
+  std::string err;
+  const bool opened = writer.open(dir, err);
+  if (!opened) std::fprintf(stderr, "open: %s\n", err.c_str());
+  check(opened, "the recording opens");
+
+  Parts parts;
+  check(parse_stream_url(camera.url(), &parts.url, &err), "the fake camera's URL");
+  parts.decoder = &decoder;
+  Slam<rover::RecordingWriter, FakeImuBus> slam(parts, &writer, &imu);
+  StateFeed feed;
+  std::atomic<bool> quit{false};
+  std::thread feeder(feed_bus, &slam.ingest(), &feed, &quit);
+
+  const std::int64_t t0 = boot_ns();
+  slam.start();
+  while (boot_ns() - t0 < 600000000) usleep(5000);
+  imu.inject_restart();  // the hub restarts by itself
+  while (boot_ns() - t0 < 1800000000) usleep(5000);
+  quit.store(true);
+  feeder.join();
+  slam.stop();
+  const Summary s = slam.summary();
+  const double secs = static_cast<double>(boot_ns() - t0) / 1e9;
+  KeyValues kv = summary_pairs(s, secs, writer.bytes_written());
+  for (const auto& p : kv) writer.meta(p.first, p.second);
+  writer.close();
+
+  const std::vector<std::int64_t> sent = camera.sent();
+  std::printf("  camera sent %zu frames; received %llu, written %llu; imu %llu samples; %llu restarts; state %zu, intents %zu\n",
+              sent.size(), static_cast<unsigned long long>(s.frames_received), static_cast<unsigned long long>(s.rec_frames_written),
+              static_cast<unsigned long long>(s.imu_samples), static_cast<unsigned long long>(s.imu_stats.unsolicited_resets), feed.state.size(),
+              feed.intent.size());
+
+  // Counts.
+  check(s.frames_received >= 80, "frames arrived", static_cast<long long>(s.frames_received), 80);
+  check(s.frames_received <= sent.size(), "no frame from nowhere");
+  check(sent.size() - s.frames_received <= 2, "every frame sent was received, but those in flight at the stop",
+        static_cast<long long>(s.frames_received), static_cast<long long>(sent.size()));
+  check_eq(static_cast<long long>(s.rec_frames_written), static_cast<long long>(s.frames_received), "every frame received was written");
+  check_eq(static_cast<long long>(s.frames_dropped_recorder), 0, "none dropped by the recorder's queue");
+  check_eq(static_cast<long long>(s.frames_dropped_core), 0, "none dropped by the core's queue");
+  check_eq(static_cast<long long>(s.frames_decoded), static_cast<long long>(s.frames_received), "every frame decoded");
+  check_eq(static_cast<long long>(s.core_frames_taken), static_cast<long long>(s.frames_received), "every frame reached the core");
+  check_eq(static_cast<long long>(s.core.frames.count), static_cast<long long>(s.frames_received), "the library counted every frame");
+  check_eq(static_cast<long long>(s.core.frames.backwards), 0, "frame times never went back");
+  check_eq(static_cast<long long>(s.stream_connects), 1, "one connection");
+  check(!s.rec_failed, "the recorder did not fail");
+  check_eq(static_cast<long long>(s.bus_received), static_cast<long long>(feed.state.size()) + static_cast<long long>(feed.intent.size()),
+           "every bus message was ingested");
+  check_eq(static_cast<long long>(s.bus_dropped_recorder), 0, "none dropped on the bus");
+  check_eq(static_cast<long long>(s.rec_bus_written), static_cast<long long>(s.bus_received), "every bus message written");
+  check_eq(static_cast<long long>(s.core.bus.count), static_cast<long long>(s.bus_received), "the library counted every bus message");
+  check_eq(static_cast<long long>(s.imu_dropped_recorder), 0, "none dropped on the IMU");
+  check_eq(static_cast<long long>(s.rec_imu_written), static_cast<long long>(s.imu_samples), "every IMU sample written");
+  check(s.imu_samples > 300u, "IMU samples arrived", static_cast<long long>(s.imu_samples), 300);
+  check_eq(static_cast<long long>(s.imu_stats.unsolicited_resets), 1, "the driver saw the hub restart once");
+  check_eq(static_cast<long long>(s.rec_imu_restarts_written), 1, "and a restart event was written");
+  check_eq(static_cast<long long>(s.core.imu_restarts), 1, "and the library was told");
+  check(imu.set_features_seen() >= 6, "the driver set the three reports twice", imu.set_features_seen(), 6);
+
+  // Read back.
+  rover::RecordingReader rd;
+  check(rd.open(dir, err), "the recording reads back");
+  check_eq(static_cast<long long>(rd.truncated()), 0, "nothing truncated");
+  check(rd.meta("format") == "1" && rd.meta("frames_received") == std::to_string(s.frames_received), "meta holds the counts");
+  rover::Item it;
+  std::size_t nframes = 0, nstate = 0, nintent = 0, nimu = 0, nrestart = 0;
+  std::int64_t last_t = -1;
+  bool ordered = true, frames_exact = true, state_exact = true, intent_exact = true, imu_ok = true;
+  std::uint8_t last_seq[0x30] = {};
+  bool have_seq[0x30] = {};
+  bool saw_restart = false;
+  std::uint64_t imu_gaps_in_sequence = 0;
+  std::int64_t restart_t = 0;
+  while (rd.next(it)) {
+    if (it.boot_ns < last_t) ordered = false;
+    last_t = it.boot_ns;
+    if (it.is_frame) {
+      if (nframes < sent.size()) {
+        const std::string want = jpeg_of(nframes);
+        frames_exact = frames_exact && it.size == want.size() && std::memcmp(it.data, want.data(), it.size) == 0 &&
+                       it.boot_ns == sent[nframes] && it.arrival_ns >= it.boot_ns;
+      } else {
+        frames_exact = false;
+      }
+      ++nframes;
+      continue;
+    }
+    if (it.kind == kEvState) {
+      if (nstate < feed.state.size()) {
+        const auto& w = feed.state[nstate];
+        state_exact = state_exact && it.boot_ns == w.first && it.size == w.second.size() && std::memcmp(it.data, w.second.data(), it.size) == 0;
+      } else {
+        state_exact = false;
+      }
+      ++nstate;
+    } else if (it.kind == kEvIntent) {
+      if (nintent < feed.intent.size()) {
+        const auto& w = feed.intent[nintent];
+        intent_exact = intent_exact && it.boot_ns == w.first && it.size == w.second.size() && std::memcmp(it.data, w.second.data(), it.size) == 0;
+      } else {
+        intent_exact = false;
+      }
+      ++nintent;
+    } else if (it.kind == kEvImu) {
+      ImuMsg m;
+      if (!decode_imu(it.boot_ns, it.data, it.size, &m)) {
+        imu_ok = false;
+        continue;
+      }
+      ++nimu;
+      const bool grv = m.report_id == rover::bno08x::kReportGameRotationVector;
+      const bool accel = m.report_id == rover::bno08x::kReportAccelerometer;
+      const bool gyro = m.report_id == rover::bno08x::kReportGyroscope;
+      imu_ok = imu_ok && (grv || accel || gyro) && m.accuracy == 3 && m.packet_ns >= m.t_ns;
+      if (grv) imu_ok = imu_ok && m.count == 4 && m.raw[0] == 0 && m.raw[1] == 0 && m.raw[2] == 0 && m.raw[3] == 16384 && m.v[3] == 1.0f;
+      if (accel) imu_ok = imu_ok && m.count == 3 && m.raw[0] == 0 && m.raw[1] == 0 && m.raw[2] == 2511;
+      if (gyro) imu_ok = imu_ok && m.count == 3 && m.raw[0] == 0 && m.raw[1] == 0 && m.raw[2] == 0;
+      if (have_seq[m.report_id]) {
+        const std::uint8_t jump = static_cast<std::uint8_t>(m.sequence - static_cast<std::uint8_t>(last_seq[m.report_id] + 1));
+        if (jump != 0 && !saw_restart) ++imu_gaps_in_sequence;
+      }
+      have_seq[m.report_id] = true;
+      last_seq[m.report_id] = m.sequence;
+    } else if (it.kind == kEvImuRestart) {
+      ++nrestart;
+      saw_restart = true;
+      restart_t = it.boot_ns;
+      imu_ok = imu_ok && it.size == kImuRestartPayload && it.data[0] == 2 && rover::slam::wire::get32(it.data + 8) == 1;
+    }
+  }
+  check(ordered, "items read back in boot-clock order");
+  check_eq(static_cast<long long>(nframes), static_cast<long long>(s.rec_frames_written), "frames read back");
+  check(frames_exact, "every frame is exactly what the camera sent, with its sensor time");
+  check_eq(static_cast<long long>(nstate), static_cast<long long>(feed.state.size()), "State messages read back");
+  check(state_exact, "every State message is exactly what was fed, with its arrival time");
+  check_eq(static_cast<long long>(nintent), static_cast<long long>(feed.intent.size()), "commands read back");
+  check(intent_exact, "every command is exactly what was fed");
+  check_eq(static_cast<long long>(nimu), static_cast<long long>(s.rec_imu_written), "IMU samples read back");
+  check(imu_ok, "every IMU sample is the fake's, with a restart event in order");
+  check_eq(static_cast<long long>(nrestart), 1, "one restart event read back");
+  check_eq(static_cast<long long>(imu_gaps_in_sequence), 0, "no IMU sequence gap before the restart");
+  check(restart_t > t0 + 500000000 && restart_t < t0 + 1500000000, "the restart event is where it happened");
+
+  // slam-info over the same recording.
+  RecordingInfo info;
+  check(analyze_recording(dir, &info, &err), "slam-info reads the recording");
+  check_eq(static_cast<long long>(info.frames.count), static_cast<long long>(s.rec_frames_written), "slam-info: frames");
+  check(info.frames.rate_hz() > 40 && info.frames.rate_hz() < 90, "slam-info: the frame rate is the camera's", static_cast<long long>(info.frames.rate_hz()), 66);
+  check(info.frames.max_gap_ns > 0 && info.frames.max_gap_ns < 300000000, "slam-info: the largest frame gap is small");
+  check_eq(static_cast<long long>(info.state.count), static_cast<long long>(feed.state.size()), "slam-info: State messages");
+  check_eq(static_cast<long long>(info.intent.count), static_cast<long long>(feed.intent.size()), "slam-info: commands");
+  check_eq(static_cast<long long>(info.imu_restart_events), 1, "slam-info: IMU restarts");
+  check_eq(static_cast<long long>(info.imu_unsolicited_restarts), 1, "slam-info: of which the hub's own");
+  for (int k = 0; k < kInfoImuReports; ++k) {
+    check(info.imu[k].t.count > 100, "slam-info: samples of each report", static_cast<long long>(info.imu[k].t.count), 100);
+    check(info.imu[k].t.rate_hz() > 80 && info.imu[k].t.rate_hz() <= 101, "slam-info: each report near 100 Hz", static_cast<long long>(info.imu[k].t.rate_hz()), 100);
+    // The gap of the restart: the hub is silent while it comes back, so the largest gap is over one interval.
+    check(info.imu[k].t.max_gap_ns > 12000000, "slam-info: the restart shows as a gap", info.imu[k].t.max_gap_ns, 12000000);
+  }
+  check(info.file_bytes > 0 && info.truncated == 0, "slam-info: sizes");
+  std::FILE* out = std::tmpfile();
+  print_info(out, info);
+  std::fseek(out, 0, SEEK_SET);
+  char text[8192] = {};
+  const std::size_t got = std::fread(text, 1, sizeof text - 1, out);
+  std::fclose(out);
+  text[got] = '\0';
+  check(std::strstr(text, "frames") != nullptr && std::strstr(text, "gyro") != nullptr && std::strstr(text, "restarts 1") != nullptr &&
+            std::strstr(text, "MB a minute") != nullptr,
+        "slam-info prints the frames, the IMU, the restarts and the size per minute");
+  std::fputs(text, stdout);
+  remove_recording(parent);
+}
+
+// A disk that takes 100 ms for a frame while the camera sends one every 20 ms: the recorder's queue
+// (8 slots here) fills, frames are dropped and counted, and the frame thread never waits for the disk.
+void slow_disk_test() {
+  std::printf("slow disk\n");
+  FakeCamera camera(20000);
+  FakeDecoder decoder;
+  FakeImuBus imu;
+  const std::string parent = make_temp_dir();
+  const std::string dir = parent + "/rec";
+  FaultyWriter writer(100000000, 0);
+  std::string err;
+  const bool opened = writer.open(dir, err);
+  if (!opened) std::fprintf(stderr, "open: %s\n", err.c_str());
+  check(opened, "the recording opens");
+  Parts parts;
+  check(parse_stream_url(camera.url(), &parts.url, &err), "URL");
+  parts.decoder = &decoder;
+  parts.cap.rec_frames = 8;
+  Slam<FaultyWriter, FakeImuBus> slam(parts, &writer, &imu);
+  const std::int64_t t0 = boot_ns();
+  slam.start();
+  while (boot_ns() - t0 < 2500000000LL) usleep(5000);
+  slam.stop();
+  const Summary s = slam.summary();
+  writer.close();
+  std::printf("  received %llu, written %llu, dropped %llu, queue high water %llu, longest wait between frames %.1f ms, max write %.0f ms\n",
+              static_cast<unsigned long long>(s.frames_received), static_cast<unsigned long long>(s.rec_frames_written),
+              static_cast<unsigned long long>(s.frames_dropped_recorder), static_cast<unsigned long long>(s.rec_frames_high_water),
+              static_cast<double>(decoder.max_gap_ns()) / 1e6, static_cast<double>(s.rec_max_write_ns) / 1e6);
+  check(s.frames_received > 80, "the camera's frames kept arriving", static_cast<long long>(s.frames_received), 80);
+  check(s.frames_dropped_recorder > 40, "frames were dropped by the full queue", static_cast<long long>(s.frames_dropped_recorder), 40);
+  check_eq(static_cast<long long>(s.rec_frames_written) + static_cast<long long>(s.frames_dropped_recorder),
+           static_cast<long long>(s.frames_received),
+           "every frame was either written or counted as dropped");
+  check_eq(static_cast<long long>(s.rec_frames_high_water), 8, "the queue was full");
+  check(s.rec_frames_written >= 5 && s.rec_frames_written < s.frames_received / 2, "the disk wrote what it could", static_cast<long long>(s.rec_frames_written), 5);
+  // The frame thread is never held up by the disk: its decode calls come at the camera's period
+  // (20 ms), not the disk's (100 ms): a thread that waited for each write would average 100 ms.
+  check(decoder.mean_gap_ns() < 45000000, "the frame thread never waited for the disk", decoder.mean_gap_ns(), 45000000);
+  check(decoder.max_gap_ns() < 500000000, "and was never stuck", decoder.max_gap_ns(), 500000000);
+  check_eq(static_cast<long long>(s.frames_decoded), static_cast<long long>(s.frames_received), "every frame decoded, the core unaffected");
+  check_eq(static_cast<long long>(s.core_frames_taken), static_cast<long long>(s.frames_received), "every frame reached the core");
+  check(s.rec_max_write_ns >= 90000000, "the recorder did see the slow disk", s.rec_max_write_ns, 90000000);
+  check(s.rec_slow_writes > 0, "slow writes counted");
+  // And what was written is a clean subsequence of what was sent, in order.
+  rover::RecordingReader rd;
+  check(rd.open(dir, err), "the recording reads back");
+  const std::vector<std::int64_t> sent = camera.sent();
+  rover::Item it;
+  std::size_t n = 0, pos = 0;
+  bool subsequence = true;
+  while (rd.next(it)) {
+    if (!it.is_frame) continue;
+    ++n;
+    while (pos < sent.size() && sent[pos] != it.boot_ns) ++pos;
+    if (pos == sent.size()) {
+      subsequence = false;
+      break;
+    }
+    const std::string want = jpeg_of(pos);
+    subsequence = subsequence && it.size == want.size() && std::memcmp(it.data, want.data(), it.size) == 0;
+  }
+  check(subsequence, "the frames written are exactly frames the camera sent, in order");
+  check_eq(static_cast<long long>(n), static_cast<long long>(s.rec_frames_written), "frames read back");
+  remove_recording(parent);
+}
+
+// A disk that fails after 10 frames: the recording is declared failed, nothing waits, the producers go on.
+void failing_disk_test() {
+  std::printf("failing disk\n");
+  FakeCamera camera(10000);
+  FakeDecoder decoder;
+  FakeImuBus imu;
+  const std::string parent = make_temp_dir();
+  FaultyWriter writer(0, 10);
+  std::string err;
+  check(writer.open(parent + "/rec", err), "the recording opens");
+  Parts parts;
+  check(parse_stream_url(camera.url(), &parts.url, &err), "URL");
+  parts.decoder = &decoder;
+  Slam<FaultyWriter, FakeImuBus> slam(parts, &writer, &imu);
+  const std::int64_t t0 = boot_ns();
+  slam.start();
+  while (boot_ns() - t0 < 1200000000) usleep(5000);
+  slam.stop();
+  const Summary s = slam.summary();
+  writer.close();
+  check(s.rec_failed, "the recorder reports the failure");
+  check_eq(static_cast<long long>(s.rec_frames_written), 10, "the frames written before the failure");
+  check(s.rec_lost_to_failure > 20, "what came after is counted as lost", static_cast<long long>(s.rec_lost_to_failure), 20);
+  check(s.frames_received > 60, "the camera was still read", static_cast<long long>(s.frames_received), 60);
+  check_eq(static_cast<long long>(s.frames_dropped_recorder), 0, "the recorder kept draining, so the queue never overflowed");
+  check(writer.error().find("disk is full") != std::string::npos, "the error says why");
+  remove_recording(parent);
+}
+
+}  // namespace
+
+int main() {
+  end_to_end_test();
+  slow_disk_test();
+  failing_disk_test();
+  if (failures != 0) {
+    std::fprintf(stderr, "pi/slam/recorder: %d failed\n", failures);
+    return 1;
+  }
+  std::printf("pi/slam/recorder: ok\n");
+  return 0;
+}

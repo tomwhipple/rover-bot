@@ -70,7 +70,7 @@ mkprog() {
 }
 # manifest [FILE...]: the real manifest writer over the files in deploy-in; the environment sets the rest.
 manifest() {
-  [ $# -gt 0 ] || set -- rover rovercam imu_dump roverd
+  [ $# -gt 0 ] || set -- rover rovercam imu_dump roverd roverslam
   rm -f "$pi/deploy-in/manifest"
   ROVER_COMMIT=${MC:-$c1} RC_COMMIT=$rc1 ROVER_DIRTY=${MD:-0} RC_DIRTY=${MRD:-0} CROSS_NOTE=${MNOTE:-} \
     CROSS_IMAGE="rover-cross:test sha256:feedface" SOURCE_DATE_EPOCH=${MEPOCH:-1800000000} \
@@ -87,11 +87,11 @@ reset_logs() { : > "$t/systemctl.log"; : > "$t/sudo.log"; : > "$t/board.log"; }
 installed() { [ "$(sha256sum "$t/prefix/bin/$1" | cut -d' ' -f1)" = "$(sha256sum "$pi/deploy-in/$1" | cut -d' ' -f1)" ]; }
 
 # --- a first deploy on a Pi with nothing installed (and no compiler on it) ---
-for p in rover rovercam imu_dump roverd; do mkprog "$p" v1; done
+for p in rover rovercam imu_dump roverd roverslam; do mkprog "$p" v1; done
 manifest
 deploy
 expect_rc 0 "first deploy"
-for p in rover rovercam imu_dump roverd; do installed "$p" || fail "first deploy: $p is not installed as sent"; done
+for p in rover rovercam imu_dump roverd roverslam; do installed "$p" || fail "first deploy: $p is not installed as sent"; done
 for u in roverd.service rovercam.service; do cmp -s "pi/$u" "$t/units/$u" || fail "first deploy: $u not installed"; done
 cmp -s "$pi/deploy-in/manifest" "$t/prefix/share/rover/manifest" || fail "first deploy: the manifest is not kept beside the record"
 grep -Fq "\"rover_commit\": \"$c1\"" "$t/prefix/share/rover/deployed.json" || fail "first deploy: the record lacks the rover commit"
@@ -245,13 +245,13 @@ cmdword='(^|[;&|`(]|then|do|else)[[:space:]]*(sudo[[:space:]]+)?(g\+\+|c\+\+|gcc
 ! grep -Eq "$cmdword" "$t/deploy.code" || fail "pi/deploy.sh calls a compiler or package tool: $(grep -En "$cmdword" "$t/deploy.code" | head -3)"
 
 # --- pi/deployed.sh: the commit of each program and whether the installed file is the manifest's ---
-mkprog rover v1; mkprog rovercam v1; mkprog imu_dump v1; mkprog roverd v1; manifest
+mkprog rover v1; mkprog rovercam v1; mkprog imu_dump v1; mkprog roverd v1; mkprog roverslam v1; manifest
 deploy
 expect_rc 0 "deploy for deployed.sh"
 status() { rc=0; env PREFIX="$t/prefix" sh pi/deployed.sh > "$t/out" 2>&1 || rc=$?; }
 status
 expect_rc 0 "deployed"
-for p in rover rovercam imu_dump roverd; do has "$p: commit 1111111 (clean)" "deployed names the commit of $p"; done
+for p in rover rovercam imu_dump roverd roverslam; do has "$p: commit 1111111 (clean)" "deployed names the commit of $p"; done
 has "installed file matches the manifest" "deployed"
 has "image: rover-cross:test sha256:feedface" "deployed names the image"
 printf '# edited by hand\n' >> "$t/prefix/bin/rover"
@@ -287,8 +287,8 @@ has "CROSS_VERIFIED=1" "deploy-send: the build does not verify twice"
 has "sh -s\" < pi/deploy.sh" "deploy-send runs pi/deploy.sh"
 lacks "g++" "deploy-send"; lacks "cmake" "deploy-send"
 mkdir "$t/sendout"
-for p in rover rovercam imu_dump roverd; do : > "$t/sendout/$p"; done
-printf 'rover_commit=%s\nrover_dirty=1\nrobo_control_commit=%s\nrobo_control_dirty=0\nfile=rover sha256=x size=0\nfile=rovercam sha256=x size=0\nfile=imu_dump sha256=x size=0\nfile=roverd sha256=x size=0\n' "$c1" "$rc1" > "$t/sendout/manifest"
+for p in rover rovercam imu_dump roverd roverslam; do : > "$t/sendout/$p"; done
+printf 'rover_commit=%s\nrover_dirty=1\nrobo_control_commit=%s\nrobo_control_dirty=0\nfile=rover sha256=x size=0\nfile=rovercam sha256=x size=0\nfile=imu_dump sha256=x size=0\nfile=roverd sha256=x size=0\nfile=roverslam sha256=x size=0\n' "$c1" "$rc1" > "$t/sendout/manifest"
 send
 expect_rc 1 "deploy-send: a dirty manifest"
 has "dirty tree" "deploy-send dirty"

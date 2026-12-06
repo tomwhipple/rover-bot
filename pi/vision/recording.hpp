@@ -97,7 +97,7 @@ inline bool make_dirs(const std::string& path, std::string& err) {
     const std::string part =
         path.substr(i, slash == std::string::npos ? std::string::npos : slash - i);
     if (!part.empty()) {
-      if (cur.empty() || cur.back() != '/') cur += '/';
+      if (!cur.empty() && cur.back() != '/') cur += '/';  // a relative path stays relative
       cur += part;
       if (::mkdir(cur.c_str(), 0777) != 0 && errno != EEXIST) {
         err = "recording: cannot create " + cur + ": " + std::strerror(errno);
