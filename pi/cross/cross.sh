@@ -129,12 +129,14 @@ verify_image() {
     echo "sha $(sha256sum maintscripts.sha256 | cut -d" " -f1)"
     echo "listed $(wc -l < maintscripts.sha256 | tr -d " ")"
     echo "allsha $('"$all_manifest"' | sha256sum | cut -d" " -f1)"
-    echo "allcount $('"$all_manifest"' | wc -l | tr -d " ")"') || die "could not inspect the image"
+    echo "allcount $('"$all_manifest"' | wc -l | tr -d " ")"
+    echo "direct $(cd /var/lib/dpkg/info && sha256sum *.preinst *.postinst *.prerm *.postrm *.config *.triggers | LC_ALL=C sort -k2 | sha256sum | cut -d" " -f1)"') || die "could not inspect the image"
   say "verify: $(echo "$got" | tr '\n' ' ')"
   [ "$(echo "$got" | sed -n 's/^sha //p')" = "$pin_sha" ] || die "maintscripts.sha256 in the image is not the reviewed $pin_sha"
   [ "$(echo "$got" | sed -n 's/^listed //p')" = "$pin_n" ] || die "maintscripts.sha256 lists a different number of files than the $pin_n reviewed"
   [ "$(echo "$got" | sed -n 's/^allcount //p')" = "$all_n" ] || die "the image holds $(echo "$got" | sed -n 's/^allcount //p') maintainer-script, triggers and config files, not the $all_n reviewed"
   [ "$(echo "$got" | sed -n 's/^allsha //p')" = "$all_sha" ] || die "the hashes of all the image's maintainer scripts are not the reviewed $all_sha"
+  [ "$(echo "$got" | sed -n 's/^direct //p')" = "$all_sha" ] || die "a direct sha256sum of every maintainer script, triggers and config file in /var/lib/dpkg/info, sorted by name, is not the reviewed manifest ($all_sha)"
   say "verify: image $id and all its maintainer scripts are the reviewed ones"
 }
 pinfile() { echo "$here/image.pin"; }
