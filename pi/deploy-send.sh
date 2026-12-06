@@ -3,10 +3,13 @@
 # their manifest, and run pi/deploy.sh on the Pi, which only installs.
 #
 #   1. pi/cross/cross.sh verify    the cross image is the pinned one and holds the reviewed scripts
-#   2. pi/cross/cross.sh build     rover, rovercam, imu_dump, roverd, roverslam (and the host tests) for the Pi,
-#                                  every binary through check-binaries.sh, a manifest naming the commits;
-#                                  no network, no OpenCV needed (CROSS_VISION=0)
-#   3. this script refuses a manifest with a note ("NOT DEPLOYABLE") or of a dirty tree (unless ALLOW_DIRTY=1)
+#   2. pi/cross/cross.sh opencv-cache, build   the gate's OpenCV cross tree (cached by key under
+#                                  ~/.cache/rover-bot/opencv, built once when missing, as the gate does), then
+#                                  rover, rovercam, imu_dump, roverd, roverslam (and the host tests) for the Pi
+#                                  with the camera front end (CROSS_VISION=1), every binary through
+#                                  check-binaries.sh, a manifest naming the commits and roverslam_front_end=1; no network
+#   3. this script refuses a manifest with a note ("NOT DEPLOYABLE"), without roverslam_front_end=1, or of a
+#      dirty tree (unless ALLOW_DIRTY=1)
 #   4. rsync the sources (units, scripts, rover.conf) to the Pi, then the four programs, then the
 #      manifest last, to ~/$PI_DIR/deploy-in
 #   5. ssh: pi/deploy.sh, which checks every program against the manifest and installs what differs
@@ -38,9 +41,12 @@ run() {
 
 [ "$dry" = 1 ] || [ -f "$rcdir/core/CMakeLists.txt" ] || die "ROBO_CONTROL_DIR=$rcdir has no core/CMakeLists.txt"
 
-# 1 and 2
-run env CROSS_OUT="$out" CROSS_WORK="$work" CROSS_VISION=0 ROBO_CONTROL_DIR="$rcdir" sh pi/cross/cross.sh verify
-run env CROSS_OUT="$out" CROSS_WORK="$work" CROSS_VISION=0 ROBO_CONTROL_DIR="$rcdir" CROSS_VERIFIED=1 sh pi/cross/cross.sh build
+# 1 and 2: the same OpenCV cross tree as the gate's (cached by key; built once, as the gate does, when missing),
+# so that roverslam has its camera front end
+ocvroot=$(sh pi/cross/cross.sh opencv-root)
+run env CROSS_OUT="$out" CROSS_WORK="$work" ROBO_CONTROL_DIR="$rcdir" sh pi/cross/cross.sh verify
+run env CROSS_OUT="$out" CROSS_WORK="$work" CROSS_OPENCV_ROOT="$ocvroot" ROBO_CONTROL_DIR="$rcdir" CROSS_VERIFIED=1 sh pi/cross/cross.sh opencv-cache
+run env CROSS_OUT="$out" CROSS_WORK="$work" CROSS_OPENCV_ROOT="$ocvroot" CROSS_VISION=1 ROBO_CONTROL_DIR="$rcdir" CROSS_VERIFIED=1 sh pi/cross/cross.sh build
 
 # 3: what was built must be deployable, before anything is sent
 if [ -f "$out/manifest" ]; then
@@ -50,6 +56,7 @@ if [ -f "$out/manifest" ]; then
   if grep -q '^rover_dirty=1$' "$man" || grep -q '^robo_control_dirty=1$' "$man"; then
     [ "$allow" = 1 ] || die "the programs were built from a dirty tree (git status of pi, firmware, robo; robo-control's core, schemas): commit first, or make deploy ALLOW_DIRTY=1"
   fi
+  [ "$(sed -n 's/^roverslam_front_end=//p' "$man" | head -n 1)" = 1 ] || die "roverslam was built without OpenCV (no roverslam_front_end=1 in the manifest): it would have no camera front end; the deploy builds with CROSS_VISION=1 and the cached cross OpenCV, so this build is not from pi/deploy-send.sh"
   for p in $progs; do
     [ -f "$out/$p" ] && [ ! -L "$out/$p" ] || die "$out/$p was not built"
     grep -q "^file=$p sha256=" "$man" || die "$p is not in $man"

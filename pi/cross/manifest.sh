@@ -10,7 +10,9 @@
 #   CROSS_NOTE                a one-line note for the manifest (e.g. NOT DEPLOYABLE ...), default none
 #   CROSS_TOOLCHAIN           the compiler's version line (default: unknown)
 #   CROSS_FLAGS               the flags the programs were built with (default: unknown)
-#   SOURCE_DATE_EPOCH         if set, the build time is this (a reproducible build); else the clock
+#   ROVERSLAM_FRONT_END       0 or 1: whether roverslam was built with OpenCV, so with its camera front end
+#                             (default 0; written as roverslam_front_end=; make deploy refuses a 0)
+#   SOURCE_DATE_EPOCH        if set, the build time is this (a reproducible build); else the clock
 #
 # The file is written whole or not at all, and last, so a manifest in OUTDIR means the files beside
 # it are complete. Exit 64 on a bad call, 1 on a bad value or a missing file.
@@ -35,6 +37,8 @@ flag01 "$rover_dirty" || die "ROVER_DIRTY must be 0 or 1"
 flag01 "$rc_dirty" || die "RC_DIRTY must be 0 or 1"
 image=${CROSS_IMAGE:-unknown}; tool=${CROSS_TOOLCHAIN:-unknown}; flags=${CROSS_FLAGS:-unknown}
 note=${CROSS_NOTE:-}
+front_end=${ROVERSLAM_FRONT_END:-0}
+flag01 "$front_end" || die "ROVERSLAM_FRONT_END must be 0 or 1"
 single "$image" && single "$tool" && single "$flags" && single "$note" || die "CROSS_IMAGE, CROSS_TOOLCHAIN, CROSS_FLAGS and CROSS_NOTE must be one line each"
 
 if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
@@ -53,6 +57,7 @@ trap 'rm -f "$tmp"' EXIT
   echo "image=$image"
   echo "toolchain=$tool"
   echo "flags=$flags"
+  echo "roverslam_front_end=$front_end"
   echo "built_at=$built"
   [ -z "$note" ] || echo "note=$note"
   for f in "$@"; do
