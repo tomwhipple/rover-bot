@@ -6,10 +6,11 @@
 # robo-control's, /dl the verified zenoh release zips. Environment: ROVER_COMMIT ROVER_DIRTY
 # RC_COMMIT RC_DIRTY (from git, on the host), JOBS, CROSS_WERROR (0|1, default 0 as on the Pi),
 # CROSS_VISION (0|1, default 1: pi/vision's self-test and benchmark against /out/opencv-5.1.0),
-# CROSS_IMAGE.
+# CROSS_IMAGE, OPENCV_DIR (where the cross-built OpenCV is mounted; default $out/opencv-5.1.0).
 #
 # Builds, in this order, each in /work and only on a clean exit copied to /out:
-#   rover, rovercam      g++ with the repo's flags, as `make deploy` builds them on the Pi
+#   rover, rovercam, imu_dump  g++ with the repo's flags (what `make deploy` ships to the Pi)
+#   test_capture_stamps, test_mjpeg_reader, test_grid, test_recording, test_bno08x  the host tests, plain
 #   roverd, roverd_units CMake, Release, against robo-control's core/ and schemas/, the Debian arm64
 #                        protobuf 3.21.12 and zenoh-c/zenoh-cpp 1.10.2
 #   cv_selftest, bench   pi/vision against the cross-built OpenCV (make cross-opencv first)
@@ -59,14 +60,18 @@ say "rover, rovercam"
 "$cxx" $cxxflags -o "$b/rover" "$src/pi/rover.cpp"
 # shellcheck disable=SC2086
 "$cxx" $cxxflags -pthread -o "$b/rovercam" "$src/pi/rovercam.cpp"
+say "imu_dump"
+# shellcheck disable=SC2086
+"$cxx" $cxxflags -o "$b/imu_dump" "$src/pi/imu/imu_dump.cpp"
 
 # --- the header-only host tests (make pi-test builds them with ASan/UBSan, which the image has no arm64
 # runtime for): built here plain, for running on the Pi or under qemu ---
-say "test_capture_stamps, test_mjpeg_reader, test_grid, test_recording"
-for t in capture_stamps:pi/test_capture_stamps.cpp mjpeg_reader:pi/vision/test_mjpeg_reader.cpp \
-         grid:pi/vision/test_grid.cpp recording:pi/vision/test_recording.cpp; do
+say "test_capture_stamps, test_mjpeg_reader, test_grid, test_recording, test_bno08x"
+for t in test_capture_stamps:pi/test_capture_stamps.cpp test_mjpeg_reader:pi/vision/test_mjpeg_reader.cpp \
+         test_grid:pi/vision/test_grid.cpp test_recording:pi/vision/test_recording.cpp \
+         test_bno08x:pi/imu/test_bno08x.cpp; do
   # shellcheck disable=SC2086
-  "$cxx" $cxxflags -Wextra -pthread -o "$b/test_${t%%:*}" "$src/${t#*:}"
+  "$cxx" $cxxflags -Wextra -pthread -o "$b/${t%%:*}" "$src/${t#*:}"
 done
 
 # --- roverd and its unit tests ---
@@ -78,14 +83,15 @@ cmake --build "$work/roverd" --target roverd roverd_units --parallel "$jobs"
 cp "$work/roverd/roverd" "$work/roverd/roverd_units" "$b/"
 
 # --- pi/vision: the OpenCV self-test and benchmark ---
-files="rover rovercam test_capture_stamps test_mjpeg_reader test_grid test_recording roverd roverd_units"
+files="rover rovercam imu_dump test_capture_stamps test_mjpeg_reader test_grid test_recording test_bno08x roverd roverd_units"
 if [ "$vision" = 1 ]; then
-  [ -f "$out/opencv-5.1.0/lib/cmake/opencv5/OpenCVConfig.cmake" ] || \
-    die "no cross-built OpenCV at $out/opencv-5.1.0: run make cross-opencv first (or CROSS_VISION=0)"
+  ocv=${OPENCV_DIR:-$out/opencv-5.1.0}
+  [ -f "$ocv/lib/cmake/opencv5/OpenCVConfig.cmake" ] || \
+    die "no cross-built OpenCV at $ocv: run make cross-opencv first (or CROSS_VISION=0)"
   say "pi/vision (cv_selftest, bench) against the cross-built OpenCV"
   # pi/vision sets its own -O3 -mcpu=cortex-a72 -flto on aarch64; no -march beside it.
   cmake -S "$src/pi/vision" -B "$work/vision" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$tc" -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_CXX_FLAGS="$maps" -DCMAKE_SKIP_RPATH=ON -DOPENCV_PREFIX="$out/opencv-5.1.0" >/dev/null
+    -DCMAKE_CXX_FLAGS="$maps" -DCMAKE_SKIP_RPATH=ON -DOPENCV_PREFIX="$ocv" >/dev/null
   cmake --build "$work/vision" --parallel "$jobs"
   cp "$work/vision/cv_selftest" "$work/vision/bench" "$b/"
   files="$files cv_selftest bench"

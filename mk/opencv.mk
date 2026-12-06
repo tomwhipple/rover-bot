@@ -42,12 +42,12 @@ bench: _vision ## build and run the tracking benchmark here on BENCH_A and BENCH
 	else build/vision/bench $(BENCH_A) $(BENCH_B) $(BENCH_ITERS); fi
 
 ##@ On the Pi, for OpenCV: these act on PI_HOST over ssh (PI_OPENCV: where it is installed, default /opt/rover/opencv-5.1.0)
-pi-opencv: sync ## copy the tarball to PI_HOST and build OpenCV there (pi/build-opencv.sh; sudo only for the install); streams the output; about an hour; safe to re-run
+pi-opencv: sync ## (the old on-Pi route; make cross-opencv builds it here in 2 minutes) copy the tarball to PI_HOST and build OpenCV there (pi/build-opencv.sh; sudo only for the install); streams the output; about an hour; safe to re-run
 	ssh $(PI_HOST) mkdir -p $(PI_DIR)/opencv-src
 	rsync -c --partial $(OPENCV_TARBALL) $(PI_HOST):$(PI_DIR)/opencv-src/
 	ssh -o ServerAliveInterval=30 $(PI_HOST) 'bash $(PI_DIR)/pi/build-opencv.sh $(PI_DIR)/opencv-src/$(notdir $(OPENCV_TARBALL)) $(PI_OPENCV) pi'
 
-pi-bench: sync ## build the tracking benchmark on PI_HOST against its OpenCV and run it on BENCH_A and BENCH_B (JPEGs, decoded by libturbojpeg)
+pi-bench: sync ## (the old on-Pi route, a measurement tool: it compiles on the Pi; the cross-built bench is in build/pi) build the tracking benchmark on PI_HOST against its OpenCV and run it on BENCH_A and BENCH_B (JPEGs, decoded by libturbojpeg)
 	ssh $(PI_HOST) mkdir -p $(PI_DIR)/build/bench
 	scp -q $(BENCH_A) $(PI_HOST):$(PI_DIR)/build/bench/a.jpg
 	scp -q $(BENCH_B) $(PI_HOST):$(PI_DIR)/build/bench/b.jpg

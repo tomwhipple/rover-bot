@@ -1,90 +1,107 @@
 #!/bin/sh
-# The Pi's half of `make deploy`, run there over ssh (`sh -s < pi/deploy.sh`) once the sources are in
-# ~/$PI_DIR and robo-control's core/ and schemas/ in ~/$RC_DIR.
+# The Pi's half of `make deploy`, run there over ssh (`sh -s < pi/deploy.sh`) once the programs
+# and their manifest have arrived in ~/$IN and the sources (units, scripts, rover.conf) in ~/$PI_DIR.
 #
-# Builds pi/rover, pi/rovercam, pi/imu/imu_dump and roverd where their sources changed (roverd with CMake, Release);
-# installs each program, unit file, the time-source drop-in and the deployed record only where it
-# differs from what is installed; sets up the aLaMode's battery-backed clock (pi/board-clock.sh);
-# restarts a service only when its program, unit or record changed. A failed build stops here and
-# leaves the installed programs as they were.
+# Nothing is compiled here (rover-bot#56): `make deploy` built rover, rovercam, imu_dump and roverd on
+# the lab server, for this CPU, and sent them with the manifest of the commits and sha256 sums they
+# were built from. This installs them. It needs no compiler, cmake or protoc, and never calls one.
+#
+# What it refuses, before it installs anything:
+#   * no manifest, a manifest that names no rover/robo-control commit, or one with a note (such as
+#     "NOT DEPLOYABLE": the build says itself that it must not be deployed);
+#   * a manifest of a dirty tree (sources that differed from the commit), unless ALLOW_DIRTY=1 (the
+#     record then says "-dirty", as it always has);
+#   * a program that is not in the manifest, was not sent, or whose sha256 is not the manifest's;
+#   * a program the loader cannot link on this Pi (a library missing: ldd says "not found").
+#
+# Then: installs each program, unit file, the time-source drop-in, the manifest and the deployed
+# record only where it differs from what is installed (programs by their sha256 against the manifest);
+# sets up the aLaMode's battery-backed clock (pi/board-clock.sh) and the IMU's I2C bus
+# (pi/board-imu.sh); restarts a service only when its program, unit or record changed.
 #
 # The services run as the Pi's `robot` account, which must exist; whoever deploys needs sudo.
 #
-# Environment: PI_DIR, RC_DIR (under ~), PREFIX, CONF, CXXFLAGS, ROVER_COMMIT, ROVER_DIRTY,
-# RC_COMMIT, RC_DIRTY (0 or 1), OPENCV_PREFIX (default /opt/rover/opencv-5.1.0; only reported).
+# Environment: PI_DIR (under ~), PREFIX, CONF; IN (where the programs arrived, under ~; default
+# $PI_DIR/deploy-in); ALLOW_DIRTY (0 or 1); OPENCV_PREFIX (default /opt/rover/opencv-5.1.0; only
+# reported). For tests only: SUDO (default sudo; may be empty), UNIT_DIR, TIMESYNC_DIR,
+# DEPLOY_LDD (default ldd), DEPLOY_SETTLE (seconds to wait before checking the services, default 2).
 set -eu
 cd "$HOME"
 
+: "${PI_DIR:?}" "${PREFIX:?}" "${CONF:?}"
+in=${IN:-$PI_DIR/deploy-in}
 src=$PI_DIR/pi
-build=$PI_DIR/build/roverd
+man=$in/manifest
 share=$PREFIX/share/rover
-units=/etc/systemd/system
+units=${UNIT_DIR:-/etc/systemd/system}
+tsdir=${TIMESYNC_DIR:-/etc/systemd/timesyncd.conf.d}
+sudo=${SUDO-sudo}
+ldd=${DEPLOY_LDD:-ldd}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-missing=""
-for p in cmake g++ libprotobuf-dev protobuf-compiler libzenohc-dev libzenohcpp-dev; do
-  dpkg -s "$p" >/dev/null 2>&1 || missing="$missing $p"
+die() { echo "deploy: $*" >&2; exit 1; }
+
+id -u robot >/dev/null 2>&1 || die "the Pi has no robot account, which the services run as (the lab's Ansible play robot-pi.yml creates it)"
+
+# --- the manifest, and every program against it, before anything is installed ---
+[ -r "$man" ] || die "no manifest at ~/$man: run make deploy on the lab server, which builds and sends the programs"
+field() { sed -n "s/^$1=//p" "$man" | head -n 1; }
+hex40() { case $1 in *[!0-9a-f]*|'') return 1 ;; esac; [ ${#1} -eq 40 ]; }
+ROVER_COMMIT=$(field rover_commit); ROVER_DIRTY=$(field rover_dirty)
+RC_COMMIT=$(field robo_control_commit); RC_DIRTY=$(field robo_control_dirty)
+hex40 "$ROVER_COMMIT" || die "the manifest names no rover commit (rover_commit=$ROVER_COMMIT)"
+hex40 "$RC_COMMIT" || die "the manifest names no robo-control commit (robo_control_commit=$RC_COMMIT)"
+case $ROVER_DIRTY$RC_DIRTY in [01][01]) ;; *) die "the manifest's dirty flags are not 0 or 1" ;; esac
+note=$(field note)
+[ -z "$note" ] || die "the manifest says: $note"
+if [ "$ROVER_DIRTY" = 1 ] || [ "$RC_DIRTY" = 1 ]; then
+  [ "${ALLOW_DIRTY:-0}" = 1 ] || die "the programs were built from a dirty tree (rover dirty=$ROVER_DIRTY, robo-control dirty=$RC_DIRTY): commit first, or make deploy ALLOW_DIRTY=1"
+fi
+
+progs="rover rovercam imu_dump roverd"
+# want PROGRAM: its sha256 in the manifest (empty if it is not there).
+want() { sed -n "s/^file=$1 sha256=\([0-9a-f]\{64\}\) size=.*/\1/p" "$man" | head -n 1; }
+for p in $progs; do
+  w=$(want "$p")
+  [ -n "$w" ] || die "$p is not in the manifest"
+  [ -f "$in/$p" ] && [ ! -L "$in/$p" ] || die "$p was not sent (~/$in/$p)"
+  got=$(sha256sum "$in/$p" | cut -d' ' -f1)
+  [ "$got" = "$w" ] || die "$p has sha256 $got, not the manifest's $w: nothing installed"
+  [ -x "$in/$p" ] || die "$p is not executable"
+  if "$ldd" "$in/$p" 2>&1 | grep -q 'not found'; then
+    die "$p needs a library this Pi lacks: $("$ldd" "$in/$p" 2>&1 | grep 'not found' | tr -s ' \t' ' ' | tr '\n' ';')"
+  fi
 done
-if [ -n "$missing" ]; then
-  echo "deploy: the Pi lacks$missing (zenoh-c and zenoh-cpp: the Debian packages of the version robo-control uses)" >&2
-  exit 1
-fi
-if ! id -u robot >/dev/null 2>&1; then
-  echo "deploy: the Pi has no robot account, which the services run as (the lab's Ansible play robot-pi.yml creates it)" >&2
-  exit 1
-fi
+"$in/roverd" --version >/dev/null || die "roverd --version fails"
 
-# stale OUT IN...: OUT is missing or older than one of IN. The sources arrive by checksum, so a
-# changed file is newer than the last build.
-stale() {
-  out=$1; shift
-  [ ! -e "$out" ] || [ -n "$(find "$@" -newer "$out")" ]
-}
-
-if stale "$src/rover" "$src/rover.cpp" "$src/rover_conf.hpp"; then
-  echo "deploy: building rover"
-  # shellcheck disable=SC2086
-  g++ $CXXFLAGS -o "$src/rover.new" "$src/rover.cpp"
-  mv "$src/rover.new" "$src/rover"
-fi
-if stale "$src/rovercam" "$src/rovercam.cpp" "$src/capture_stamps.hpp" "$src/rover_conf.hpp"; then
-  echo "deploy: building rovercam"
-  # shellcheck disable=SC2086
-  g++ $CXXFLAGS -pthread -o "$src/rovercam.new" "$src/rovercam.cpp"
-  mv "$src/rovercam.new" "$src/rovercam"
-fi
-if stale "$src/imu/imu_dump" "$src/imu/imu_dump.cpp" "$src/imu/bno08x.hpp"; then
-  echo "deploy: building imu_dump"
-  # shellcheck disable=SC2086
-  g++ $CXXFLAGS -o "$src/imu/imu_dump.new" "$src/imu/imu_dump.cpp"
-  mv "$src/imu/imu_dump.new" "$src/imu/imu_dump"
-fi
-# CMake decides what is stale. ROBO_WERROR off: a newer compiler must not break a deploy over a warning.
-cmake -S "$src/roverd" -B "$build" -DCMAKE_BUILD_TYPE=Release -DROBO_CONTROL_DIR="$HOME/$RC_DIR" \
-  -DROBO_WERROR=OFF >/dev/null
-cmake --build "$build" --target roverd --parallel "$(nproc)"
-test -x "$build/roverd"
-"$build/roverd" --version >/dev/null
-
+# --- install what differs ---
 # put SRC DST MODE: install SRC as DST unless identical; true if it installed. Called as a
 # condition, where set -e does not reach: a failed install exits explicitly.
 put() {
   if cmp -s "$1" "$2"; then return 1; fi
-  sudo install -D -m "$3" "$1" "$2" || exit 1
+  $sudo install -D -m "$3" "$1" "$2" || exit 1
   echo "deploy: installed $2"
+}
+# put_prog NAME: install ~/$in/NAME as $PREFIX/bin/NAME unless the installed file has the manifest's sha256.
+put_prog() {
+  cur=$(sha256sum "$PREFIX/bin/$1" 2>/dev/null | cut -d' ' -f1 || true)
+  if [ "$cur" = "$(want "$1")" ]; then return 1; fi
+  $sudo install -D -m 755 "$in/$1" "$PREFIX/bin/$1" || exit 1
+  echo "deploy: installed $PREFIX/bin/$1"
 }
 
 roverd_changed=0
 rovercam_changed=0
 units_changed=0
-put "$src/rover" "$PREFIX/bin/rover" 755 || true
-put "$src/imu/imu_dump" "$PREFIX/bin/imu_dump" 755 || true   # a tool, not a service: nothing to restart
-if put "$src/rovercam" "$PREFIX/bin/rovercam" 755; then rovercam_changed=1; fi
-if put "$build/roverd" "$PREFIX/bin/roverd" 755; then roverd_changed=1; fi
+any_changed=0
+put_prog rover && any_changed=1 || true
+put_prog imu_dump && any_changed=1 || true   # a tool, not a service: nothing to restart
+if put_prog rovercam; then rovercam_changed=1; any_changed=1; fi
+if put_prog roverd; then roverd_changed=1; any_changed=1; fi
 if put "$src/roverd.service" "$units/roverd.service" 644; then roverd_changed=1; units_changed=1; fi
 if put "$src/rovercam.service" "$units/rovercam.service" 644; then rovercam_changed=1; units_changed=1; fi
-test -e "$CONF" || sudo install -m 644 "$src/rover.conf" "$CONF"
+test -e "$CONF" || $sudo install -m 644 "$src/rover.conf" "$CONF"
 
 # Time from the lab server (robo-control#44), through systemd-timesyncd, Raspberry Pi OS's own client,
 # once the lab server answers with synchronised time (SNTP: leap indicator not 3, stratum 1-15): a Pi
@@ -106,8 +123,8 @@ if ! systemctl is-enabled --quiet systemd-timesyncd 2>/dev/null; then
   echo "deploy: systemd-timesyncd is not this Pi's NTP client; point its client at $lab_ntp by hand" >&2
 elif ! serves_time "$lab_ntp"; then
   echo "deploy: $lab_ntp does not serve synchronised time yet; the Pi keeps its NTP servers" >&2
-elif put "$src/timesyncd-lab.conf" /etc/systemd/timesyncd.conf.d/50-lab.conf 644; then
-  sudo systemctl restart systemd-timesyncd
+elif put "$src/timesyncd-lab.conf" "$tsdir/50-lab.conf" 644; then
+  $sudo systemctl restart systemd-timesyncd
 fi
 
 # The aLaMode's battery-backed clock as the Pi's boot clock (#40; pi/board-clock.sh says how). It
@@ -119,12 +136,15 @@ sh "$src/board-clock.sh" || echo "deploy: the board's clock is not right yet (ab
 sh "$src/board-imu.sh" || echo "deploy: the IMU is not reachable yet (above); the deploy goes on" >&2
 
 # The record. description_commit is the short hash, as a simulated run's; "-dirty" when the deployed
-# sources differed from it.
+# programs were built from sources that differed from it. The manifest itself is kept beside it:
+# `make deployed` compares each installed program with it.
 desc=$(printf '%s' "$ROVER_COMMIT" | cut -c1-7)
 [ "$ROVER_DIRTY" = 1 ] && desc="$desc-dirty"
 printf 'ROVER_DESCRIPTION_COMMIT=%s\n' "$desc" > "$tmp/deployed.env"
 if put "$tmp/deployed.env" "$share/deployed.env" 644; then roverd_changed=1; fi
-if [ "$roverd_changed" = 1 ] || [ "$rovercam_changed" = 1 ] || [ ! -e "$share/deployed.json" ]; then
+manifest_changed=0
+if put "$man" "$share/manifest" 644; then manifest_changed=1; fi
+if [ "$roverd_changed" = 1 ] || [ "$rovercam_changed" = 1 ] || [ "$any_changed" = 1 ] || [ "$manifest_changed" = 1 ] || [ ! -e "$share/deployed.json" ]; then
   tf() { [ "$1" = 1 ] && echo true || echo false; }
   cat > "$tmp/deployed.json" <<EOF
 {
@@ -133,38 +153,42 @@ if [ "$roverd_changed" = 1 ] || [ "$rovercam_changed" = 1 ] || [ ! -e "$share/de
   "robo_control_commit": "$RC_COMMIT",
   "robo_control_dirty": $(tf "$RC_DIRTY"),
   "description_commit": "$desc",
+  "image": "$(field image)",
+  "built_at": "$(field built_at)",
   "roverd": "$("$PREFIX/bin/roverd" --version)",
   "roverd_sha256": "$(sha256sum "$PREFIX/bin/roverd" | cut -d' ' -f1)",
   "rovercam_sha256": "$(sha256sum "$PREFIX/bin/rovercam" | cut -d' ' -f1)",
+  "rover_sha256": "$(sha256sum "$PREFIX/bin/rover" | cut -d' ' -f1)",
+  "imu_dump_sha256": "$(sha256sum "$PREFIX/bin/imu_dump" | cut -d' ' -f1)",
   "deployed_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 EOF
   put "$tmp/deployed.json" "$share/deployed.json" 644 || true
 fi
 
-if [ "$units_changed" = 1 ]; then sudo systemctl daemon-reload; fi
+if [ "$units_changed" = 1 ]; then $sudo systemctl daemon-reload; fi
 for s in roverd rovercam; do
-  sudo systemctl enable --quiet "$s"
+  $sudo systemctl enable --quiet "$s"
   eval changed=\$${s}_changed
   if [ "$changed" = 1 ]; then
     echo "deploy: restarting $s"
-    sudo systemctl restart "$s"
+    $sudo systemctl restart "$s"
   elif ! systemctl is-active --quiet "$s"; then
     echo "deploy: starting $s"
-    sudo systemctl start "$s"
+    $sudo systemctl start "$s"
   else
     echo "deploy: $s unchanged, left running"
   fi
 done
-sleep 2
+sleep "${DEPLOY_SETTLE:-2}"
 for s in roverd rovercam; do
   systemctl is-active --quiet "$s" || { echo "deploy: $s is not running" >&2; systemctl status --no-pager "$s" >&2; exit 1; }
 done
 echo "deploy: $("$PREFIX/bin/roverd" --version), description commit $desc"
-# OpenCV is built by `make pi-opencv` (it takes an hour), never here; say whether it is there.
+# OpenCV is installed from `make cross-opencv`'s tree (or built by `make pi-opencv`), never here; say whether it is there.
 ocv=${OPENCV_PREFIX:-/opt/rover/opencv-5.1.0}
 if [ -r "$ocv/rover-build/manifest" ]; then
   echo "deploy: OpenCV $(sed -n 's/^opencv=//p' "$ocv/rover-build/manifest") present at $ocv, built $(sed -n 's/^built_at=//p' "$ocv/rover-build/manifest")"
 else
-  echo "deploy: no OpenCV build at $ocv (make pi-opencv builds it; the deploy does not)"
+  echo "deploy: no OpenCV build at $ocv (the lab server's cross-opencv target builds one; the deploy does not install it yet)"
 fi

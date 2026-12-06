@@ -5,13 +5,14 @@
 # Then, one after another and alone, what every gate reads: `make generated` (the Pi programs, the
 # firmware core library, roverd and its unit-test binary) and the firmware core's host test binary.
 # Then the gates, which share nothing, at the same time: host, sim-test, roverd-test, pi-test, opencv-test,
-# cppcheck, tidy, mypy, and sketch-compile where arduino-cli is installed. Each gate is `make <gate>`
+# cppcheck, tidy, mypy, and sketch-compile where arduino-cli is installed, and cross-gate (the Pi's
+# programs cross-built and checked) where the cross image exists. Each gate is `make <gate>`
 # with its output in its own log, build/prepush-logs/<stamp>-<pid>/<gate>.log; a one-line PASS or
 # FAIL per gate says how long it took, and a failing gate prints `FAIL: <gate>` with the tail of its
 # log and its path. Every gate runs whatever another did; exit status 1 if any failed.
 #
 #   PREPUSH_SERIAL=1                                  run the gates one at a time
-#   ROVER_HOOK_SKIP=cppcheck,clang-tidy,mypy,arduino  skip those steps (printed loudly)
+#   ROVER_HOOK_SKIP=cppcheck,clang-tidy,mypy,arduino,cross  skip those steps (printed loudly)
 #   ROVER_CHECK_WRAP='cmd args'   run the whole check as `cmd args tools/prepush.sh` (a sandbox, a lock)
 #   ROBO_CONTROL_DIR, PY, PYTEST_WORKERS   as in the Makefile; passed through
 #
@@ -115,6 +116,15 @@ case "$skip" in
   *)
     if command -v arduino-cli >/dev/null 2>&1; then gates="$gates sketch-compile"
     else echo; echo "sketch-compile: skipped: arduino-cli not installed"; skipped="$skipped arduino"; fi ;;
+esac
+
+# The Pi's programs cross-built for the Pi (#56), where the pinned cross image exists (the lab server);
+# the scheduled runs and the Mac have none: that is a skip, said out loud, never a failure.
+case "$skip" in
+  *,cross,*) echo; echo "cross-gate: SKIPPED by ROVER_HOOK_SKIP"; skipped="$skipped cross" ;;
+  *)
+    if sh pi/cross/cross.sh have-image >/dev/null 2>&1; then gates="$gates cross-gate"
+    else echo; echo "cross-gate: skipped: no cross image (make cross-image builds it on the lab server)"; skipped="$skipped cross"; fi ;;
 esac
 
 gate host

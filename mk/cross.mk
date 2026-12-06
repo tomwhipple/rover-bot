@@ -1,5 +1,5 @@
 ##@ Cross-build for the Pi (#56): everything that runs on the Pi is compiled here, in a pinned Debian 13 arm64 cross container with no network, then copied over
-.PHONY: cross-image cross-fetch cross-build cross-opencv cross-test
+.PHONY: cross-image cross-fetch cross-build cross-opencv cross-gate cross-test
 
 # pi/cross/cross.sh does the work and says what it will run with CROSS_DRY_RUN=1. The image (pi/cross/Dockerfile)
 # is built once, from a base pinned by digest and packages pinned by version from a dated snapshot of
@@ -19,6 +19,11 @@ cross-build: ## cross-compile rover, rovercam, roverd, roverd_units and pi/visio
 
 cross-opencv: ## cross-compile OpenCV 5.1.0 for the Pi (pi/build-opencv.sh, target pi-cross; same flags and checks) into CROSS_OUT/opencv-5.1.0, the tree to copy to PI_OPENCV; no network
 	sh pi/cross/cross.sh opencv
+
+# The pre-push gate's step (tools/prepush.sh runs it only where the image exists). Its own output and work
+# directories, so it can run beside `make deploy`; the OpenCV cross tree is cached by key under OPENCV_ROOT.
+cross-gate: ## cross-build the Pi's programs and tests and run check-binaries.sh (seconds when cached); "skipped: no cross image" and success where the image is not built
+	CROSS_OUT=build/pi-gate CROSS_WORK=build/cross/work-gate JOBS=$${JOBS:-4} sh pi/cross/cross.sh gate
 
 cross-test: ## the cross-build's logic that needs no Docker (also part of pi-test)
 	@sh pi/test_cross.sh
