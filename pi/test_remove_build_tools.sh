@@ -42,7 +42,11 @@ cat > "$t/bin/apt-get" <<EOS
 #!/bin/sh
 echo "apt-get \$*" >> "$t/apt.log"
 case "\$1" in
-  -s) if [ -e "$t/marked" ]; then cat "$t/sim.after"; else cat "$t/sim.before"; fi ;;
+  -s) ext=""
+      for a in "\$@"; do case "\$a" in Dir::State::extended_states=*) ext=\${a#*=} ;; esac; done
+      if [ -n "\$ext" ]; then cp "\$ext" "$t/ext.seen"; fi
+      # the marks, made for real or emulated by an extended_states without the needed packages
+      if [ -e "$t/marked" ] || { [ -n "\$ext" ] && ! grep -q 'Package: libgbm1' "\$ext"; }; then cat "$t/sim.after"; else cat "$t/sim.before"; fi ;;
   remove) : > "$t/removed"; [ ! -e "$t/break-after" ] || printf '\tlibgbm.so.1 => not found\n' >> "$t/ldd/rpicam-vid" ;;
   *) exit 2 ;;
 esac
@@ -72,7 +76,7 @@ world() {
   rm -f "$t/marked" "$t/removed" "$t/break-after" "$t/apt.log" "$t/active/roverd" "$t/active/rovercam"
   : > "$t/apt.log"; : > "$t/active/roverd"; : > "$t/active/rovercam"
   : > "$t/installed.txt"
-  for p in ${PKGS:-g++ gcc cmake libprotobuf-dev libzenohc-dev libzenohc libprotobuf32t64 libturbojpeg0 libc6 libstdc++6 libgcc-s1 zlib1g libopencv-core-dev libopencv-core410 libgbm1 bash libllvm19 libblas3 rpicam-apps libcamera0}; do
+  for p in ${PKGS:-build-essential g++ gcc binutils make libc6-dev linux-libc-dev rpi-eeprom flashrom cmake libprotobuf-dev libzenohc-dev libzenohc libprotobuf32t64 libturbojpeg0 libc6 libstdc++6 libgcc-s1 zlib1g libopencv-core-dev libopencv-core410 libgbm1 bash libllvm19 libblas3 rpicam-apps libcamera0}; do
     printf 'install ok installed\t%s\n' "$p" >> "$t/installed.txt"
   done
   printf 'deinstall ok config-files\tlibold\n' >> "$t/installed.txt"
@@ -85,12 +89,13 @@ world() {
   printf '%s\t%s\n' "$t/bin/rpicam-vid" rpicam-apps "$t/bin/rpicam-still" rpicam-apps \
     /lib/aarch64-linux-gnu/libc.so.6 libc6 /lib/ld-linux-aarch64.so.1 libc6 /usr/lib/libzenohc.so libzenohc \
     /usr/lib/aarch64-linux-gnu/libgbm.so.1 libgbm1 > "$t/owners"
-  printf 'Remv g++ [4:14.2.0-1]\nRemv gcc [4:14.2.0-1]\nRemv cmake [3.31.6-2]\nRemv libprotobuf-dev [3.21.12-11]\nRemv libzenohc-dev [1.10.2]\nRemv libopencv-core-dev [4.10.0]\nRemv libopencv-core410 [4.10.0]\nRemv libblas3 [3.12.1-6]\nRemv libllvm19 [19.1.7-3]\nRemv libgbm1 [26.2.7]\nAfter this operation, 410 MB disk space will be freed.\n' > "$t/sim.before"
+  printf 'Package: libgbm1\nArchitecture: arm64\nAuto-Installed: 1\n\nPackage: libblas3\nArchitecture: arm64\nAuto-Installed: 1\n\nPackage: libzenohc\nArchitecture: arm64\nAuto-Installed: 1\n\nPackage: gcc\nArchitecture: arm64\nAuto-Installed: 1\n' > "$t/extended_states"
+  printf 'Remv cmake [3.31.6-2]\nRemv libprotoc32t64 [3.21]\nRemv libprotobuf-lite32t64 [3.21]\nRemv librhash1 [1.4]\nRemv zlib1g-dev [1.3]\nRemv libprotobuf-dev [3.21.12-11]\nRemv libzenohc-dev [1.10.2]\nRemv libopencv-core-dev [4.10.0]\nRemv libopencv-core410 [4.10.0]\nRemv libblas3 [3.12.1-6]\nRemv libllvm19 [19.1.7-3]\nRemv libgbm1 [26.2.7]\nAfter this operation, 410 MB disk space will be freed.\n' > "$t/sim.before"
   grep -v libgbm1 "$t/sim.before" > "$t/sim.after"
 }
 rbt() {
   rc=0
-  env PREFIX="$t/prefix" OPENCV_TREE="$t/opencv" SUDO="$t/bin/sudo" PATH="$t/bin:$PATH" "$@" sh "$repo/pi/remove-build-tools.sh" ${ARG:-} > "$t/out" 2>&1 || rc=$?
+  env EXTENDED_STATES="${EXT:-$t/extended_states}" PREFIX="$t/prefix" OPENCV_TREE="$t/opencv" SUDO="$t/bin/sudo" PATH="$t/bin:$PATH" "$@" sh "$repo/pi/remove-build-tools.sh" ${ARG:-} > "$t/out" 2>&1 || rc=$?
 }
 run() { ARG=${1:-}; rbt X=1; }
 
@@ -99,12 +104,17 @@ world
 run
 expect_rc 0 "dry run"
 has "mode: dry-run" "dry run"
-has "remove: g++" "dry run lists the candidates"
+has "remove: cmake" "dry run lists the candidates"
 has "remove: libzenohc-dev" "dry run lists the -dev packages"
 has "remove: libopencv-core410" "dry run lists Debian's OpenCV"
+for n in build-essential g++ gcc binutils make libc6-dev linux-libc-dev rpi-eeprom flashrom; do lacks "remove: $n" "the OS image's $n is not a candidate"; done
 has "needed: libgbm1" "the library rpicam-vid loads is needed"
 has "needed: libzenohc" "the zenoh runtime is needed"
-has "protected: libgbm1" "a dry run reports the needed package the simulation lists"
+has "simulated as if the needed packages were already marked manual" "the dry run says it emulates the marks"
+lacks "protected:" "with the marks emulated nothing needed is listed"
+[ -e "$t/ext.seen" ] || fail "the dry run did not pass apt an extended_states"
+! grep -q 'Package: libgbm1' "$t/ext.seen" || fail "the emulated extended_states still lists a needed package as auto-installed"
+grep -q 'Package: gcc' "$t/ext.seen" || fail "the emulated extended_states lost an unrelated package"
 has "would remove: libllvm19" "dry run shows the simulation"
 has "nothing was changed" "dry run"
 has "$t/opencv is still there" "the Pi-built OpenCV tree is mentioned"
@@ -125,8 +135,11 @@ logged "apt-get -s remove --autoremove" "apply simulates"
 logged "apt-get remove --autoremove -y" "apply removes in one transaction"
 notlogged "purge" "apply"
 rem=$(grep '^apt-get remove' "$t/apt.log")
-for n in g++ gcc cmake libprotobuf-dev libzenohc-dev libopencv-core-dev libopencv-core410; do
+for n in cmake libprotobuf-dev libzenohc-dev libopencv-core-dev libopencv-core410; do
   case " $rem " in *" $n "*) ;; *) fail "apply: $n is not in the removal: $rem" ;; esac
+done
+for n in build-essential g++ gcc binutils make libc6-dev linux-libc-dev rpi-eeprom flashrom; do
+  case " $rem " in *" $n "*) fail "apply: the OS image's $n is in the removal" ;; esac
 done
 for n in libzenohc libc6 libgbm1 bash libturbojpeg0 libprotobuf32t64; do
   case " $rem " in *" $n "*) fail "apply: $n is in the removal" ;; esac
@@ -142,7 +155,7 @@ has "$t/opencv is still there" "apply mentions the OpenCV tree"
 
 # --- refusals: nothing is removed ---
 world
-printf 'Remv g++ [1]\nRemv libgbm1 [1]\n' > "$t/sim.after"
+printf 'Remv cmake [1]\nRemv libgbm1 [1]\n' > "$t/sim.after"
 run --apply
 expect_rc 1 "a needed package in the simulation"
 has "REFUSED" "needed"
@@ -151,17 +164,61 @@ has "needed: libgbm1" "names it"
 notlogged "apt-get remove" "needed"
 
 world
-printf 'Remv g++ [1]\nRemv bash [5.2]\n' > "$t/sim.after"
+printf 'Remv cmake [1]\nRemv bash [5.2]\n' > "$t/sim.after"
 run --apply
 expect_rc 1 "a package off the allow-list"
 has "not allowed: bash" "names it"
 [ ! -e "$t/removed" ] || fail "off-list: it removed anyway"
 world
-printf 'Remv g++ [1]\nRemv bash [5.2]\n' > "$t/sim.before"
+printf 'Remv cmake [1]\nRemv bash [5.2]\n' > "$t/sim.after"
 run
 expect_rc 2 "a dry run that would refuse"
 has "would REFUSE" "dry run says it would refuse"
 [ "$(grep -vc '^apt-get -s remove --autoremove ' "$t/apt.log")" = 0 ] || fail "refusing dry run called more than the simulation"
+
+# --- the OS image's own packages in a simulation: refused, by name, dry run and apply ---
+for os in build-essential gcc-14 binutils libc6-dev linux-libc-dev linux-headers-rpi-v8 rpi-eeprom rpi-update flashrom fakeroot pahole dpkg-dev; do
+  world
+  printf 'Remv cmake [1]\nRemv %s [1]\n' "$os" > "$t/sim.after"
+  run --apply
+  expect_rc 1 "$os in the simulation (apply)"
+  has "OS image: $os" "$os is named as the OS image's"
+  [ ! -e "$t/removed" ] || fail "$os: it removed anyway"
+  run
+  expect_rc 2 "$os in the simulation (dry run)"
+  has "Raspberry Pi OS image" "$os dry run"
+done
+
+# --- the dependencies the real dry run showed are allowed; zlib1g-dev too ---
+world
+printf 'Remv cmake [1]\nRemv libprotoc32t64 [1]\nRemv libprotobuf-lite32t64 [1]\nRemv librhash1 [1]\nRemv libjsoncpp26 [1]\nRemv libuv1t64 [1]\nRemv libtbb12 [1]\nRemv libhwloc15 [1]\nRemv libblas3 [1]\nRemv liblapack3 [1]\nRemv libgfortran5 [1]\nRemv libgl1-mesa-dri [1]\nRemv zlib1g-dev [1]\n' > "$t/sim.after"
+run
+expect_rc 0 "the dependency libraries the candidates pull"
+
+# --- no readable extended_states: the old wording, a needed package is only reported as protected ---
+world
+EXT="$t/no-such-file"
+run
+EXT=
+expect_rc 0 "a dry run without extended_states"
+has "protected: libgbm1" "a needed package in the simulation is reported as protected"
+lacks "simulated as if" "no emulation without the file"
+
+# --- a diverted file's "diversion by" lines are not packages ---
+world
+printf '%s\t%s\n' /lib/ld-linux-aarch64.so.1 libc6 >> "$t/owners"
+printf '\t/lib/ld-linux-aarch64.so.1 (0x3)\n' >> "$t/ldd/rover"
+cat > "$t/bin/dpkg" <<EOS
+#!/bin/sh
+case "\$2" in
+  /lib/ld-linux-aarch64.so.1) printf 'diversion by libc6 from: /lib/ld-linux-aarch64.so.1\ndiversion by libc6 to: /lib/ld-linux-aarch64.so.1.usr-is-merged\nlibc6:arm64: /lib/ld-linux-aarch64.so.1\n' ;;
+  *) tab=\$(printf '\t'); grep -F "\$2\$tab" "$t/owners" | head -n 1 | awk -F'\t' '{ print \$2 ":arm64: " \$1 }'; grep -qF "\$2\$tab" "$t/owners" ;;
+esac
+EOS
+run
+expect_rc 0 "a diverted loader"
+lacks "needed: diversion" "diversion lines are not package names"
+lacks "needed: libc6 from" "diversion lines are not package names"
 
 # --- a package both wanted and needed stays ---
 world
