@@ -1,0 +1,12 @@
+ad7021ce11e3cc498c59c2cc5debaaf5  usr/include/zenoh.h
+1f57fbecf476c1db1f2ea40453548fd9  usr/include/zenoh_commons.h
+87032453e8bcac1ae7c517149ce1418c  usr/include/zenoh_concrete.h
+9cdcca21984af955bb4b647aed4fc543  usr/include/zenoh_configure.h
+acbfb3c021f80e569f9314dee008ab34  usr/include/zenoh_constants.h
+e1a10455ba8e3f1e8a91470dd7c90806  usr/include/zenoh_macros.h
+5f0c89a7ccfafe3acfaa23315fa97929  usr/include/zenoh_memory.h
+41aacc158fef64af7505bf9bc00a13ec  usr/include/zenoh_opaque.h
+aa8f4d4c26d8c2a0eed1ed04bcbebc23  usr/lib/cmake/zenohc/zenohcConfig.cmake
+b3c68ba63c09aad19e97856eb538004e  usr/lib/cmake/zenohc/zenohcConfigVersion.cmake
+3a0da97a76e61d5e12089195e4abaf12  usr/lib/libzenohc.a
+18f32ef8e32117f7b854cfc33866e0f8  usr/lib/pkgconfig/zenohc.pc

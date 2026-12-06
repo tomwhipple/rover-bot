@@ -12,7 +12,10 @@
 #                                  CROSS_OUT/opencv-5.1.0, the tree to copy to /opt/rover/opencv-5.1.0
 #          cross.sh tag            print the image's tag
 #          cross.sh inspect        the image's id and size, and the sha256 of its installed package list
-#          cross.sh maint DIR      write the image's maintainer scripts (hashes and text) into DIR
+#          cross.sh maint DIR      write the image's maintainer scripts (hashes and text) into DIR; files keep
+#                                  the manifest's pkg:arch names, so `cd DIR/scripts && sha256sum -c ../maintscripts.sha256` works
+#          cross.sh verify         the image is the one pinned in image.pin and holds the reviewed maintainer
+#                                  scripts (build and opencv run this first)
 #
 # Every run of the image is `docker run --network none`, as an unprivileged user, with a read-only
 # root file system, no capabilities, and the checkout and robo-control mounted read-only.
@@ -36,7 +39,7 @@ opencv_tarball=${OPENCV_TARBALL:-$HOME/rover-data/opencv-src/5.1.0/opencv-5.1.0.
 dry=${CROSS_DRY_RUN:-0}
 
 usage() {
-  echo "usage: cross.sh image | fetch-zenoh | build | opencv | tag | inspect | maint DIR" >&2
+  echo "usage: cross.sh image | fetch-zenoh | build | opencv | tag | inspect | maint DIR | verify" >&2
   exit 64
 }
 die() { echo "cross: $*" >&2; exit 1; }
@@ -102,6 +105,41 @@ container() {
     "$@"
 }
 
+# Refuses any image but the pinned one (image.pin), and checks, inside it with no network, that the
+# maintainer-script manifest is the one that was reviewed and that the image holds exactly the scripts
+# and triggers files it lists, and no .config script.
+verify_image() {
+  t=$(tag)
+  [ -r "$(pinfile)" ] || die "no readable $(pinfile)"
+  read -r pin_id pin_sha pin_n _ <<EOF
+$(grep -Ev '^[[:space:]]*(#|$)' "$(pinfile)" | head -n 1)
+EOF
+  [ -n "$pin_n" ] || die "$(pinfile) has no pin line"
+  if [ "$dry" = 1 ]; then
+    echo "+ verify $t is $pin_id; maintscripts.sha256 is $pin_sha with $pin_n lines; no .config scripts"
+    return 0
+  fi
+  id=$(image_id "$t") || die "no image $t (make cross-image)"
+  [ "$id" = "$pin_id" ] || die "image $t is $id, but $(pinfile) pins $pin_id: a rebuilt image needs its maintainer scripts read again, then a commit that changes the pin"
+  got=$("$docker" run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only "$t" sh -c '
+    cd /usr/share/rover-cross || exit 1
+    echo "sha $(sha256sum maintscripts.sha256 | cut -d" " -f1)"
+    echo "listed $(wc -l < maintscripts.sha256 | tr -d " ")"
+    n=0; for f in /var/lib/dpkg/info/*.preinst /var/lib/dpkg/info/*.postinst /var/lib/dpkg/info/*.prerm /var/lib/dpkg/info/*.postrm /var/lib/dpkg/info/*.triggers; do [ -e "$f" ] && n=$((n + 1)); done
+    echo "present $n"
+    c=0; for f in /var/lib/dpkg/info/*.config; do [ -e "$f" ] && c=$((c + 1)); done
+    echo "config $c"
+    t=0; for f in /var/lib/dpkg/info/*.templates; do [ -e "$f" ] && t=$((t + 1)); done
+    echo "templates $t"') || die "could not inspect the image"
+  say "verify: $(echo "$got" | tr '\n' ' ')"
+  [ "$(echo "$got" | sed -n 's/^sha //p')" = "$pin_sha" ] || die "maintscripts.sha256 in the image is not the reviewed $pin_sha"
+  [ "$(echo "$got" | sed -n 's/^listed //p')" = "$pin_n" ] || die "maintscripts.sha256 lists a different number of files than the $pin_n reviewed"
+  [ "$(echo "$got" | sed -n 's/^present //p')" = "$pin_n" ] || die "the image's /var/lib/dpkg/info holds $(echo "$got" | sed -n 's/^present //p') maintainer-script and triggers files, not the $pin_n listed"
+  [ "$(echo "$got" | sed -n 's/^config //p')" = 0 ] || die "the image has .config scripts"
+  say "verify: image $id and its maintainer scripts are the reviewed ones"
+}
+pinfile() { echo "$here/image.pin"; }
+
 [ $# -ge 1 ] || usage
 cmd=$1; shift
 case $cmd in
@@ -138,7 +176,7 @@ case $cmd in
     $img cat /usr/share/rover-cross/maintscripts.sha256 > "$m/maintscripts.sha256"
     # shellcheck disable=SC2086
     $img sh /usr/share/rover-cross/check-install.sh dump /usr/share/rover-cross/install-plan.txt > "$m/all-scripts.txt"
-    awk -v d="$m/scripts" '/^=== .* ===$/ { n = $2; gsub(":", "_", n); f = d "/" n; printf "" > f; next } { print > f }' "$m/all-scripts.txt"
+    awk -v d="$m/scripts" '/^=== .* ===$/ { f = d "/" $2; printf "" > f; next } { print > f }' "$m/all-scripts.txt"
     say "$(wc -l < "$m/maintscripts.sha256") maintainer-script files in $m"
     ;;
 
@@ -166,6 +204,7 @@ case $cmd in
     [ $# -eq 0 ] || usage
     [ -f "$rcdir/core/CMakeLists.txt" ] && [ -f "$rcdir/schemas/robo_v1.proto" ] || die "ROBO_CONTROL_DIR=$rcdir has no core/ and schemas/"
     check_zenoh
+    verify_image
     rover_commit=$(git -C "$root" rev-parse HEAD)
     rc_commit=$(git -C "$rcdir" rev-parse HEAD)
     t=$(tag)
@@ -181,12 +220,29 @@ case $cmd in
   opencv)
     [ $# -eq 0 ] || usage
     [ -f "$opencv_tarball" ] || die "no OpenCV tarball at $opencv_tarball (OPENCV_TARBALL)"
+    verify_image
     t=$(tag)
     container \
       -v "$opencv_tarball:/dl/opencv-5.1.0.tar.gz:ro" \
       -e OPENCV_BUILD_ROOT=/work/opencv -e OPENCV_JOBS="$(jobs)" -e CMAKE=/usr/bin/cmake \
       "$t" bash /src/pi/build-opencv.sh -j "$(jobs)" --out /out/opencv-5.1.0 /dl/opencv-5.1.0.tar.gz /opt/rover/opencv-5.1.0 pi-cross
     check_out
+    ;;
+
+  unlisted)  # the maintainer-script, triggers and config files in the image that maintscripts.sha256 does not list
+    [ $# -eq 0 ] || usage
+    t=$(tag)
+    run "$docker" run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only "$t" sh -c '
+      cd /var/lib/dpkg/info || exit 1
+      for f in *.preinst *.postinst *.prerm *.postrm *.triggers *.config; do
+        [ -e "$f" ] || continue
+        grep -q " $f\$" /usr/share/rover-cross/maintscripts.sha256 || echo "$f $(sha256sum < "$f" | cut -c1-12) $(wc -c < "$f")"
+      done'
+    ;;
+
+  verify)    # the image is the pinned one and its maintainer scripts are the ones that were read
+    [ $# -eq 0 ] || usage
+    verify_image
     ;;
 
   *) usage ;;

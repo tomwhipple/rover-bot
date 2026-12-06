@@ -1,0 +1,26 @@
+  000000: Rev: 1  Flags: BASE  Index: 1  Cnt: 1  Name: libc.so.6
+  0x001c: Rev: 1  Flags: none  Index: 2  Cnt: 1  Name: GLIBC_2.17
+  0x0038: Rev: 1  Flags: none  Index: 3  Cnt: 2  Name: GLIBC_2.18
+  0x005c: Rev: 1  Flags: none  Index: 4  Cnt: 2  Name: GLIBC_2.22
+  0x0080: Rev: 1  Flags: none  Index: 5  Cnt: 2  Name: GLIBC_2.23
+  0x00a4: Rev: 1  Flags: none  Index: 6  Cnt: 2  Name: GLIBC_2.24
+  0x00c8: Rev: 1  Flags: none  Index: 7  Cnt: 2  Name: GLIBC_2.25
+  0x00ec: Rev: 1  Flags: none  Index: 8  Cnt: 2  Name: GLIBC_2.26
+  0x0110: Rev: 1  Flags: none  Index: 9  Cnt: 2  Name: GLIBC_2.27
+  0x0134: Rev: 1  Flags: none  Index: 10  Cnt: 2  Name: GLIBC_2.28
+  0x0158: Rev: 1  Flags: none  Index: 11  Cnt: 2  Name: GLIBC_2.29
+  0x017c: Rev: 1  Flags: none  Index: 12  Cnt: 2  Name: GLIBC_2.30
+  0x01a0: Rev: 1  Flags: none  Index: 13  Cnt: 2  Name: GLIBC_2.31
+  0x01c4: Rev: 1  Flags: none  Index: 14  Cnt: 2  Name: GLIBC_2.32
+  0x01e8: Rev: 1  Flags: none  Index: 15  Cnt: 2  Name: GLIBC_2.33
+  0x020c: Rev: 1  Flags: none  Index: 16  Cnt: 2  Name: GLIBC_2.34
+  0x0230: Rev: 1  Flags: none  Index: 17  Cnt: 2  Name: GLIBC_2.35
+  0x0254: Rev: 1  Flags: none  Index: 18  Cnt: 2  Name: GLIBC_2.36
+  0x0278: Rev: 1  Flags: none  Index: 19  Cnt: 2  Name: GLIBC_2.38
+  0x029c: Rev: 1  Flags: none  Index: 20  Cnt: 2  Name: GLIBC_2.39
+  0x02c0: Rev: 1  Flags: none  Index: 21  Cnt: 2  Name: GLIBC_2.41
+  0x02e4: Rev: 1  Flags: none  Index: 22  Cnt: 2  Name: GLIBC_ABI_DT_RELR
+  0x0308: Rev: 1  Flags: none  Index: 23  Cnt: 1  Name: GLIBC_PRIVATE
+  0x0010:   Name: GLIBC_2.35  Flags: none  Version: 26
+  0x0020:   Name: GLIBC_PRIVATE  Flags: none  Version: 25
+  0x0030:   Name: GLIBC_2.17  Flags: none  Version: 24

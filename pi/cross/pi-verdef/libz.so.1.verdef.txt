@@ -1,0 +1,17 @@
+  000000: Rev: 1  Flags: BASE  Index: 1  Cnt: 1  Name: libz.so.1
+  0x001c: Rev: 1  Flags: none  Index: 2  Cnt: 1  Name: ZLIB_1.2.0
+  0x0038: Rev: 1  Flags: none  Index: 3  Cnt: 2  Name: ZLIB_1.2.0.2
+  0x005c: Rev: 1  Flags: none  Index: 4  Cnt: 2  Name: ZLIB_1.2.0.8
+  0x0080: Rev: 1  Flags: none  Index: 5  Cnt: 2  Name: ZLIB_1.2.2
+  0x00a4: Rev: 1  Flags: none  Index: 6  Cnt: 2  Name: ZLIB_1.2.2.3
+  0x00c8: Rev: 1  Flags: none  Index: 7  Cnt: 2  Name: ZLIB_1.2.2.4
+  0x00ec: Rev: 1  Flags: none  Index: 8  Cnt: 2  Name: ZLIB_1.2.3.3
+  0x0110: Rev: 1  Flags: none  Index: 9  Cnt: 2  Name: ZLIB_1.2.3.4
+  0x0134: Rev: 1  Flags: none  Index: 10  Cnt: 2  Name: ZLIB_1.2.3.5
+  0x0158: Rev: 1  Flags: none  Index: 11  Cnt: 2  Name: ZLIB_1.2.5.1
+  0x017c: Rev: 1  Flags: none  Index: 12  Cnt: 2  Name: ZLIB_1.2.5.2
+  0x01a0: Rev: 1  Flags: none  Index: 13  Cnt: 2  Name: ZLIB_1.2.7.1
+  0x01c4: Rev: 1  Flags: none  Index: 14  Cnt: 2  Name: ZLIB_1.2.9
+  0x01e8: Rev: 1  Flags: none  Index: 15  Cnt: 2  Name: ZLIB_1.2.12
+  0x0010:   Name: GLIBC_2.17  Flags: none  Version: 17
+  0x0030:   Name: GLIBC_2.17  Flags: none  Version: 16

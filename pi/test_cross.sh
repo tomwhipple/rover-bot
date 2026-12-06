@@ -133,13 +133,18 @@ esac
 EOS
 chmod +x "$t/fake/readelf"
 cp $d/allowed-needed.txt $d/pi-abi.txt "$t/lists/"
+mkdir "$t/lists/pi-verdef"; cp $d/pi-verdef/*.verdef.txt "$t/lists/pi-verdef/"
 elf() {   # elf NAME MACHINE "NEEDED..." "SYMBOL@VERSION..." (only the version is looked at)
   printf '  Class:                             ELF64\n  Machine:                           %s\n' "$2" > "$t/fake/$1.h"
   printf 'Program Headers:\n  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align\n  INTERP         0x000238 0x0000000000000238 0x0000000000000238 0x00001b 0x00001b R   0x1\n      [Requesting program interpreter: /lib/ld-linux-aarch64.so.1]\n  GNU_STACK      0x000000 0x0000000000000000 0x0000000000000000 0x000000 0x000000 RW  0x10\n' > "$t/fake/$1.l"
   : > "$t/fake/$1.d"
   for n in $3; do printf ' 0x0000000000000001 (NEEDED)             Shared library: [%s]\n' "$n" >> "$t/fake/$1.d"; done
-  printf "Version symbols section '.gnu.version' contains 2 entries:\n\nVersion needs section '.gnu.version_r' contains 1 entry:\n Addr: 0x0000000000000500  Offset: 0x000500  Link: 6 (.dynstr)\n  000000: Version: 1  File: libc.so.6  Cnt: 1\n" > "$t/fake/$1.v"
-  for s in $4; do printf '  0x0010:   Name: %s  Flags: none  Version: 3\n' "${s#*@}" >> "$t/fake/$1.v"; done
+  printf "Version symbols section '.gnu.version' contains 2 entries:\n\nVersion needs section '.gnu.version_r' contains 1 entry:\n Addr: 0x0000000000000500  Offset: 0x000500  Link: 6 (.dynstr)\n" > "$t/fake/$1.v"
+  for s in $4; do
+    v=${s#*@}
+    case $v in GLIBCXX_*|CXXABI_*) lib=libstdc++.so.6 ;; *) lib=libc.so.6 ;; esac
+    printf '  000000: Version: 1  File: %s  Cnt: 1\n  0x0010:   Name: %s  Flags: none  Version: 3\n' "$lib" "$v" >> "$t/fake/$1.v"
+  done
   : > "$t/fake/$1"
 }
 chk() { run env READELF="$t/fake/readelf" CROSS_DIR="$t/lists" sh $d/check-binaries.sh "$@"; }
@@ -168,6 +173,15 @@ elf rp AArch64 "libc.so.6" "memcpy@GLIBC_2.17"
 printf ' 0x000000000000001d (RUNPATH)            Library runpath: [/work/zenoh-root/usr/lib]\n' >> "$t/fake/rp.d"
 chk "$t/fake/rp"
 expect_rc 1 "elf: a RUNPATH"
+elf undef AArch64 "libc.so.6" "x@GLIBC_2.17 y@GLIBC_2.37"
+chk "$t/fake/undef"
+expect_rc 1 "elf: a version below the ceiling that the Pi's libc does not define (GLIBC_2.37)"
+has "does not define" "elf: undefined version named"
+elf nolib AArch64 "libc.so.6" "x@GLIBC_2.17"
+sed 's/libc.so.6  Cnt/libfoo.so.1  Cnt/' "$t/fake/nolib.v" > "$t/fake/nolib.v.new"; mv "$t/fake/nolib.v.new" "$t/fake/nolib.v"
+chk "$t/fake/nolib"
+expect_rc 1 "elf: a needed library with no Pi version definitions"
+has "no Pi version definitions" "elf: fixture named"
 elf priv AArch64 "libc.so.6" "x@GLIBC_2.17 y@GLIBC_PRIVATE"
 chk "$t/fake/priv"
 expect_rc 1 "elf: GLIBC_PRIVATE"
@@ -313,6 +327,12 @@ bad=$(grep -Ev '^[[:space:]]*(#|$)' $d/zenoh.pins | grep -Ev '^[0-9a-f]{64}  [A-
 grep -Fq 'sha256sum -c "$d/index-pins.txt"' "$t/Dockerfile.code" || fail "pins: the Dockerfile does not check the InRelease hashes"
 grep -Fq 'check-install.sh" compare' "$t/Dockerfile.code" || fail "pins: the Dockerfile does not check for new setuid/cron/systemd files"
 grep -Fq 'maintscripts.sha256' "$t/Dockerfile.code" || fail "pins: the Dockerfile does not record the maintainer scripts"
+grep -Ev '^[[:space:]]*(#|$)' $d/image.pin | grep -Eq '^sha256:[0-9a-f]{64} [0-9a-f]{64} [0-9]+$' || fail "pins: image.pin is not 'image-id maintscripts-sha256 count'"
+run env CROSS_DRY_RUN=1 sh $d/cross.sh verify
+expect_rc 0 "cross: verify under a dry run"
+has "maintscripts.sha256 is" "cross: verify names the reviewed hash"
+run env CROSS_DRY_RUN=1 sh $d/cross.sh verify extra
+expect_rc 64 "cross: verify takes no arguments"
 grep -Fq '16792256  33d9deb105caa7352fa84722720f5ec1859fe1ed4300da6d30ee2699b8bd02f1  usr/lib/libzenohc.so' $d/zenoh-lib.pins || fail "pins: zenoh-lib.pins is not the Pi's libzenohc.so"
 grep -q 'toolchain_sha256)=' pi/build-opencv.sh || fail "pins: the OpenCV fast path ignores toolchain_sha256 (condition 10)"
 grep -q 'cat Dockerfile.*index-pins.txt.*check-install.sh' $d/cross.sh || fail "pins: the image tag does not hash index-pins.txt and check-install.sh"
