@@ -11,7 +11,7 @@ export CROSS_OUT
 cross-image: ## build the cross-build image (network only for the base image and apt, from snapshot.debian.org); the tag names its inputs
 	sh pi/cross/cross.sh image
 
-cross-fetch: ## download the pinned zenoh-c and zenoh-cpp 1.10.2 release zips into build/cross/dl and check their sha256 (pi/cross/zenoh.pins)
+cross-fetch: ## download the pinned zenoh-c and zenoh-cpp 1.10.2 release zips into CROSS_DL (default ~/.cache/rover-bot/cross-dl, shared by every checkout) and check their sha256 (pi/cross/zenoh.pins)
 	sh pi/cross/cross.sh fetch-zenoh
 
 cross-build: ## cross-compile rover, rovercam, roverd, roverd_units and pi/vision's test and benchmark for the Pi into CROSS_OUT (default build/pi), with a manifest naming the commits; no network

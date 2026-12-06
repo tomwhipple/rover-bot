@@ -1,5 +1,5 @@
 ##@ On the Pi: these act on PI_HOST over ssh; the sources are copied to ~/PI_DIR first
-.PHONY: sync deploy deploy-dry-run deployed board-clock board-imu imu-dump hw-check drive-check firmware firmware-deps fw-send upload
+.PHONY: sync deploy deploy-dry-run deployed pi-remove-build-tools board-clock board-imu imu-dump hw-check drive-check firmware firmware-deps fw-send upload
 
 # By checksum, without the times: a file whose content changed lands newer than the last build on
 # the Pi, whatever its time here, and an unchanged one keeps its time, so nothing rebuilds.
@@ -37,6 +37,9 @@ deployed: ## what PI_HOST runs: each program's commit and whether the installed 
 	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-clock.sh || true
 	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-imu.sh || true
 	@ssh $(PI_HOST) 'if [ -r $(PI_OPENCV)/rover-build/manifest ]; then sed "s/^/opencv: /" $(PI_OPENCV)/rover-build/manifest; else echo "opencv: no OpenCV build (make pi-opencv)"; fi'
+
+pi-remove-build-tools: ## on PI_HOST, a DRY RUN that prints what removing the compilers, cmake, protoc, -dev packages and Debian's OpenCV 4.10 would do (ARGS=--apply does it: marks what the programs need manual, simulates, refuses on anything off its allow-list, removes, re-checks; /opt/rover/opencv-5.1.0 is not touched)
+	ssh $(PI_HOST) 'sh -s -- $(ARGS)' < pi/remove-build-tools.sh
 
 board-clock: ## the aLaMode's battery-backed clock on PI_HOST: set it up and report (ARGS=--check: report only)
 	ssh $(PI_HOST) sh -s -- $(ARGS) < pi/board-clock.sh

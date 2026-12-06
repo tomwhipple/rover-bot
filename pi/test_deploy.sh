@@ -73,7 +73,7 @@ manifest() {
   [ $# -gt 0 ] || set -- rover rovercam imu_dump roverd
   rm -f "$pi/deploy-in/manifest"
   ROVER_COMMIT=${MC:-$c1} RC_COMMIT=$rc1 ROVER_DIRTY=${MD:-0} RC_DIRTY=${MRD:-0} CROSS_NOTE=${MNOTE:-} \
-    CROSS_IMAGE="rover-cross:test sha256:feedface" SOURCE_DATE_EPOCH=1800000000 \
+    CROSS_IMAGE="rover-cross:test sha256:feedface" SOURCE_DATE_EPOCH=${MEPOCH:-1800000000} \
     sh pi/cross/manifest.sh "$pi/deploy-in" "$@" > /dev/null
 }
 # deploy [VAR=value...]: pi/deploy.sh as the Pi would run it, with the fake world.
@@ -112,6 +112,20 @@ nocalls "restart" "second deploy"; nocalls "daemon-reload" "second deploy"
 has "roverd unchanged, left running" "second deploy"; has "rovercam unchanged, left running" "second deploy"
 grep -Fq 'board-clock ran' "$t/board.log" || fail "second deploy: the board scripts are idempotent checks and still run"
 nocompiler "second deploy"
+
+# --- the same programs built again (another built_at): the record is left alone, nothing is "installed" ---
+old_built=$(sed -n 's/^built_at=//p' "$t/prefix/share/rover/manifest")
+cp "$t/prefix/share/rover/deployed.json" "$t/deployed.json.before"
+MEPOCH=1800000999 manifest
+[ "$(sed -n 's/^built_at=//p' "$pi/deploy-in/manifest")" != "$old_built" ] || fail "the test's rebuilt manifest has the same built_at"
+reset_logs
+deploy
+expect_rc 0 "a rebuild of the same programs"
+lacks "installed" "a rebuild of the same programs prints nothing as installed"
+nocalls "restart" "a rebuild of the same programs"; nocalls "daemon-reload" "a rebuild of the same programs"
+[ "$(sed -n 's/^built_at=//p' "$t/prefix/share/rover/manifest")" = "$old_built" ] || fail "a rebuild of the same programs replaced the installed manifest"
+cmp -s "$t/deployed.json.before" "$t/prefix/share/rover/deployed.json" || fail "a rebuild of the same programs rewrote deployed.json"
+manifest
 
 # --- only rover changes: installed, nothing restarted ---
 mkprog rover v2; manifest

@@ -26,7 +26,8 @@
 # Every run of the image is `docker run --network none`, as an unprivileged user, with a read-only
 # root file system, no capabilities, and the checkout and robo-control mounted read-only.
 #
-# Environment: CROSS_OUT (default build/pi), CROSS_WORK (build/cross/work), CROSS_DL (build/cross/dl),
+# Environment: CROSS_OUT (default build/pi), CROSS_WORK (build/cross/work), CROSS_DL (~/.cache/rover-bot/cross-dl,
+# shared by every checkout and worktree; each archive is checked against its pinned sha256 on every use),
 # ROBO_CONTROL_DIR (default ../robo-control), OPENCV_TARBALL (the reviewed tarball), JOBS (default
 # min(nproc, 8)), CROSS_WERROR, CROSS_VISION (see inside-build.sh), DOCKER (default docker),
 # CROSS_ZENOH_PINS (default pi/cross/zenoh.pins), CROSS_DRY_RUN=1 (print the docker commands, run
@@ -38,7 +39,7 @@ root=$(cd "$here/../.." && pwd)
 docker=${DOCKER:-docker}
 out=${CROSS_OUT:-$root/build/pi}
 work=${CROSS_WORK:-$root/build/cross/work}
-dl=${CROSS_DL:-$root/build/cross/dl}
+dl=${CROSS_DL:-$HOME/.cache/rover-bot/cross-dl}
 pins=${CROSS_ZENOH_PINS:-$here/zenoh.pins}
 rcdir=${ROBO_CONTROL_DIR:-$root/../robo-control}
 opencv_tarball=${OPENCV_TARBALL:-$HOME/rover-data/opencv-src/5.1.0/opencv-5.1.0.tar.gz}

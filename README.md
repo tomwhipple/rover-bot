@@ -106,6 +106,13 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   installs `imu_dump` (`pi/imu/`, the BNO085 reader's tool, #43); `make imu-dump ARGS="--seconds 10
   --stats --quiet"` runs it on the Pi (it only reads the IMU: nothing moves, `roverd` is untouched;
   `--raw FILE` saves every packet for the host tests).
+- `make pi-remove-build-tools` is a dry run that prints what removing the compilers, cmake,
+  protobuf-compiler, `-dev` packages and Debian's OpenCV 4.10 packages from the Pi would do;
+  `ARGS=--apply` does it (`pi/remove-build-tools.sh`). It finds what is installed, works out the
+  libraries the four programs and `rpicam-vid` load (`ldd`, `dpkg -S`) and marks those packages manual,
+  simulates `apt-get remove --autoremove`, and refuses if the simulation would remove one of them or
+  anything outside its allow-list; after removing it re-runs the `ldd` check and the services' states.
+  It leaves `/opt/rover/opencv-5.1.0` alone and says how big it is.
 - `make deployed` prints what the Pi runs: for each program (`rover`, `rovercam`, `imu_dump`,
   `roverd`) the commit it was built from and whether the installed file matches the manifest it was
   deployed with (its sha256; `DIFFERS` or `NOT INSTALLED` otherwise), the image it was built in,
@@ -132,7 +139,8 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   `-dev` packages (protobuf 3.21.12, turbojpeg, Eigen) at exact versions from a dated snapshot of the
   archive, signatures checked, the full install set in `pi/cross/install-plan.txt`. `make cross-image`
   builds it (the only step with network, with `make cross-fetch` for the zenoh 1.10.2 release zips,
-  pinned by sha256 in `pi/cross/zenoh.pins`). `make cross-build` then compiles `rover`, `rovercam`,
+  pinned by sha256 in `pi/cross/zenoh.pins`, kept in `~/.cache/rover-bot/cross-dl` so every checkout
+  and worktree shares them; each is checked against its pin on every build). `make cross-build` then compiles `rover`, `rovercam`,
   `roverd` and `pi/vision`'s test and benchmark with `-march=armv8-a+crc -mtune=cortex-a72`, in a
   container with `--network none`, an unprivileged user and the checkout read-only, checks every file
   (AArch64, only libraries the Pi has, no symbol newer than the Pi's glibc and libstdc++) and writes
