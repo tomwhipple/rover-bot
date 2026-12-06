@@ -38,7 +38,7 @@ deployed: ## what PI_HOST runs: each program's commit and whether the installed 
 	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-imu.sh || true
 	@ssh $(PI_HOST) 'if [ -r $(PI_OPENCV)/rover-build/manifest ]; then sed "s/^/opencv: /" $(PI_OPENCV)/rover-build/manifest; else echo "opencv: no OpenCV build (make pi-opencv)"; fi'
 
-pi-remove-build-tools: ## on PI_HOST, a DRY RUN that prints what removing the compilers, cmake, protoc, -dev packages and Debian's OpenCV 4.10 would do (ARGS=--apply does it: marks what the programs need manual, simulates, refuses on anything off its allow-list, removes, re-checks; /opt/rover/opencv-5.1.0 is not touched)
+pi-remove-build-tools: ## on PI_HOST, a DRY RUN that prints what removing this project's build dependencies (cmake, protobuf-compiler, the -dev packages, Debian's OpenCV 4.10) would do; the OS image's own toolchain stays (ARGS=--apply does it: marks what the programs need manual, simulates, refuses on anything off its allow-list or of the OS image, removes, re-checks; /opt/rover/opencv-5.1.0 is not touched)
 	ssh $(PI_HOST) 'sh -s -- $(ARGS)' < pi/remove-build-tools.sh
 
 board-clock: ## the aLaMode's battery-backed clock on PI_HOST: set it up and report (ARGS=--check: report only)

@@ -106,13 +106,16 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   installs `imu_dump` (`pi/imu/`, the BNO085 reader's tool, #43); `make imu-dump ARGS="--seconds 10
   --stats --quiet"` runs it on the Pi (it only reads the IMU: nothing moves, `roverd` is untouched;
   `--raw FILE` saves every packet for the host tests).
-- `make pi-remove-build-tools` is a dry run that prints what removing the compilers, cmake,
-  protobuf-compiler, `-dev` packages and Debian's OpenCV 4.10 packages from the Pi would do;
-  `ARGS=--apply` does it (`pi/remove-build-tools.sh`). It finds what is installed, works out the
-  libraries the four programs and `rpicam-vid` load (`ldd`, `dpkg -S`) and marks those packages manual,
-  simulates `apt-get remove --autoremove`, and refuses if the simulation would remove one of them or
-  anything outside its allow-list; after removing it re-runs the `ldd` check and the services' states.
-  It leaves `/opt/rover/opencv-5.1.0` alone and says how big it is.
+- `make pi-remove-build-tools` is a dry run that prints what removing the build dependencies this
+  project put on the Pi would do: `cmake`, `protobuf-compiler`, `libprotobuf-dev`, the zenoh `-dev`
+  packages, `libeigen3-dev`, `libtbb-dev`, `libturbojpeg0-dev` and Debian's OpenCV 4.10 (`libopencv-*`);
+  `ARGS=--apply` does it (`pi/remove-build-tools.sh`). The Raspberry Pi OS image's own toolchain
+  (`build-essential`, gcc, binutils, `libc6-dev`, the kernel headers, `rpi-eeprom` and friends) stays;
+  a simulation that would remove any of it is refused by name. It works out the libraries the four
+  programs and `rpicam-vid` load (`ldd`, `dpkg -S`), marks those packages manual (a dry run simulates
+  as if they were, without marking), simulates `apt-get remove --autoremove`, and refuses if that
+  would remove one of them or anything outside its allow-list; after removing it re-runs the `ldd`
+  check and the services' states. It leaves `/opt/rover/opencv-5.1.0` alone and says how big it is.
 - `make deployed` prints what the Pi runs: for each program (`rover`, `rovercam`, `imu_dump`,
   `roverd`) the commit it was built from and whether the installed file matches the manifest it was
   deployed with (its sha256; `DIFFERS` or `NOT INSTALLED` otherwise), the image it was built in,

@@ -1,8 +1,16 @@
 #!/bin/sh
-# Removes what the Pi no longer needs now that it compiles nothing (rover-bot#56, #37): the compilers,
-# binutils, cmake, make, protobuf-compiler, the -dev packages and Debian's OpenCV 4.10 packages that
-# earlier deploys and `make pi-opencv` installed. Run ON THE PI by `make pi-remove-build-tools`
-# (`ssh PI_HOST 'sh -s -- [--apply]' < pi/remove-build-tools.sh`).
+# Removes the build dependencies that THIS PROJECT put on the Pi and that it no longer needs now that
+# the Pi compiles nothing (rover-bot#56, #37): cmake, protobuf-compiler, libprotobuf-dev, the zenoh
+# -dev packages (libzenohc-dev, libzenohcpp-dev), libeigen3-dev, libtbb-dev, libturbojpeg0-dev and
+# Debian's OpenCV 4.10 packages (libopencv-*), with the libraries only they pulled in. (The script
+# keeps its first name, remove-build-tools; it removes build dependencies, not "the build tools".)
+# Run ON THE PI by `make pi-remove-build-tools` (`ssh PI_HOST 'sh -s -- [--apply]' < pi/remove-build-tools.sh`).
+#
+# It does NOT touch the Raspberry Pi OS image's own toolchain: build-essential, gcc, g++, binutils, make,
+# libc6-dev, linux-libc-dev and the kernel headers are part of that image (build-essential,
+# linux-headers-rpi-* and rpi-eeprom are installed there by default), and firmware tools depend on them
+# (rpi-eeprom, rpi-update, flashrom, pahole, fakeroot, dpkg-dev). A simulation that would remove any of
+# those is a refusal, named as such.
 #
 #   remove-build-tools.sh            a dry run: prints what it found and what it would do; changes nothing
 #   remove-build-tools.sh --apply    does it, if every check passes; otherwise refuses and changes nothing
@@ -20,9 +28,11 @@
 #   3. CANDIDATES: installed packages matching the patterns CAND below, minus NEEDED.
 #   4. SIMULATION: `apt-get -s remove --autoremove CANDIDATES`. It must remove nothing in NEEDED and
 #      nothing outside ALLOW (the candidates' own patterns, the 45 packages of the approved #37 install,
-#      and the toolchain's usual dependencies). Anything else, and it refuses. In a dry run the manual
-#      marks are not made, so the simulation may list a needed package: it is reported as protected, and
-#      the apply simulates again after marking.
+#      and the few libraries cmake and protobuf-compiler pull in). Anything else, and it refuses; a
+#      package of the OS image group (above) is named as that. A dry run changes no marks, but
+#      simulates as if they were made: it gives apt a copy of its extended_states (the auto-installed
+#      list) without the needed packages, which is what `apt-mark manual` would do. (Without a readable
+#      extended_states it falls back to reporting a needed package in the simulation as "protected".)
 #   5. APPLY: `apt-get remove --autoremove -y CANDIDATES` -- the very transaction that was shown, no
 #      purge, no other autoremove -- then ldd of every program again and `systemctl is-active` of roverd
 #      and rovercam, reported; any program missing a library or a service that stopped is a failure.
@@ -31,7 +41,7 @@
 # there and how big it is.
 #
 # Exit status: 0 ok (dry run: nothing is in the way); 1 refused or failed; 2 a dry run that would refuse; 64 bad call.
-# Environment, for tests only: PREFIX, OPENCV_TREE, SUDO, DPKG_QUERY, DPKG, APT_GET, APT_MARK, LDD, SYSTEMCTL.
+# Environment, for tests only: PREFIX, OPENCV_TREE, SUDO, DPKG_QUERY, DPKG, APT_GET, APT_MARK, LDD, SYSTEMCTL, EXTENDED_STATES.
 set -u
 LC_ALL=C; export LC_ALL
 DEBIAN_FRONTEND=noninteractive; export DEBIAN_FRONTEND
@@ -44,6 +54,7 @@ dpkg=${DPKG:-dpkg}
 apt_get=${APT_GET:-apt-get}
 apt_mark=${APT_MARK:-apt-mark}
 ldd=${LDD:-ldd}
+ext=${EXTENDED_STATES:-/var/lib/apt/extended_states}
 systemctl=${SYSTEMCTL:-systemctl}
 
 apply=0
@@ -55,11 +66,13 @@ esac
 [ $# -le 1 ] || { echo "usage: remove-build-tools.sh [--apply]" >&2; exit 64; }
 
 # What may be removed: the patterns that make a package a candidate...
-CAND='^(g\+\+|gcc|cpp|build-essential|make|cmake|cmake-data|protobuf-compiler|ninja-build|binutils|binutils-aarch64-linux-gnu|(g\+\+|gcc|cpp)-[0-9]+|(g\+\+|gcc|cpp)-[0-9]+-aarch64-linux-gnu|(g\+\+|gcc|cpp)-aarch64-linux-gnu|lib.*-dev|linux-libc-dev|libopencv.*)$'
+CAND='^(cmake|cmake-data|protobuf-compiler|libprotobuf-dev|libzenohc-dev|libzenohcpp-dev|libeigen3-dev|libtbb-dev|libturbojpeg0-dev|libopencv-.*)$'
+# The Raspberry Pi OS image's own toolchain and firmware tools: never removed; a simulation that would is refused by name.
+OS_GROUP='^(build-essential|binutils.*|gcc.*|g\+\+.*|cpp.*|make|libc6-dev|libc-dev-bin|linux-libc-dev|linux-headers.*|linux-kbuild.*|libgcc-.*-dev|libstdc\+\+-.*-dev|rpi-.*|rpieeprom.*|librpieeprom.*|flashrom|libftdi1.*|libjaylink0|fakeroot|libfakeroot|pahole|dpkg-dev|libdpkg-perl|libalgorithm-.*|libfile-fcntllock-perl|patch|python3-pycryptodome|sq|rpcsvc-proto|libcrypt-dev)$'
 # ...and the packages the simulation may remove besides them: the 45 of the approved #37 install (the OpenCV
 # 4.10 runtime and its Mesa/LLVM/TBB/BLAS dependencies, rover-bot-37-pi-vision-libs.pins.txt; not libturbojpeg0, which
 # stays), and what a compiler, binutils and cmake pull in. Anything else in a simulation is a refusal.
-ALLOW_EXTRA='^(libblas3|libgfortran5|liblapack3|libx11-xcb1|libxcb-dri3-0|libxcb-shm0|libdrm-amdgpu1|libz3-4|libllvm19|libsensors-config|libsensors5|libxcb-present0|libxcb-randr0|libxcb-sync1|libxcb-xfixes0|libxshmfence1|mesa-libgallium|libwayland-server0|libgbm1|libglvnd0|libvulkan1|libgl1-mesa-dri|libxcb-glx0|libxxf86vm1|libglx-mesa0|libglx0|libhwloc15|libtbbbind-2-5|libtbbmalloc2|libtbb12|libopencv.*|binutils-common|libbinutils|libctf0|libctf-nobfd0|libgprofng0|libsframe1|libjansson4|libisl23|libmpc3|libmpfr6|libcc1-0|libgomp1|libitm1|libatomic1|libasan8|liblsan0|libtsan2|libubsan1|libhwasan0|libc-dev-bin|libc-devtools|rpcsvc-proto|dpkg-dev|libdpkg-perl|patch|libarchive13t64|libjsoncpp[0-9]*|librhash[0-9]*|libuv1t64|libprotoc[0-9.]*|libprotobuf-lite[0-9.]*|libgcc-[0-9]+-dev|libstdc\+\+-[0-9]+-dev)$'
+ALLOW_EXTRA='^(libblas3|libgfortran5|liblapack3|libx11-xcb1|libxcb-dri3-0|libxcb-shm0|libdrm-amdgpu1|libz3-4|libllvm19|libsensors-config|libsensors5|libxcb-present0|libxcb-randr0|libxcb-sync1|libxcb-xfixes0|libxshmfence1|mesa-libgallium|libwayland-server0|libgbm1|libglvnd0|libvulkan1|libgl1-mesa-dri|libxcb-glx0|libxxf86vm1|libglx-mesa0|libglx0|libhwloc15|libtbbbind-2-5|libtbbmalloc2|libtbb12|libopencv-.*|libarchive13t64|libjsoncpp[0-9]*|librhash[0-9]*|libuv1t64|libprotoc[0-9.]*t64|libprotobuf-lite[0-9.]*t64|zlib1g-dev)$'
 # The runtime libraries that stay (the cross-built programs, bench and the tests link them).
 KEEP='libzenohc libprotobuf32t64 libturbojpeg0 libstdc++6 libgcc-s1 zlib1g libc6'
 
@@ -111,6 +124,7 @@ sort -u "$work/paths" -o "$work/paths"
 while read -r path; do
   [ -n "$path" ] || continue
   out=$("$dpkg" -S "$path" 2>/dev/null < /dev/null) || out=$("$dpkg" -S "$(readlink -f "$path" 2>/dev/null || echo "$path")" 2>/dev/null < /dev/null) || out=""
+  out=$(echo "$out" | grep -v '^diversion by ' || true)   # a diverted file also prints "diversion by PKG from/to" lines
   if [ -z "$out" ]; then echo "$path" >> "$work/unowned"; continue; fi
   echo "$out" | sed -e 's/: \/.*$//' | tr ',' '\n' | sed -e 's/^ *//' -e 's/:.*$//' >> "$work/needed"
 done < "$work/paths"
@@ -139,18 +153,29 @@ sed 's/^/  remove: /' "$work/cand"
 
 # --- 4. the simulation, and what it may and may not touch ---
 simulate() {
-  # shellcheck disable=SC2046
-  "$apt_get" -s remove --autoremove $(cat "$work/cand") < /dev/null > "$work/sim.txt" 2>&1 || return 1
+  opt=""
+  emulated=0
+  if [ "$apply" != 1 ] && [ -r "$ext" ]; then
+    # What `apt-mark manual` would do, without doing it: apt reads its auto-installed list from a copy
+    # without the needed packages.
+    awk -v list="$(cat "$work/needed")" 'BEGIN { RS = ""; FS = "\n"; n = split(list, a, "\n"); for (i = 1; i <= n; i++) skip[a[i]] = 1 }
+      { name = ""; for (i = 1; i <= NF; i++) if ($i ~ /^Package: /) name = substr($i, 10); if (!(name in skip)) print $0 "\n" }' "$ext" > "$work/extended_states"
+    opt="-o Dir::State::extended_states=$work/extended_states"
+    emulated=1
+  fi
+  # shellcheck disable=SC2046,SC2086
+  "$apt_get" -s remove --autoremove $opt $(cat "$work/cand") < /dev/null > "$work/sim.txt" 2>&1 || return 1
   grep '^Remv ' "$work/sim.txt" | awk '{ print $2 }' | sed 's/:.*//' | sort -u > "$work/sim.remv"
 }
 verdict() {   # fills sim.bad (needed) and sim.out (not allowed); true when both are empty
-  : > "$work/sim.bad"; : > "$work/sim.out"
+  : > "$work/sim.bad"; : > "$work/sim.out"; : > "$work/sim.os"
   while read -r r; do
     [ -n "$r" ] || continue
     if grep -qx "$r" "$work/needed"; then echo "$r" >> "$work/sim.bad"
+    elif echo "$r" | grep -Eq "$OS_GROUP"; then echo "$r" >> "$work/sim.os"
     elif ! echo "$r" | grep -Eq "$CAND" && ! echo "$r" | grep -Eq "$ALLOW_EXTRA"; then echo "$r" >> "$work/sim.out"; fi
   done < "$work/sim.remv"
-  [ ! -s "$work/sim.bad" ] && [ ! -s "$work/sim.out" ]
+  [ ! -s "$work/sim.bad" ] && [ ! -s "$work/sim.out" ] && [ ! -s "$work/sim.os" ]
 }
 
 if [ "$apply" = 1 ]; then
@@ -164,17 +189,21 @@ sed 's/^/  would remove: /' "$work/sim.remv"
 grep -E 'disk space' "$work/sim.txt" | sed 's/^/  /'
 
 refuse=0
+exact=0
+{ [ "$apply" = 1 ] || [ "$emulated" = 1 ]; } && exact=1
+[ "$emulated" = 0 ] || say "(dry run: simulated as if the needed packages were already marked manual, which is what --apply does first; nothing is marked now)"
 if ! verdict; then
-  if [ "$apply" = 1 ]; then refuse=1; else
-    # a dry run made no marks: a needed package the simulation lists is what the marks protect
-    if [ -s "$work/sim.out" ]; then refuse=1; fi
-  fi
+  # Without the emulation a dry run cannot tell a needed package from a removable one: only the others refuse.
+  if [ "$exact" = 1 ] || [ -s "$work/sim.out" ] || [ -s "$work/sim.os" ]; then refuse=1; fi
   if [ -s "$work/sim.bad" ]; then
-    if [ "$apply" = 1 ]; then
+    if [ "$exact" = 1 ]; then
       say "REFUSED: the simulation would remove packages the programs need:"; sed 's/^/  needed: /' "$work/sim.bad"
     else
       say "the simulation lists packages the programs need (the apply marks them manual first, then simulates again):"; sed 's/^/  protected: /' "$work/sim.bad"
     fi
+  fi
+  if [ -s "$work/sim.os" ]; then
+    say "REFUSED: the simulation would remove packages of the Raspberry Pi OS image (its toolchain and firmware tools), which this script never removes:"; sed 's/^/  OS image: /' "$work/sim.os"
   fi
   if [ -s "$work/sim.out" ]; then
     say "REFUSED: the simulation would remove packages that are not on this script's allow-list:"; sed 's/^/  not allowed: /' "$work/sim.out"
