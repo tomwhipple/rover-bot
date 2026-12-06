@@ -39,7 +39,7 @@ opencv_tarball=${OPENCV_TARBALL:-$HOME/rover-data/opencv-src/5.1.0/opencv-5.1.0.
 dry=${CROSS_DRY_RUN:-0}
 
 usage() {
-  echo "usage: cross.sh image | fetch-zenoh | build | opencv | tag | inspect | maint DIR | verify" >&2
+  echo "usage: cross.sh image | fetch-zenoh | build | opencv | tag | inspect | maint DIR | maint-all DIR | checks | verify" >&2
   exit 64
 }
 die() { echo "cross: $*" >&2; exit 1; }
@@ -105,18 +105,21 @@ container() {
     "$@"
 }
 
+# Shell code run inside the image: the sha256 manifest (sorted, `sha256sum -c` form, run from that
+# directory) of every maintainer script, triggers and config file in dpkg's info directory.
+all_manifest=' cd /var/lib/dpkg/info && for f in *.preinst *.postinst *.prerm *.postrm *.triggers *.config; do [ -f "$f" ] && [ ! -L "$f" ] && echo "$f"; done | LC_ALL=C sort | while read -r f; do sha256sum "$f"; done'
+
 # Refuses any image but the pinned one (image.pin), and checks, inside it with no network, that the
-# maintainer-script manifest is the one that was reviewed and that the image holds exactly the scripts
-# and triggers files it lists, and no .config script.
+# maintainer-script manifest of the plan packages and the manifest of ALL the image's maintainer
+# scripts are the ones that were read (count and hash of each).
 verify_image() {
   t=$(tag)
   [ -r "$(pinfile)" ] || die "no readable $(pinfile)"
-  read -r pin_id pin_sha pin_n _ <<EOF
-$(grep -Ev '^[[:space:]]*(#|$)' "$(pinfile)" | head -n 1)
-EOF
-  [ -n "$pin_n" ] || die "$(pinfile) has no pin line"
+  pin_id=$(pin_line image 2); pin_sha=$(pin_line plan 2); pin_n=$(pin_line plan 3)
+  all_sha=$(pin_line all 2); all_n=$(pin_line all 3)
+  [ -n "$pin_id" ] && [ -n "$pin_n" ] && [ -n "$all_n" ] || die "$(pinfile) lacks an image, plan or all line"
   if [ "$dry" = 1 ]; then
-    echo "+ verify $t is $pin_id; maintscripts.sha256 is $pin_sha with $pin_n lines; no .config scripts"
+    echo "+ verify $t is $pin_id; maintscripts.sha256 is $pin_sha with $pin_n lines; all $all_n files hash to $all_sha"
     return 0
   fi
   id=$(image_id "$t") || die "no image $t (make cross-image)"
@@ -125,20 +128,18 @@ EOF
     cd /usr/share/rover-cross || exit 1
     echo "sha $(sha256sum maintscripts.sha256 | cut -d" " -f1)"
     echo "listed $(wc -l < maintscripts.sha256 | tr -d " ")"
-    n=0; for f in /var/lib/dpkg/info/*.preinst /var/lib/dpkg/info/*.postinst /var/lib/dpkg/info/*.prerm /var/lib/dpkg/info/*.postrm /var/lib/dpkg/info/*.triggers; do [ -e "$f" ] && n=$((n + 1)); done
-    echo "present $n"
-    c=0; for f in /var/lib/dpkg/info/*.config; do [ -e "$f" ] && c=$((c + 1)); done
-    echo "config $c"
-    t=0; for f in /var/lib/dpkg/info/*.templates; do [ -e "$f" ] && t=$((t + 1)); done
-    echo "templates $t"') || die "could not inspect the image"
+    echo "allsha $('"$all_manifest"' | sha256sum | cut -d" " -f1)"
+    echo "allcount $('"$all_manifest"' | wc -l | tr -d " ")"') || die "could not inspect the image"
   say "verify: $(echo "$got" | tr '\n' ' ')"
   [ "$(echo "$got" | sed -n 's/^sha //p')" = "$pin_sha" ] || die "maintscripts.sha256 in the image is not the reviewed $pin_sha"
   [ "$(echo "$got" | sed -n 's/^listed //p')" = "$pin_n" ] || die "maintscripts.sha256 lists a different number of files than the $pin_n reviewed"
-  [ "$(echo "$got" | sed -n 's/^present //p')" = "$pin_n" ] || die "the image's /var/lib/dpkg/info holds $(echo "$got" | sed -n 's/^present //p') maintainer-script and triggers files, not the $pin_n listed"
-  [ "$(echo "$got" | sed -n 's/^config //p')" = 0 ] || die "the image has .config scripts"
-  say "verify: image $id and its maintainer scripts are the reviewed ones"
+  [ "$(echo "$got" | sed -n 's/^allcount //p')" = "$all_n" ] || die "the image holds $(echo "$got" | sed -n 's/^allcount //p') maintainer-script, triggers and config files, not the $all_n reviewed"
+  [ "$(echo "$got" | sed -n 's/^allsha //p')" = "$all_sha" ] || die "the hashes of all the image's maintainer scripts are not the reviewed $all_sha"
+  say "verify: image $id and all its maintainer scripts are the reviewed ones"
 }
 pinfile() { echo "$here/image.pin"; }
+# pin_line KEY FIELD: field FIELD (1-based) of the image.pin line that starts with KEY.
+pin_line() { grep -Ev '^[[:space:]]*(#|$)' "$(pinfile)" | awk -v k="$1" -v n="$2" '$1 == k { print $n; exit }'; }
 
 [ $# -ge 1 ] || usage
 cmd=$1; shift
@@ -150,7 +151,7 @@ case $cmd in
     t=$(tag)
     say "building $t (network: the base image pull and apt, from snapshot.debian.org)"
     # --builder default: the docker driver, never a docker-container buildx builder (review condition 9).
-    run "$docker" build --builder default --provenance=false --sbom=false -t "$t" -f "$here/Dockerfile" "$here"
+    run "$docker" build --builder default --progress=plain --provenance=false --sbom=false -t "$t" -f "$here/Dockerfile" "$here"
     say "image $t: id $(image_id "$t")"
     ;;
 
@@ -227,6 +228,45 @@ case $cmd in
       -e OPENCV_BUILD_ROOT=/work/opencv -e OPENCV_JOBS="$(jobs)" -e CMAKE=/usr/bin/cmake \
       "$t" bash /src/pi/build-opencv.sh -j "$(jobs)" --out /out/opencv-5.1.0 /dl/opencv-5.1.0.tar.gz /opt/rover/opencv-5.1.0 pi-cross
     check_out
+    ;;
+
+  maint-all) # maint-all DIR: EVERY maintainer script, triggers and config file of the image, unchanged, into DIR/scripts
+    [ $# -eq 1 ] || usage
+    m=$1
+    t=$(tag)
+    [ "$dry" != 1 ] || { echo "+ $docker run --network none ... $t (all maintainer scripts into $m/scripts, maintscripts-all.sha256, which-set.txt)"; exit 0; }
+    verify_image
+    [ ! -e "$m" ] || [ -z "$(ls -A "$m")" ] || die "$m exists and is not empty"
+    mkdir -p "$m/scripts"
+    img="$docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only $t"
+    { echo "image $t id $(image_id "$t")"; $img cat /usr/share/rover-cross/compiler.txt; } > "$m/image.txt"
+    $img cat /usr/share/rover-cross/installed.txt > "$m/installed.txt"
+    $img sh -c "$all_manifest" > "$m/maintscripts-all.sha256"
+    $img cat /usr/share/rover-cross/maintscripts.sha256 > "$m/maintscripts-plan.sha256"
+    # The files themselves, byte for byte, as a tar stream (names have no spaces: the manifest is the list).
+    # shellcheck disable=SC2046
+    $img sh -c 'cd /var/lib/dpkg/info && tar -cf - "$@"' sh $(awk '{ print $2 }' "$m/maintscripts-all.sha256") > "$m/scripts.tar"
+    tar -tvf "$m/scripts.tar" | awk '$1 !~ /^-/ { bad = 1 } END { exit bad }' || die "the scripts tar holds something that is not a regular file"
+    tar -xf "$m/scripts.tar" -C "$m/scripts" --no-same-owner --no-same-permissions
+    ( cd "$m/scripts" && sha256sum -c --quiet ../maintscripts-all.sha256 ) || die "the extracted scripts do not match the manifest"
+    [ "$(find "$m/scripts" -type f | wc -l)" = "$(wc -l < "$m/maintscripts-all.sha256")" ] || die "the extraction holds other files than the manifest lists"
+    awk 'NR == FNR { plan[$2] = $1; next } { print ($2 in plan && plan[$2] == $1 ? "plan " : "base ") $2 }' "$m/maintscripts-plan.sha256" "$m/maintscripts-all.sha256" > "$m/which-set.txt"
+    say "$(wc -l < "$m/maintscripts-all.sha256") files in $m/scripts: $(grep -c '^plan ' "$m/which-set.txt") plan, $(grep -c '^base ' "$m/which-set.txt") base; maintscripts-all.sha256 sha256 $(sha256sum "$m/maintscripts-all.sha256" | cut -d' ' -f1)"
+    ;;
+
+  checks)    # the build's own checks, again, in the existing image with no network (as the Dockerfile ran them)
+    [ $# -eq 0 ] || usage
+    t=$(tag)
+    run "$docker" run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp "$t" sh -c '
+      set -eu
+      d=/usr/share/rover-cross
+      dpkg-query -W -f "\${Package}:\${Architecture}=\${Version}\n" | sort > /tmp/installed.txt
+      cmp /tmp/installed.txt $d/installed.txt && echo "installed package list equals the one recorded at build"
+      sh $d/check-plan.sh installed $d/install-plan.txt < /tmp/installed.txt
+      cp -r $d/base /tmp/base
+      sh $d/check-install.sh compare /tmp/base
+      echo "maintscripts.sha256 (plan packages): $(sha256sum $d/maintscripts.sha256 | cut -d" " -f1), $(wc -l < $d/maintscripts.sha256) files"
+      echo "all maintainer scripts: $('"$all_manifest"' | sha256sum | cut -d" " -f1), $('"$all_manifest"' | wc -l) files"'
     ;;
 
   unlisted)  # the maintainer-script, triggers and config files in the image that maintscripts.sha256 does not list

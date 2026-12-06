@@ -327,7 +327,9 @@ bad=$(grep -Ev '^[[:space:]]*(#|$)' $d/zenoh.pins | grep -Ev '^[0-9a-f]{64}  [A-
 grep -Fq 'sha256sum -c "$d/index-pins.txt"' "$t/Dockerfile.code" || fail "pins: the Dockerfile does not check the InRelease hashes"
 grep -Fq 'check-install.sh" compare' "$t/Dockerfile.code" || fail "pins: the Dockerfile does not check for new setuid/cron/systemd files"
 grep -Fq 'maintscripts.sha256' "$t/Dockerfile.code" || fail "pins: the Dockerfile does not record the maintainer scripts"
-grep -Ev '^[[:space:]]*(#|$)' $d/image.pin | grep -Eq '^sha256:[0-9a-f]{64} [0-9a-f]{64} [0-9]+$' || fail "pins: image.pin is not 'image-id maintscripts-sha256 count'"
+grep -Ev '^[[:space:]]*(#|$)' $d/image.pin > "$t/image.pin.code"
+grep -Eq '^image sha256:[0-9a-f]{64}$' "$t/image.pin.code" || fail "pins: image.pin has no 'image sha256:ID' line"
+[ "$(grep -Ec '^(plan|all) [0-9a-f]{64} [0-9]+$' "$t/image.pin.code")" = 2 ] || fail "pins: image.pin lacks a 'plan HASH COUNT' or an 'all HASH COUNT' line"
 run env CROSS_DRY_RUN=1 sh $d/cross.sh verify
 expect_rc 0 "cross: verify under a dry run"
 has "maintscripts.sha256 is" "cross: verify names the reviewed hash"
