@@ -96,7 +96,13 @@ record's full runs (18 mm and 2.2 deg on the bare line, 24 mm and 0.2 deg into t
   183), the `Header.seq` has no gap, and the 15 Hz is the twin's frame rate (`rover_twin.py` renders 14.91/s here).
 * `stamp_ns` converted to the boot clock lands on the truth log's frame time to within the test's
   resolution: the largest difference over a run is under 0.01 ms (the test allows 2 ms). A pose reached the
-  client 27 ms after its frame's exposure on average and always within the test's 250 ms.
+  client 27 ms after its frame's exposure on average (the first pose of a run took 130 ms in the gate's sandbox;
+  the test allows 450 ms).
+* **The gate's sandbox found a topology fact.** In `rover-gate`'s private network namespace (loopback only) the
+  test's client first received nothing: peers are meshed by gossip, which advertises only addresses on real
+  interfaces, so a client that connects to `roverd` alone never learns where `roverslam` is. The twin now gives
+  `roverslam` a loopback listen port and the test client connects to both. On the Pi's LAN scouting and gossip find
+  each other, as for every other adapter; not tested there.
 * With a recording (the `line_bare` run) the bus pose equals the filter's own `odom.csv` row for the same frame to
   0.0005 mm and 0.00005 deg at worst, i.e. float32 and the csv's rounding: the encoder and publisher lose nothing.
 * **STUCK reaches the bus** in the kerb run: first at 7.24 to 7.31 s of the 12.2, which is 0.5 s after the body

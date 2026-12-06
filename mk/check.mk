@@ -48,7 +48,7 @@ tidy: _roverd_units $(ROVERSLAM_BIN) ## clang-tidy (.clang-tidy) over the firmwa
 	$(CLANG_TIDY) -quiet pi/rovercam.cpp -- $(TIDY_STD) -pthread
 	$(CLANG_TIDY) -quiet pi/test_capture_stamps.cpp -- $(TIDY_STD)
 	$(CLANG_TIDY) -quiet pi/imu/imu_dump.cpp pi/imu/test_bno08x.cpp -- $(TIDY_STD)
-	$(CLANG_TIDY) -quiet pi/slam/slam_info.cpp pi/slam/test_spsc_ring.cpp pi/slam/test_frame_source.cpp pi/slam/test_recorder.cpp pi/slam/test_geometry.cpp pi/slam/test_inputs.cpp pi/slam/test_odometry.cpp pi/slam/test_pose_encode.cpp pi/slam/test_single_owner.cpp --$(TIDY_STD) -pthread
+	$(CLANG_TIDY) -quiet pi/slam/slam_info.cpp pi/slam/test_spsc_ring.cpp pi/slam/test_frame_source.cpp pi/slam/test_recorder.cpp pi/slam/test_geometry.cpp pi/slam/test_inputs.cpp pi/slam/test_odometry.cpp pi/slam/test_pose_encode.cpp pi/slam/test_single_owner.cpp -- $(TIDY_STD) -pthread
 	$(CLANG_TIDY) -quiet -p $(ROVERSLAM_BUILD) pi/slam/main.cpp
 	@if [ -n "$(_slam_cv)" ]; then $(CLANG_TIDY) -quiet -p $(ROVERSLAM_BUILD) pi/slam/slam_replay.cpp pi/slam/slam_cut.cpp pi/slam/tracker_factory.cpp pi/slam/test_front_end.cpp pi/slam/test_replay.cpp; fi
 	$(CLANG_TIDY) -quiet -p $(ROVERD_BUILD) $(CPP_TIDY_ROVERD)
