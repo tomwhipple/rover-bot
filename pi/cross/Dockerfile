@@ -21,16 +21,19 @@
 FROM docker.io/library/debian@sha256:1c2fd3096624441883bc13fd646c376664b3ee8a990fde0f6246e567349512e9
 
 COPY snapshot.sources /usr/share/rover-cross/snapshot.sources
-COPY packages.txt install-plan.txt check-plan.sh /usr/share/rover-cross/
+COPY packages.txt install-plan.txt index-pins.txt check-plan.sh check-install.sh /usr/share/rover-cross/
 
 RUN set -eu; \
     export DEBIAN_FRONTEND=noninteractive; \
     d=/usr/share/rover-cross; \
+    sh "$d/check-install.sh" record /usr/share/rover-cross/base; \
     rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; \
     cp "$d/snapshot.sources" /etc/apt/sources.list.d/rover-snapshot.sources; \
     printf 'Acquire::Retries "5";\nAcquire::AllowInsecureRepositories "false";\nAPT::Install-Recommends "false";\nAPT::Install-Suggests "false";\n' > /etc/apt/apt.conf.d/90rover; \
     dpkg --add-architecture arm64; \
     apt-get update; \
+    [ "$(ls /var/lib/apt/lists/*_InRelease | wc -l)" = 3 ]; \
+    (cd /var/lib/apt/lists && sha256sum -c "$d/index-pins.txt"); \
     xargs -a "$d/packages.txt" apt-get -s install > /tmp/sim.txt; \
     sh "$d/check-plan.sh" sim /tmp/sim.txt "$d/install-plan.txt"; \
     xargs -a "$d/packages.txt" apt-get install -y; \
@@ -41,6 +44,8 @@ RUN --network=none set -eu; \
     d=/usr/share/rover-cross; \
     dpkg-query -W -f '${Package}:${Architecture}=${Version}\n' | sort > "$d/installed.txt"; \
     sh "$d/check-plan.sh" installed "$d/install-plan.txt" < "$d/installed.txt"; \
+    sh "$d/check-install.sh" compare "$d/base"; \
+    sh "$d/check-install.sh" maint "$d/install-plan.txt" "$d/maintscripts.sha256"; \
     aarch64-linux-gnu-g++ --version | head -n 1 > "$d/compiler.txt"; \
     cmake --version | head -n 1 >> "$d/compiler.txt"; \
     useradd --create-home --uid 1000 --shell /usr/sbin/nologin builder

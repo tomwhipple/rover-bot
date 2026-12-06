@@ -6,7 +6,8 @@
 #   usage: manifest.sh OUTDIR FILE...     FILE are paths under OUTDIR; the manifest is OUTDIR/manifest
 #   ROVER_COMMIT, RC_COMMIT   40 hex digits: this repo's commit and robo-control's (required)
 #   ROVER_DIRTY, RC_DIRTY     0 or 1: whether the built sources differed from them (default 0)
-#   CROSS_IMAGE               the image the build ran in: tag and id, free text (default: unknown)
+#   CROSS_IMAGE               the image the build ran in: tag and image id, one line (default: unknown)
+#   CROSS_NOTE                a one-line note for the manifest (e.g. NOT DEPLOYABLE ...), default none
 #   CROSS_TOOLCHAIN           the compiler's version line (default: unknown)
 #   CROSS_FLAGS               the flags the programs were built with (default: unknown)
 #   SOURCE_DATE_EPOCH         if set, the build time is this (a reproducible build); else the clock
@@ -33,7 +34,8 @@ rover_dirty=${ROVER_DIRTY:-0}; rc_dirty=${RC_DIRTY:-0}
 flag01 "$rover_dirty" || die "ROVER_DIRTY must be 0 or 1"
 flag01 "$rc_dirty" || die "RC_DIRTY must be 0 or 1"
 image=${CROSS_IMAGE:-unknown}; tool=${CROSS_TOOLCHAIN:-unknown}; flags=${CROSS_FLAGS:-unknown}
-single "$image" && single "$tool" && single "$flags" || die "CROSS_IMAGE, CROSS_TOOLCHAIN and CROSS_FLAGS must be one line each"
+note=${CROSS_NOTE:-}
+single "$image" && single "$tool" && single "$flags" && single "$note" || die "CROSS_IMAGE, CROSS_TOOLCHAIN, CROSS_FLAGS and CROSS_NOTE must be one line each"
 
 if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
   built=$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
@@ -52,6 +54,7 @@ trap 'rm -f "$tmp"' EXIT
   echo "toolchain=$tool"
   echo "flags=$flags"
   echo "built_at=$built"
+  [ -z "$note" ] || echo "note=$note"
   for f in "$@"; do
     case $f in /*|*..*|*[[:space:]]*) die "file names are plain paths under OUTDIR, not '$f'" ;; esac
     [ -f "$out/$f" ] || die "$out/$f is not a file"

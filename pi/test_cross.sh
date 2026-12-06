@@ -38,11 +38,28 @@ Reading package lists...
 Inst cmake (3.31.6-2 Debian:13.8/stable [amd64])
 Inst libc6:arm64 (2.41-12+deb13u5 Debian:13.8/stable [arm64])
 Inst libprotobuf32t64 [3.21.12-10] (3.21.12-11+deb13u1 Debian:13.8/stable [amd64])
+Inst libprotobuf32t64:arm64 (3.21.12-11+deb13u1 Debian:13.8/stable [arm64])
+Inst libstdc++6:arm64 (14.2.0-19 Debian:13.8/stable [arm64])
 Conf cmake (3.31.6-2 Debian:13.8/stable [amd64])
 EOS
 run sh $d/check-plan.sh sim "$t/sim.ok" "$t/plan"
-expect_rc 0 "plan: a subset, with an upgrade line"
-has "all in the reviewed plan" "plan: ok"
+expect_rc 0 "plan: exactly the plan, with an upgrade line"
+has "exactly the reviewed plan" "plan: ok"
+grep -v 'Inst libstdc' "$t/sim.ok" > "$t/sim.short"
+run sh $d/check-plan.sh sim "$t/sim.short" "$t/plan"
+expect_rc 1 "plan: a package of the plan that apt would not install"
+has "libstdc++6:arm64=14.2.0-19" "plan: short named"
+cp "$t/sim.ok" "$t/sim.remv"; echo "Remv bash [5.2-1]" >> "$t/sim.remv"
+run sh $d/check-plan.sh sim "$t/sim.remv" "$t/plan"
+expect_rc 1 "plan: a Remv line"
+has "remove" "plan: Remv named"
+cp "$t/sim.ok" "$t/sim.odd"; echo "Inst weird-line-without-version" >> "$t/sim.odd"
+run sh $d/check-plan.sh sim "$t/sim.odd" "$t/plan"
+expect_rc 1 "plan: an Inst line that does not parse"
+has "could not be parsed" "plan: unparsed named"
+cp "$t/sim.ok" "$t/sim.dup"; echo "Inst cmake (3.31.6-2 Debian:13.8/stable [amd64])" >> "$t/sim.dup"
+run sh $d/check-plan.sh sim "$t/sim.dup" "$t/plan"
+expect_rc 1 "plan: a repeated Inst line"
 cp "$t/sim.ok" "$t/sim.extra"; echo "Inst curl (8.14.1-2 Debian:13.8/stable [amd64])" >> "$t/sim.extra"
 run sh $d/check-plan.sh sim "$t/sim.extra" "$t/plan"
 expect_rc 1 "plan: a package that is not in it"
@@ -105,22 +122,24 @@ expect_rc 64 "manifest: no files"
 mkdir "$t/fake" "$t/lists"
 cat > "$t/fake/readelf" <<'EOS'
 #!/bin/sh
-# Stand-in: the answer for FILE comes from FILE.h (-h), FILE.d (-d) and FILE.s (--dyn-syms).
+# Stand-in: the answer for FILE comes from FILE.h (-h), FILE.l (-l), FILE.d (-d) and FILE.v (-V).
 for a; do f=$a; done
 case $1 in
   -h) cat "$f.h" ;;
+  -l) cat "$f.l" ;;
   -d) cat "$f.d" ;;
-  --dyn-syms) cat "$f.s" ;;
+  -V) cat "$f.v" ;;
 esac
 EOS
 chmod +x "$t/fake/readelf"
 cp $d/allowed-needed.txt $d/pi-abi.txt "$t/lists/"
-elf() {   # elf NAME MACHINE "NEEDED..." "SYMBOLS..."
+elf() {   # elf NAME MACHINE "NEEDED..." "SYMBOL@VERSION..." (only the version is looked at)
   printf '  Class:                             ELF64\n  Machine:                           %s\n' "$2" > "$t/fake/$1.h"
+  printf 'Program Headers:\n  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align\n  INTERP         0x000238 0x0000000000000238 0x0000000000000238 0x00001b 0x00001b R   0x1\n      [Requesting program interpreter: /lib/ld-linux-aarch64.so.1]\n  GNU_STACK      0x000000 0x0000000000000000 0x0000000000000000 0x000000 0x000000 RW  0x10\n' > "$t/fake/$1.l"
   : > "$t/fake/$1.d"
   for n in $3; do printf ' 0x0000000000000001 (NEEDED)             Shared library: [%s]\n' "$n" >> "$t/fake/$1.d"; done
-  : > "$t/fake/$1.s"
-  for s in $4; do printf '     1: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND %s\n' "$s" >> "$t/fake/$1.s"; done
+  printf "Version symbols section '.gnu.version' contains 2 entries:\n\nVersion needs section '.gnu.version_r' contains 1 entry:\n Addr: 0x0000000000000500  Offset: 0x000500  Link: 6 (.dynstr)\n  000000: Version: 1  File: libc.so.6  Cnt: 1\n" > "$t/fake/$1.v"
+  for s in $4; do printf '  0x0010:   Name: %s  Flags: none  Version: 3\n' "${s#*@}" >> "$t/fake/$1.v"; done
   : > "$t/fake/$1"
 }
 chk() { run env READELF="$t/fake/readelf" CROSS_DIR="$t/lists" sh $d/check-binaries.sh "$@"; }
@@ -149,6 +168,32 @@ elf rp AArch64 "libc.so.6" "memcpy@GLIBC_2.17"
 printf ' 0x000000000000001d (RUNPATH)            Library runpath: [/work/zenoh-root/usr/lib]\n' >> "$t/fake/rp.d"
 chk "$t/fake/rp"
 expect_rc 1 "elf: a RUNPATH"
+elf priv AArch64 "libc.so.6" "x@GLIBC_2.17 y@GLIBC_PRIVATE"
+chk "$t/fake/priv"
+expect_rc 1 "elf: GLIBC_PRIVATE"
+has "GLIBC_PRIVATE" "elf: private named"
+elf interp AArch64 "libc.so.6" "x@GLIBC_2.17"
+sed 's|/lib/ld-linux-aarch64.so.1|/lib/ld-musl-aarch64.so.1|' "$t/fake/interp.l" > "$t/fake/interp.l.new"; mv "$t/fake/interp.l.new" "$t/fake/interp.l"
+chk "$t/fake/interp"
+expect_rc 1 "elf: another program interpreter"
+has "ld-musl" "elf: interpreter named"
+elf stack AArch64 "libc.so.6" "x@GLIBC_2.17"
+sed 's/ RW  0x10/ RWE 0x10/' "$t/fake/stack.l" > "$t/fake/stack.l.new"; mv "$t/fake/stack.l.new" "$t/fake/stack.l"
+chk "$t/fake/stack"
+expect_rc 1 "elf: an executable stack"
+elf nostack AArch64 "libc.so.6" "x@GLIBC_2.17"
+grep -v GNU_STACK "$t/fake/nostack.l" > "$t/fake/nostack.l.new"; mv "$t/fake/nostack.l.new" "$t/fake/nostack.l"
+chk "$t/fake/nostack"
+expect_rc 1 "elf: no GNU_STACK header"
+elf textrel AArch64 "libc.so.6" "x@GLIBC_2.17"
+printf ' 0x0000000000000016 (TEXTREL)            0x0\n' >> "$t/fake/textrel.d"
+chk "$t/fake/textrel"
+expect_rc 1 "elf: TEXTREL"
+elf link AArch64 "libc.so.6" "x@GLIBC_2.17"
+ln -s good "$t/fake/linked"
+chk "$t/fake/linked"
+expect_rc 1 "elf: a symlink"
+has "symlink" "elf: symlink named"
 chk "$t/fake/nothing"
 expect_rc 1 "elf: a missing file"
 run sh $d/check-binaries.sh
@@ -173,6 +218,7 @@ expect_rc 0 "cross: image (dry run)"
 has "docker build" "cross: image"
 has "-t $tag" "cross: image tag"
 has "-f $PWD/$d/Dockerfile" "cross: image Dockerfile"
+has "--builder default" "cross: image builder (condition 9)"
 
 # A fake zenoh release and robo-control checkout.
 mkdir -p "$t/dl" "$t/rc/core" "$t/rc/schemas"
@@ -190,9 +236,17 @@ for want in "docker run --rm --network none" "--cap-drop ALL" "--security-opt no
             "-e RC_DIRTY=0" "$tag sh /src/pi/cross/inside-build.sh"; do
   has "$want" "cross: build command"
 done
+has "-e CROSS_IMAGE=$tag sha256:" "cross: the image id goes into the manifest (condition 8)"
+lacks "built-against" "cross: libzenohc is not shipped"
 lacks "--network host" "cross: build command"
 lacks "--privileged" "cross: build command"
 lacks ":/src:rw" "cross: build command"
+# Nothing under the output directory may be a symlink (condition 8).
+ln -s /etc/passwd "$t/out-dir/evil"
+run env $cenv sh $d/cross.sh build
+expect_rc 1 "cross: a symlink in the output directory"
+has "symlink" "cross: symlink named"
+rm -f "$t/out-dir/evil"
 # The zenoh zips are checked before anything runs: a wrong one, a missing one.
 printf 'zip a, changed' > "$t/dl/a.zip"
 run env $cenv sh $d/cross.sh build
@@ -252,5 +306,142 @@ missing=$(LC_ALL=C sort $d/packages.txt | comm -23 - "$t/plan.sorted" || true)
 # zenoh: the pins are sha256s of https URLs in the zenoh organisation.
 bad=$(grep -Ev '^[[:space:]]*(#|$)' $d/zenoh.pins | grep -Ev '^[0-9a-f]{64}  [A-Za-z0-9._-]+  https://github\.com/eclipse-zenoh/[A-Za-z0-9._/-]+$' || true)
 [ -z "$bad" ] || fail "pins: a zenoh pin that is not 'sha256  name  https://github.com/eclipse-zenoh/...': $bad"
+# Review conditions 2, 3 and 5: the reviewed 92-line plan, the three InRelease hashes the build checks, the Pi's libzenohc.so.
+[ "$(wc -l < $d/install-plan.txt | tr -d ' ')" = 92 ] || fail "pins: install-plan.txt is not the reviewed 92 lines"
+[ "$(LC_ALL=C sort $d/index-pins.txt | cut -c1-64 | tr '\n' ' ')" = "35bffe866a585bed8be2c801e5b84a84dedb7e8a9d87c37aef7f2f001dafcab1 417b4600953dd0cdcdce61867657c4016dc41158dcb9e28aa0f4891e14be4595 bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870 " ] || fail "pins: index-pins.txt is not the three reviewed InRelease hashes"
+[ "$(grep -c '_InRelease$' $d/index-pins.txt)" = 3 ] || fail "pins: index-pins.txt names other than three InRelease files"
+grep -Fq 'sha256sum -c "$d/index-pins.txt"' "$t/Dockerfile.code" || fail "pins: the Dockerfile does not check the InRelease hashes"
+grep -Fq 'check-install.sh" compare' "$t/Dockerfile.code" || fail "pins: the Dockerfile does not check for new setuid/cron/systemd files"
+grep -Fq 'maintscripts.sha256' "$t/Dockerfile.code" || fail "pins: the Dockerfile does not record the maintainer scripts"
+grep -Fq '16792256  33d9deb105caa7352fa84722720f5ec1859fe1ed4300da6d30ee2699b8bd02f1  usr/lib/libzenohc.so' $d/zenoh-lib.pins || fail "pins: zenoh-lib.pins is not the Pi's libzenohc.so"
+grep -q 'toolchain_sha256)=' pi/build-opencv.sh || fail "pins: the OpenCV fast path ignores toolchain_sha256 (condition 10)"
+grep -q 'cat Dockerfile.*index-pins.txt.*check-install.sh' $d/cross.sh || fail "pins: the image tag does not hash index-pins.txt and check-install.sh"
+
+# --- 6. check-install.sh, on a made-up root -----------------------------------------------------------
+r=$t/root
+mkdir -p "$r/etc/cron.d" "$r/usr/bin" "$r/var/lib/dpkg/info"
+: > "$r/usr/bin/su"; chmod 4755 "$r/usr/bin/su"
+: > "$r/etc/cron.d/base"
+export ROOT=$r
+sh $d/check-install.sh record "$t/base" > "$t/out" 2>&1 || fail "install: record"
+run sh $d/check-install.sh compare "$t/base"
+expect_rc 0 "install: nothing added"
+: > "$r/usr/bin/newtool"; chmod 755 "$r/usr/bin/newtool"
+run sh $d/check-install.sh compare "$t/base"
+expect_rc 0 "install: a plain new file"
+: > "$r/usr/bin/sneaky"; chmod 2755 "$r/usr/bin/sneaky"
+run sh $d/check-install.sh compare "$t/base"
+expect_rc 1 "install: a new setgid file"
+has "sneaky" "install: setgid named"
+rm -f "$r/usr/bin/sneaky"
+mkdir -p "$r/etc/systemd/system"; : > "$r/etc/systemd/system/x.service"
+run sh $d/check-install.sh compare "$t/base"
+expect_rc 1 "install: a new systemd file"
+rm -f "$r/etc/systemd/system/x.service"
+: > "$r/etc/cron.d/new"
+run sh $d/check-install.sh compare "$t/base"
+expect_rc 1 "install: a new cron file"
+rm -f "$r/etc/cron.d/new"
+: > "$r/etc/ld.so.preload"
+run sh $d/check-install.sh compare "$t/base"
+expect_rc 1 "install: ld.so.preload"
+rm -f "$r/etc/ld.so.preload"
+run sh $d/check-install.sh compare "$t/nowhere"
+expect_rc 1 "install: no recorded base"
+i=$r/var/lib/dpkg/info
+printf '#!/bin/sh\nldconfig\n' > "$i/libc6:arm64.postinst"; printf 'activate-noawait ldconfig\n' > "$i/libc6:arm64.triggers"
+printf '#!/bin/sh\nexit 0\n' > "$i/cmake.postinst"; printf '#!/bin/sh\nexit 0\n' > "$i/unrelated.postinst"
+printf 'cmake=3.31.6-2\nlibc6:arm64=2.41-12\nzlib1g=1.3\n' > "$t/p"
+run sh $d/check-install.sh maint "$t/p" "$t/maint.sha"
+expect_rc 0 "install: maint"
+[ "$(wc -l < "$t/maint.sha" | tr -d ' ')" = 3 ] || fail "install: maint hashed $(wc -l < "$t/maint.sha") files, wanted 3 (cmake.postinst, libc6:arm64.postinst, .triggers)"
+grep -q 'libc6:arm64.triggers$' "$t/maint.sha" || fail "install: the triggers file is not hashed"
+! grep -q unrelated "$t/maint.sha" || fail "install: a package not in the plan was hashed"
+run sh $d/check-install.sh dump "$t/p"
+has "=== libc6:arm64.postinst ===" "install: dump header"
+has "activate-noawait ldconfig" "install: dump text"
+unset ROOT
+
+# --- 7. unpack-zenoh.sh, with made-up debs ---------------------------------------------------------------
+if command -v dpkg-deb >/dev/null 2>&1 && command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then
+  z=$t/z; mkdir -p "$z/pins/zenoh-md5sums" "$z/dl"
+  mkdeb() {   # mkdeb PACKAGE VERSION ARCH [FILE...]: $z/debs/PACKAGE.deb with those files (path:content)
+    p=$1 v=$2 a=$3; shift 3
+    rm -rf "$z/pkg"; mkdir -p "$z/pkg/DEBIAN" "$z/debs"
+    printf 'Package: %s\nVersion: %s\nArchitecture: %s\nMaintainer: t <t@t>\nDescription: test\n' "$p" "$v" "$a" > "$z/pkg/DEBIAN/control"
+    for fc in "$@"; do mkdir -p "$z/pkg/$(dirname "${fc%%:*}")"; printf '%s' "${fc#*:}" > "$z/pkg/${fc%%:*}"; done
+    chmod 755 "$z/pkg/DEBIAN"; chmod g-s "$z/pkg" "$z/pkg/DEBIAN"
+    : > "$z/pkg/DEBIAN/md5sums"
+    for fc in "$@"; do (cd "$z/pkg" && md5sum "${fc%%:*}" >> DEBIAN/md5sums); done
+    dpkg-deb -b "$z/pkg" "$z/debs/$p.deb" > /dev/null
+  }
+  build_zips() {   # the three packages, in two zips; $1 = the libzenohc.so content
+    mkdeb libzenohc 1.10.2 arm64 "usr/lib/libzenohc.so:$1"
+    mkdeb libzenohc-dev 1.10.2 arm64 "usr/lib/cmake/zenohc/zenohcConfig.cmake:c"
+    mkdeb libzenohcpp-dev 1.10.2 all "usr/lib/cmake/zenohcxx/zenohcxxConfig.cmake:cxx"
+    rm -f "$z/dl/c.zip" "$z/dl/cpp.zip"
+    (cd "$z/debs" && zip -q "$z/dl/c.zip" libzenohc.deb libzenohc-dev.deb && zip -q "$z/dl/cpp.zip" libzenohcpp-dev.deb)
+    printf '%s  c.zip  https://github.com/eclipse-zenoh/x/c.zip\n%s  cpp.zip  https://github.com/eclipse-zenoh/x/cpp.zip\n' \
+      "$(sha256sum "$z/dl/c.zip" | cut -d' ' -f1)" "$(sha256sum "$z/dl/cpp.zip" | cut -d' ' -f1)" > "$z/pins/zenoh.pins"
+  }
+  pin_lib() { printf '%s  %s  usr/lib/libzenohc.so\n' "$(printf '%s' "$1" | wc -c | tr -d ' ')" "$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)" > "$z/pins/zenoh-lib.pins"; }
+  unz() { run env PINS_DIR="$z/pins" sh $d/unpack-zenoh.sh "$z/dl" "$z/work" "$z/root"; }
+  build_zips "the library"; pin_lib "the library"
+  mkdir -p "$z/work/zenoh-zips"; : > "$z/work/zenoh-zips/stale.deb"
+  unz
+  expect_rc 0 "zenoh: three exact packages and the pinned library (a stale .deb in the work directory is cleared)"
+  [ "$(cat "$z/root.md5status")" = unchecked ] || fail "zenoh: md5status without committed md5sums"
+  has "must not be deployed" "zenoh: unchecked warning"
+  # The Pi's md5sums, committed: equal ones pass, a differing one fails.
+  for p in libzenohc libzenohc-dev libzenohcpp-dev; do dpkg-deb --ctrl-tarfile "$z/debs/$p.deb" | tar -xO ./md5sums > "$z/pins/zenoh-md5sums/$p.md5sums"; done
+  unz
+  expect_rc 0 "zenoh: md5sums equal to the Pi's"
+  [ "$(cat "$z/root.md5status")" = checked ] || fail "zenoh: md5status with committed md5sums"
+  printf 'd41d8cd98f00b204e9800998ecf8427e  usr/include/zenoh.h\n' > "$z/pins/zenoh-md5sums/libzenohc-dev.md5sums"
+  unz
+  expect_rc 1 "zenoh: md5sums that are not the Pi's"
+  has "not the Pi's" "zenoh: md5 named"
+  rm -f "$z/pins/zenoh-md5sums/libzenohc.md5sums" "$z/pins/zenoh-md5sums/libzenohc-dev.md5sums" "$z/pins/zenoh-md5sums/libzenohcpp-dev.md5sums"
+  pin_lib "the librarz"
+  unz
+  expect_rc 1 "zenoh: a libzenohc.so that is not the Pi's"
+  has "Pi's sha256" "zenoh: library hash named"
+  pin_lib "the library"
+  mkdeb libzenohc 1.10.2-1 arm64 "usr/lib/libzenohc.so:the library"
+  (cd "$z/debs" && rm -f "$z/dl/c.zip" && zip -q "$z/dl/c.zip" libzenohc.deb libzenohc-dev.deb)
+  printf '%s  c.zip  https://github.com/eclipse-zenoh/x/c.zip\n%s  cpp.zip  https://github.com/eclipse-zenoh/x/cpp.zip\n' \
+    "$(sha256sum "$z/dl/c.zip" | cut -d' ' -f1)" "$(sha256sum "$z/dl/cpp.zip" | cut -d' ' -f1)" > "$z/pins/zenoh.pins"
+  unz
+  expect_rc 1 "zenoh: another version string"
+  has "not 1.10.2" "zenoh: version named"
+  build_zips "the library"
+  mkdeb libzenohc-extra 1.10.2 arm64 "usr/share/x:x"
+  (cd "$z/debs" && rm -f "$z/dl/cpp.zip" && zip -q "$z/dl/cpp.zip" libzenohcpp-dev.deb libzenohc-extra.deb)
+  printf '%s  c.zip  https://github.com/eclipse-zenoh/x/c.zip\n%s  cpp.zip  https://github.com/eclipse-zenoh/x/cpp.zip\n' \
+    "$(sha256sum "$z/dl/c.zip" | cut -d' ' -f1)" "$(sha256sum "$z/dl/cpp.zip" | cut -d' ' -f1)" > "$z/pins/zenoh.pins"
+  unz
+  expect_rc 1 "zenoh: a fourth .deb"
+  has "exactly three" "zenoh: count named"
+  # The library as a symlink.
+  mkdeb libzenohc 1.10.2 arm64 "usr/lib/libzenohc.so.1:the library"
+  ln -s libzenohc.so.1 "$z/pkg/usr/lib/libzenohc.so"; dpkg-deb -b "$z/pkg" "$z/debs/libzenohc.deb" > /dev/null
+  mkdeb libzenohc-dev 1.10.2 arm64 "usr/lib/cmake/zenohc/zenohcConfig.cmake:c"
+  mkdeb libzenohcpp-dev 1.10.2 all "usr/lib/cmake/zenohcxx/zenohcxxConfig.cmake:cxx"
+  rm -f "$z/dl/c.zip" "$z/dl/cpp.zip"
+  (cd "$z/debs" && zip -q -y "$z/dl/c.zip" libzenohc.deb libzenohc-dev.deb && zip -q "$z/dl/cpp.zip" libzenohcpp-dev.deb)
+  printf '%s  c.zip  https://github.com/eclipse-zenoh/x/c.zip\n%s  cpp.zip  https://github.com/eclipse-zenoh/x/cpp.zip\n' \
+    "$(sha256sum "$z/dl/c.zip" | cut -d' ' -f1)" "$(sha256sum "$z/dl/cpp.zip" | cut -d' ' -f1)" > "$z/pins/zenoh.pins"
+  unz
+  expect_rc 1 "zenoh: libzenohc.so a symlink"
+  has "regular file" "zenoh: symlink named"
+else
+  echo "cross: zenoh unpack tests SKIPPED: need dpkg-deb, zip and unzip"
+fi
+
+# --- 8. the manifest's note ------------------------------------------------------------------------------
+mkdir "$t/o2"; printf 'x' > "$t/o2/rover"
+run env ROVER_COMMIT=$c1 RC_COMMIT=$c2 CROSS_NOTE="NOT DEPLOYABLE: test" sh $d/manifest.sh "$t/o2" rover
+expect_rc 0 "manifest: a note"
+grep -qx "note=NOT DEPLOYABLE: test" "$t/o2/manifest" || fail "manifest: the note line"
 
 echo "cross: ok"

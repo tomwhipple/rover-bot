@@ -1,7 +1,10 @@
 #!/bin/sh
-# Checks cross-built ELF files before they leave the image: each is a 64-bit AArch64 ELF, names only
-# shared libraries the Pi has (allowed-needed.txt), and needs no GLIBC, GLIBCXX or CXXABI symbol
-# version newer than the Pi's (pi-abi.txt).
+# Checks cross-built ELF files before they leave the image (review condition 7). Each FILE is a regular
+# file (not a symlink) and a 64-bit AArch64 ELF; its program interpreter, when it has one, is exactly
+# /lib/ld-linux-aarch64.so.1; it names only shared libraries the Pi has (allowed-needed.txt), no
+# RPATH or RUNPATH, no TEXTREL, and a non-executable GNU_STACK; and the symbol versions it requires
+# (the .gnu.version_r table, `readelf -V`) are none newer than the Pi's (pi-abi.txt: GLIBC, GLIBCXX,
+# CXXABI) and never GLIBC_PRIVATE.
 #
 #   usage: check-binaries.sh FILE...
 #   READELF  the readelf to use (default aarch64-linux-gnu-readelf)
@@ -22,16 +25,32 @@ trap 'rm -rf "$tmp"' EXIT
 grep -Ev '^[[:space:]]*(#|$)' "$dir/allowed-needed.txt" | sort -u > "$tmp/allowed"
 
 for f in "$@"; do
-  [ -f "$f" ] || fail "$f" "no such file"
+  [ ! -L "$f" ] || fail "$f" "is a symlink"
+  [ -f "$f" ] || fail "$f" "not a regular file"
   "$readelf" -h "$f" > "$tmp/h" 2>/dev/null || fail "$f" "not an ELF file"
   grep -Eq '^ *Class: +ELF64$' "$tmp/h" || fail "$f" "not a 64-bit ELF"
   grep -Eq '^ *Machine: +AArch64$' "$tmp/h" || fail "$f" "not an AArch64 binary: $(sed -n 's/^ *Machine: *//p' "$tmp/h")"
-  "$readelf" -d -W "$f" 2>/dev/null | sed -nE 's/.*\(NEEDED\).*\[(.*)\].*/\1/p' | sort -u > "$tmp/needed"
-  ! "$readelf" -d -W "$f" 2>/dev/null | grep -Eq '\((RPATH|RUNPATH)\)' || fail "$f" "has an RPATH or RUNPATH (a path of the image's, not the Pi's)"
+
+  "$readelf" -l -W "$f" > "$tmp/l" 2>/dev/null || fail "$f" "readelf -l failed"
+  interp=$(sed -nE 's/.*Requesting program interpreter: ([^]]*)\].*/\1/p' "$tmp/l")
+  [ -z "$interp" ] || [ "$interp" = /lib/ld-linux-aarch64.so.1 ] || fail "$f" "program interpreter is $interp, not /lib/ld-linux-aarch64.so.1"
+  stack=$(awk '$1 == "GNU_STACK" { for (i = 2; i <= NF; i++) if ($i ~ /^[RWE]+$/) print $i }' "$tmp/l")
+  [ -n "$stack" ] || fail "$f" "no GNU_STACK header (the stack would be executable)"
+  case $stack in *E*) fail "$f" "executable stack ($stack)" ;; esac
+
+  "$readelf" -d -W "$f" > "$tmp/d" 2>/dev/null || fail "$f" "readelf -d failed"
+  ! grep -Eq '\((RPATH|RUNPATH)\)' "$tmp/d" || fail "$f" "has an RPATH or RUNPATH (a path of the image's, not the Pi's)"
+  ! grep -Eq 'TEXTREL' "$tmp/d" || fail "$f" "has TEXTREL (text relocations)"
+  sed -nE 's/.*\(NEEDED\).*\[(.*)\].*/\1/p' "$tmp/d" | sort -u > "$tmp/needed"
   bad=$(comm -23 "$tmp/needed" "$tmp/allowed" | tr '\n' ' ')
   [ -z "$bad" ] || fail "$f" "needs a library the Pi may not have: $bad"
-  # Versioned symbols the binary asks for: name@GLIBC_2.34 and so on, from the dynamic symbol table.
-  "$readelf" --dyn-syms -W "$f" 2>/dev/null | grep -Eo '(GLIBC|GLIBCXX|CXXABI)_[0-9]+(\.[0-9]+)*' | sort -u > "$tmp/versions" || true
+
+  # The version needs: names in the .gnu.version_r section only.
+  "$readelf" -V -W "$f" 2>/dev/null | awk '
+    /^Version needs section/ { s = 1; next }
+    /^Version (symbols|definition)/ { s = 0 }
+    s && /Name:/ { sub(/.*Name: */, ""); print $1 }' | sort -u > "$tmp/versions"
+  ! grep -qx 'GLIBC_PRIVATE' "$tmp/versions" || fail "$f" "requires GLIBC_PRIVATE"
   while read -r prefix limit; do
     case $prefix in ''|'#'*) continue ;; esac
     newest=$(sed -n "s/^${prefix}_//p" "$tmp/versions" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)

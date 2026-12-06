@@ -48,29 +48,10 @@ export TMPDIR=$work/tmp
 
 # --- zenoh-c and zenoh-cpp: the release's .debs, checked against the pins, unpacked, not installed ---
 zroot=$work/zenoh-root
-rm -rf "$zroot"; mkdir -p "$zroot" "$work/zenoh-zips"
-while read -r sha name _url; do
-  case $sha in ''|'#'*) continue ;; esac
-  [ -f "$dl/$name" ] || die "$dl/$name is missing (make cross-fetch downloads it, once the review of it is recorded)"
-  [ "$(sha256sum "$dl/$name" | cut -d' ' -f1)" = "$sha" ] || die "$name does not have the pinned sha256 $sha"
-  unzip -q -o "$dl/$name" -d "$work/zenoh-zips"
-done < "$here/zenoh.pins"
-n=0
-for deb in "$work"/zenoh-zips/*.deb "$work"/zenoh-zips/*/*.deb; do
-  [ -f "$deb" ] || continue
-  ver=$(dpkg-deb -f "$deb" Version); arch=$(dpkg-deb -f "$deb" Architecture); pkg=$(dpkg-deb -f "$deb" Package)
-  case $ver in 1.10.2*) ;; *) die "$pkg is version $ver, not 1.10.2" ;; esac
-  case $arch in arm64|all) ;; *) die "$pkg is for $arch, not arm64" ;; esac
-  dpkg-deb -x "$deb" "$zroot"
-  say "unpacked $pkg $ver ($arch)"
-  n=$((n + 1))
-done
-[ "$n" -ge 2 ] || die "expected the zenoh-c and zenoh-cpp .debs in the zips, found $n"
-zc=$(find "$zroot" -name 'zenohcConfig.cmake' | head -n 1)
-zcxx=$(find "$zroot" -name 'zenohcxxConfig.cmake' | head -n 1)
-[ -n "$zc" ] && [ -n "$zcxx" ] || die "no zenohcConfig.cmake or zenohcxxConfig.cmake under $zroot: the package layout is not what this script expects"
-zlib=$(find "$zroot" -name 'libzenohc.so*' | head -n 1)
-[ -n "$zlib" ] || die "no libzenohc.so under $zroot"
+# Three exact .debs and the Pi's libzenohc.so by size and sha256, before any cmake (conditions 5, 6).
+sh "$here/unpack-zenoh.sh" "$dl" "$work" "$zroot"
+note=
+[ "$(cat "$zroot.md5status")" = checked ] || note="NOT DEPLOYABLE: the zenoh packages' md5sums are not compared with the Pi's (condition 6)"
 
 # --- rover and rovercam, as pi/deploy.sh builds them ---
 say "rover, rovercam"
@@ -108,11 +89,9 @@ say "checking the binaries"
 mkdir -p "$out"
 rm -f "$out/manifest"
 for f in $files; do cp "$b/$f" "$out/$f.new"; mv -f "$out/$f.new" "$out/$f"; done
-# The libzenohc the programs were linked against, for the Pi's copy to be compared with.
-cp "$zlib" "$out/libzenohc.so.built-against"
-files="$files libzenohc.so.built-against"
+# (libzenohc.so is not shipped: the Pi has the library, and the build proved it is the same file.)
 # shellcheck disable=SC2086
-ROVER_DIRTY=${ROVER_DIRTY:-0} RC_DIRTY=${RC_DIRTY:-0} \
+CROSS_NOTE="$note" ROVER_DIRTY=${ROVER_DIRTY:-0} RC_DIRTY=${RC_DIRTY:-0} \
 CROSS_IMAGE=${CROSS_IMAGE:-unknown} CROSS_TOOLCHAIN="$(sed -n 1p /usr/share/rover-cross/compiler.txt 2>/dev/null || echo unknown)" \
 CROSS_FLAGS="$cxxflags; cmake Release; ROBO_WERROR=$werror" \
   sh "$here/manifest.sh" "$out" $files

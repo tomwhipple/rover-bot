@@ -11,6 +11,8 @@
 #          cross.sh opencv         OpenCV 5.1.0 for the Pi (pi/build-opencv.sh ... pi-cross) into
 #                                  CROSS_OUT/opencv-5.1.0, the tree to copy to /opt/rover/opencv-5.1.0
 #          cross.sh tag            print the image's tag
+#          cross.sh inspect        the image's id and size, and the sha256 of its installed package list
+#          cross.sh maint DIR      write the image's maintainer scripts (hashes and text) into DIR
 #
 # Every run of the image is `docker run --network none`, as an unprivileged user, with a read-only
 # root file system, no capabilities, and the checkout and robo-control mounted read-only.
@@ -34,7 +36,7 @@ opencv_tarball=${OPENCV_TARBALL:-$HOME/rover-data/opencv-src/5.1.0/opencv-5.1.0.
 dry=${CROSS_DRY_RUN:-0}
 
 usage() {
-  echo "usage: cross.sh image | fetch-zenoh | build | opencv | tag" >&2
+  echo "usage: cross.sh image | fetch-zenoh | build | opencv | tag | inspect | maint DIR" >&2
   exit 64
 }
 die() { echo "cross: $*" >&2; exit 1; }
@@ -51,7 +53,7 @@ run() {
 
 # The tag names exactly what the image is built from: change any input and the tag changes.
 tag() {
-  ( cd "$here" && cat Dockerfile packages.txt install-plan.txt snapshot.sources check-plan.sh | sha256sum | cut -c1-12 ) | sed 's/^/rover-cross:/'
+  ( cd "$here" && cat Dockerfile packages.txt install-plan.txt snapshot.sources index-pins.txt check-plan.sh check-install.sh | sha256sum | cut -c1-12 ) | sed 's/^/rover-cross:/'
 }
 
 jobs() {
@@ -69,6 +71,19 @@ check_zenoh() {
     [ -f "$dl/$name" ] || die "$dl/$name is missing: make cross-fetch (it downloads the pinned zenoh release; its review must be recorded first)"
     [ "$(sha256sum "$dl/$name" | cut -d' ' -f1)" = "$sha" ] || die "$dl/$name does not have the pinned sha256 $sha"
   done < "$pins"
+}
+
+# The image's id; under a dry run a placeholder.
+image_id() {
+  if [ "$dry" = 1 ]; then echo "sha256:dry-run"; else "$docker" image inspect -f '{{.Id}}' "$1"; fi
+}
+
+# Nothing under CROSS_OUT may be a symlink or anything but a regular file or directory: the container
+# wrote there as the user, and what is there is copied to the Pi (review condition 8).
+check_out() {
+  [ -d "$out" ] || return 0
+  odd=$(find "$out" ! -type f ! -type d | head -n 5 | tr '\n' ' ')
+  [ -z "$odd" ] || die "$out holds something that is not a regular file or directory (a symlink?): $odd"
 }
 
 dirty() {   # dirty DIR PATH...: 1 when those paths differ from the commit, else 0
@@ -96,7 +111,35 @@ case $cmd in
     [ $# -eq 0 ] || usage
     t=$(tag)
     say "building $t (network: the base image pull and apt, from snapshot.debian.org)"
-    run "$docker" build --provenance=false --sbom=false -t "$t" -f "$here/Dockerfile" "$here"
+    # --builder default: the docker driver, never a docker-container buildx builder (review condition 9).
+    run "$docker" build --builder default --provenance=false --sbom=false -t "$t" -f "$here/Dockerfile" "$here"
+    say "image $t: id $(image_id "$t")"
+    ;;
+
+  inspect)   # the image's id, size and the sha256 of its installed package list (noted on the issue)
+    [ $# -eq 0 ] || usage
+    t=$(tag)
+    run "$docker" image inspect -f '{{.Id}} {{.Size}} bytes' "$t"
+    run "$docker" run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only "$t" sha256sum /usr/share/rover-cross/installed.txt
+    ;;
+
+  maint)     # maint DIR: the image's maintainer scripts, hashes and text, for the reviewer (condition 4)
+    [ $# -eq 1 ] || usage
+    m=$1
+    t=$(tag)
+    mkdir -p "$m/scripts"
+    img="$docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only $t"
+    [ "$dry" != 1 ] || { echo "+ $img (installed.txt, compiler.txt, maintscripts.sha256, check-install.sh dump)"; exit 0; }
+    # shellcheck disable=SC2086
+    { echo "image $t id $(image_id "$t")"; $img cat /usr/share/rover-cross/compiler.txt; } > "$m/image.txt"
+    # shellcheck disable=SC2086
+    $img cat /usr/share/rover-cross/installed.txt > "$m/installed.txt"
+    # shellcheck disable=SC2086
+    $img cat /usr/share/rover-cross/maintscripts.sha256 > "$m/maintscripts.sha256"
+    # shellcheck disable=SC2086
+    $img sh /usr/share/rover-cross/check-install.sh dump /usr/share/rover-cross/install-plan.txt > "$m/all-scripts.txt"
+    awk -v d="$m/scripts" '/^=== .* ===$/ { n = $2; gsub(":", "_", n); f = d "/" n; printf "" > f; next } { print > f }' "$m/all-scripts.txt"
+    say "$(wc -l < "$m/maintscripts.sha256") maintainer-script files in $m"
     ;;
 
   fetch-zenoh)
@@ -130,8 +173,9 @@ case $cmd in
       -v "$rcdir/core:/rc/core:ro" -v "$rcdir/schemas:/rc/schemas:ro" -v "$dl:/dl:ro" \
       -e ROVER_COMMIT="$rover_commit" -e ROVER_DIRTY="$(dirty "$root" pi firmware robo)" \
       -e RC_COMMIT="$rc_commit" -e RC_DIRTY="$(dirty "$rcdir" core schemas)" \
-      -e CROSS_IMAGE="$t" -e CROSS_WERROR="${CROSS_WERROR:-0}" -e CROSS_VISION="${CROSS_VISION:-1}" \
+      -e CROSS_IMAGE="$t $(image_id "$t")" -e CROSS_WERROR="${CROSS_WERROR:-0}" -e CROSS_VISION="${CROSS_VISION:-1}" \
       "$t" sh /src/pi/cross/inside-build.sh
+    check_out
     ;;
 
   opencv)
@@ -142,6 +186,7 @@ case $cmd in
       -v "$opencv_tarball:/dl/opencv-5.1.0.tar.gz:ro" \
       -e OPENCV_BUILD_ROOT=/work/opencv -e OPENCV_JOBS="$(jobs)" -e CMAKE=/usr/bin/cmake \
       "$t" bash /src/pi/build-opencv.sh -j "$(jobs)" --out /out/opencv-5.1.0 /dl/opencv-5.1.0.tar.gz /opt/rover/opencv-5.1.0 pi-cross
+    check_out
     ;;
 
   *) usage ;;

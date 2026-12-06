@@ -1,0 +1,5 @@
+# The libzenohc.so the cross-built programs link against: what the zenoh-c .deb unpacks to must be the
+# Pi's library, byte for byte (review condition 5, rover-bot-56-cross-build.review.md). A regular file,
+# not a symlink, at exactly this path under the unpacked prefix.
+# size in bytes  sha256  path
+16792256  33d9deb105caa7352fa84722720f5ec1859fe1ed4300da6d30ee2699b8bd02f1  usr/lib/libzenohc.so
