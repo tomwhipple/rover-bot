@@ -47,6 +47,7 @@ tidy: _roverd_units ## clang-tidy (.clang-tidy) over the firmware core, pi/ and 
 	$(CLANG_TIDY) -quiet pi/rover.cpp -- $(TIDY_STD)
 	$(CLANG_TIDY) -quiet pi/rovercam.cpp -- $(TIDY_STD) -pthread
 	$(CLANG_TIDY) -quiet pi/test_capture_stamps.cpp -- $(TIDY_STD)
+	$(CLANG_TIDY) -quiet pi/imu/imu_dump.cpp pi/imu/test_bno08x.cpp -- $(TIDY_STD)
 	$(CLANG_TIDY) -quiet -p $(ROVERD_BUILD) $(CPP_TIDY_ROVERD)
 
 # hw_check imports the console side (robo.bus, robo.controller) from the robo-control checkout: MYPYPATH.

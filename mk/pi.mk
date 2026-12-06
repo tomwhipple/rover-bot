@@ -1,18 +1,18 @@
 ##@ On the Pi: these act on PI_HOST over ssh; the sources are copied to ~/PI_DIR first
-.PHONY: sync deploy deployed board-clock board-imu hw-check drive-check firmware firmware-deps fw-send upload
+.PHONY: sync deploy deployed board-clock board-imu imu-dump hw-check drive-check firmware firmware-deps fw-send upload
 
 # By checksum, without the times: a file whose content changed lands newer than the last build on
 # the Pi, whatever its time here, and an unchanged one keeps its time, so nothing rebuilds.
 PI_RSYNC := rsync -rlpc --delete --exclude __pycache__
 
 sync:
-	$(PI_RSYNC) --exclude /pi/rover --exclude /pi/rovercam pi firmware $(PI_HOST):$(PI_DIR)/
+	$(PI_RSYNC) --exclude /pi/rover --exclude /pi/rovercam --exclude /pi/imu/imu_dump pi firmware $(PI_HOST):$(PI_DIR)/
 
 # The deployed record says whether the sources differed from their commits: this repo's pi/,
 # firmware/ and robo/ (the description), robo-control's core/ and schemas/.
 _git_dirty = $$(git -C $(1) status --porcelain -- $(2) | grep -q . && echo 1 || echo 0)
 
-deploy: sync ## build rover, rovercam and roverd on PI_HOST, install what changed with its unit, restart what changed; record the commits
+deploy: sync ## build rover, rovercam, imu_dump and roverd on PI_HOST, install what changed with its unit, restart what changed; record the commits
 	@test -f $(ROBO_CONTROL_DIR)/core/CMakeLists.txt || \
 	  { echo "deploy: ROBO_CONTROL_DIR=$(ROBO_CONTROL_DIR) has no core/CMakeLists.txt"; exit 1; }
 	ssh $(PI_HOST) mkdir -p $(PI_RC_DIR)
@@ -27,6 +27,7 @@ deployed: ## what PI_HOST runs: the deployed record, roverd's version and argume
 	@ssh $(PI_HOST) 'cat $(PI_PREFIX)/share/rover/deployed.json 2>/dev/null || echo "no deployed record"; \
 	  $(PI_PREFIX)/bin/roverd --version; \
 	  echo "running: $$(ps -o args= -C roverd)"; \
+	  echo "imu_dump: $$([ -x $(PI_PREFIX)/bin/imu_dump ] && echo installed || echo "not installed (make deploy)")"; \
 	  echo "firmware: $$(journalctl -u roverd --no-pager -o cat | grep "FIRMWARE_HELLO" | tail -1)"; \
 	  for s in roverd rovercam; do \
 	    echo "$$s: $$(systemctl is-active $$s), $$(systemctl is-enabled $$s), since $$(systemctl show -P ActiveEnterTimestamp $$s)"; \
@@ -41,6 +42,9 @@ board-clock: ## the aLaMode's battery-backed clock on PI_HOST: set it up and rep
 
 board-imu: ## the rover's IMU (a BNO085) on PI_HOST: make i2c-dev load at boot and report (ARGS=--check: report only)
 	ssh $(PI_HOST) sh -s -- $(ARGS) < pi/board-imu.sh
+
+imu-dump: ## run imu_dump on PI_HOST (ARGS: its options, e.g. ARGS="--seconds 10 --stats --quiet"); it only reads the IMU; installed by make deploy
+	ssh $(PI_HOST) '[ -x $(PI_PREFIX)/bin/imu_dump ] || { echo "imu-dump: $(PI_PREFIX)/bin/imu_dump is not installed on $(PI_HOST): make deploy"; exit 1; }; $(PI_PREFIX)/bin/imu_dump $(ARGS)'
 
 # Against the real rover on the default bus namespace. It moves the pan; it refuses to send motion
 # unless the firmware reports LOW_PACK (the drive motors unpowered).

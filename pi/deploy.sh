@@ -2,7 +2,7 @@
 # The Pi's half of `make deploy`, run there over ssh (`sh -s < pi/deploy.sh`) once the sources are in
 # ~/$PI_DIR and robo-control's core/ and schemas/ in ~/$RC_DIR.
 #
-# Builds pi/rover, pi/rovercam and roverd where their sources changed (roverd with CMake, Release);
+# Builds pi/rover, pi/rovercam, pi/imu/imu_dump and roverd where their sources changed (roverd with CMake, Release);
 # installs each program, unit file, the time-source drop-in and the deployed record only where it
 # differs from what is installed; sets up the aLaMode's battery-backed clock (pi/board-clock.sh);
 # restarts a service only when its program, unit or record changed. A failed build stops here and
@@ -54,6 +54,12 @@ if stale "$src/rovercam" "$src/rovercam.cpp" "$src/capture_stamps.hpp" "$src/rov
   g++ $CXXFLAGS -pthread -o "$src/rovercam.new" "$src/rovercam.cpp"
   mv "$src/rovercam.new" "$src/rovercam"
 fi
+if stale "$src/imu/imu_dump" "$src/imu/imu_dump.cpp" "$src/imu/bno08x.hpp"; then
+  echo "deploy: building imu_dump"
+  # shellcheck disable=SC2086
+  g++ $CXXFLAGS -o "$src/imu/imu_dump.new" "$src/imu/imu_dump.cpp"
+  mv "$src/imu/imu_dump.new" "$src/imu/imu_dump"
+fi
 # CMake decides what is stale. ROBO_WERROR off: a newer compiler must not break a deploy over a warning.
 cmake -S "$src/roverd" -B "$build" -DCMAKE_BUILD_TYPE=Release -DROBO_CONTROL_DIR="$HOME/$RC_DIR" \
   -DROBO_WERROR=OFF >/dev/null
@@ -73,6 +79,7 @@ roverd_changed=0
 rovercam_changed=0
 units_changed=0
 put "$src/rover" "$PREFIX/bin/rover" 755 || true
+put "$src/imu/imu_dump" "$PREFIX/bin/imu_dump" 755 || true   # a tool, not a service: nothing to restart
 if put "$src/rovercam" "$PREFIX/bin/rovercam" 755; then rovercam_changed=1; fi
 if put "$build/roverd" "$PREFIX/bin/roverd" 755; then roverd_changed=1; fi
 if put "$src/roverd.service" "$units/roverd.service" 644; then roverd_changed=1; units_changed=1; fi

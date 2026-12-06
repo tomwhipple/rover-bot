@@ -10,6 +10,6 @@ help: ## list the targets and variables
 all: generated ## everything a fresh checkout needs before the tests or a run
 
 clean: ## delete everything generated that git does not track
-	rm -f pi/rover pi/rovercam
+	rm -f pi/rover pi/rovercam pi/imu/imu_dump
 	rm -rf build
 	find . -name __pycache__ -type d -not -path './.git/*' -not -path './.claude/*' -prune -exec rm -rf {} +
