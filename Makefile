@@ -39,6 +39,9 @@ CXXFLAGS  ?= -std=c++17 -O2 -Wall
 # Added to the local builds (`make pi`, `make pi-test`, the pre-push hook) but not to `make deploy`,
 # so a newer compiler on the Pi cannot break a deploy over a new warning.
 PI_WARN   ?= -Wextra -Werror
+# The Pi's programs (pi/: rover, rovercam, the IMU, roverslam) are Linux-only: built and tested on Linux.
+# Elsewhere (the Mac) pi, pi-test and roverslam-test say SKIPPED instead.
+ON_LINUX  := $(filter Linux,$(shell uname -s))
 
 # Firmware: aLaMode = Arduino Uno. Arduino ships avr-gcc for Linux (x86_64, arm64) but only for
 # Intel Macs, so `make upload` compiles here where arduino-cli is installed (the lab server, #24)

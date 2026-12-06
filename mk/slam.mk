@@ -108,6 +108,10 @@ slam-list: ## the recordings on PI_HOST and their sizes
 	ssh $(PI_HOST) 'cd $(SLAM_REC_DIR) 2>/dev/null && du -sh * || echo "no recordings in ~/$(SLAM_REC_DIR)"'
 
 # roverslam's arguments and its failures without the rover: no camera, no IMU, no bus.
+ifeq ($(ON_LINUX),)
+roverslam-test:
+	@echo "roverslam-test: SKIPPED: the Pi's programs are Linux-only; they are built and tested on Linux"
+else
 roverslam-test: $(ROVERSLAM_BIN) ## roverslam's arguments, --version, and a run with no camera, IMU or bus that leaves a recording with its counts
 	@$(ROVERSLAM_BIN) --version | grep -q '^roverslam ' || { echo "FAIL: roverslam --version"; exit 1; }
 	@$(ROVERSLAM_BIN) --help | grep -q '^usage: roverslam' || { echo "FAIL: roverslam --help"; exit 1; }
@@ -122,3 +126,4 @@ roverslam-test: $(ROVERSLAM_BIN) ## roverslam's arguments, --version, and a run 
 	  grep -q 'WARNING: no frame was received' "$$t/out" || { echo "FAIL: roverslam did not warn about no frames"; exit 1; }; \
 	  $(ROVERSLAM_BIN) --record "$$t/rec" --seconds 0.1 --no-bus --no-imu --url http://127.0.0.1:1/ >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: roverslam: a recording that already exists should exit 1"; exit 1; }
 	@echo "roverslam: ok"
+endif
