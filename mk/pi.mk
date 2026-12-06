@@ -1,5 +1,5 @@
 ##@ On the Pi: these act on PI_HOST over ssh; the sources are copied to ~/PI_DIR first
-.PHONY: sync deploy deployed board-clock board-imu imu-dump hw-check drive-check firmware firmware-deps fw-send upload
+.PHONY: sync deploy deploy-dry-run deployed board-clock board-imu imu-dump hw-check drive-check firmware firmware-deps fw-send upload
 
 # By checksum, without the times: a file whose content changed lands newer than the last build on
 # the Pi, whatever its time here, and an unchanged one keeps its time, so nothing rebuilds.
@@ -8,22 +8,23 @@ PI_RSYNC := rsync -rlpc --delete --exclude __pycache__
 sync:
 	$(PI_RSYNC) --exclude /pi/rover --exclude /pi/rovercam --exclude /pi/imu/imu_dump pi firmware $(PI_HOST):$(PI_DIR)/
 
-# The deployed record says whether the sources differed from their commits: this repo's pi/,
-# firmware/ and robo/ (the description), robo-control's core/ and schemas/.
-_git_dirty = $$(git -C $(1) status --porcelain -- $(2) | grep -q . && echo 1 || echo 0)
+# The Pi compiles nothing (#56): pi/deploy-send.sh builds the programs here in the cross image
+# (cross.sh verify, then cross.sh build with check-binaries.sh), sends them with the manifest of the
+# commits and sha256 sums they were built from, and runs pi/deploy.sh there, which installs what differs.
+# The manifest says whether the sources differed from their commits: this repo's pi/, firmware/ and
+# robo/, robo-control's core/ and schemas/; a dirty tree is refused unless ALLOW_DIRTY=1.
+ALLOW_DIRTY ?= 0
+DEPLOY_ENV = PI_HOST=$(PI_HOST) PI_DIR=$(PI_DIR) PI_PREFIX=$(PI_PREFIX) PI_CONF=$(PI_CONF) PI_OPENCV=$(PI_OPENCV) \
+  ROBO_CONTROL_DIR=$(ROBO_CONTROL_DIR) ALLOW_DIRTY=$(ALLOW_DIRTY)
 
-deploy: sync ## build rover, rovercam, imu_dump and roverd on PI_HOST, install what changed with its unit, restart what changed; record the commits
-	@test -f $(ROBO_CONTROL_DIR)/core/CMakeLists.txt || \
-	  { echo "deploy: ROBO_CONTROL_DIR=$(ROBO_CONTROL_DIR) has no core/CMakeLists.txt"; exit 1; }
-	ssh $(PI_HOST) mkdir -p $(PI_RC_DIR)
-	$(PI_RSYNC) --exclude build $(ROBO_CONTROL_DIR)/core $(ROBO_CONTROL_DIR)/schemas $(PI_HOST):$(PI_RC_DIR)/
-	ssh $(PI_HOST) "PI_DIR=$(PI_DIR) RC_DIR=$(PI_RC_DIR) PREFIX=$(PI_PREFIX) CONF=$(PI_CONF) \
-	  CXXFLAGS='$(CXXFLAGS)' OPENCV_PREFIX=$(PI_OPENCV) \
-	  ROVER_COMMIT=$$(git rev-parse HEAD) ROVER_DIRTY=$(call _git_dirty,.,pi firmware robo) \
-	  RC_COMMIT=$$(git -C $(ROBO_CONTROL_DIR) rev-parse HEAD) RC_DIRTY=$(call _git_dirty,$(ROBO_CONTROL_DIR),core schemas) \
-	  sh -s" < pi/deploy.sh
+deploy: ## cross-build rover, rovercam, imu_dump and roverd here (verified image, checked binaries), send them with their manifest to PI_HOST, which installs what differs and restarts what changed; nothing is compiled on the Pi (ALLOW_DIRTY=1: allow a dirty tree)
+	$(DEPLOY_ENV) sh pi/deploy-send.sh
 
-deployed: ## what PI_HOST runs: the deployed record, roverd's version and arguments, the firmware's hello, the services, the clock
+deploy-dry-run: ## print what `make deploy` would run, run nothing (no docker, no rsync, no ssh)
+	DEPLOY_DRY_RUN=1 $(DEPLOY_ENV) sh pi/deploy-send.sh
+
+deployed: ## what PI_HOST runs: each program's commit and whether the installed file matches the manifest, the image, the record, roverd's version and arguments, the firmware's hello, the services, the clock
+	@ssh $(PI_HOST) 'PREFIX=$(PI_PREFIX) sh -s' < pi/deployed.sh || true
 	@ssh $(PI_HOST) 'cat $(PI_PREFIX)/share/rover/deployed.json 2>/dev/null || echo "no deployed record"; \
 	  $(PI_PREFIX)/bin/roverd --version; \
 	  echo "running: $$(ps -o args= -C roverd)"; \

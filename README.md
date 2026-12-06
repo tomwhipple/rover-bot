@@ -69,23 +69,30 @@ the command path passes `make hw-check` (2026-11-28). `roverd` and `rovercam` ru
 
 ## On the Pi
 
-Everything for the rover builds on the Pi, over ssh to `PI_HOST` (default `rover.local`): the
-Makefile copies `pi/` and `firmware/` to `~/rover-cam` there by checksum, so only changed files
-land and only what they feed rebuilds.
+The Pi compiles nothing (#56): `rover`, `rovercam`, `imu_dump` and `roverd` are built on the lab
+server (mira) for the Pi's CPU and copied over ssh to `PI_HOST` (default `rover.local`), with the
+sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by checksum).
 
-- `make deploy` also copies robo-control's `core/` and `schemas/` (from `ROBO_CONTROL_DIR`) to
-  `~/robo-control`, then runs `pi/deploy.sh` on the Pi: it builds `rover`, `rovercam` and `roverd`
-  (CMake, Release) where their sources changed, installs each program to `/usr/local/bin` and each
-  unit (`pi/roverd.service`, `pi/rovercam.service`) to `/etc/systemd/system` only where it differs
-  from the installed one, and restarts a service only when its program, unit or record changed. A
-  failed build stops it with the installed programs untouched; with nothing changed it takes a few
-  seconds and restarts nothing. The record, `/usr/local/share/rover/deployed.json`, holds both
-  repos' commits and whether the deployed trees (this repo's `pi/`, `firmware/` and `robo/`;
-  robo-control's `core/` and `schemas/`) differed from them. `roverd.service` passes the rover commit
+- `make deploy` runs `pi/deploy-send.sh` here: `pi/cross/cross.sh verify` (the cross image is the
+  pinned one and holds the reviewed maintainer scripts), the cross-build of `rover`, `rovercam`,
+  `imu_dump` and `roverd` (`--network none`; every binary through `check-binaries.sh`, so a program
+  that needs a library or a symbol version the Pi lacks never leaves), and a `manifest` of the commits
+  and each program's sha256. It refuses a manifest with a note ("NOT DEPLOYABLE") or built from a dirty
+  tree (`ALLOW_DIRTY=1` allows it; the record then says `-dirty`). Then it sends the sources, the four
+  programs and, last, the manifest, and runs `pi/deploy.sh` on the Pi, which only installs: it checks
+  every program against the manifest first (not in it, not sent, sha256 different, or a library the
+  loader cannot find: it refuses and installs nothing), installs each program to `/usr/local/bin`
+  where its sha256 differs from the manifest's and each unit (`pi/roverd.service`,
+  `pi/rovercam.service`) to `/etc/systemd/system` where it differs, and restarts a service only when
+  its program, unit or record changed; with nothing changed it takes a few seconds and restarts
+  nothing. No compiler, cmake or protoc is installed or called on the Pi. `make deploy-dry-run`
+  prints what `make deploy` would run. The record, `/usr/local/share/rover/deployed.json`, holds both
+  repos' commits, whether the built trees (this repo's `pi/`, `firmware/` and `robo/`; robo-control's
+  `core/` and `schemas/`) differed from them, the image the programs were built in and their
+  sha256; the manifest is kept beside it. `roverd.service` passes the rover commit
   (from `deployed.env`) as `--description-commit`, which `Info.description_commit` carries, and the
-  description's home as `--home pan=0`. The Pi needs `cmake`, `g++`, `libprotobuf-dev`,
-  `protobuf-compiler` and the zenoh-c and zenoh-cpp Debian packages of the version robo-control uses
-  (1.10.2); `deploy` names any that are missing. It also points the Pi's clock at the lab server
+  description's home as `--home pan=0`. The Pi needs the zenoh-c, zenoh-cpp and protobuf runtime
+  libraries (`libzenohc` 1.10.2, `libprotobuf32t64`), which the loader check names if missing. It also points the Pi's clock at the lab server
   (`pi/timesyncd-lab.conf`, a systemd-timesyncd drop-in: mira on the LAN, then on the Tailnet;
   robo-control#44), once mira answers with synchronised time. It also runs `pi/board-clock.sh`, which
   makes the aLaMode's battery-backed clock (a DS3231 on the Pi's I2C bus) the Pi's boot clock, so a
@@ -95,12 +102,15 @@ land and only what they feed rebuilds.
   I2C bus 1) through `/dev/i2c-1`, which exists only while it is loaded — and reports whether the
   IMU answers. It also sets the I2C bus speed (`dtparam=i2c_arm_baudrate=` in `config.txt`, 400 kHz by
   default, `BOARD_IMU_BAUD=off` removes the line) and reports the speed the bus runs at; a change takes
-  effect at the next boot. `make board-imu` runs it alone (`ARGS=--check` only reports). The deploy also builds
-  and installs `imu_dump` (`pi/imu/`, the BNO085 reader's tool, #43); `make imu-dump ARGS="--seconds 10
+  effect at the next boot. `make board-imu` runs it alone (`ARGS=--check` only reports). The deploy also
+  installs `imu_dump` (`pi/imu/`, the BNO085 reader's tool, #43); `make imu-dump ARGS="--seconds 10
   --stats --quiet"` runs it on the Pi (it only reads the IMU: nothing moves, `roverd` is untouched;
   `--raw FILE` saves every packet for the host tests).
-- `make deployed` prints what the Pi runs: the record, `roverd --version` and its arguments, the
-  firmware's last hello, the services' states, whether the clock is synchronised, and to what,
+- `make deployed` prints what the Pi runs: for each program (`rover`, `rovercam`, `imu_dump`,
+  `roverd`) the commit it was built from and whether the installed file matches the manifest it was
+  deployed with (its sha256; `DIFFERS` or `NOT INSTALLED` otherwise), the image it was built in,
+  the record, `roverd --version` and its arguments,
+  the firmware's last hello, the services' states, whether the clock is synchronised, and to what,
   the board's clock (`board-clock.sh --check`), the IMU (`board-imu.sh --check`), whether `imu_dump` is installed and the OpenCV build's
   manifest (or `no OpenCV build`).
 - OpenCV 5.1.0, for the SLAM work ([docs/slam.md](docs/slam.md)), is built from source: the reviewed
@@ -108,7 +118,8 @@ land and only what they feed rebuilds.
   static, with six modules, no downloads and no plugins, by `pi/build-opencv.sh`. `make opencv`
   builds it on this machine (10 to 20 minutes, in `~/.cache/rover-bot/opencv/<version>-<flags
   hash>-host`, where the pre-push gate's sandbox reads it; quick when already built).
-  `make pi-opencv` copies the tarball and the script to the Pi, builds there (about an hour, `-j3`)
+  `make pi-opencv` (the old on-Pi route, kept for now; `make cross-opencv` builds the same tree here
+  in two minutes) copies the tarball and the script to the Pi, builds there (about an hour, `-j3`)
   and installs into `/opt/rover/opencv-5.1.0`, root's, with sudo for the install only. The deploy
   never builds it; it says whether it is there. A program links it through `pi/vision/CMakeLists.txt`
   (`find_package` exact, `rover_cv`) and includes OpenCV only through `pi/vision/cv.hpp`, whose
@@ -127,8 +138,13 @@ land and only what they feed rebuilds.
   (AArch64, only libraries the Pi has, no symbol newer than the Pi's glibc and libstdc++) and writes
   `build/pi/` with a `manifest` naming the commits and each file's sha256. `make cross-opencv`
   builds OpenCV 5.1.0 the same way (`pi/build-opencv.sh ... pi-cross`: the Pi's flags and checks) into
-  `build/pi/opencv-5.1.0`, the tree for `/opt/rover/opencv-5.1.0`. `make deploy` does not use any of
-  this yet. `make cross-test` checks the parts that need no container.
+  `build/pi/opencv-5.1.0`, the tree for `/opt/rover/opencv-5.1.0`. `make deploy` runs the build (see
+  above); the pre-push check runs `make cross-gate` where the image with the pinned ID exists: the
+  same build of every program and test (with the vision tests, against the OpenCV cross tree cached by
+  key in `~/.cache/rover-bot/opencv/`, built once) and `check-binaries.sh`, so a change that does
+  not compile for the Pi fails before a deploy; without the image (the scheduled runs, a Mac) it
+  prints `skipped: no cross image` and passes. `make cross-test` checks the parts that need no
+  container.
 - `make upload` compiles the sketch with `arduino-cli` and flashes the aLaMode from the Pi, with
   `roverd`, which owns the serial port, stopped meanwhile. Where `arduino-cli` is on PATH (the lab
   server, mira: #24) it compiles here and copies the hex to the Pi, which then needs only `avrdude`

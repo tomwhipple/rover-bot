@@ -15,7 +15,13 @@
 #          cross.sh maint DIR      write the image's maintainer scripts (hashes and text) into DIR; files keep
 #                                  the manifest's pkg:arch names, so `cd DIR/scripts && sha256sum -c ../maintscripts.sha256` works
 #          cross.sh verify         the image is the one pinned in image.pin and holds the reviewed maintainer
-#                                  scripts (build and opencv run this first)
+#                                  scripts (build and opencv run this first, unless CROSS_VERIFIED=1)
+#          cross.sh have-image     exit 0 when docker and this tag's image exist, else 1
+#          cross.sh gate           for the pre-push check: "skipped: no cross image" (exit 0) without the image;
+#                                  else verify, the OpenCV cross tree from the cache (CROSS_OPENCV_ROOT, default
+#                                  ~/.cache/rover-bot/opencv, built once by its key), then build with check-binaries
+#
+# CROSS_OPENCV_ROOT: where the cross-built OpenCV lives, by key (opencv, build, gate use ROOT/<key>); unset: CROSS_OUT/opencv-5.1.0.
 #
 # Every run of the image is `docker run --network none`, as an unprivileged user, with a read-only
 # root file system, no capabilities, and the checkout and robo-control mounted read-only.
@@ -37,14 +43,17 @@ pins=${CROSS_ZENOH_PINS:-$here/zenoh.pins}
 rcdir=${ROBO_CONTROL_DIR:-$root/../robo-control}
 opencv_tarball=${OPENCV_TARBALL:-$HOME/rover-data/opencv-src/5.1.0/opencv-5.1.0.tar.gz}
 dry=${CROSS_DRY_RUN:-0}
+# The cross-built OpenCV's directory name (version, flags hash, target), as for the host's.
+opencv_key() { bash "$root/pi/build-opencv.sh" --print-key pi-cross; }
+opencv_tree() { echo "$CROSS_OPENCV_ROOT/$(opencv_key)"; }
 # docker takes a bind mount only as an absolute path (a relative one is a volume name).
 for v in out work dl rcdir; do
   eval "p=\$$v"
-  case $p in /*) ;; *) mkdir -p "$p" && eval "$v=$(cd "$p" && pwd)" ;; esac
+  case $p in /*) ;; *) eval "$v=\"\$PWD/\${p#./}\"" ;; esac
 done
 
 usage() {
-  echo "usage: cross.sh image | fetch-zenoh | build | opencv | tag | inspect | maint DIR | maint-all DIR | checks | verify" >&2
+  echo "usage: cross.sh image | fetch-zenoh | build | opencv | tag | inspect | maint DIR | maint-all DIR | checks | verify | have-image | gate" >&2
   exit 64
 }
 die() { echo "cross: $*" >&2; exit 1; }
@@ -119,6 +128,8 @@ all_manifest=' cd /var/lib/dpkg/info && for f in *.preinst *.postinst *.prerm *.
 # scripts are the ones that were read (count and hash of each).
 verify_image() {
   t=$(tag)
+  # `make deploy` and the gate verify once, then build: CROSS_VERIFIED=1 says that has just been done.
+  [ "${CROSS_VERIFIED:-0}" != 1 ] || { say "verify: done by the caller"; return 0; }
   [ -r "$(pinfile)" ] || die "no readable $(pinfile)"
   pin_id=$(pin_line image 2); pin_sha=$(pin_line plan 2); pin_n=$(pin_line plan 3)
   all_sha=$(pin_line all 2); all_n=$(pin_line all 3)
@@ -216,8 +227,12 @@ case $cmd in
     rover_commit=$(git -C "$root" rev-parse HEAD)
     rc_commit=$(git -C "$rcdir" rev-parse HEAD)
     t=$(tag)
-    container \
-      -v "$rcdir/core:/rc/core:ro" -v "$rcdir/schemas:/rc/schemas:ro" -v "$dl:/dl:ro" \
+    set -- -v "$rcdir/core:/rc/core:ro" -v "$rcdir/schemas:/rc/schemas:ro" -v "$dl:/dl:ro"
+    # CROSS_OPENCV_ROOT: the cross-built OpenCV is cached there by its key, not in CROSS_OUT.
+    if [ -n "${CROSS_OPENCV_ROOT:-}" ] && [ "${CROSS_VISION:-1}" != 0 ]; then
+      set -- "$@" -v "$(opencv_tree):/opencv:ro" -e OPENCV_DIR=/opencv
+    fi
+    container "$@" \
       -e ROVER_COMMIT="$rover_commit" -e ROVER_DIRTY="$(dirty "$root" pi firmware robo)" \
       -e RC_COMMIT="$rc_commit" -e RC_DIRTY="$(dirty "$rcdir" core schemas)" \
       -e CROSS_IMAGE="$t $(image_id "$t")" -e CROSS_WERROR="${CROSS_WERROR:-0}" -e CROSS_VISION="${CROSS_VISION:-1}" \
@@ -230,11 +245,47 @@ case $cmd in
     [ -f "$opencv_tarball" ] || die "no OpenCV tarball at $opencv_tarball (OPENCV_TARBALL)"
     verify_image
     t=$(tag)
-    container \
-      -v "$opencv_tarball:/dl/opencv-5.1.0.tar.gz:ro" \
-      -e OPENCV_BUILD_ROOT=/work/opencv -e OPENCV_JOBS="$(jobs)" -e CMAKE=/usr/bin/cmake \
-      "$t" bash /src/pi/build-opencv.sh -j "$(jobs)" --out /out/opencv-5.1.0 /dl/opencv-5.1.0.tar.gz /opt/rover/opencv-5.1.0 pi-cross
+    if [ -n "${CROSS_OPENCV_ROOT:-}" ]; then   # the cache: ROOT/<key>, written by the container as the user
+      k=$(opencv_key)
+      mkdir -p "$CROSS_OPENCV_ROOT"
+      ocv_root=$(cd "$CROSS_OPENCV_ROOT" && pwd)
+      container \
+        -v "$ocv_root:/ocv" -v "$opencv_tarball:/dl/opencv-5.1.0.tar.gz:ro" \
+        -e OPENCV_BUILD_ROOT=/work/opencv -e OPENCV_JOBS="$(jobs)" -e CMAKE=/usr/bin/cmake \
+        "$t" bash /src/pi/build-opencv.sh -j "$(jobs)" --out "/ocv/$k" /dl/opencv-5.1.0.tar.gz /opt/rover/opencv-5.1.0 pi-cross
+    else
+      container \
+        -v "$opencv_tarball:/dl/opencv-5.1.0.tar.gz:ro" \
+        -e OPENCV_BUILD_ROOT=/work/opencv -e OPENCV_JOBS="$(jobs)" -e CMAKE=/usr/bin/cmake \
+        "$t" bash /src/pi/build-opencv.sh -j "$(jobs)" --out /out/opencv-5.1.0 /dl/opencv-5.1.0.tar.gz /opt/rover/opencv-5.1.0 pi-cross
+    fi
     check_out
+    ;;
+
+  have-image) # exit 0 when docker and the image of this tag are here, else 1 (the gate skips without them)
+    [ $# -eq 0 ] || usage
+    command -v "$docker" >/dev/null 2>&1 || exit 1
+    "$docker" image inspect "$(tag)" >/dev/null 2>&1
+    ;;
+
+  gate)      # the pre-push gate: the Pi's programs and tests cross-build and pass check-binaries.sh
+    [ $# -eq 0 ] || usage
+    if ! command -v "$docker" >/dev/null 2>&1 || ! "$docker" image inspect "$(tag)" >/dev/null 2>&1; then
+      echo "cross-gate: skipped: no cross image ($(tag)); make cross-image builds it, after the reviews in pi/cross/image.pin"
+      exit 0
+    fi
+    verify_image
+    check_zenoh
+    export CROSS_VERIFIED=1
+    : "${CROSS_OPENCV_ROOT:=${OPENCV_ROOT:-$HOME/.cache/rover-bot/opencv}}"
+    export CROSS_OPENCV_ROOT
+    tree=$(opencv_tree)
+    if [ ! -f "$tree/lib/cmake/opencv5/OpenCVConfig.cmake" ]; then
+      say "gate: no cross-built OpenCV at $tree: building it once (cached by key, about 2 minutes)"
+      sh "$0" opencv
+    fi
+    CROSS_VISION=1 sh "$0" build
+    say "gate: the Pi's programs and tests built for the Pi, and check-binaries.sh passed"
     ;;
 
   maint-all) # maint-all DIR: EVERY maintainer script, triggers and config file of the image, unchanged, into DIR/scripts

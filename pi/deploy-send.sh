@@ -1,0 +1,73 @@
+#!/bin/sh
+# The lab server's half of `make deploy` (rover-bot#56): build the Pi's programs here, send them with
+# their manifest, and run pi/deploy.sh on the Pi, which only installs.
+#
+#   1. pi/cross/cross.sh verify    the cross image is the pinned one and holds the reviewed scripts
+#   2. pi/cross/cross.sh build     rover, rovercam, imu_dump, roverd (and the host tests) for the Pi,
+#                                  every binary through check-binaries.sh, a manifest naming the commits;
+#                                  no network, no OpenCV needed (CROSS_VISION=0)
+#   3. this script refuses a manifest with a note ("NOT DEPLOYABLE") or of a dirty tree (unless ALLOW_DIRTY=1)
+#   4. rsync the sources (units, scripts, rover.conf) to the Pi, then the four programs, then the
+#      manifest last, to ~/$PI_DIR/deploy-in
+#   5. ssh: pi/deploy.sh, which checks every program against the manifest and installs what differs
+#
+# Nothing is compiled on the Pi. Environment: PI_HOST, PI_DIR, PI_PREFIX, PI_CONF, PI_OPENCV,
+# ROBO_CONTROL_DIR, ALLOW_DIRTY (0|1), DEPLOY_OUT (default build/pi-deploy: the build's output, apart from
+# the gate's), DEPLOY_WORK (default build/cross/work-deploy), DEPLOY_DRY_RUN=1 (print what would run, run
+# nothing: no docker, no ssh, no rsync).
+set -eu
+cd "$(dirname "$0")/.."
+
+: "${PI_HOST:?}" "${PI_DIR:?}" "${PI_PREFIX:?}" "${PI_CONF:?}"
+out=${DEPLOY_OUT:-build/pi-deploy}
+work=${DEPLOY_WORK:-build/cross/work-deploy}
+dry=${DEPLOY_DRY_RUN:-0}
+allow=${ALLOW_DIRTY:-0}
+case $allow in 0|1) ;; *) echo "deploy: ALLOW_DIRTY must be 0 or 1" >&2; exit 64 ;; esac
+rcdir=${ROBO_CONTROL_DIR:-../robo-control}
+progs="rover rovercam imu_dump roverd"
+
+die() { echo "deploy: $*" >&2; exit 1; }
+run() {
+  if [ "$dry" = 1 ]; then
+    printf '+'; for a in "$@"; do printf ' %s' "$a"; done; echo
+  else
+    "$@"
+  fi
+}
+
+[ "$dry" = 1 ] || [ -f "$rcdir/core/CMakeLists.txt" ] || die "ROBO_CONTROL_DIR=$rcdir has no core/CMakeLists.txt"
+
+# 1 and 2
+run env CROSS_OUT="$out" CROSS_WORK="$work" CROSS_VISION=0 ROBO_CONTROL_DIR="$rcdir" sh pi/cross/cross.sh verify
+run env CROSS_OUT="$out" CROSS_WORK="$work" CROSS_VISION=0 ROBO_CONTROL_DIR="$rcdir" CROSS_VERIFIED=1 sh pi/cross/cross.sh build
+
+# 3: what was built must be deployable, before anything is sent
+if [ -f "$out/manifest" ]; then
+  man=$out/manifest
+  note=$(sed -n 's/^note=//p' "$man" | head -n 1)
+  [ -z "$note" ] || die "the manifest says: $note"
+  if grep -q '^rover_dirty=1$' "$man" || grep -q '^robo_control_dirty=1$' "$man"; then
+    [ "$allow" = 1 ] || die "the programs were built from a dirty tree (git status of pi, firmware, robo; robo-control's core, schemas): commit first, or make deploy ALLOW_DIRTY=1"
+  fi
+  for p in $progs; do
+    [ -f "$out/$p" ] && [ ! -L "$out/$p" ] || die "$out/$p was not built"
+    grep -q "^file=$p sha256=" "$man" || die "$p is not in $man"
+  done
+elif [ "$dry" != 1 ]; then
+  die "the build left no manifest in $out"
+fi
+
+# 4: sources, then programs, then the manifest last (a half-sent set then fails the Pi's sha256 check)
+run rsync -rlpc --delete --exclude __pycache__ --exclude /pi/rover --exclude /pi/rovercam --exclude /pi/imu/imu_dump pi firmware "$PI_HOST:$PI_DIR/"
+run ssh "$PI_HOST" mkdir -p "$PI_DIR/deploy-in"
+run rsync -c "$out/rover" "$out/rovercam" "$out/imu_dump" "$out/roverd" "$PI_HOST:$PI_DIR/deploy-in/"
+run rsync -c "$out/manifest" "$PI_HOST:$PI_DIR/deploy-in/manifest"
+
+# 5: the Pi installs
+cmd="PI_DIR=$PI_DIR PREFIX=$PI_PREFIX CONF=$PI_CONF ALLOW_DIRTY=$allow OPENCV_PREFIX=${PI_OPENCV:-/opt/rover/opencv-5.1.0} sh -s"
+if [ "$dry" = 1 ]; then
+  echo "+ ssh $PI_HOST \"$cmd\" < pi/deploy.sh"
+else
+  ssh "$PI_HOST" "$cmd" < pi/deploy.sh
+fi

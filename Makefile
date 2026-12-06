@@ -8,7 +8,8 @@
 ## PI_HOST=host   the Pi's ssh name (default rover.local): deploy, deployed, firmware-deps, firmware, upload
 ## FW_HERE=0|1    upload: 1 compiles the sketch here and sends the hex, 0 compiles on PI_HOST (default: 1 where arduino-cli is on PATH)
 ## PI_DIR=dir     the checkout's directory on the Pi, under ~ (default rover-cam)
-## PI_RC_DIR=dir  where deploy puts robo-control's core/ and schemas/ on the Pi, under ~ (default robo-control)
+## PI_RC_DIR=dir  (no longer used by deploy: the Pi compiles nothing, so robo-control's sources are not sent)
+## ALLOW_DIRTY=0|1  deploy: 1 allows programs built from a dirty tree (the record then says -dirty); default 0 refuses
 ## SIM=0|1        console: 1 (default) opens the console on the local simulation, 0 on the real rover
 ## OPENCV_PREFIX=dir  where `make opencv` installs OpenCV 5.1.0 here (default ~/.cache/rover-bot/opencv/<version>-<flags hash>-host); PI_OPENCV: on the Pi (default /opt/rover/opencv-5.1.0)
 ## BENCH_A=file BENCH_B=file BENCH_ITERS=n  the two frames and the run count for bench and pi-bench
@@ -23,7 +24,9 @@
 ## CROSS_VISION=0|1  cross-build: 0 leaves out pi/vision's test and benchmark, which need `make cross-opencv` first (default 1)
 ## ROVERD_SANITIZE=1  build roverd with ASan/UBSan into build/roverd-asan, beside build/roverd (roverd, roverd-test)
 
-# Everything for the rover is built on the Pi, in ~/$(PI_DIR) there.
+# The Pi's programs are cross-built on the lab server and installed from ~/$(PI_DIR)/deploy-in there
+# (make deploy); its sources (units, scripts) live in ~/$(PI_DIR). Only the sketch and the old OpenCV
+# route (pi-opencv, pi-bench) still compile on the Pi.
 PI_HOST   ?= rover.local
 PI_DIR    ?= rover-cam
 PI_RC_DIR ?= robo-control

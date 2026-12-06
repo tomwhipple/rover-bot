@@ -82,4 +82,5 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	@sh pi/test_board_imu.sh
 	@sh pi/test_build_opencv.sh
 	@sh pi/test_cross.sh
+	@sh pi/test_deploy.sh
 	@echo "pi/rover: ok"
