@@ -243,6 +243,7 @@ struct Parts {
   CoreConfig core;                  // the library's settings (camera geometry, gyro and pan signs)
   ImageTracker* tracker = nullptr;  // the front end (front_end.hpp), or null: the library only checks its inputs
   ExploreParts explore;             // the explorer (explore_service.hpp): off unless asked; needs the map
+  std::string sim_sensors;          // TWIN ONLY: the twin's gyro and true pose file (--sim-sensors); empty on the rover
 };
 
 // Writer: RecordingWriter-like (recorder.hpp), or null (nothing is recorded). ImuBus: LinuxI2c-like
@@ -352,6 +353,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (map_) map_thread_ = std::thread([this] { map_main(); });
     core_thread_ = std::thread([this] { core_main(); });
     if (imu_bus_ != nullptr) imu_thread_ = std::thread([this] { imu_main(); });
+    if (!parts_.sim_sensors.empty()) sim_thread_ = std::thread([this] { sim_sensors_main(); });
     frame_thread_ = std::thread([this] { frame_main(); });
   }
 
@@ -369,6 +371,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     stop_.store(true, std::memory_order_release);
     if (frame_thread_.joinable()) frame_thread_.join();
     if (imu_thread_.joinable()) imu_thread_.join();
+    if (sim_thread_.joinable()) sim_thread_.join();
     producers_done_.store(true, std::memory_order_release);
     if (core_thread_.joinable()) core_thread_.join();
     if (map_thread_.joinable()) map_thread_.join();
@@ -571,6 +574,79 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (!parts_.imu_keep_on) drv.shutdown();
   }
 
+  // ---- the twin's simulated gyro and true pose (TWIN ONLY: Parts::sim_sensors is set by --sim-sensors, which main.cpp
+  // refuses unless the odometry profile is the twin's) ----
+  // The file is appended to by sim/rover_twin.py (--sim-sensors): 40-byte little-endian records, int64 boot_ns, float
+  // gyro_z (rad/s, already noisy and quantised like the hub's Q9), uint32 flags (bit 0: the gyro dropped out, no gyro
+  // sample), then float64 x, y, yaw of the true pose in the frame of the twin's start. The gyro goes where the real IMU's
+  // reports go (the recorder and the core) as report 0x02; the true pose goes to the core only, as report 0xF0.
+  void sim_sensors_main() {
+    name_thread("rs-sim");
+    std::FILE* f = nullptr;
+    while (!stop_.load(std::memory_order_relaxed) && (f = std::fopen(parts_.sim_sensors.c_str(), "rb")) == nullptr) sleep_for_ns(20000000);
+    if (f == nullptr) return;
+    unsigned char rec[40];
+    std::size_t have = 0;
+    while (!stop_.load(std::memory_order_relaxed)) {
+      const std::size_t n = std::fread(rec + have, 1, sizeof rec - have, f);
+      have += n;
+      if (have < sizeof rec) {
+        std::clearerr(f);
+        sleep_for_ns(2000000);
+        continue;
+      }
+      have = 0;
+      std::int64_t t_ns;
+      float gyro;
+      std::uint32_t flags;
+      double x, y, yaw;
+      std::memcpy(&t_ns, rec, 8);
+      std::memcpy(&gyro, rec + 8, 4);
+      std::memcpy(&flags, rec + 12, 4);
+      std::memcpy(&x, rec + 16, 8);
+      std::memcpy(&y, rec + 24, 8);
+      std::memcpy(&yaw, rec + 32, 8);
+      if ((flags & 1u) == 0) {
+        ImuMsg m{};
+        m.t_ns = t_ns;
+        m.packet_ns = t_ns;
+        m.kind = 0;
+        m.report_id = 0x02;
+        m.accuracy = 3;
+        m.count = 3;
+        m.raw[2] = static_cast<std::int16_t>(std::lround(static_cast<double>(gyro) * 512.0));
+        m.v[2] = static_cast<float>(m.raw[2] / 512.0);
+        imu_samples_.fetch_add(1, std::memory_order_relaxed);
+        if (writer_ != nullptr) {
+          if (ImuMsg* s = rec_imu_.claim()) {
+            *s = m;
+            rec_imu_.publish();
+          }
+        }
+        if (ImuMsg* s = core_imu_.claim()) {
+          *s = m;
+          core_imu_.publish();
+        }
+      }
+      if (parts_.core.sim_true_pose) {
+        ImuMsg m{};
+        m.t_ns = t_ns;
+        m.packet_ns = t_ns;
+        m.kind = 0;
+        m.report_id = 0xF0;
+        m.count = 3;
+        m.v[0] = static_cast<float>(x);
+        m.v[1] = static_cast<float>(y);
+        m.v[2] = static_cast<float>(yaw);
+        if (ImuMsg* s = core_imu_.claim()) {
+          *s = m;
+          core_imu_.publish();
+        }
+      }
+    }
+    std::fclose(f);
+  }
+
   // ---- core thread ----
   void core_main() {
     name_thread("rs-core");
@@ -707,7 +783,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   bool started_ = false;
   bool stopped_ = false;
-  std::thread frame_thread_, imu_thread_, core_thread_, map_thread_, recorder_thread_;
+  std::thread frame_thread_, imu_thread_, core_thread_, map_thread_, recorder_thread_, sim_thread_;
 };
 
 }  // namespace slam

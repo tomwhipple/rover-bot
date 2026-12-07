@@ -114,6 +114,10 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   bool explore_exit = false;
   std::string explore_trace;
   ExploreConfig explore_cfg;
+  // TWIN ONLY: the twin's simulated gyro (and, with --sim-true-pose, its true pose) from a file the twin appends to.
+  // Refused unless the odometry profile is the twin's (slam_odom_profile = twin) and there is no real IMU.
+  std::string sim_sensors;
+  bool sim_true_pose = false;
 };
 
 const char* const kUsage =
@@ -168,6 +172,11 @@ const char* const kUsage =
     "  --explore-path M    the run's distance limit, metres of path (default 40)\n"
     "  --explore-speed V   the cruise speed, m/s (default 0.15; the creep is 0.06)\n"
     "  --explore-leg M     the longest leg, metres (default 1.0)\n"
+    "  --explore-blind N   when the camera has lost track and does not recover, go on N legs on the wheels alone at\n"
+    "                      the creep (default 0: the run ends; for the twin's blank walls, not for the real rover)\n"
+    "  --sim-sensors FILE  TWIN ONLY: the twin's simulated gyro from FILE (sim/rover_twin.py --sim-sensors); needs\n"
+    "                      slam_odom_profile = twin and --no-imu, refused otherwise\n"
+    "  --sim-true-pose     TWIN ONLY, with --sim-sensors: the pose is the twin's true pose, not the filter's\n"
     "  --explore-exit      roverslam ends when the exploring run does\n"
     "  --explore-trace F   a CSV of the run, 10 rows a second, in F\n"
     "  --status S          print a status line every S seconds (default 10; 0 = never)\n"
@@ -256,6 +265,12 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       o->map_full_s = d;
     } else if (a == "--explore") {
       o->explore = true;
+    } else if (a == "--sim-true-pose") {
+      o->sim_true_pose = true;
+    } else if (a == "--sim-sensors") {
+      const char* v = val();
+      if (v == nullptr || *v == '\0') return false;
+      o->sim_sensors = v;
     } else if (a == "--explore-exit") {
       o->explore_exit = true;
     } else if (a == "--explore-trace") {
@@ -295,6 +310,11 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
         if (d < 0.1 || d > 3) return false;
         o->explore_cfg.leg_max_m = d;
       }
+    } else if (a == "--explore-blind") {
+      const char* v = val();
+      double d;
+      if (v == nullptr || !to_double(v, &d) || d < 0 || d > 20) return false;
+      o->explore_cfg.max_blind_legs = static_cast<int>(d);
     } else if (a == "--require-bus") {
       o->require_bus = true;
     } else if (a == "--no-record") {
@@ -411,6 +431,14 @@ int main(int argc, char** argv) {
     std::fputs(kUsage, stderr);
     return 2;
   }
+  if (!o.sim_sensors.empty() || o.sim_true_pose) {
+    if (o.sim_sensors.empty() || conf.at("slam_odom_profile") != "twin" || o.imu) {
+      std::fputs("roverslam: --sim-sensors and --sim-true-pose are for the simulated twin only: they need --sim-sensors FILE,\n"
+                 "  slam_odom_profile = twin in the settings, and --no-imu (a real IMU and a simulated one never share a run)\n",
+                 stderr);
+      return 2;
+    }
+  }
   if (o.record.empty() && !o.no_record && !conf.at("slam_record_dir").empty()) {
     o.record = conf.at("slam_record_dir") + "/" + stamp_utc();
   }
@@ -492,6 +520,8 @@ int main(int argc, char** argv) {
   parts.url = url;
   parts.decoder = decoder;
   parts.core = core_config_from(conf);
+  parts.sim_sensors = o.sim_sensors;
+  parts.core.sim_true_pose = o.sim_true_pose;
 
   // The sonar map: made from the filter's poses and every State (map_service.hpp), on a thread of its own, and
   // published on the bus. It needs the bus (State is the sonar and the pan). Its id names the map on the bus:

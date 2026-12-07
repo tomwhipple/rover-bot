@@ -12,5 +12,7 @@ if [ $# -eq 0 ]; then
 fi
 mkdir -p "$out"
 for n in "$@"; do
-  "$py" "$here/explore_run.py" "$n" "$out" || echo "$n: the run itself failed"
+  # EXPLORE_FLAGS: more explore_run.py options for every run, e.g. "--sensors truth" or "--sensors gyro"
+  # shellcheck disable=SC2086
+  "$py" "$here/explore_run.py" "$n" "$out" ${EXPLORE_FLAGS:-} || echo "$n: the run itself failed"
 done

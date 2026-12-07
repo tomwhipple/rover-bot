@@ -1,0 +1,38 @@
+<!-- What a real room's walls have that the SLAM worlds' flat textures do not (the real rover's frames,
+     floor-02 and floor-06 in ~/rover-data/recordings: a dark skirting line where the wall meets the floor,
+     posters and boards on the walls, objects with edges against them). A scenario option: the worlds
+     named *_lived include this; the plain worlds keep their blank-ish walls as the hard case. Everything here
+     is visual only (contype 0: no contact, and the sonar's rays, at 0.28 m, do not see the skirting, which is
+     8 cm tall; the posters stand 1 cm off the wall). Inner faces: x = -3 and 3.5, y = +-2, partition x = +-0.05. -->
+<mujoco>
+  <asset>
+    <material name="skirt" rgba="0.22 0.20 0.18 1"/>
+    <material name="poster_a" texture="rug_tex" texrepeat="1 1"/>
+    <material name="poster_b" texture="stripe_tex" texrepeat="3 2"/>
+    <material name="poster_c" texture="panel_tex" texrepeat="2 2"/>
+    <material name="door_m" rgba="0.35 0.22 0.12 1"/>
+  </asset>
+  <worldbody>
+    <!-- skirting boards -->
+    <geom name="sk_w" type="box" pos="-2.99 0 0.04" size="0.01 2.0 0.04" material="skirt" contype="0" conaffinity="0"/>
+    <geom name="sk_e" type="box" pos="3.49 0 0.04" size="0.01 2.0 0.04" material="skirt" contype="0" conaffinity="0"/>
+    <geom name="sk_an" type="box" pos="-1.5 1.99 0.04" size="1.5 0.01 0.04" material="skirt" contype="0" conaffinity="0"/>
+    <geom name="sk_as" type="box" pos="-1.5 -1.99 0.04" size="1.5 0.01 0.04" material="skirt" contype="0" conaffinity="0"/>
+    <geom name="sk_bn" type="box" pos="1.75 1.99 0.04" size="1.75 0.01 0.04" material="skirt" contype="0" conaffinity="0"/>
+    <geom name="sk_bs" type="box" pos="1.75 -1.99 0.04" size="1.75 0.01 0.04" material="skirt" contype="0" conaffinity="0"/>
+    <!-- posters, boards and a door: each wall has two or three at 0.15 to 0.5 m -->
+    <geom name="po_w1" type="box" pos="-2.99 -1.1 0.33" size="0.01 0.25 0.16" material="poster_a" contype="0" conaffinity="0"/>
+    <geom name="po_w2" type="box" pos="-2.99 0.7 0.28" size="0.01 0.18 0.12" material="poster_b" contype="0" conaffinity="0"/>
+    <geom name="po_w3" type="box" pos="-2.99 1.5 0.22" size="0.01 0.12 0.18" material="door_m" contype="0" conaffinity="0"/>
+    <geom name="po_e1" type="box" pos="3.49 -0.9 0.30" size="0.01 0.30 0.14" material="poster_b" contype="0" conaffinity="0"/>
+    <geom name="po_e2" type="box" pos="3.49 1.0 0.34" size="0.01 0.2 0.16" material="poster_a" contype="0" conaffinity="0"/>
+    <geom name="po_an1" type="box" pos="-2.4 1.99 0.30" size="0.2 0.01 0.15" material="poster_c" contype="0" conaffinity="0"/>
+    <geom name="po_an2" type="box" pos="-0.5 1.99 0.25" size="0.25 0.01 0.12" material="poster_a" contype="0" conaffinity="0"/>
+    <geom name="po_as1" type="box" pos="-2.2 -1.99 0.32" size="0.25 0.01 0.14" material="poster_b" contype="0" conaffinity="0"/>
+    <geom name="po_as2" type="box" pos="-0.7 -1.99 0.28" size="0.15 0.01 0.18" material="door_m" contype="0" conaffinity="0"/>
+    <geom name="po_bn1" type="box" pos="0.9 1.99 0.30" size="0.25 0.01 0.14" material="poster_c" contype="0" conaffinity="0"/>
+    <geom name="po_bn2" type="box" pos="2.8 1.99 0.34" size="0.2 0.01 0.16" material="poster_a" contype="0" conaffinity="0"/>
+    <geom name="po_bs1" type="box" pos="0.8 -1.99 0.26" size="0.2 0.01 0.12" material="poster_a" contype="0" conaffinity="0"/>
+    <geom name="po_bs2" type="box" pos="2.5 -1.99 0.32" size="0.3 0.01 0.15" material="poster_c" contype="0" conaffinity="0"/>
+  </worldbody>
+</mujoco>

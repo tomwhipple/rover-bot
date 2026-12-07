@@ -593,6 +593,22 @@ void lost_test() {
   check(r.ex->stats().lost_stops >= 1, "VISION_LOST counted");
   check(r.ex->ended() && std::strstr(r.ex->reason(), "lost") != nullptr, "VISION_LOST that does not clear ends the run");
   check(r.sink.lin == 0 && r.sink.ang == 0, "motion zero at the end");
+  check(r.sink.logged("sweeping the head again"), "it looked around with the head again before giving up");
+  check(!r.sink.logged("on the wheels"), "and, by default, it did not drive on the wheels alone");
+}
+
+void blind_option_test() {
+  // The option for the twin's blank wall: --explore-blind N goes on at the creep for N legs.
+  Run r;
+  r.cfg.max_blind_legs = 2;
+  r.start();
+  r.run(12);
+  r.force_flags = kFlagVisionLost;
+  int n = 100000;
+  const std::int64_t end = r.now + static_cast<std::int64_t>(400e9);
+  while (!r.ex->ended() && r.now < end) r.tick(n++);
+  check(r.sink.logged("on the wheels"), "with max_blind_legs it goes on, on the wheels");
+  check(r.ex->ended() && std::strstr(r.ex->reason(), "lost") != nullptr, "and ends after the legs are used");
 }
 
 void pivot_floor_test() {
@@ -624,6 +640,7 @@ int main() {
   stuck_test();
   pole_test();
   lost_test();
+  blind_option_test();
   pivot_floor_test();
   if (failures == 0) std::printf("test_explorer: ok\n");
   return failures == 0 ? 0 : 1;

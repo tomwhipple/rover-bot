@@ -14,6 +14,7 @@ import queue
 import random
 import signal
 import socketserver
+import struct
 import sys
 import termios
 import threading
@@ -68,6 +69,66 @@ STEP_S = 0.001
 RENDER_FPS = 15
 JPEG_QUALITY = 80
 MAX_CATCHUP_S = 0.1
+
+
+class SimSensors:
+    """The twin's gyro (and its true pose) for roverslam, appended to a file as 40-byte little-endian records:
+    int64 boot_ns, float32 gyro_z (rad/s), uint32 flags (bit 0: dropped out, roverslam takes no gyro sample), then
+    float64 x, y, yaw of the true pose in the frame of the twin's start (pi/slam/slam_app.hpp sim_sensors_main).
+
+    The gyro is the true yaw rate plus what the real hub does, from the real recordings (read-only, 2026-12-06): white
+    noise of 0.0026 rad/s rms (floor-02 at rest, low power; 0.0016 to 0.0037 over the five floor recordings), quantised to
+    the hub's 1/512 rad/s, a bias of -0.0005 to +0.0005 rad/s that wanders by 0.00005 rad/s per square-root second
+    (the rest-window means of floor-02..06 span -0.0013 to +0.0011 including the noise), and sample times of a 10.0 ms mean
+    with 2.4 ms rms jitter (floor-02: median 10.5, std 2.4, p99 13.5 ms).
+
+    Optional fault (off by default): drop-outs, the hub's pauses under motor load: floor-04 and -06 have gaps of 0.3 to 6.5 s
+    (12 and 23 of them in 75 and 140 s of driving). Here a dropout starts at random at a rate of `dropout_rate` per second
+    at full power (scaled by the square of the PWM over 150) and lasts 0.3 to 3 s."""
+
+    PERIOD_S = 0.010
+    JITTER_S = 0.0024
+
+    def __init__(self, path, start, seed=0, noise=0.0026, bias0=0.0005, bias_rw=0.00005, dropout_rate=0.0):
+        self.f = open(path, "wb", buffering=0)
+        self.x0, self.y0, self.yaw0 = start[0], start[1], math.radians(start[2])
+        self.rng = random.Random(seed * 7919 + 13)
+        self.noise, self.bias_rw, self.dropout_rate = noise, bias_rw, dropout_rate
+        self.bias = self.rng.uniform(-bias0, bias0)
+        self.next_t = 0.0
+        self.last_t = 0.0
+        self.dropout_until = -1.0
+        self.yaw_prev = None
+        self.yaw_unwrapped = 0.0
+
+    def step(self, sim_t, boot_ns, x, y, yaw, yaw_rate, pwm):
+        if sim_t < self.next_t:
+            return
+        dt = max(sim_t - self.last_t, 1e-6)
+        self.last_t = sim_t
+        self.next_t = sim_t + max(self.PERIOD_S + self.rng.gauss(0.0, self.JITTER_S), 0.004)
+        self.bias += self.rng.gauss(0.0, self.bias_rw * math.sqrt(dt))
+        flags = 0
+        if self.dropout_rate > 0:
+            if sim_t < self.dropout_until:
+                flags = 1
+            elif self.rng.random() < self.dropout_rate * (min(abs(pwm), 150) / 150.0) ** 2 * dt:
+                self.dropout_until = sim_t + self.rng.uniform(0.3, 3.0)
+                flags = 1
+        g = yaw_rate + self.bias + self.rng.gauss(0.0, self.noise)
+        g = round(g * 512.0) / 512.0
+        # the pose in the start frame, the yaw continuous
+        c, s = math.cos(-self.yaw0), math.sin(-self.yaw0)
+        dx, dy = x - self.x0, y - self.y0
+        rel_yaw = yaw - self.yaw0
+        if self.yaw_prev is not None:
+            rel_yaw = self.yaw_unwrapped + (rel_yaw - self.yaw_unwrapped + math.pi) % (2 * math.pi) - math.pi
+        self.yaw_prev = True
+        self.yaw_unwrapped = rel_yaw
+        self.f.write(struct.pack("<qfIddd", boot_ns, g, flags, c * dx - s * dy, s * dx + c * dy, rel_yaw))
+
+    def close(self):
+        self.f.close()
 
 
 def load_core(path):
@@ -222,6 +283,14 @@ def main():
     ap.add_argument("--wheel-mismatch", type=float, default=WHEEL_MISMATCH, metavar="M",
                     help="the right wheel's motor gain as a fraction below the left's; 0 = matched "
                          "(default), positive curves right (default: %(default)s)")
+    ap.add_argument("--sim-sensors", metavar="PATH",
+                    help="write the simulated gyro and the true pose to PATH for `roverslam --sim-sensors PATH` "
+                         "(SimSensors: noise, bias and timing from the real recordings)")
+    ap.add_argument("--gyro-noise", type=float, default=0.0026, metavar="RADPS",
+                    help="the gyro's white noise, rms (default: %(default)s, floor-02)")
+    ap.add_argument("--gyro-dropouts", type=float, default=0.0, metavar="PER_S",
+                    help="the hub's pauses under motor load (floor-04, floor-06): the rate per second at full power of a "
+                         "gyro dropout of 0.3 to 3 s; 0 = none (default)")
     args = ap.parse_args()
     if args.world:
         wp = HERE / "worlds" / (args.world + ".xml")
@@ -338,6 +407,9 @@ def main():
         truth_f = open(args.truth_log, "w", buffering=1)
         truth_f.write("boot_ns,sim_t,x,y,yaw,pan_deg,left_pwm,right_pwm\n")
 
+    sensors = SimSensors(args.sim_sensors, args.start, args.seed, noise=args.gyro_noise,
+                         dropout_rate=args.gyro_dropouts) if args.sim_sensors else None
+
     print(f"READY pty={slave_path} http={port}", flush=True)
 
     pack_v = args.pack_mv / 1000.0
@@ -452,6 +524,12 @@ def main():
                 data.ctrl[act_pan] = math.radians(max(-90, min(pan.value, 90))) + pan_off
                 mujoco.mj_step(model, data)
                 sim_t += STEP_S
+                if sensors is not None and sim_t >= sensors.next_t:
+                    w_, qx_, qy_, qz_ = data.qpos[qa + 3:qa + 7]
+                    sensors.step(sim_t, time.clock_gettime_ns(time.CLOCK_BOOTTIME) - int((target - sim_t) * 1e9),
+                                 float(data.qpos[qa]), float(data.qpos[qa + 1]),
+                                 math.atan2(2 * (w_ * qz_ + qx_ * qy_), 1 - 2 * (qy_ * qy_ + qz_ * qz_)),
+                                 float(data.qvel[vadr["root"] + 5]), max(abs(left.value), abs(right.value)))
                 while True:
                     n = core.rc_host_tx(rc, txbuf, len(txbuf))
                     if not n:
@@ -496,6 +574,8 @@ def main():
         core.rc_host_free(rc)
         if truth_f is not None:
             truth_f.close()
+        if sensors is not None:
+            sensors.close()
         if bus_session is not None:
             bus_session.close()
         if link is not None:

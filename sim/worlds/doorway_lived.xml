@@ -1,0 +1,8 @@
+<!-- The doorway world with walls that carry what a real room's do (parts/walldetail.xml: skirting, posters, a door): the realistic-contrast case beside the plain doorway world's blank-ish walls. -->
+<mujoco model="rover-doorway-lived">
+  <include file="parts/base.xml"/>
+  <include file="parts/rover.xml"/>
+  <include file="parts/rooms.xml"/>
+  <include file="parts/furniture.xml"/>
+  <include file="parts/walldetail.xml"/>
+</mujoco>
