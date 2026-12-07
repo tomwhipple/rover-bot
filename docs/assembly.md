@@ -1,8 +1,9 @@
-# Assembly: power wiring
+# Assembly: power wiring and the IMU
 
 How to wire the rover's power: the 3S pack, the fuse and switch, the 5 V buck converter that feeds
 the Pi, the motor shield's supply and the pack-voltage divider. Why it is built this way is in
-[design.md](design.md), section Power; the full schematic is [wiring.svg](wiring.svg).
+[design.md](design.md), section Power; the full schematic is [wiring.svg](wiring.svg). The IMU's
+wiring is at the end: [The IMU](#the-imu).
 
 ![Power harness](img/power-harness.svg)
 
@@ -135,3 +136,47 @@ Soldering iron, multimeter, wire strippers.
   rover left on ruins it.
 - `make hw-check` needs the motors unpowered, so it no longer runs with the pack connected and
   switched on.
+
+## The IMU
+
+The BNO085 breakout has an I2C bus of its own: a software bus on GPIO4 (SDA) and GPIO17 (SCL), taken
+from the GPIO header (P1) on the aLaMode, all at 3.3 V. It is the `i2c-gpio` overlay's bus 3
+(`/dev/i2c-3`), at about 100 kHz, on the Pi's internal pull-ups. It does not share I2C bus 1 (pins 3 and 5)
+with the aLaMode's clock chip: that bus runs through the aLaMode's level translator to the 5 V side
+under the motor shield, and bytes on it are corrupted while the motors run. What the IMU is for is in
+[slam.md](slam.md), "From the IMU, when fitted".
+
+![BNO085 breakout to its own software I2C bus on the aLaMode's GPIO header](img/imu-wiring.svg)
+
+| Breakout pin (as printed) | GPIO header | What it is |
+| --- | --- | --- |
+| VCC (the end pin) | pin 1 | the Pi's 3.3 V |
+| GND | pin 6 | ground |
+| SCL | pin 11 | SCL, GPIO17 |
+| SDA | pin 7 | SDA, GPIO4 |
+| ADO, CS, INT, RST, PS1, PS0 | | left open; the breakout answers at 0x4B |
+
+- **The cable** is four conductors, as short as they reach, routed away from the motor shield's
+  terminals, the motor leads and the servo lead. Optional: an extra ground wire twisted with SDA and
+  one with SCL (a Cat-5 pair each), joined to the ground at whichever end is easy; one end is enough.
+  Keep untwisted tails to a centimetre or two.
+- **Pins to keep off.** Pins 2 and 4 are 5 V. Pins 3 and 5 are I2C bus 1, which keeps only the clock
+  chip (0x68). Pin 12 (GPIO18) is the ATmega's reset line (`pi/flash-alamode.sh`). The aLaMode's own
+  A4/A5 (SDA/SCL) pins are on the 5 V side of its level translator (datasheet p. 6), and the BNO085
+  is a 3.3 V part.
+- **Finding the pins.** The header is the row of gold pins along the aLaMode's edge beside its microSD
+  socket; pins 1 to 12 are clear of the motor shield. Pin 1 is at the end by the Pi's corner (the
+  microSD end), in the row nearer the microSD socket (red dot, datasheet p. 10); pins 3 to 11 follow
+  along that row. The row at the Pi's edge starts 5 V, 5 V, then pin 6 (GND).
+- **The breakout** is a purple GY-BNO08X with one row of ten pins, printed
+  `VCC GND SCL SDA ADO CS INT RST PS1 PS0`. The four used are the four at the VCC end, and SCL comes
+  before SDA: match by the printed names, not by position.
+
+Steps:
+
+1. Rover switched off and the pack unplugged while wiring. Each wire plugs on with a crimped socket.
+2. Before the breakout goes on, with the rover powered: pin 1 to pin 6 reads about 3.3 V on a meter.
+   Switch off again.
+3. Fit the four wires. Check SDA (pin 7) and SCL (pin 11) before powering up.
+4. Fix the board flat on the top deck, square to the body, away from the motors.
+5. Power up. `make deployed` reports whether the IMU answers at 0x4B on bus 3 (`pi/board-imu.sh`).

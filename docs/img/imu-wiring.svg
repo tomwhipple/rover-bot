@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="640" viewBox="0 0 1040 640" font-family="Helvetica, Arial, sans-serif" font-size="14">
-  <title>Wiring the spare BNO085 breakout to the Pi's I2C bus 1 on the aLaMode's GPIO header</title>
-  <rect width="1040" height="640" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="700" viewBox="0 0 1040 700" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <title>Wiring the BNO085 breakout to its own software I2C bus (GPIO4 and GPIO17) on the aLaMode's GPIO header</title>
+  <rect width="1040" height="700" fill="#ffffff"/>
   <style>
     .box { fill: #f4f4f4; stroke: #333; stroke-width: 1.5; }
     .pcb { fill: #e8efe8; stroke: #333; stroke-width: 1.5; }
@@ -16,8 +16,8 @@
     .ls { fill: #b9c6e4; font-size: 12px; }
   </style>
 
-  <text x="24" y="32" class="h" font-size="19">BNO085 breakout to the Pi's I2C bus 1, on the aLaMode's GPIO header</text>
-  <text x="24" y="56" class="warn">Four wires, all at 3.3 V. Not the aLaMode's A4/A5 (SDA/SCL) pins: that side of its level translator is 5 V.</text>
+  <text x="24" y="32" class="h" font-size="19">BNO085 breakout to its own software I2C bus (GPIO4, GPIO17), on the aLaMode's GPIO header</text>
+  <text x="24" y="56" class="warn">Four wires, all at 3.3 V. Not pins 3 and 5 (I2C bus 1, the clock chip's: motor noise corrupts it) and not the aLaMode's 5 V A4/A5.</text>
 
   <!-- where the pins are -->
   <text x="24" y="92" class="h">The GPIO header (P1), seen from above</text>
@@ -25,11 +25,11 @@
   <g>
     <!-- odd pins, inner row -->
     <circle cx="150" cy="140" r="10" fill="#d32f2f" stroke="#555"/>
-    <circle cx="150" cy="176" r="10" fill="#1565c0" stroke="#555"/>
-    <circle cx="150" cy="212" r="10" fill="#f2b705" stroke="#555"/>
-    <circle cx="150" cy="248" r="10" class="pin"/>
+    <circle cx="150" cy="176" r="10" class="pin"/>
+    <circle cx="150" cy="212" r="10" class="pin"/>
+    <circle cx="150" cy="248" r="10" fill="#1565c0" stroke="#555"/>
     <circle cx="150" cy="284" r="10" class="pin"/>
-    <circle cx="150" cy="320" r="10" class="pin"/>
+    <circle cx="150" cy="320" r="10" fill="#f2b705" stroke="#555"/>
     <circle cx="150" cy="356" r="10" class="pin"/>
     <!-- even pins, edge row -->
     <circle cx="186" cy="140" r="10" class="pin"/>
@@ -39,15 +39,15 @@
     <circle cx="186" cy="284" r="10" class="pin"/>
     <circle cx="186" cy="320" r="10" class="pin"/>
     <circle cx="186" cy="356" r="10" class="pin"/>
-    <path d="M179 133 L193 147 M193 133 L179 147 M179 169 L193 183 M193 169 L179 183" stroke="#b71c1c" stroke-width="2.5"/>
+    <path d="M179 133 L193 147 M193 133 L179 147 M179 169 L193 183 M193 169 L179 183 M179 313 L193 327 M193 313 L179 327 M143 169 L157 183 M157 169 L143 183 M143 205 L157 219 M157 205 L143 219" stroke="#b71c1c" stroke-width="2.5"/>
   </g>
   <g text-anchor="end">
     <text x="132" y="145" class="h">1  3V3</text>
-    <text x="132" y="181" class="h">3  SDA</text>
-    <text x="132" y="217" class="h">5  SCL</text>
-    <text x="132" y="253" class="s">7</text>
+    <text x="132" y="181" class="warn">3  bus 1: keep off</text>
+    <text x="132" y="217" class="warn">5  bus 1: keep off</text>
+    <text x="132" y="253" class="h">7  SDA</text>
     <text x="132" y="289" class="s">9</text>
-    <text x="132" y="325" class="s">11</text>
+    <text x="132" y="325" class="h">11  SCL</text>
     <text x="132" y="361" class="s">13</text>
   </g>
   <g>
@@ -56,12 +56,14 @@
     <text x="204" y="217" class="h">6  GND</text>
     <text x="204" y="253" class="s">8  serial</text>
     <text x="204" y="289" class="s">10  serial</text>
-    <text x="204" y="325" class="s">12  reset</text>
+    <text x="204" y="325" class="warn">12  reset: keep off</text>
     <text x="204" y="361" class="s">14</text>
   </g>
   <text x="24" y="416" class="s">Pin 1 is the corner pin at the SD-card end of the Pi, in the</text>
   <text x="24" y="432" class="s">row away from the board's edge (red dot, aLaMode datasheet</text>
   <text x="24" y="448" class="s">p. 10). Pins 1 to 12 are clear of the motor shield; 1 to 14 are drawn.</text>
+  <text x="24" y="470" class="s">Pin 12 (GPIO18) is the ATmega's reset line. Pins 3 and 5 keep</text>
+  <text x="24" y="486" class="s">only the aLaMode's clock chip (0x68).</text>
 
   <!-- the four connections -->
   <text x="392" y="92" class="h">GPIO header</text>
@@ -69,8 +71,8 @@
   <g>
     <text x="406" y="150" class="h">pin 1</text><text x="406" y="167" class="s">3V3</text>
     <text x="406" y="210" class="h">pin 6</text><text x="406" y="227" class="s">GND</text>
-    <text x="406" y="270" class="h">pin 5</text><text x="406" y="287" class="s">SCL (GPIO3)</text>
-    <text x="406" y="330" class="h">pin 3</text><text x="406" y="347" class="s">SDA (GPIO2)</text>
+    <text x="406" y="270" class="h">pin 11</text><text x="406" y="287" class="s">SCL (GPIO17)</text>
+    <text x="406" y="330" class="h">pin 7</text><text x="406" y="347" class="s">SDA (GPIO4)</text>
     <circle cx="520" cy="146" r="9" class="pin"/>
     <circle cx="520" cy="206" r="9" class="pin"/>
     <circle cx="520" cy="266" r="9" class="pin"/>
@@ -97,23 +99,25 @@
   <path class="w" stroke="#111111" d="M529 206 C 660 206, 690 200, 815 200"/>
   <path class="w" stroke="#f2b705" d="M529 266 C 660 266, 690 240, 815 240"/>
   <path class="w" stroke="#1565c0" d="M529 326 C 660 326, 690 280, 815 280"/>
-  <text x="600" y="134" class="s">red</text>
-  <text x="600" y="194" class="s">black</text>
-  <text x="600" y="248" class="s">yellow</text>
-  <text x="580" y="346" class="s">blue</text>
+  <text x="600" y="134" class="s">VCC</text>
+  <text x="600" y="194" class="s">GND</text>
+  <text x="600" y="248" class="s">SCL</text>
+  <text x="580" y="346" class="s">SDA</text>
 
   <text x="392" y="392" class="h">Match by the printed names, not by position.</text>
-  <text x="392" y="412" class="s">The breakout's pins are in the order printed on it (photo, 2026-12-04):</text>
-  <text x="392" y="430" class="s">the four used are the four at the VCC end. SCL comes before SDA.</text>
+  <text x="392" y="412" class="s">The breakout's pins are in the order printed on it: the four</text>
+  <text x="392" y="430" class="s">used are the four at the VCC end, and SCL comes before SDA.</text>
+  <text x="392" y="448" class="s">The colours drawn mark the signal, not the wire's own colour.</text>
 
   <!-- notes -->
   <g>
-    <text x="24" y="490" class="t">1. Rover switched off while wiring.</text>
-    <text x="24" y="514" class="t">2. Before the breakout goes on, with the rover powered: pin 1 to pin 6 reads about 3.3 V on a meter.</text>
-    <text x="24" y="538" class="t">3. SDA and SCL swapped holds the whole bus (seen on the biped's bench), and the Pi's clock chip (0x68)</text>
-    <text x="42" y="556" class="t">is on this bus too. Check the two before powering up.</text>
-    <text x="24" y="580" class="t">4. Wires under 20 cm. The board goes flat on the top deck near the centre, square to the body,</text>
-    <text x="42" y="598" class="t">away from the motors.</text>
-    <text x="24" y="622" class="t">5. Done when the bus shows 0x4B beside 0x68.</text>
+    <text x="24" y="526" class="t">1. Rover switched off while wiring.</text>
+    <text x="24" y="550" class="t">2. Four conductors are all it needs. Optional: an extra ground wire twisted with SDA and one with SCL,</text>
+    <text x="42" y="568" class="t">each joined to the ground at whichever end is easy (one end is enough).</text>
+    <text x="24" y="592" class="t">3. Leads as short as they reach, with untwisted tails of a centimetre or two, routed away from the motor</text>
+    <text x="42" y="610" class="t">shield's terminals, the motor leads and the servo lead.</text>
+    <text x="24" y="634" class="t">4. Before the breakout goes on, with the rover powered: pin 1 to pin 6 reads about 3.3 V on a meter.</text>
+    <text x="24" y="658" class="t">5. Check SDA and SCL before powering up: SCL is pin 11, SDA is pin 7.</text>
+    <text x="24" y="682" class="t">6. The board goes flat on the top deck, square to the body, away from the motors.</text>
   </g>
 </svg>
