@@ -39,7 +39,7 @@ the four kinds of move (forward, reverse, pivot left, pivot right), goes through
   retrying the same spot from the same side within a run; the soft cost is what carries to the next run.
 * **Saved**: `surface.rvmap` and `stuck.rvmap` in each `rev-N/` (advisory: a damaged one leaves that layer empty, the revision loads), counts in the manifest
   (`layers S K`). `--map-dump` writes them as `surface/` and `stuck/` beside `tiles/`.
-* **On the bus: not yet, and no robo-control change is needed.** `robo_v1.proto` already has the layer kinds `surface_gain` (uint8, scale 0.01 m/s/V,
+* **On the bus: not in this change; done in [2026-12-07-layers-on-the-bus.md](2026-12-07-layers-on-the-bus.md), and no robo-control change was needed.** `robo_v1.proto` already has the layer kinds `surface_gain` (uint8, scale 0.01 m/s/V,
   0 unknown) and `stuck` (uint8, 1 = obstacle found by getting stuck), and `robo/slam.py` has their `layer_spec`. What is missing is on the roverslam side:
   `map_publisher.hpp` / `map_encode.hpp` (`MapTileMsg`, `MapSink::on_tile`) carry only the `occupancy` layer. They need a layer name in the tile message, a
   second and third publish pass (and a layer in the `MapRequest` answer), and a conversion of the saved byte to the wire byte (gain / 0.01). A later change.

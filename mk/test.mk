@@ -62,6 +62,14 @@ explore-surfaces: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(ROVERD_BIN) $(RO
 	$(PY) sim/surfaces_analyze.py build/surfaces-runs
 	PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) $(PY) sim/surfaces_pictures.py build/surfaces-runs/pictures $$(ls -d build/surfaces-runs/new/*/)
 
+# Opt-in, by hand: a continued map end to end on the twin (rover-bot#44, docs/2026-12-07-layers-on-the-bus.md): run 1 explores surfaces_lived and saves,
+# run 2 starts where run 1 ended with --continue-map; prints what was kept (layers, floors) and draws a picture. LAYERS_OUT=dir (default
+# build/layers-continued, which must not exist yet). Real time: about 6 minutes. Do not run it beside the gate (rover-bot#77).
+LAYERS_OUT ?= build/layers-continued
+.PHONY: layers-continued
+layers-continued: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(ROVERD_BIN) $(ROVERSLAM_BIN) ## a continued map on the twin: two runs, the layers and floors restored, a picture (opt-in; LAYERS_OUT=dir)
+	PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 $(PY) sim/layers_continue.py $(LAYERS_OUT)
+
 roverd-test: _roverd_units $(_roverd_py)/robo_v1_pb2.py ## build roverd and run its unit tests, then its bus tests in parallel workers
 	$(ROVERD_BUILD)/roverd_units
 	$(call run_pytest,ROVERD_BIN=$(abspath $(ROVERD_BIN)) PYTHONPATH=$(abspath $(_roverd_py)) PYTHONDONTWRITEBYTECODE=1,pi/roverd/tests)

@@ -269,8 +269,10 @@ Additive messages in robo-control's schema, none of them specific to this rover:
   `full` map every 60 s and as the answer to a `MapRequest` query. Measured, with the Pi's cost still to
   measure: [2026-12-06-map-on-the-bus.md](2026-12-06-map-on-the-bus.md). Not yet: saving the map (#45),
   other layers, stations, keyframes, objects. *Built (2026-12-07, twin only):* the surface and stuck layers are made, saved with the map and used by
-  the planner and the explorer's breakaway, but not yet published: `surface_gain` and `stuck` are in the schema, roverslam's publisher is still
-  single-layer ([2026-12-07-surfaces-and-breakaway.md](2026-12-07-surfaces-and-breakaway.md)).
+  the planner and the explorer's breakaway ([2026-12-07-surfaces-and-breakaway.md](2026-12-07-surfaces-and-breakaway.md)), and *(2026-12-07, twin only)*
+  published beside occupancy as `surface_gain` (gain / 0.01) and `stuck` (1), one revision counter for the whole map, in the incremental
+  tiles, the 60 s full map and the `MapRequest` answer; a twin test holds the console's model to the mapper's cells; a continued map on the twin
+  restores floors and layers ([2026-12-07-layers-on-the-bus.md](2026-12-07-layers-on-the-bus.md)). The camera floor has no layer kind: it stays inside occupancy.
 - `robot/<id>/map/stations`: the station graph, so the path redraws after a correction. *Built (2026-12-06):* the
   whole graph (stations, and the chain of `odometry` edges, since no correction exists yet) at each station and every
   30 s, in parts of 150 stations.
