@@ -38,6 +38,11 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
     m.lens_ahead_m = std::stod(conf.at("slam_mount_lens_ahead_mm")) / 1000.0;
     m.pivot_height_m = std::stod(conf.at("slam_mount_height_mm")) / 1000.0;
     c.camera.height_m = m.pivot_height_m;  // what the outputs that name a height say
+    // What the legacy fields say for everything that still reads them (the bus's CameraModel: "below the horizontal, positive down, with the
+    // head at pan 0"; the station matcher's tilt and roll): the camera's attitude at pan 0. The pan's change of it is not in them.
+    const CameraAttitude a0 = camera_attitude(m, 0.0);
+    c.camera.tilt_deg = rad_to_deg(a0.pitch_down);
+    c.camera.roll_deg = rad_to_deg(a0.roll);
     // The floor fit and the far field are then in the head's frame about the lens, with the head's turn (gain x pan) in it: Core
     // scales the pan by the gain, and what is left of the level model's empirical response to the head (turn gain 0.87, forward
     // -0.15 m and sideways +0.13 m per radian) is what the sweeps of floor-02 with the wheels off still show with the mounted camera

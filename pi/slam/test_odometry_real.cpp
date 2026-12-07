@@ -165,6 +165,23 @@ int main() {
 #else
   LibjpegDecoder dec;
 #endif
+  {  // the settings: the default is the level camera, the twin's profile is not touched, the mount sets what the legacy fields report
+    const CoreConfig lv = core_config_from(rover_conf::defaults());
+    check(!lv.camera.mounted && lv.camera.tilt_deg == 0.0 && lv.odom.pan_turn_gain == 0.87 && lv.odom.head_ahead_m > 0.0799 && lv.odom.head_ahead_m < 0.0801,
+          "the default camera is the level model and the rover's head constants", lv.odom.pan_turn_gain, 0.87);
+    rover_conf::Conf tw = rover_conf::defaults();
+    tw["slam_odom_profile"] = "twin";
+    const CoreConfig tc = core_config_from(tw);
+    check(!tc.camera.mounted && tc.odom.pan_turn_gain == 1.0 && tc.odom.pan_lever_left_m == 0.05, "the twin profile is the level model and the twin's constants");
+    rover_conf::Conf pm = rover_conf::defaults();
+    pm["slam_cam_mount"] = "pan";
+    const CoreConfig pc = core_config_from(pm);
+    check(pc.camera.mounted, "slam_cam_mount = pan mounts the camera");
+    check(std::fabs(pc.camera.tilt_deg + 4.7) < 0.05 && std::fabs(pc.camera.roll_deg - 2.1) < 0.2,
+          "the legacy tilt and roll are the attitude at pan 0 (up 4.7, right side down 2.1 degrees)", pc.camera.tilt_deg, -4.7);
+    check(std::fabs(pc.odom.head_ahead_m - 0.08) < 1e-9, "the pan axis stays where it was (130 mm - 50 mm)", pc.odom.head_ahead_m, 0.08);
+    check(pc.odom.pan_turn_gain == 0.985 && pc.odom.pan_lever_fwd_m == 0.07, "the mounted camera's head constants", pc.odom.pan_turn_gain, 0.985);
+  }
   std::puts("the shipped defaults (slam_cam_mount = level):");
   run_clips(dec);
   std::puts("the camera on its tilted pan axis (slam_cam_mount = pan):");
