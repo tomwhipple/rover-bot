@@ -159,6 +159,16 @@ if(_have_cv)
     target_include_directories(slam-match SYSTEM PRIVATE "${_replay_dec_inc}")
     target_link_libraries(slam-match PRIVATE rover_cv ${_replay_dec_libs} Threads::Threads)
 
+    # slam-match-real: the station matcher against the printed board's truth on the real recordings (pi/slam/slam_match_real.cpp).
+    add_executable(slam-match-real slam_match_real.cpp orb_describer.cpp ${_replay_dec_src})
+    target_compile_definitions(slam-match-real PRIVATE ${_replay_dec_defs})
+    target_compile_options(slam-match-real PRIVATE ${_warn})
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+      target_compile_options(slam-match-real PRIVATE -mpopcnt)
+    endif()
+    target_include_directories(slam-match-real SYSTEM PRIVATE "${_replay_dec_inc}")
+    target_link_libraries(slam-match-real PRIVATE rover_cv ${_replay_dec_libs} Threads::Threads)
+
     # The front end's tests and the replay's: synthetic image pairs, a real recording cut to a few
     # seconds (pi/slam/testdata), and the allocation count. Run by `make slam-cv-test`.
     foreach(_t test_front_end test_front_end_alloc test_replay test_odometry_twin test_odometry_real test_mapper_twin test_map_live test_floor_follower)
