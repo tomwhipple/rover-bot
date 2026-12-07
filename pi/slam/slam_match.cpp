@@ -81,7 +81,8 @@ const char* kUsage =
     "  --truth CSV          the twin's truth log of the (single) recording: every pair's row also gets the true relative pose\n"
     "  --tsv FILE           write one row per station pair (all of them) to FILE, with the truth columns when --truth is given;\n"
     "                       FILE.kf gets one row per keyframe with its pan against the true pan (needs --truth)\n"
-    "  --knob NAME=VALUE    (repeat) a matcher parameter for this run: min_leverage, self_twin_factor, self_twin_slack, inlier_rad, max_dist, ratio\n"
+    "  --knob NAME=VALUE    (repeat) a matcher parameter for this run: min_leverage, self_twin_factor, self_twin_slack, inlier_rad, max_dist, ratio,\n"
+    "                       min_az_span_deg, min_inliers, min_inlier_cells, max_sd_delta_deg, sd_floor_delta_deg, sd_floor_alpha_deg\n"
     "  --true-pans          (with --truth) stamp every keyframe with the head's true pan at its frame: separates the pan's share of the errors\n"
     "  --scan I:J           the sonar comparison of stations I and J (indices in the order printed, from 0) at every length, at the matcher's heading and\n"
     "                       direction; --scan-delta D / --scan-alpha A (degrees) put others in\n"
@@ -285,6 +286,11 @@ int main(int argc, char** argv) {
   mp.cam.f = focal;
   mp.att_pitch_scale = att_pitch;
   mp.att_roll_scale = att_roll;
+  {  // slam_cam_mount = pan: the head's measured mount, as the live matcher uses it (main.cpp)
+    const CoreConfig cc = core_config_from(conf);
+    mp.mounted = cc.camera.mounted;
+    mp.mount = cc.camera.mount;
+  }
   for (const std::pair<std::string, double>& kv : knobs) {  // --knob NAME=VALUE: a matcher parameter for one run (the table's A/B tests)
     const std::string& k = kv.first;
     const double v = kv.second;
@@ -297,6 +303,8 @@ int main(int argc, char** argv) {
     else if (k == "min_iterations") mp.two_view.min_iterations = static_cast<int>(v);
     else if (k == "min_inlier_cells") mp.min_inlier_cells = static_cast<int>(v);
     else if (k == "max_sd_delta_deg") mp.two_view.max_sd_delta_deg = v;
+    else if (k == "sd_floor_delta_deg") mp.two_view.sd_floor_delta_deg = v;
+    else if (k == "sd_floor_alpha_deg") mp.two_view.sd_floor_alpha_deg = v;
     else if (k == "max_dist") mp.desc.max_dist = static_cast<int>(v);
     else if (k == "ratio") mp.desc.ratio = v;
     else {

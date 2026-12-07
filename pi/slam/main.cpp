@@ -707,6 +707,8 @@ int main(int argc, char** argv) {
     mp.cam_width = parts.core.camera.full_width;
     mp.cam.tilt_rad = parts.core.camera.tilt_deg * kPi / 180.0;
     mp.cam.roll_rad = parts.core.camera.roll_deg * kPi / 180.0;
+    mp.mounted = parts.core.camera.mounted;  // slam_cam_mount = pan: the rays come from the head's measured mount (docs/2026-12-07-match-real.md)
+    mp.mount = parts.core.camera.mount;
     mp.sweep.head_ahead_m = parts.map.config.head_ahead_m;
     mp.sweep.pan_lag_ns = parts.map.config.pan_lag_ns;
     mp.sweep.pan_tau_ns = static_cast<std::int64_t>(o.pan_tau_ms) * 1000000LL;

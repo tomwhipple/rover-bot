@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "keyframe_collect.hpp"
+#include "keyframe_features_io.hpp"
 #include "map_files.hpp"
 #include "match_truth.hpp"
 #include "orb_describer.hpp"
@@ -322,13 +323,13 @@ bool draw_match(GreyDecoder* dec, const WinStation& A, const WinStation& B, cons
   // the outlines of the board (cyan) and the tag (yellow) as the mask knows them
   for (int side = 0; side < 2; ++side) {
     const KfMarks& m = side == 0 ? A.marks[static_cast<std::size_t>(u.ka)] : B.marks[static_cast<std::size_t>(u.kb)];
-    const int ox = side == 0 ? 0 : wa + 8;
+    cv::Mat half = side == 0 ? img(cv::Rect(0, 0, wa, ha)) : img(cv::Rect(wa + 8, 0, wb, hb));  // drawn in the picture's own half: an outline outside it is clipped
     for (int k = 0; k < 2; ++k) {
       const std::vector<cv::Point2f>& poly = k == 0 ? m.board : m.tag;
       if (poly.size() < 3) continue;
       std::vector<cv::Point> pts;
-      for (const cv::Point2f& p : poly) pts.emplace_back(ox + static_cast<int>(std::lround(p.x)), static_cast<int>(std::lround(p.y)));
-      cv::polylines(img, pts, true, k == 0 ? cv::Scalar(255, 255, 0) : cv::Scalar(0, 220, 255), 1);
+      for (const cv::Point2f& p : poly) pts.emplace_back(static_cast<int>(std::lround(p.x)), static_cast<int>(std::lround(p.y)));
+      cv::polylines(half, pts, true, k == 0 ? cv::Scalar(255, 255, 0) : cv::Scalar(0, 220, 255), 1);
     }
   }
   const KeyframeFeat& ka = (masked_view ? A.masked : A.cs.rec).kf[static_cast<std::size_t>(u.ka)];
@@ -369,7 +370,8 @@ const char* kUsage =
     "  --masks FILE     its per-frame outlines of the board and the tag (needed for the masked variants)\n"
     "  --out PREFIX     the tables: PREFIX-plain-level.tsv, -plain-pan.tsv, -masked-level.tsv, -masked-pan.tsv, and PREFIX-keyframes.tsv\n"
     "  --draw A:B       (repeat) the picture of windows A and B (ids of windows.tsv): the keyframe pairs with the most and the next most inliers\n"
-    "  --knob NAME=VALUE  a matcher parameter for the run (slam-match's list)\n";
+    "  --knob NAME=VALUE  a matcher parameter for the run (slam-match's list)\n"
+    "  --export FILE --export-win ID:PAN,PAN,.. (repeat) [--export-mask masked|plain]   the features of the keyframes nearest those pans (test_match_real's data)\n";
 
 }  // namespace
 
@@ -377,6 +379,9 @@ int main(int argc, char** argv) {
   std::vector<std::string> recs;
   std::string win_path, mask_path, out_prefix, pic_dir, conf_path, draw_mask = "masked", draw_mount = "pan";
   std::vector<std::pair<int, int>> draws;
+  std::vector<std::pair<int, std::vector<double>>> export_wins;
+  std::string export_path;
+  bool export_masked = true;
   std::vector<std::pair<std::string, double>> knobs;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -387,7 +392,21 @@ int main(int argc, char** argv) {
     else if (a == "--conf" && i + 1 < argc) conf_path = argv[++i];
     else if (a == "--draw-mask" && i + 1 < argc) draw_mask = argv[++i];
     else if (a == "--draw-mount" && i + 1 < argc) draw_mount = argv[++i];
-    else if (a == "--draw" && i + 1 < argc) {
+    else if (a == "--export" && i + 1 < argc) export_path = argv[++i];
+    else if (a == "--export-mask" && i + 1 < argc) export_masked = std::string(argv[++i]) == "masked";
+    else if (a == "--export-win" && i + 1 < argc) {  // ID:PAN,PAN,...
+      const std::string s = argv[++i];
+      const std::size_t c = s.find(':');
+      if (c == std::string::npos) {
+        std::fputs(kUsage, stderr);
+        return 2;
+      }
+      std::vector<double> pans;
+      std::stringstream ss(s.substr(c + 1));
+      std::string tok;
+      while (std::getline(ss, tok, ',')) pans.push_back(std::atof(tok.c_str()));
+      export_wins.emplace_back(std::atoi(s.c_str()), pans);
+    } else if (a == "--draw" && i + 1 < argc) {
       int x = 0, y = 0;
       if (std::sscanf(argv[++i], "%d:%d", &x, &y) == 2) draws.emplace_back(x, y);
     } else if (a == "--knob" && i + 1 < argc) {
@@ -450,6 +469,8 @@ int main(int argc, char** argv) {
     else if (k == "min_iterations") mp.two_view.min_iterations = static_cast<int>(v);
     else if (k == "min_inlier_cells") mp.min_inlier_cells = static_cast<int>(v);
     else if (k == "max_sd_delta_deg") mp.two_view.max_sd_delta_deg = v;
+    else if (k == "sd_floor_delta_deg") mp.two_view.sd_floor_delta_deg = v;
+    else if (k == "sd_floor_alpha_deg") mp.two_view.sd_floor_alpha_deg = v;
     else if (k == "max_dist") mp.desc.max_dist = static_cast<int>(v);
     else if (k == "ratio") mp.desc.ratio = v;
     else {
@@ -554,6 +575,35 @@ int main(int argc, char** argv) {
     ws.masked.finish(mp.screen_features);
   }
   if (kft != nullptr) std::fclose(kft);
+  if (!export_path.empty()) {  // --export: the features of the keyframes nearest the asked pans of the asked windows (test_match_real's data)
+    std::vector<StoredKeyframe> out;
+    for (const std::pair<int, std::vector<double>>& ew : export_wins)
+      for (const WinStation& ws : sts) {
+        if (ws.win.id != ew.first) continue;
+        for (double want : ew.second) {
+          int best = -1;
+          double bd = 1e9;
+          for (std::size_t k = 0; k < ws.cs.rec.kf.size(); ++k) {
+            const double d = std::fabs(deg(ws.cs.rec.kf[k].pan_rad) - want);
+            if (d < bd) {
+              bd = d;
+              best = static_cast<int>(k);
+            }
+          }
+          if (best < 0 || bd > 5.0) continue;
+          const KeyframeFeat& kf = (export_masked ? ws.masked : ws.cs.rec).kf[static_cast<std::size_t>(best)];
+          StoredKeyframe s;
+          s.group = ws.win.id;
+          s.pan_deg = static_cast<float>(deg(kf.pan_rad));
+          s.width = kf.width;
+          s.height = kf.height;
+          s.pts = kf.pts;
+          s.desc = kf.desc;
+          out.push_back(std::move(s));
+        }
+      }
+    std::fprintf(stderr, "export: %zu keyframes to %s: %s\n", out.size(), export_path.c_str(), write_keyframe_features(export_path, out) ? "written" : "FAILED");
+  }
 
   const Variant variants[4] = {{"plain", "level", false, false}, {"plain", "pan", false, true}, {"masked", "level", true, false}, {"masked", "pan", true, true}};
   MatchScratch sc;
