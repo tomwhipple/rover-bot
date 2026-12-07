@@ -184,6 +184,9 @@ const char* const kUsage =
     "  --explore-first-leg DEG,M   TWIN TESTS: the first leg is M metres at DEG degrees (the map's frame), not the planner's choice\n"
     "  --explore-blind N   when the camera has lost track and does not recover, go on N legs on the wheels alone at\n"
     "                      the creep (default 0: the run ends; for the twin's blank walls, not for the real rover)\n"
+    "  --explore-gyro-hold 0|1   stop the wheels while the gyro is away and drive on when it is back (default 1)\n"
+    "  --explore-gyro-max-away X the run ends when the gyro was away over this share (0 to 1) of the last 30 s of wanted driving\n"
+    "                      (default 0.85; 0: no limit)\n"
     "  --sim-sensors FILE  TWIN ONLY: the twin's simulated gyro from FILE (sim/rover_twin.py --sim-sensors); needs\n"
     "                      slam_odom_profile = twin and --no-imu, refused otherwise\n"
     "  --sim-true-pose     TWIN ONLY, with --sim-sensors: the pose is the twin's true pose, not the filter's\n"
@@ -344,6 +347,16 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       double d;
       if (v == nullptr || !to_double(v, &d) || d < 0 || d > 20) return false;
       o->explore_cfg.max_blind_legs = static_cast<int>(d);
+    } else if (a == "--explore-gyro-hold") {
+      const char* v = val();
+      double d;
+      if (v == nullptr || !to_double(v, &d) || (d != 0 && d != 1)) return false;
+      o->explore_cfg.gyro_hold = d != 0;
+    } else if (a == "--explore-gyro-max-away") {
+      const char* v = val();
+      double d;
+      if (v == nullptr || !to_double(v, &d) || d < 0 || d > 1) return false;
+      o->explore_cfg.gyro_max_away = d;
     } else if (a == "--require-bus") {
       o->require_bus = true;
     } else if (a == "--no-record") {
@@ -1041,6 +1054,8 @@ int main(int argc, char** argv) {
                  static_cast<unsigned long long>(slam.explore()->out_dropped()), static_cast<unsigned long long>(es.breakaways),
                  static_cast<unsigned long long>(es.blocked_legs), static_cast<double>(fl[0]), static_cast<double>(fl[1]),
                  static_cast<double>(fl[2]), static_cast<double>(fl[3]));
+    std::fprintf(stderr, "roverslam: explore: gyro: held the wheels %llu times for %.1f s in all; away %.0f %% of the wanted driving at the end\n",
+                 static_cast<unsigned long long>(es.gyro_holds), es.gyro_hold_s, 100.0 * ex.gyro_away_share());
   }
   if (slam.floor_feed() != nullptr && slam.map_worker() != nullptr && slam.map_worker()->mapper().floor() != nullptr && !o.quiet) {
     const FloorStats& fs = slam.map_worker()->mapper().floor()->stats();

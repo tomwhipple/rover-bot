@@ -66,6 +66,7 @@
 #include "explore_wire.hpp"
 #include "frame_result.hpp"
 #include "grid_planner.hpp"
+#include "gyro_watch.hpp"
 #include "odometry.hpp"
 
 namespace rover {
@@ -79,6 +80,7 @@ struct ExplorePose {
   double v = 0, w = 0;
   double gain_l = 0, gain_r = 0, deadband = 0;
   std::uint32_t flags = 0;
+  bool gyro_valid = true;  // this frame's interval had gyro data (false: the hub was away; the filter turned on the camera and the motors)
 };
 
 inline ExplorePose explore_pose_from(const FrameResult& r) {
@@ -94,6 +96,7 @@ inline ExplorePose explore_pose_from(const FrameResult& r) {
   p.gain_r = r.odom.gain_r;
   p.deadband = r.odom.deadband;
   p.flags = r.odom.flags;
+  p.gyro_valid = r.gyro_valid || r.prev_t_ns == 0;  // the first frame has no interval: not an absence
   return p;
 }
 
@@ -172,6 +175,15 @@ struct ExploreConfig {
   int max_aborted_legs = 6;
   double no_progress_s = 4;  // a leg that has gone under 5 cm in this long (and is not STUCK) is abandoned
 
+  // The gyro the real hub delivers: it is away for about half of the time the wheels are driven, in gaps of 0.3 s to 6.5 s, and not at rest
+  // (docs/2026-12-07-explorer-gyro-dropouts.md). While it is away the filter turns on the camera and the motor model alone.
+  bool gyro_hold = true;                 // stop the wheels while the gyro is away, and drive on when it is back (the head, sweeps and settling go on)
+  int gyro_resume_frames = 2;            // pose frames in a row with the gyro back before it drives on
+  double gyro_wait_s = 9;                // the gyro away this long at rest (the hub's longest gap was 6.5 s) ends the run
+  double gyro_window_s = 30;             // the share of the wanted driving the gyro was away is taken over about this long (a decaying sum)
+  double gyro_min_driven_s = 8;          // ... judged once this much driving was wanted ...
+  double gyro_max_away = 0.85;           // ... and over this share ends the run: the hub is too far gone for this to be exploring (0: no limit)
+
   // Stations.
   double settle_s = 0.6;
   double sweep_half_deg = 70;
@@ -202,7 +214,9 @@ struct ExploreConfig {
 struct ExploreStats {
   std::uint64_t plans = 0, legs = 0, legs_done = 0, stations = 0, stucks = 0, range_stops = 0, map_abandons = 0,
                 lost_stops = 0, pivot_stalls = 0, no_progress = 0, intents = 0, creep_ticks = 0, frame_changes = 0, frame_replans = 0;
-  std::uint64_t blocked_legs = 0;     // drive legs given up because the controller said blocked, or STUCK at the cap (a share of `stucks`)
+  std::uint64_t gyro_holds = 0;       // times the wheels were held for the gyro (gyro_gate)
+  double gyro_hold_s = 0;             // ... and the seconds spent holding them
+  std::uint64_t blocked_legs = 0;    // drive legs given up because the controller said blocked, or STUCK at the cap (a share of `stucks`)
   std::uint64_t breakaways = 0;       // drives in which the level was raised and the rover then moved (a floor was learned)
   std::int64_t plan_ns_sum = 0, plan_ns_max = 0;
   double path_m = 0;
@@ -252,6 +266,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const bool seen[kMoveKinds] = {ok && p.v > cfg_.move_v_mps, ok && p.v < -cfg_.move_v_mps, ok && p.w > cfg_.move_w_rps,
                                    ok && p.w < -cfg_.move_w_rps};
     for (std::size_t k = 0; k < kMoveKinds; ++k) mv_frames_[k] = seen[k] ? mv_frames_[k] + 1 : 0;
+    track_gyro(p);
     pose_ = p;
     pose_rx_ = now;
     have_pose_ = true;
@@ -288,6 +303,12 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     else if (std::strcmp(e.code, "HOMED") == 0) homed_event_ = true;
     else if (std::strcmp(e.code, "HOME_TIMEOUT") == 0 || std::strcmp(e.code, "HOME_DENIED") == 0) home_failed_ = true;
   }
+
+  // ---- the gyro the hub delivers (2026-12-07, docs/2026-12-07-explorer-gyro-dropouts.md) ----
+  // The share of the driving it wanted, over about the last gyro_window_s, in which the gyro was away (gyro_watch.hpp), and whether it is
+  // holding the wheels for the gyro now.
+  double gyro_away_share() const { return gyro_.away_share(); }
+  bool gyro_holding() const { return gyro_held_; }
 
   // ---- what it is doing ----
   Phase phase() const { return phase_; }
@@ -354,6 +375,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       case Phase::kTaking: taking(now); break;
       case Phase::kFinish: finishing_tick(now); break;
       default: active_tick(now, grid); break;
+    }
+    if (holding_ && (phase_ == Phase::kTurn || phase_ == Phase::kDrive || phase_ == Phase::kBackoff || phase_ == Phase::kSettle ||
+                     phase_ == Phase::kSweep || phase_ == Phase::kPost || phase_ == Phase::kPlan)) {
+      if (gyro_gate(now) || gyro_limit(now)) set_cmd(0, 0, cmd_pan_);
     }
     shape(now);
     emit(now);
@@ -677,6 +702,58 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     phase_ = Phase::kPlan;
     t_phase_ = now;
+  }
+
+  // Counted per pose frame: how many in a row had the gyro.
+  void track_gyro(const ExplorePose& p) { gyro_good_frames_ = p.gyro_valid ? gyro_good_frames_ + 1 : 0; }
+
+  // The gyro gate, once per tick after the phase has said what it wants: a drive, pivot or back-off asked for while the gyro is away is not
+  // sent (zero instead) until the gyro has been back for gyro_resume_frames pose frames. The hub's gaps come with motor power, and a gap in
+  // progress ends by itself at rest, so stopping loses nothing but time; what is not done is moving on the camera and the motor model alone
+  // (a pivot of 10 % error in the twin's gyro-less runs: docs/2026-12-06-rest-lock.md). The head's sweeps and the settling go on. Timers that
+  // mean "this long of moving" (the phase's, the no-progress check, the corridor check) are held back by the time spent waiting.
+  // Returns true when the run ended here.
+  bool gyro_gate(std::int64_t now) {
+    const double dt = gyro_t_ != 0 ? std::min(since(now, gyro_t_), 0.25) : 0.0;
+    gyro_t_ = now;
+    const bool wants = holding_ && moving_phase() && (cmd_lin_ != 0.0 || cmd_ang_ != 0.0);
+    gyro_.update(dt, wants, pose_.gyro_valid);
+    if (!cfg_.gyro_hold) return false;
+    if (gyro_held_ && gyro_good_frames_ >= cfg_.gyro_resume_frames) {
+      gyro_held_ = false;
+      if (gyro_held_s_ > 1.5) note("explore: the gyro is back after %.1f s: driving on", gyro_held_s_);
+      gyro_held_s_ = 0;
+    }
+    if (wants && !gyro_held_ && !pose_.gyro_valid) {
+      gyro_held_ = true;
+      gyro_held_s_ = 0;
+      ++stats_.gyro_holds;
+    }
+    if (!gyro_held_ || !wants) return false;
+    gyro_held_s_ += dt;
+    stats_.gyro_hold_s += dt;
+    t_phase_ += static_cast<std::int64_t>(dt * 1e9);
+    drive_ref_t_ += static_cast<std::int64_t>(dt * 1e9);
+    corridor_t_ += static_cast<std::int64_t>(dt * 1e9);
+    cmd_lin_ = cmd_ang_ = 0;
+    if (gyro_held_s_ > cfg_.gyro_wait_s) {
+      char b[120];
+      std::snprintf(b, sizeof b, "the gyro did not come back within %.0f s", cfg_.gyro_wait_s);
+      begin_finish(now, b);
+      return true;
+    }
+    return false;
+  }
+  // The run's own limit: the gyro away over gyro_max_away of the wanted driving, once gyro_min_driven_s of it was wanted.
+  bool gyro_limit(std::int64_t now) {
+    if (cfg_.gyro_max_away <= 0) return false;
+    const double share = gyro_.away_share_if(cfg_.gyro_min_driven_s);
+    if (share <= cfg_.gyro_max_away) return false;
+    char b[140];
+    std::snprintf(b, sizeof b, "the gyro was away %.0f %% of the last %.0f s of driving: not exploring on this pose", 100 * share,
+                  cfg_.gyro_window_s);
+    begin_finish(now, b);
+    return true;
   }
 
   // ---- planning ----
@@ -1131,6 +1208,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int mv_frames_[kMoveKinds] = {0, 0, 0, 0};  // consecutive pose frames seen moving, per kind
   std::int64_t ba_last_ = 0;
   double out_lin_ = 0, out_ang_ = 0;           // what goes out: the level asked with the controller's raise
+  std::int64_t gyro_t_ = 0;
+  GyroWatch gyro_{30.0};
+  int gyro_good_frames_ = 0;
+  bool gyro_held_ = false;
+  double gyro_held_s_ = 0;
   bool at_cap_ = false, boosted_ = false;
 };
 

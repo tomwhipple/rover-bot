@@ -96,7 +96,7 @@ class ExploreService : private ExploreSink {
     if (!parts.trace_path.empty()) {
       trace_ = std::fopen(parts.trace_path.c_str(), "w");
       if (trace_ != nullptr) {
-        std::fputs("t_s,phase,x,y,heading,v,w,flags,range_cm,pan,cmd_lin,cmd_ang,legs,stations,stucks,holding\n", trace_);
+        std::fputs("t_s,phase,x,y,heading,v,w,flags,range_cm,pan,cmd_lin,cmd_ang,legs,stations,stucks,holding,gyro,gyro_away\n", trace_);
       } else {
         std::fprintf(stderr, "roverslam: cannot write the explore trace %s\n", parts.trace_path.c_str());
       }
@@ -205,6 +205,12 @@ class ExploreService : private ExploreSink {
       any = true;
       ExplorePose ep = p->pose;  // the filter's own frame; the explorer plans on the map's
       if (frame_.on) frame_.apply(&ep.x, &ep.y, &ep.heading, nullptr);
+      // The hub's gaps only come while the wheels are driven (by anyone: a person's drive before the start counts), so the gyro's share
+      // is judged over the driving seen, not over the time: gyro_watch.hpp.
+      if (have_pose_) {
+        const bool driven = have_state_ && state_.have_wheels && (state_.left_applied != 0.0f || state_.right_applied != 0.0f);
+        gyro_seen_.update(static_cast<double>(p->rx_ns - pose_rx_) / 1e9, driven, ep.gyro_valid);
+      }
       have_pose_ = true;
       pose_in_map_ = ep;
       pose_rx_ = p->rx_ns;
@@ -348,6 +354,13 @@ class ExploreService : private ExploreSink {
     if (!have_pose_ || !pose_in_map_.valid || static_cast<double>(now - pose_rx_) / 1e9 > parts_.config.pose_stale_s)
       return refuse_start(c, map_wire::kRefRobotUnfit, "no pose from the filter");
     if (pose_in_map_.flags & kFlagLost) return refuse_start(c, map_wire::kRefPoseLost, "the pose is lost");
+    // The gyro: away over gyro_max_away of the driving seen in the last gyro_window_s (once gyro_min_driven_s of it was seen): the hub is too
+    // far gone for the run (the run itself ends on the same share). There is no refusal code for it in the schema: "robot unfit", with the reason.
+    if (parts_.config.gyro_max_away > 0 && gyro_seen_.away_share_if(parts_.config.gyro_min_driven_s) > parts_.config.gyro_max_away) {
+      std::snprintf(b, sizeof b, "the gyro was away %.0f %% of the last %.0f s of driving (limit %.0f %%): not exploring on this pose",
+                    100 * gyro_seen_.away_share(), parts_.config.gyro_window_s, 100 * parts_.config.gyro_max_away);
+      return refuse_start(c, map_wire::kRefRobotUnfit, b);
+    }
     if (parts_.map_unverified)
       return refuse_start(c, map_wire::kRefMapUnverified, "the map was continued without a check of where the robot is");
     ExploreConfig cfg = parts_.config;
@@ -539,11 +552,11 @@ class ExploreService : private ExploreSink {
     last_trace_ = now;
     const ExplorePose& p = ex_->last_pose();
     const ExploreStats& st = ex_->stats();
-    std::fprintf(trace_, "%.3f,%s,%.4f,%.4f,%.4f,%.3f,%.3f,%u,%.0f,%.1f,%.3f,%.3f,%llu,%llu,%llu,%d\n", static_cast<double>(now) / 1e9,
+    std::fprintf(trace_, "%.3f,%s,%.4f,%.4f,%.4f,%.3f,%.3f,%u,%.0f,%.1f,%.3f,%.3f,%llu,%llu,%llu,%d,%d,%.2f\n", static_cast<double>(now) / 1e9,
                  Explorer::phase_name(ex_->phase()), p.x, p.y, p.heading, p.v, p.w, static_cast<unsigned>(p.flags),
                  ex_->range_cm(), ex_->cmd_pan(), ex_->cmd_linear(), ex_->cmd_angular(),
                  static_cast<unsigned long long>(st.legs), static_cast<unsigned long long>(st.stations),
-                 static_cast<unsigned long long>(st.stucks), ex_->holding() ? 1 : 0);
+                 static_cast<unsigned long long>(st.stucks), ex_->holding() ? 1 : 0, p.gyro_valid ? 1 : 0, ex_->gyro_away_share());
     std::fflush(trace_);
   }
 
@@ -571,6 +584,7 @@ class ExploreService : private ExploreSink {
   BusState state_;
   explore_wire::StateStatusIn state_status_;
   ExplorePose pose_in_map_;
+  GyroWatch gyro_seen_;
   std::int64_t cs_rx_ = 0, state_rx_ = 0, pose_rx_ = 0;
   // requests acted on
   static constexpr std::size_t kSeen = 16;
