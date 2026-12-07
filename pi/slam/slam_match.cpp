@@ -232,9 +232,11 @@ int main(int argc, char** argv) {
     std::printf("\nmount calibration over %d pairs (%.1f s): pitch %.1f deg (sd %.1f), roll %.1f deg (sd %.1f); score %d at the best cell, %d at (0, 0)\n", me.pairs,
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), me.pitch_deg, me.pitch_sd_deg, me.roll_deg, me.roll_sd_deg, me.score_best,
                 me.score_zero);
-    for (const MountEstimate::PerPair& pp : me.per_pair)
+    for (const MountEstimate::PerPair& pp : me.per_pair) {
+      if (pp.index < 0 || static_cast<std::size_t>(pp.index) >= who.size()) continue;
       std::printf("  %-22s %-22s matches %3d: best (pitch %+.0f, roll %+.0f) %3d inliers, at (0, 0) %3d\n", all_st[who[static_cast<std::size_t>(pp.index)].first].name.c_str(),
                   all_st[who[static_cast<std::size_t>(pp.index)].second].name.c_str(), pp.n_matches, pp.pitch_deg, pp.roll_deg, pp.best, pp.at_zero);
+    }
     std::printf("  profile along pitch at roll %.0f:", me.roll_deg);
     for (std::size_t k = 0; k < me.profile_score.size(); ++k) std::printf(" %+.0f:%d", me.profile_pitch_deg[k], me.profile_score[k]);
     std::printf("\n");
