@@ -68,6 +68,12 @@ class KeyframeCollector : public FrameTap, public StationListener {
       if (!describer_->describe(grey_.data(), w, h, &fs)) continue;
       KeyframeFeat kf;
       kf.pan_rad = picks[p].pan_deg * 3.14159265358979323846 / 180.0;
+      if (attitude_ != nullptr) {
+        const Attitude at = attitude_->at(f.t_ns);
+        kf.att_valid = at.valid;
+        kf.att_pitch_rad = at.pitch_down_rad;
+        kf.att_roll_rad = at.roll_right_rad;
+      }
       kf.width = w;
       kf.height = h;
       kf.pts = fs.points;
@@ -84,6 +90,9 @@ class KeyframeCollector : public FrameTap, public StationListener {
 
   std::vector<CollectedStation>& stations() { return out_; }
 
+  // The IMU's attitude track (attitude.hpp), fed by the core; not owned; may be null.
+  void set_attitude(const AttitudeTrack* a) { attitude_ = a; }
+
  private:
   struct Frame {
     std::int64_t t_ns = 0;
@@ -95,6 +104,7 @@ class KeyframeCollector : public FrameTap, public StationListener {
   KeyframeRule rule_;
   StationMatchParams mp_;
   std::vector<unsigned char> grey_;
+  const AttitudeTrack* attitude_ = nullptr;
   std::deque<Frame> hist_;
   std::vector<CollectedStation> out_;
   static constexpr std::size_t kHistory = 224;

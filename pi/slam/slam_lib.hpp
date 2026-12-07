@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "attitude.hpp"
 #include "body_inputs.hpp"
 #include "frame_result.hpp"
 #include "messages.hpp"
@@ -200,6 +201,9 @@ class Core {
   // Every State that parses goes to the tap too (not owned; may be null).
   void set_state_tap(StateTap* tap) { state_tap_ = tap; }
 
+  // Every accelerometer sample goes to the attitude track too (not owned; may be null): the keyframes' pitch and roll.
+  void set_attitude(AttitudeTrack* track) { attitude_ = track; }
+
   void on_frame(const FrameIn& f) {
     if (r_.frames.count > 0 && (f.width != width_ || f.height != height_)) ++r_.frame_size_changes;
     width_ = f.width;
@@ -232,6 +236,9 @@ class Core {
       return;
     }
     r_.imu[imu_stream_index(s.report_id)].note(s.t_ns);
+    if (s.report_id == 0x01 && attitude_ != nullptr) {
+      attitude_->add_accel(s.t_ns, static_cast<double>(s.v[0]), static_cast<double>(s.v[1]), static_cast<double>(s.v[2]));
+    }
     if (s.report_id == 0x02) {
       const std::uint64_t before = gyro_.refused();
       gyro_.add_sample(s.t_ns, static_cast<double>(s.v[2]));  // the IMU's up axis is +Z
@@ -485,6 +492,7 @@ class Core {
   OdometryFilter odom_;
   ClockFn clock_ = nullptr;
   StateTap* state_tap_ = nullptr;
+  AttitudeTrack* attitude_ = nullptr;
   bool prev_range_valid_ = false;
   double prev_range_cm_ = 0;
   Pending pending_[kMaxPending];

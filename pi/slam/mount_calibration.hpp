@@ -59,6 +59,10 @@ inline void rays_for_mount(const std::vector<PixelMatch>& pix, const StationMatc
     geom::CameraIntrinsics ca = scaled_cam(p, m.wa, m.ha), cb = scaled_cam(p, m.wb, m.hb);
     ca.tilt_rad = cb.tilt_rad = pitch_rad;
     ca.roll_rad = cb.roll_rad = roll_rad;
+    ca.body_pitch_rad = m.pitch_a;
+    ca.body_roll_rad = m.roll_a;
+    cb.body_pitch_rad = m.pitch_b;
+    cb.body_roll_rad = m.roll_b;
     geom::RayMatch r;
     r.a = geom::ray_from_pixel(ca, static_cast<double>(m.ua), static_cast<double>(m.va), m.pan_a);
     r.b = geom::ray_from_pixel(cb, static_cast<double>(m.ub), static_cast<double>(m.vb), m.pan_b);

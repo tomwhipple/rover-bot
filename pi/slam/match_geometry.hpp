@@ -61,6 +61,11 @@ struct CameraIntrinsics {
   double f = 632.0, cx = 324.0, cy = 243.0;  // pixels of the keyframe's image
   double tilt_rad = 0;                        // the mount's pitch, positive: pitched down (camera_model.hpp)
   double roll_rad = 0;                        // the mount's roll about the optical axis, positive: the image's right side down
+  // The body's own attitude when the keyframe was taken (attitude.hpp: from the IMU, relative to the IMU's level), already
+  // multiplied by the sign the user trusts (0 = not used). Applied to the ray after the pan: the head turns about the body's
+  // axis, the body leans in the world.
+  double body_pitch_rad = 0;                  // positive: nose down
+  double body_roll_rad = 0;                   // positive: right side down
 };
 
 // The ray of pixel (u, v) of a keyframe taken with the head turned `pan_rad` to the left, in the station's frame.
@@ -77,6 +82,16 @@ inline Ray ray_from_pixel(const CameraIntrinsics& k, double u, double v, double 
   r.x = (fwd * cp - left * sp) / n;
   r.y = (fwd * sp + left * cp) / n;
   r.z = -down / n;
+  if (k.body_pitch_rad != 0.0 || k.body_roll_rad != 0.0) {
+    // body frame -> the level frame: roll about x (right side down positive), then pitch about y (nose down positive)
+    const double cr2 = std::cos(k.body_roll_rad), sr2 = std::sin(k.body_roll_rad);
+    const double y1 = r.y * cr2 - r.z * sr2, z1 = r.y * sr2 + r.z * cr2;
+    const double cp2 = std::cos(k.body_pitch_rad), sp2 = std::sin(k.body_pitch_rad);
+    const double x2 = r.x * cp2 + z1 * sp2, z2 = -r.x * sp2 + z1 * cp2;
+    r.x = x2;
+    r.y = y1;
+    r.z = z2;
+  }
   return r;
 }
 
@@ -94,6 +109,10 @@ struct TwoViewParams {
   double max_sd_delta_deg = 3.0;
   double max_sd_alpha_deg = 25.0;  // above this the direction of travel is not claimed
   double rot_share = 0.90;         // a rotation-only model with this share of the epipolar inliers: no parallax
+  // A rotation-only model with this share (but under rot_share) of the epipolar inliers: weak parallax. The heading change is
+  // good, the direction of a move that small is not (the real floor-02#0 / floor-03#0, near-identical views, gave a direction
+  // of -15 to -20 degrees and a 1.45 m move from the sonar scan): the pair is given to the graph for its heading only.
+  double weak_parallax_share = 0.35;  // (synthetic room, depths about 1 m: a baseline under 10 cm; test_weak_parallax)
   double second_share = 0.5;       // a second motion with this share of the first's inliers (other matches): ambiguous
   double second_sep_deg = 8.0;     // ... and at least this far from the first in delta or alpha
   int min_second_inliers = 8;
@@ -118,6 +137,7 @@ struct TwoView {
   double sd_alpha = 1;
   double rms_rad = 0;            // of the inliers' Sampson distances (epipolar) or angles (rotation)
   double az_span_deg = 0;        // of the inliers in A, the wider of the two views
+  double rot_fraction = 0;       // of the epipolar inliers, the share a rotation alone explains (1: no parallax)
   bool rotation_only = false;    // the data had no parallax
   bool ambiguous = false;        // a second different motion also fits
   bool resolved_by_prior = false;  // the planar case's two solutions, one chosen by the prior
@@ -460,6 +480,7 @@ inline TwoView estimate_two_view(const std::vector<RayMatch>& ms, const TwoViewP
   double rdelta = 0;
   const int n_rot = rotation_inliers(ms, p.inlier_rad * 1.5, &rdelta);
   const bool no_parallax = static_cast<double>(n_rot) >= p.rot_share * m.n_in;
+  const bool weak_parallax = !no_parallax && static_cast<double>(n_rot) >= p.weak_parallax_share * m.n_in;
 
   // The planar case: another motion, away from this one, that explains nearly as many of the same matches (not for a
   // pair with no parallax: there the model is one angle, and every direction fits).
@@ -537,6 +558,7 @@ inline TwoView estimate_two_view(const std::vector<RayMatch>& ms, const TwoViewP
   r.sd_delta = std::sqrt(std::max(m.cov[0], 0.0) + extra_sd * extra_sd);
   r.sd_alpha = std::sqrt(std::max(m.cov[3], 0.0) + extra_sd_alpha * extra_sd_alpha);
   r.heading_only = heading_only;
+  r.rot_fraction = m.n_in > 0 ? static_cast<double>(n_rot) / static_cast<double>(m.n_in) : 0.0;
   if (no_parallax) {
     // No parallax: the heading change from the rotation model; alpha is not claimed.
     r.rotation_only = true;
@@ -565,7 +587,8 @@ inline TwoView estimate_two_view(const std::vector<RayMatch>& ms, const TwoViewP
     r.alpha = 0;
     r.sd_alpha = 1e3;
   } else {
-    r.translation = !heading_only && r.sd_alpha * 180.0 / kPi <= p.max_sd_alpha_deg;
+    if (weak_parallax) r.heading_only = true;
+    r.translation = !r.heading_only && r.sd_alpha * 180.0 / kPi <= p.max_sd_alpha_deg;
   }
   if (r.n_inliers < p.min_inliers) {
     r.why = "too few inliers";

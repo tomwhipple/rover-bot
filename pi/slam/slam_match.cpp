@@ -49,7 +49,8 @@ const char* kUsage =
     "  --bench              time the matcher (screen, one pair, a station against 100) and compare with OpenCV's BFMatcher\n"
     "  --all                print every pair, not only those with some matches\n"
     "  --calibrate-mount    estimate the camera's pitch and roll from all the pairs (grid, RANSAC inliers), then match with them\n"
-    "  --tilt-deg D, --roll-deg D   the mount's pitch (down positive) and roll to match with (default 0)\n";
+    "  --tilt-deg D, --roll-deg D   the mount's pitch (down positive) and roll to match with (default 0)\n"
+    "  --att-pitch S, --att-roll S  use the IMU's body attitude at each keyframe, times S (+1 as measured, -1 reversed, 0 not used)\n";
 
 bool draw_pair(GreyDecoder* dec, const Named& A, const Named& B, const PairMatch& pm, const std::string& path, bool inliers_only) {
   // the keyframe pair with the most inliers
@@ -129,6 +130,7 @@ int main(int argc, char** argv) {
   bool bench = false, all = false;
   double tilt_deg = 0, roll_deg = 0, focal = 632.0;
   bool calibrate = false;
+  double att_pitch = 0, att_roll = 0;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--conf" && i + 1 < argc) conf_path = argv[++i];
@@ -139,6 +141,8 @@ int main(int argc, char** argv) {
     else if (a == "--tilt-deg" && i + 1 < argc) tilt_deg = std::atof(argv[++i]);
     else if (a == "--roll-deg" && i + 1 < argc) roll_deg = std::atof(argv[++i]);
     else if (a == "--calibrate-mount") calibrate = true;
+    else if (a == "--att-pitch" && i + 1 < argc) att_pitch = std::atof(argv[++i]);
+    else if (a == "--att-roll" && i + 1 < argc) att_roll = std::atof(argv[++i]);
     else if (a == "--focal" && i + 1 < argc) focal = std::atof(argv[++i]);
     else if (!a.empty() && a[0] != '-') recs.push_back(a);
     else {
@@ -173,6 +177,8 @@ int main(int argc, char** argv) {
   mp.cam.tilt_rad = tilt_deg * 3.14159265358979323846 / 180.0;
   mp.cam.roll_rad = roll_deg * 3.14159265358979323846 / 180.0;
   mp.cam.f = focal;
+  mp.att_pitch_scale = att_pitch;
+  mp.att_roll_scale = att_roll;
   std::vector<Named> all_st;
   for (const std::string& dir : recs) {
     ReplayOptions opt;
@@ -188,6 +194,9 @@ int main(int argc, char** argv) {
     TeeSink tee(nullptr, nullptr);
     StationFeed feed(sc, &tee, nullptr);
     feed.set_listener(&collector);
+    auto attitude = std::make_unique<AttitudeTrack>();
+    collector.set_attitude(attitude.get());
+    opt.attitude = attitude.get();
     opt.state_tap = &feed;
     opt.frame_tap = &collector;
     const ReplayResult r = replay_recording(dir, opt, &feed);
@@ -212,8 +221,14 @@ int main(int argc, char** argv) {
   for (const Named& n : all_st) {
     std::size_t feats = 0;
     for (const KeyframeFeat& k : n.cs.rec.kf) feats += k.pts.size();
-    std::printf("  %-22s keyframes %zu, features %zu, sweep readings %zu, pose (%.2f, %.2f, %.1f deg)\n", n.name.c_str(), n.cs.rec.kf.size(), feats,
-                n.cs.rec.sweep.size(), n.cs.rec.x, n.cs.rec.y, deg(n.cs.rec.heading));
+    for (std::size_t k = 0; k < n.cs.rec.kf.size(); ++k) {
+      const KeyframeFeat& kf = n.cs.rec.kf[k];
+      std::printf("  %-22s keyframe %zu pan %+.0f attitude %s pitch %+.2f roll %+.2f deg\n", n.name.c_str(), k, deg(kf.pan_rad), kf.att_valid ? "ok" : "none",
+                  deg(kf.att_pitch_rad), deg(kf.att_roll_rad));
+    }
+    std::printf("  %-22s keyframes %zu, features %zu, sweep readings %zu, pose (%.2f, %.2f, %.1f deg), boot s stop %.3f end %.3f\n", n.name.c_str(),
+                n.cs.rec.kf.size(), feats, n.cs.rec.sweep.size(), n.cs.rec.x, n.cs.rec.y, deg(n.cs.rec.heading),
+                static_cast<double>(n.cs.station.t_stop_ns) / 1e9, static_cast<double>(n.cs.station.t_end_ns) / 1e9);
   }
 
   MatchScratch sc;
@@ -273,13 +288,13 @@ int main(int argc, char** argv) {
       r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
       const PairMatch& pm = r.pm;
       if (all || pm.raw_matches >= 12) {
-        char d[40] = "-", a[40] = "-", so[40] = "-";
+        char d[40] = "-", a[40] = "-", so[72] = "-";
         if (pm.tv.n_inliers > 0) {
           std::snprintf(d, sizeof d, "%+.1f (%.1f)", deg(pm.tv.delta), deg(pm.tv.sd_delta));
           if (pm.tv.translation) std::snprintf(a, sizeof a, "%+.0f (%.0f)", deg(pm.tv.alpha), deg(pm.tv.sd_alpha));
           else std::snprintf(a, sizeof a, "not claimed");
         }
-        if (pm.sweep.conclusive) std::snprintf(so, sizeof so, "viol %.2f (%d/%d) L %.2f", pm.sweep.violation, pm.sweep.violated, pm.sweep.judged_at_best, pm.sweep.lambda);
+        if (pm.sweep.conclusive) std::snprintf(so, sizeof so, "viol %.2f (%d/%d) L %.2f pk %.0f rot %.2f", pm.sweep.violation, pm.sweep.violated, pm.sweep.judged_at_best, pm.sweep.lambda, pm.sweep.peak_margin, pm.tv.rot_fraction);
         else std::snprintf(so, sizeof so, "inconclusive");
         char alt[60] = "";
         if (pm.tv.second_inliers > 0) std::snprintf(alt, sizeof alt, " [2nd motion (%+.0f, %+.0f) %d inl; 1st (%+.0f, %+.0f)]", deg(pm.tv.second_delta), deg(pm.tv.second_alpha), pm.tv.second_inliers, deg(pm.tv.delta), deg(pm.tv.alpha));

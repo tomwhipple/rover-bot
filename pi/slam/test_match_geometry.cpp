@@ -181,6 +181,38 @@ void test_small_baseline() {
   check(std::fabs(wrap(tv.delta - d)) < 0.01, "small baseline: heading change right to 0.6 deg", deg(wrap(tv.delta - d)), 0);
 }
 
+// From a few centimetres to a third of a metre: the share a rotation alone explains falls, and wherever it is between the
+// weak-parallax and the no-parallax limits no direction is claimed (heading only).
+void test_weak_parallax() {
+  const double baselines[] = {0.005, 0.02, 0.05, 0.10, 0.20, 0.35};
+  double first_frac = 0, last_frac = 1;
+  int weak_cases = 0;
+  for (std::size_t k = 0; k < sizeof baselines / sizeof baselines[0]; ++k) {
+    Rnd r;
+    const Scene sc = make_room(&r, 60);
+    Station A, B;
+    A.h = 0.2;
+    B.x = baselines[k] * std::cos(0.7);
+    B.y = baselines[k] * std::sin(0.7);
+    B.h = A.h + 0.25;
+    const std::vector<RayMatch> ms = make_matches(sc, A, B, &r, 1.2, 0.2);
+    const TwoView tv = estimate_two_view(ms);
+    std::printf("baseline %.3f m: ok %d rot_fraction %.2f translation %d heading_only %d inliers %d\n", baselines[k], tv.ok ? 1 : 0, tv.rot_fraction, tv.translation ? 1 : 0,
+                tv.heading_only ? 1 : 0, tv.n_inliers);
+    if (!tv.ok) continue;
+    if (k == 0) first_frac = tv.rot_fraction;
+    last_frac = tv.rot_fraction;
+    const TwoViewParams dp;
+    if (tv.rot_fraction >= dp.weak_parallax_share) {
+      ++weak_cases;
+      check(!tv.translation, "weak or no parallax: no direction claimed", tv.rot_fraction, dp.weak_parallax_share);
+    }
+  }
+  check(first_frac >= 0.9, "5 mm: a rotation explains it all", first_frac, 0.9);
+  check(last_frac < 0.6, "35 cm: a rotation does not", last_frac, 0.6);
+  check(weak_cases >= 1, "at least one baseline was in the weak range", weak_cases, 1);
+}
+
 void test_narrow_band() {
   Rnd r;
   // all the scene is one object 5 degrees wide, 3 m away
@@ -311,6 +343,7 @@ void test_pure_noise() {
 int main() {
   test_basic_and_statistics();
   test_small_baseline();
+  test_weak_parallax();
   test_narrow_band();
   test_repeated_structure();
   test_planar_with_prior();
