@@ -156,7 +156,9 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   per frame; byte-identical on every run; the odom columns are documented in `pi/slam/odom_csv.hpp`, and
   `roverslam --record DIR` writes `DIR/odom.csv`); `make slam-cv-test` is its test, including the twin
   clips in `pi/slam/testdata/twin/`, which `make slam-twin-data` regenerates from the simulated twin
-  (sim/README.md; docs/2026-12-06-slam-odometry-twin.md).
+  (sim/README.md; docs/2026-12-06-slam-odometry-twin.md). `tools/board_truth.py` finds the printed calibration board and the
+  floor tag in a recording's frames and gives the camera's pose against them (ground truth for the odometry, the camera's tilt
+  and the station matcher; docs/2026-12-06-board-ground-truth.md).
 - `make pi-remove-build-tools` is a dry run that prints what removing the build dependencies this
   project put on the Pi would do: `cmake`, `protobuf-compiler`, `libprotobuf-dev`, the zenoh `-dev`
   packages, `libeigen3-dev`, `libtbb-dev`, `libturbojpeg0-dev` and Debian's OpenCV 4.10 (`libopencv-*`);
