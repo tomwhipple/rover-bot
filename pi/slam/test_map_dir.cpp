@@ -129,6 +129,11 @@ void add_station(MapDir* md, RevisionInfo* info, std::uint32_t id) {
     kf.y = s.y;
     kf.heading = s.heading;
     kf.capture_wall_ns = 5000000000LL + static_cast<std::int64_t>(id) * 100 + k;
+    kf.att_valid = k == 1;  // the second keyframe of each station has an attitude: 3.44 degrees nose down, 0.7 right side down
+    if (kf.att_valid) {
+      kf.att_pitch_rad = 0.0600;
+      kf.att_roll_rad = -0.01234567;
+    }
     const std::vector<unsigned char> j = fake_jpeg(kf.id);
     if (!md->write_keyframe(&kf, 123 + k, j.data(), j.size(), make_features(kf.id))) check(false, md->error().c_str());
     info->keyframes.push_back(kf);
@@ -195,6 +200,20 @@ void round_trip_and_fallbacks() {
             lm.stations[2]->keyframe_ids[1] == 21 && std::fabs(lm.stations[1]->cov[4] - 0.005) < 1e-12,
         "the station objects come back with their sweeps");
   check(lm.info.stations[1].x == 0.5 && lm.info.stations[1].keyframe_ids.size() == 2 && std::fabs(lm.info.stations[1].cov[8] - 0.009) < 1e-12, "the graph rows");
+  {
+    int with = 0, without = 0;
+    bool right = true;
+    for (const KeyframeRow& k : lm.info.keyframes) {
+      if (k.att_valid) {
+        ++with;
+        right = right && std::fabs(k.att_pitch_rad - 0.0600) < 1e-9 && std::fabs(k.att_roll_rad + 0.01234567) < 1e-9;
+      } else {
+        ++without;
+        right = right && k.att_pitch_rad == 0 && k.att_roll_rad == 0;
+      }
+    }
+    check(with > 0 && with == without && right, "the keyframes' attitudes (valid or not) come back in the manifest");
+  }
   // a keyframe's features read back
   KeyframeRow kr;
   std::int64_t tb = 0;

@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "attitude.hpp"
 #include "boot_clock.hpp"
 #include "frame_origin.hpp"
 #include "frame_source.hpp"
@@ -82,6 +83,18 @@ class Keeper : public StationHandler {
     return true;
   }
 
+  // The IMU thread's accelerometer samples for the keyframes' attitude (not owned; null: no attitude is kept).
+  void set_imu_ring(SpscRing<ImuMsg>* ring) { imu_ = ring; }
+
+  // The accelerometer samples into the attitude track (rs-map, every pass and before a station is made).
+  void drain_imu() {
+    if (imu_ == nullptr) return;
+    while (ImuMsg* m = imu_->front()) {
+      if (m->kind == 0 && m->report_id == 0x01) att_.add_accel(m->t_ns, static_cast<double>(m->v[0]), static_cast<double>(m->v[1]), static_cast<double>(m->v[2]));
+      imu_->pop();
+    }
+  }
+
   std::uint32_t next_station_id() const { return next_station_; }
   bool saving() const { return open_; }
   const KeeperStats& stats() const { return stats_; }
@@ -109,6 +122,7 @@ class Keeper : public StationHandler {
   void on_station(const Station& st_in, const Mapper& mapper, const PoseIn& last_pose, bool have_last) override {
     const std::int64_t t0 = boot_ns();
     drain_frames();
+    drain_imu();
     Station st = st_in;
     st.n_keyframes = 0;
     ++stats_.stations;
@@ -163,6 +177,12 @@ class Keeper : public StationHandler {
         k.y = st.y;
         k.heading = st.heading;
         k.capture_wall_ns = wall - (boot - f.sensor_boot_ns);
+        if (imu_ != nullptr) {
+          const Attitude at = att_.at(f.sensor_boot_ns);
+          k.att_valid = at.valid;
+          k.att_pitch_rad = at.pitch_down_rad;
+          k.att_roll_rad = at.roll_right_rad;
+        }
         if (!md_.write_keyframe(&k, f.sensor_boot_ns, f.data, f.size, fs)) {
           ++stats_.save_failures;
           last_error_ = md_.error();
@@ -299,6 +319,8 @@ class Keeper : public StationHandler {
   KeyframeDescriber* describer_;
   SpscRing<KeyFrameSlot>* frames_;
   SpscRing<KeepMsg>* out_;
+  SpscRing<ImuMsg>* imu_ = nullptr;
+  AttitudeTrack att_;
   std::unique_ptr<KeyFrameSlot[]> hist_;
   std::size_t head_ = 0, count_ = 0;
   std::vector<unsigned char> grey_;

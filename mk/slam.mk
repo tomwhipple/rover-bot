@@ -143,11 +143,11 @@ build/test/test_explorer: pi/slam/test_explorer.cpp pi/slam/explorer.hpp pi/slam
 # Station matching: the two-view geometry (synthetic planar rooms, noise, wrong matches), the descriptor matcher and the sonar
 # sweep check, and the station graph's robust solver. -mpopcnt on x86-64 (the Pi's NEON path is compiled there only).
 MATCH_TEST_FLAGS = $(SLAM_TEST_FLAGS) $(if $(filter x86_64,$(shell uname -m)),-mpopcnt)
-build/test/test_match_geometry build/test/test_station_match build/test/test_pose_graph build/test/test_mount_calibration: build/test/%: pi/slam/%.cpp $(SLAM_HEADERS)
+build/test/test_match_geometry build/test/test_station_match build/test/test_pose_graph build/test/test_mount_calibration build/test/test_attitude: build/test/%: pi/slam/%.cpp $(SLAM_HEADERS)
 	@mkdir -p $(@D)
 	$(CXX) $(MATCH_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_match_geometry build/test/test_station_match build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http
+SLAM_TESTS := build/test/test_attitude build/test/test_match_geometry build/test/test_station_match build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http
 
 # Stations (the rule), keyframes (the choice), the saved map's directory (a kill test inside), the station and keyframe
 # messages (`--emit` is what sim/tests/test_station_wire.py checks against robo-control's classes: sim-test builds it first)

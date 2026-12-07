@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "station.hpp"
@@ -106,6 +107,10 @@ struct SweepVerdict {
   double violation = 0;              // violated / (supported + violated)
   double lambda = 0;                 // the best length, metres (the camera's move)
   int judged_at_best = 0;
+  // How much better (supported - 2 x violated) the best length scored than any length 0.3 m or more away from it: small
+  // means the sweeps do not pick a length (near-identical views, a symmetric room), and then a length from here is an
+  // artefact of the scan, not a measurement.
+  double peak_margin = 0;
 };
 
 namespace sweep_detail {
@@ -176,10 +181,12 @@ inline SweepVerdict check_match(const SweepSet& A, const SweepSet& B, double del
   lo = std::max(lo, p.lambda_lo);
   hi = std::min(hi, p.lambda_hi);
   double best_score = -1e18;
+  std::vector<std::pair<double, double>> scan;  // (length, score) where enough points were judged
   for (double lam = lo; lam <= hi + 1e-9; lam += p.lambda_step) {
     int s = 0, w = 0;
     sweep_tally(A, B, delta, alpha, lam, p, &s, &w);
     const double score = s - 2.0 * w;
+    if (s + w >= p.min_points) scan.emplace_back(lam, score);
     if (s + w >= p.min_points && score > best_score) {
       best_score = score;
       v.supported = s;
@@ -189,6 +196,10 @@ inline SweepVerdict check_match(const SweepSet& A, const SweepSet& B, double del
     }
   }
   if (v.judged_at_best < p.min_points) return v;  // nothing overlaps enough at any length: inconclusive
+  double rival = -1e18;
+  for (const std::pair<double, double>& e : scan)
+    if (std::fabs(e.first - v.lambda) >= 0.3 && e.second > rival) rival = e.second;
+  v.peak_margin = rival > -1e17 ? best_score - rival : best_score;
   v.conclusive = true;
   v.violation = static_cast<double>(v.violated) / static_cast<double>(v.judged_at_best);
   v.veto = v.violation > p.veto_violation;

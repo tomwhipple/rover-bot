@@ -285,6 +285,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       keep_frames_.reset(new SpscRing<KeyFrameSlot>(parts.keep.frame_ring));
       keep_msgs_.reset(new SpscRing<KeepMsg>(256));
       keeper_.reset(new Keeper(parts.keep.keeper, parts.keep.decoder, parts.keep.describer, keep_frames_.get(), keep_msgs_.get()));
+      keep_imu_.reset(new SpscRing<ImuMsg>(1024));  // the accelerometer's samples, for the keyframes' attitude (100 Hz: 10 s of room)
+      keeper_->set_imu_ring(keep_imu_.get());
     }
   }
 
@@ -554,6 +556,12 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         *s = m;
         core_imu_.publish();
       }
+      if (keep_imu_ && m.report_id == 0x01) {  // a full ring drops a sample: the attitude takes the median of what is left
+        if (ImuMsg* s = keep_imu_->claim()) {
+          *s = m;
+          keep_imu_->publish();
+        }
+      }
     };
     const auto on_event = [&](const bno08x::Event& e, std::int64_t packet_ns) {
       if (e.kind != bno08x::EventKind::kSample) return;
@@ -751,7 +759,10 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (floor_feed_) floor_feed_->set_clock(&boot_ns);
     for (;;) {
       const bool done = core_done_.load(std::memory_order_acquire);
-      if (keeper_) keeper_->drain_frames();
+      if (keeper_) {
+        keeper_->drain_frames();
+        keeper_->drain_imu();
+      }
       // The camera's frames first: the mapper keeps their cells until the frame's pose has come (the events below).
       bool any = floor_feed_ && floor_feed_->drain(floor_ring_.get());
       any = map_->step(boot_ns(), publish) || any;
@@ -799,6 +810,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::unique_ptr<FloorFeed> floor_feed_;                // due() on the frame thread, the rest on rs-map
   std::unique_ptr<SpscRing<KeyFrameSlot>> keep_frames_;
   std::unique_ptr<SpscRing<KeepMsg>> keep_msgs_;
+  std::unique_ptr<SpscRing<ImuMsg>> keep_imu_;  // declared before keeper_: the keeper holds a pointer to it
   std::unique_ptr<Keeper> keeper_;
   FrameSource source_;
   RecorderStats rec_stats_;

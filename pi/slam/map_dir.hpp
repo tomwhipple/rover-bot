@@ -86,6 +86,11 @@ struct KeyframeRow {
   double x = 0, y = 0, heading = 0;
   std::int64_t capture_wall_ns = 0;  // UTC, the exposure start
   std::uint32_t jpeg_size = 0, jpeg_crc = 0, n_features = 0;
+  // The body's attitude from the IMU when the frame was taken (attitude.hpp): pitch positive nose down, roll positive right side
+  // down, radians, in the IMU's own level (the mount's offset from it is the mount calibration's). Not valid: the IMU was off,
+  // the board shaken or the frame at a time with no samples. Manifests written before this have no such fields: not valid.
+  bool att_valid = false;
+  double att_pitch_rad = 0, att_roll_rad = 0;
 };
 
 // What a revision's manifest says.
@@ -470,9 +475,9 @@ class MapDir {
       t += "\n";
     }
     for (const KeyframeRow& k : r.keyframes) {
-      add("keyframe %u %u %.17g %.17g %.17g %.17g %lld %u %u %u\n", static_cast<unsigned>(k.id), static_cast<unsigned>(k.station_id), k.pan_deg, k.x, k.y,
+      add("keyframe %u %u %.17g %.17g %.17g %.17g %lld %u %u %u %d %.9g %.9g\n", static_cast<unsigned>(k.id), static_cast<unsigned>(k.station_id), k.pan_deg, k.x, k.y,
           k.heading, static_cast<long long>(k.capture_wall_ns), static_cast<unsigned>(k.jpeg_size), static_cast<unsigned>(k.jpeg_crc),
-          static_cast<unsigned>(k.n_features));
+          static_cast<unsigned>(k.n_features), k.att_valid ? 1 : 0, k.att_pitch_rad, k.att_roll_rad);
     }
     t += "end\n";
     const std::uint32_t crc = crc32(t.data(), t.size());
@@ -581,10 +586,16 @@ inline bool parse_manifest(const std::vector<unsigned char>& bytes, RevisionInfo
       KeyframeRow kf;
       unsigned id = 0, sid = 0, size = 0, crc = 0, nf = 0;
       long long cap = 0;
-      if (std::sscanf(s, "%u %u %lf %lf %lf %lf %lld %u %u %u", &id, &sid, &kf.pan_deg, &kf.x, &kf.y, &kf.heading, &cap, &size, &crc, &nf) != 10) {
+      int av = 0;
+      // ten fields before the attitude was kept, thirteen after (the attitude's validity, pitch, roll)
+      const int got = std::sscanf(s, "%u %u %lf %lf %lf %lf %lld %u %u %u %d %lf %lf", &id, &sid, &kf.pan_deg, &kf.x, &kf.y, &kf.heading, &cap, &size, &crc, &nf,
+                                  &av, &kf.att_pitch_rad, &kf.att_roll_rad);
+      if (got != 10 && got != 13) {
         *why = "a keyframe line is wrong";
         return false;
       }
+      kf.att_valid = got == 13 && av != 0;
+      if (got != 13) kf.att_pitch_rad = kf.att_roll_rad = 0;
       kf.id = id;
       kf.station_id = sid;
       kf.capture_wall_ns = cap;

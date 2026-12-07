@@ -122,6 +122,9 @@ inline void match_descriptors(const unsigned char* q, int nq, const unsigned cha
 
 struct KeyframeFeat {
   double pan_rad = 0;
+  bool att_valid = false;       // the IMU's attitude at the keyframe (attitude.hpp)
+  double att_pitch_rad = 0;     // body pitch, positive nose down, in the IMU's level
+  double att_roll_rad = 0;      // body roll, positive right side down
   int width = 648, height = 486;
   std::vector<KeyPointRec> pts;
   std::vector<unsigned char> desc;  // pts.size() * 32
@@ -163,6 +166,10 @@ struct StationMatchParams {
   double prior_sd_delta_rad = 0.17;  // the pose estimate's own opinion of a pair, for the near-planar case: generous (10 deg),
   double prior_sd_alpha_rad = 0.35;  // and 20 deg for the direction (it is 3 sd of a leg of a metre)
   double length_lo_frac = 0.4, length_hi_frac = 2.0, length_slack_m = 0.4;  // the length scan around odometry's idea
+  // The body's attitude from the IMU, times these (0 = leave it out, +1 = as measured, -1 = the other way round: the IMU's
+  // axes are not known to be the body's, attitude.hpp). The mount's own (pitch, roll) is then the camera's relative to the
+  // IMU's level, and mount_calibration solves exactly that.
+  double att_pitch_scale = 0, att_roll_scale = 0;
 };
 
 inline geom::CameraIntrinsics scaled_cam(const StationMatchParams& p, int width, int height) {
@@ -172,6 +179,16 @@ inline geom::CameraIntrinsics scaled_cam(const StationMatchParams& p, int width,
   k.cx = 0.5 * static_cast<double>(width);
   k.cy = 0.5 * static_cast<double>(height);
   return k;
+}
+
+// The camera of one keyframe: the scaled intrinsics with the keyframe's body attitude (when valid and asked for).
+inline geom::CameraIntrinsics keyframe_cam(const StationMatchParams& p, const KeyframeFeat& k) {
+  geom::CameraIntrinsics c = scaled_cam(p, k.width, k.height);
+  if (k.att_valid) {
+    c.body_pitch_rad = p.att_pitch_scale * k.att_pitch_rad;
+    c.body_roll_rad = p.att_roll_scale * k.att_roll_rad;
+  }
+  return c;
 }
 
 // The cheap screen: mutual matches among the strongest features of every keyframe pair.
@@ -196,6 +213,7 @@ inline int screen_score(const StationRec& a, const StationRec& b, const StationM
 struct PixelMatch {
   float ua = 0, va = 0, ub = 0, vb = 0;
   double pan_a = 0, pan_b = 0;
+  double pitch_a = 0, roll_a = 0, pitch_b = 0, roll_b = 0;  // the bodies' attitudes (0 where the IMU gave none)
   int wa = 648, ha = 486, wb = 648, hb = 486;
 };
 
@@ -229,10 +247,10 @@ inline PairMatch match_pair(const StationRec& a, const StationRec& b, const Stat
   std::vector<int> dists;
   for (std::size_t ia = 0; ia < a.kf.size(); ++ia) {
     const KeyframeFeat& ka = a.kf[ia];
-    const geom::CameraIntrinsics cka = scaled_cam(p, ka.width, ka.height);
+    const geom::CameraIntrinsics cka = keyframe_cam(p, ka);
     for (std::size_t ib = 0; ib < b.kf.size(); ++ib) {
       const KeyframeFeat& kb = b.kf[ib];
-      const geom::CameraIntrinsics ckb = scaled_cam(p, kb.width, kb.height);
+      const geom::CameraIntrinsics ckb = keyframe_cam(p, kb);
       match_descriptors(ka.desc.data(), static_cast<int>(ka.pts.size()), kb.desc.data(), static_cast<int>(kb.pts.size()), p.desc, sc, &dm);
       if (dm.empty()) continue;
       for (const DescMatch& m : dm) {
@@ -249,6 +267,10 @@ inline PairMatch match_pair(const StationRec& a, const StationRec& b, const Stat
         px.vb = pb.y;
         px.pan_a = ka.pan_rad;
         px.pan_b = kb.pan_rad;
+        px.pitch_a = cka.body_pitch_rad;
+        px.roll_a = cka.body_roll_rad;
+        px.pitch_b = ckb.body_pitch_rad;
+        px.roll_b = ckb.body_roll_rad;
         px.wa = ka.width;
         px.ha = ka.height;
         px.wb = kb.width;
