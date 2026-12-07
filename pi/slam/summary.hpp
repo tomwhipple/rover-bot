@@ -209,6 +209,7 @@ inline KeyValues summary_pairs(const Summary& s, double duration_s, std::uint64_
     add("map_msg_bytes", num(p.bytes));
     add("map_msg_largest", num(static_cast<std::uint64_t>(p.largest_message)));
     add("map_sets_first_full", num(p.first_full));
+    add("map_sets_redraw_full", num(p.redraw_full));
     add("map_sets_incremental", num(p.incremental));
     add("map_sets_timed_full", num(p.timed_full));
     add("map_requests", num(p.requests));

@@ -194,6 +194,11 @@ build/slam-info: pi/slam/slam_info.cpp $(SLAM_HEADERS)
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
+# slam-score-map, the twin's evidence tool: a saved map's tiles against the twin's world and truth (map_score.hpp).
+build/slam-score-map: pi/slam/slam_score_map.cpp $(SLAM_HEADERS)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(PI_WARN) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
 SLAM_LOCAL   ?= $(HOME)/rover-data/recordings
 SLAM_BIN     ?= $(PI_PREFIX)/bin/roverslam
 SLAM_REC_DIR ?= rover-recordings

@@ -33,6 +33,7 @@
 #ifndef ROVER_SLAM_MAP_SERVICE_HPP
 #define ROVER_SLAM_MAP_SERVICE_HPP
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -77,6 +78,7 @@ struct MapTileMsg {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::uint64_t revision = 0;          // tile: the revision it changed in. end: the map's revision after this batch
   std::int64_t change_boot_ns = 0;     // end: boot time of the newest event that changed the map in this batch
   std::uint32_t tiles = 0;             // end: how many tiles the batch holds
+  std::uint8_t redraw = 0;             // end: the grid was redrawn since the last batch (a corrected map): send it whole
   std::int8_t cells[TileGrid::kTileCells];  // not initialised: a ring's pages are not touched until used
 };
 
@@ -116,8 +118,18 @@ class MapEventTap : public StateTap {
 class StationHandler {
  public:
   virtual ~StationHandler() = default;
-  virtual void on_station(const Station& s, const Mapper& m, const PoseIn& last_pose, bool have_last) = 0;
+  // The station is in the ODOMETRY frame (the filter's frame carried by the saved map's origin, never corrected); `last_pose` is in the
+  // MAP frame. The mapper is the handler's to redraw (Mapper::adopt_redraw) when it corrects the stations.
+  virtual void on_station(const Station& s, Mapper& m, const PoseIn& last_pose, bool have_last) = 0;
   virtual void on_finish(const Mapper& m, const PoseIn& last_pose, bool have_last) = 0;
+  // After on_station: the correction (map frame = c o odometry frame) when it changed, and whether the grid was redrawn. Once per change.
+  virtual bool take_correction(double* cx, double* cy, double* ch, bool* redrawn) {
+    (void)cx;
+    (void)cy;
+    (void)ch;
+    (void)redrawn;
+    return false;
+  }
 };
 
 struct MapWorkerStats {
@@ -154,6 +166,7 @@ class MapWorker : private MapSink {
     det_.reset(new StationDetector(cfg, first_id));
     handler_ = h;
     if (have_last) det_->set_last_station(lx, ly, lh);
+    last_pose_ = PoseIn();
   }
   const StationDetector* stations() const { return det_.get(); }
 
@@ -169,19 +182,27 @@ class MapWorker : private MapSink {
       last_event_ns_ = e->t_ns;
       const std::uint64_t used = mapper_.grid().revision();
       if (e->is_pose) {
-        PoseIn p = e->pose;
+        PoseIn p = e->pose;  // the filter's
         if (origin_.on) {
           origin_.apply(&p.x, &p.y, &p.heading, p.cov);
           p.var_x = p.cov[0];
           p.var_y = p.cov[4];
           p.var_h = p.cov[8];
         }
-        mapper_.on_pose(p);
         if (p.valid) {
-          last_pose_ = p;
+          last_odo_ = p;
           have_last_ = true;
         }
-        if (det_) det_->on_pose(p);
+        const PoseIn q = p;  // the odometry frame: the stations' and the corrector's
+        if (corr_on_) {  // the map frame: what the mapper draws in
+          corr_frame_.apply(&p.x, &p.y, &p.heading, p.cov);
+          p.var_x = p.cov[0];
+          p.var_y = p.cov[4];
+          p.var_h = p.cov[8];
+        }
+        mapper_.on_pose(p);
+        if (p.valid) last_pose_ = p;
+        if (det_) det_->on_pose(q);
       } else {
         mapper_.on_state(e->t_ns, e->have_pan, static_cast<double>(e->pan_deg), e->have_range, static_cast<double>(e->range_cm));
         if (det_) det_->on_state(e->t_ns, e->have_pan, static_cast<double>(e->pan_deg), e->have_range, static_cast<double>(e->range_cm));
@@ -189,7 +210,7 @@ class MapWorker : private MapSink {
       if (mapper_.grid().revision() != used) newest_change_ns_ = e->t_ns;  // the grid's own revision: what a tile saw
       events_.pop();
       if (det_ && det_->pending() != nullptr) {
-        if (handler_ != nullptr) handler_->on_station(*det_->pending(), mapper_, last_pose_, have_last_);
+        station_done(*det_->pending());
         det_->clear_pending();
       }
     }
@@ -210,7 +231,7 @@ class MapWorker : private MapSink {
     if (det_) {
       det_->finish(last_event_ns_);
       if (det_->pending() != nullptr) {
-        if (handler_ != nullptr) handler_->on_station(*det_->pending(), mapper_, last_pose_, have_last_);
+        station_done(*det_->pending());
         det_->clear_pending();
       }
     }
@@ -218,7 +239,54 @@ class MapWorker : private MapSink {
     if (publish_on) publish_if_changed(now_ns);
   }
 
+  // The map frame's transform from the filter's own frame (C o O), where something outside this thread (the explorer, the pose
+  // message's) needs it: set once when the correction changes; taken once.
+  bool take_frame_change(FrameOrigin* f) {
+    if (!frame_changed_) return false;
+    *f = total_frame();
+    frame_changed_ = false;
+    return true;
+  }
+  FrameOrigin total_frame() const { return corr_on_ ? corr_total_ : origin_; }
+  // A SharedFrame (live_correction.hpp) to keep up to date for the bus thread; the first value goes in at once.
+  void set_frame_sink(void (*store)(void*, const FrameOrigin&, std::int64_t), void* ctx) {
+    store_ = store;
+    store_ctx_ = ctx;
+  }
+  std::uint64_t corrections() const { return corrections_; }
+
  private:
+  // A station is complete: the handler's work (which may correct the stations, redraw the grid and change the frame).
+  void station_done(const Station& s) {
+    if (handler_ == nullptr) return;
+    handler_->on_station(s, mapper_, last_pose_, have_last_);
+    double cx = 0, cy = 0, ch = 0;
+    bool redrawn = false;
+    if (!handler_->take_correction(&cx, &cy, &ch, &redrawn)) return;
+    ++corrections_;
+    corr_on_ = true;
+    corr_frame_.on = true;
+    corr_frame_.x = cx;
+    corr_frame_.y = cy;
+    corr_frame_.heading = ch;
+    // C o O: the filter's frame in the corrected map's
+    const double co = std::cos(ch), so = std::sin(ch);
+    corr_total_.on = true;
+    corr_total_.x = cx + co * (origin_.on ? origin_.x : 0.0) - so * (origin_.on ? origin_.y : 0.0);
+    corr_total_.y = cy + so * (origin_.on ? origin_.x : 0.0) + co * (origin_.on ? origin_.y : 0.0);
+    corr_total_.heading = FrameOrigin::wrap(ch + (origin_.on ? origin_.heading : 0.0));
+    if (have_last_) {  // the last pose, as the corrected map has it
+      last_pose_ = last_odo_;
+      corr_frame_.apply(&last_pose_.x, &last_pose_.y, &last_pose_.heading, last_pose_.cov);
+    }
+    if (redrawn) {
+      redraw_pending_ = true;
+      newest_change_ns_ = last_event_ns_;
+    }
+    frame_changed_ = true;
+    if (store_ != nullptr) store_(store_ctx_, corr_total_, last_event_ns_);
+  }
+
   // The changed tiles as a batch, when the map has changed since the last one and the ring has room.
   bool publish_if_changed(std::int64_t now_ns) {
     if (mapper_.grid().revision() == mapper_.published_revision()) return false;
@@ -267,6 +335,8 @@ class MapWorker : private MapSink {
     m->revision = revision;
     m->change_boot_ns = newest_change_ns_;
     m->tiles = batch_tiles_;
+    m->redraw = redraw_pending_ ? 1 : 0;
+    redraw_pending_ = false;
     tiles_.publish();
   }
 
@@ -276,6 +346,12 @@ class MapWorker : private MapSink {
   std::int64_t period_ns_;
   MapClockFn clock_ = nullptr;
   FrameOrigin origin_;
+  FrameOrigin corr_frame_, corr_total_;  // C, and C o O (live_correction.hpp); corr_on_ after the first correction
+  bool corr_on_ = false, frame_changed_ = false, redraw_pending_ = false;
+  std::uint64_t corrections_ = 0;
+  void (*store_)(void*, const FrameOrigin&, std::int64_t) = nullptr;
+  void* store_ctx_ = nullptr;
+  PoseIn last_odo_;
   std::unique_ptr<StationDetector> det_;
   StationHandler* handler_ = nullptr;
   PoseIn last_pose_;

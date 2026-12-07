@@ -48,6 +48,8 @@ struct CorrectorConfig {
   double moved_rad = 0.017;
   double odo_sd_floor_m = 0.02;    // the odometry edge's covariance never goes below this (a covariance of a leg made of two filter covariances can come out non-positive)
   double odo_sd_floor_rad = 0.005;
+  // What a leg really costs, added to the filter's covariance (corrector.hpp add_station): per metre of path, per leg and per radian turned.
+  double odo_m_per_m = 0.03, odo_rad_per_leg = 0.05, odo_rad_per_rad = 0.10;
 };
 
 struct Pose2 {
@@ -70,6 +72,8 @@ inline Pose2 between(const Pose2& a, const Pose2& b) {
 struct CorrectionReport {
   int node = -1;                 // the new station's index
   int candidates = 0, matched = 0, refused = 0, edges_added = 0, edges_rejected = 0;
+  const char* why = "";          // the first reason a candidate pair was refused (a static string)
+  int agree_refused = 0;        // matches that passed and were dropped because another candidate disagreed with them (repeated structure)
   bool solved = false;
   double max_move_m = 0, max_turn_rad = 0;   // over all stations
   std::vector<int> moved;        // stations whose map pose changed by more than moved_m / moved_rad
@@ -129,6 +133,14 @@ class Corrector {
     cov[0] = std::max(cov[0], cfg_.odo_sd_floor_m * cfg_.odo_sd_floor_m);
     cov[4] = std::max(cov[4], cfg_.odo_sd_floor_m * cfg_.odo_sd_floor_m);
     cov[8] = std::max(cov[8], cfg_.odo_sd_floor_rad * cfg_.odo_sd_floor_rad);
+    {  // the filter's own covariance is overconfident about a leg (the twin, with its gyro: heading 6 to 25 degrees off at stations that
+       // the filter put at 0.2 to 4 degrees sd): the edge says what the legs really cost, a share of the path and of the turn
+      const double len = std::hypot(leg.x, leg.y);
+      cov[0] += cfg_.odo_m_per_m * cfg_.odo_m_per_m * len * len;
+      cov[4] += cfg_.odo_m_per_m * cfg_.odo_m_per_m * len * len;
+      cov[8] += cfg_.odo_rad_per_leg * cfg_.odo_rad_per_leg + cfg_.odo_rad_per_rad * cfg_.odo_rad_per_rad * leg.h * leg.h;
+    }
+    for (int k = 0; k < 9; ++k) entries_.back().leg_cov[k] = cov[k];
     graph_.add_odometry(j - 1, j, leg.x, leg.y, leg.h, cov);
 
     // the candidates: near the graph's idea of where the new station is, by the cheap screen
@@ -150,18 +162,57 @@ class Corrector {
     if (static_cast<int>(cands.size()) > cfg_.match.max_candidates) cands.resize(static_cast<std::size_t>(cfg_.match.max_candidates));
     rep.candidates = static_cast<int>(cands.size());
 
+    struct Acc {
+      int i;
+      Pose2 rel;
+      PairMatch pm;
+      Pose2 implied;       // the new station as this match puts it, in the graph's frame
+      bool has_pos;
+      bool keep = true;
+    };
+    std::vector<Acc> acc;
     for (const Cand& c : cands) {
       const Pose2 rel = between(map_pose_of(c.i), map_pose_of(j));
-      const PairMatch pm = match_(entries_[static_cast<std::size_t>(c.i)].rec, entries_[static_cast<std::size_t>(j)].rec, true, rel.h, rel.x, rel.y);
+      PairMatch pm = match_(entries_[static_cast<std::size_t>(c.i)].rec, entries_[static_cast<std::size_t>(j)].rec, true, rel.h, rel.x, rel.y);
       if (!pm.ok) {
         ++rep.refused;
+        if (rep.why[0] == '\0') rep.why = pm.why;
         continue;
       }
       ++rep.matched;
-      const bool far_enough = std::hypot(rel.x, rel.y) >= cfg_.min_baseline_m;
-      const bool dir = pm.tv.translation && !pm.tv.heading_only && !pm.tv.rotation_only && far_enough;
-      graph_.add_match(c.i, j, pm.tv.delta, pm.tv.sd_delta * cfg_.sigma_inflate, dir, pm.tv.alpha, pm.tv.sd_alpha * cfg_.sigma_inflate,
-                       static_cast<std::uint32_t>(c.i) << 16 | static_cast<std::uint32_t>(j));
+      Acc a{c.i, rel, std::move(pm), Pose2(), false};
+      const Pose2 gi = map_pose_of(c.i);
+      a.implied.h = geom::wrap(gi.h + a.pm.tv.delta);
+      // (a sonar-derived length is only used where the image geometry and the graph both say the stations are apart: the real pair
+      // floor-02#0 / floor-03#0, 9 cm apart by the calibration board, got 1.45 m from a sweep comparison)
+      if (a.pm.tv.translation && !a.pm.tv.heading_only && !a.pm.tv.rotation_only && a.pm.sweep.lambda > 0 &&
+          std::hypot(rel.x, rel.y) >= cfg_.min_baseline_m) {
+        const double cd = std::cos(a.pm.tv.delta), sd = std::sin(a.pm.tv.delta), h = cfg_.match.sweep.head_ahead_m;
+        const Pose2 in_a{a.pm.sweep.lambda * std::cos(a.pm.tv.alpha) - (cd - 1.0) * h, a.pm.sweep.lambda * std::sin(a.pm.tv.alpha) - sd * h, 0};
+        const Pose2 g = compose(gi, in_a);
+        a.implied.x = g.x;
+        a.implied.y = g.y;
+        a.has_pos = true;
+      }
+      acc.push_back(std::move(a));
+    }
+    // Repeated structure: matches that both pass and put the new station in different places refuse each other (two posters alike on
+    // different walls each match the other's wall). Both go; an honest second look at the place comes with the next station.
+    for (std::size_t p = 0; p < acc.size(); ++p)
+      for (std::size_t q = p + 1; q < acc.size(); ++q) {
+        const bool far = acc[p].has_pos && acc[q].has_pos && std::hypot(acc[p].implied.x - acc[q].implied.x, acc[p].implied.y - acc[q].implied.y) > cfg_.match.agree_m;
+        const bool turned = std::fabs(geom::wrap(acc[p].implied.h - acc[q].implied.h)) > cfg_.match.agree_deg * 3.14159265358979323846 / 180.0;
+        if (far || turned) acc[p].keep = acc[q].keep = false;
+      }
+    for (const Acc& a : acc) {
+      if (!a.keep) {
+        ++rep.agree_refused;
+        continue;
+      }
+      const bool far_enough = std::hypot(a.rel.x, a.rel.y) >= cfg_.min_baseline_m;
+      const bool dir = a.pm.tv.translation && !a.pm.tv.heading_only && !a.pm.tv.rotation_only && far_enough;
+      graph_.add_match(a.i, j, a.pm.tv.delta, a.pm.tv.sd_delta * cfg_.sigma_inflate, dir, a.pm.tv.alpha, a.pm.tv.sd_alpha * cfg_.sigma_inflate,
+                       static_cast<std::uint32_t>(a.i) << 16 | static_cast<std::uint32_t>(j));
       ++rep.edges_added;
     }
     if (rep.edges_added == 0) {
@@ -191,10 +242,37 @@ class Corrector {
     return rep;
   }
 
+  // The leg that ended at station i (its covariance as the graph has it: floored), for saving.
+  const double* leg_cov_of(int i) const { return entries_[static_cast<std::size_t>(i)].leg_cov; }
+
+  // ---- a map that was saved (the keeper's revision): the graph as it was, node by node and edge by edge ----
+  // A station as the saved map has it: its pose in the odometry frame (the one the odometry edges are in), its pose in the map frame,
+  // the covariance of the leg from the station before (null for the first). The odometry edge is made as add_station makes it.
+  void restore_station(StationRec rec, const Pose2& odom, const Pose2& map, const double* leg_cov) {
+    const int j = static_cast<int>(entries_.size());
+    Entry e;
+    e.rec = std::move(rec);
+    e.odom = odom;
+    entries_.push_back(std::move(e));
+    graph_.add_node(map.x, map.y, map.h, entries_.back().rec.id);
+    if (j == 0) return;
+    const Pose2 leg = between(entries_[static_cast<std::size_t>(j - 1)].odom, odom);
+    double cov[9] = {0.0004, 0, 0, 0, 0.0004, 0, 0, 0, 0.000025};
+    if (leg_cov != nullptr)
+      for (int k = 0; k < 9; ++k) cov[k] = leg_cov[k];
+    for (int k = 0; k < 9; ++k) entries_.back().leg_cov[k] = cov[k];
+    graph_.add_odometry(j - 1, j, leg.x, leg.y, leg.h, cov);
+  }
+  void restore_match(int i, int j, double delta, double sd_delta, bool has_dir, double alpha, double sd_alpha, std::uint32_t tag) {
+    graph_.add_match(i, j, delta, sd_delta, has_dir, alpha, sd_alpha, tag);
+  }
+  void restore_correction(const Pose2& c) { c_ = c; }
+
  private:
   struct Entry {
     StationRec rec;
     Pose2 odom;
+    double leg_cov[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
   };
 
   // C with C o odom = last

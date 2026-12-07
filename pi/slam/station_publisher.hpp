@@ -27,9 +27,12 @@ namespace slam {
 
 // What the keeper hands the bus thread: a keyframe that is on disk, or a station (after its keyframes).
 struct KeepMsg {  // NOLINT(clang-analyzer-optin.performance.Padding)
-  enum Kind : std::uint8_t { kKeyframe = 1, kStation = 2 };
+  // kPose: station kf_station moved to (x, y, yaw) in a correction; kMatchesBegin: the match edges are about to be sent again
+  // (a correction made them new), each as a kMatch (edge); kCommit: the correction is complete, the graph goes out at once.
+  enum Kind : std::uint8_t { kKeyframe = 1, kStation = 2, kPose = 3, kMatchesBegin = 4, kMatch = 5, kCommit = 6 };
   std::uint8_t kind = 0;
   std::uint64_t map_revision = 0;
+  MatchEdgeMsg edge;  // kMatch
   // kStation
   StationMsg station;
   // kKeyframe
@@ -40,7 +43,7 @@ struct KeepMsg {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
 struct StationPubStats {
   std::uint64_t graphs = 0, graph_messages = 0, keyframes = 0, put_failures = 0, encode_failures = 0;
-  std::uint64_t timed = 0;
+  std::uint64_t timed = 0, corrections = 0;
   std::size_t largest = 0;
 };
 
@@ -73,6 +76,21 @@ class StationPublisher {
       } else if (m->kind == KeepMsg::kStation) {
         table_.push_back(m->station);
         revision_ = m->map_revision;
+        due_ = true;
+      } else if (m->kind == KeepMsg::kPose) {
+        for (StationMsg& s : table_)
+          if (s.id == m->kf_station) {
+            s.x = m->x;
+            s.y = m->y;
+            s.yaw = m->yaw;
+          }
+      } else if (m->kind == KeepMsg::kMatchesBegin) {
+        matches_.clear();
+      } else if (m->kind == KeepMsg::kMatch) {
+        matches_.push_back(m->edge);
+      } else if (m->kind == KeepMsg::kCommit) {
+        revision_ = m->map_revision;
+        ++stats_.corrections;
         due_ = true;
       }
       ring.pop();
@@ -134,7 +152,7 @@ class StationPublisher {
       st.parts = static_cast<std::uint32_t>(parts);
       const std::size_t first = p * kStationsPerPart;
       const std::size_t n = std::min(kStationsPerPart, table_.size() - first);
-      const std::size_t len = encode_map_stations(st, table_.data(), first, n, buf_.data(), buf_.size());
+      const std::size_t len = encode_map_stations(st, table_.data(), first, n, buf_.data(), buf_.size(), matches_.data(), matches_.size());
       if (len == 0) {
         ++stats_.encode_failures;
         all = false;
@@ -156,6 +174,7 @@ class StationPublisher {
   CameraMsg camera_;
   std::int64_t period_ns_;
   std::vector<StationMsg> table_;
+  std::vector<MatchEdgeMsg> matches_;
   std::vector<unsigned char> buf_;
   std::uint64_t revision_ = 0, st_seq_ = 0, kf_seq_ = 0;
   std::int64_t last_graph_ns_ = 0;

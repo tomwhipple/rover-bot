@@ -128,7 +128,7 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   saves the map under `/var/lib/rover/maps` (`make pull-maps` copies it to the lab server); a start is a new map
   unless `--continue-map` ([docs/2026-12-06-stations-keyframes-saving.md](docs/2026-12-06-stations-keyframes-saving.md);
   keyframe matching, the sonar veto and the pose graph's solver are built as a tested library and the `slam-match` replay tool, not yet
-  wired in: [docs/2026-12-06-station-matching.md](docs/2026-12-06-station-matching.md); the corrections themselves are still to build, #45). `make deployed` shows its state, restarts and last
+  wired in: [docs/2026-12-06-station-matching.md](docs/2026-12-06-station-matching.md); `roverslam --corrections` applies them live, off by default until the twin's matches are right: [docs/2026-12-06-live-corrections.md](docs/2026-12-06-live-corrections.md), #45). `make deployed` shows its state, restarts and last
   journal lines; `journalctl -u roverslam` its status every minute. `robot` joins the `i2c` group (the deploy
   does it, once) for the IMU. Only one `roverslam` may use the IMU's I2C bus: a second one refuses to start,
   saying so. That is why a recording steps the service aside: `make slam-record` stops the service, records

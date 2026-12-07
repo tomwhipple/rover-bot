@@ -114,10 +114,10 @@ Run run(bool corrections, bool wrong_match, double* c_err) {
     const CorrectionReport rep = cor.add_station(rec, odom, cov);
     out.edges += rep.edges_added;
     out.rejected += rep.edges_rejected;
-    if (k + 1 == truth.size()) {
-      out.moved_last = static_cast<int>(rep.moved.size());
-      out.c_changed = rep.correction_changed;
-    }
+    // (the largest number of stations any one closure moved: with the leg's own cost added to the filter's covariance the first
+    // closure takes most of the error out, and the last has little left to move)
+    out.moved_last = std::max(out.moved_last, static_cast<int>(rep.moved.size()));
+    if (rep.correction_changed) out.c_changed = true;
   }
   // the errors are measured after aligning the first station (the map frame is the first station's)
   double sum = 0;

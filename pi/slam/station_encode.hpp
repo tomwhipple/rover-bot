@@ -51,6 +51,18 @@ struct StationMsg {
   std::uint32_t n_keyframes = 0;
   std::uint32_t keyframe_ids[kMaxStationKeyframeIds] = {};
   float var_x = 0, var_y = 0;  // for the edges' sigma
+  // The odometry's own leg from the station before this one, as measured (corrections move the poses, not the measurement). Without it
+  // the edge is made from the two poses, as it was before corrections existed.
+  bool has_odo = false;
+  float odo_x = 0, odo_y = 0, odo_yaw = 0, odo_sigma = 0;
+};
+
+// A match edge: `to` as the keyframe match placed it in the frame of `from`. The matcher gives the heading change always and the
+// direction of the move when the parallax allows; the position here is the corrected graph's own, so sigma_m is wide where the match
+// does not fix a position (heading only: 1 m) and 0.3 m where it gives a direction.
+struct MatchEdgeMsg {
+  std::uint32_t from = 0, to = 0;
+  float x = 0, y = 0, yaw = 0, sigma = 1.0f;
 };
 
 struct StationsStamp {
@@ -93,7 +105,7 @@ inline EdgeValue odometry_edge(const StationMsg& a, const StationMsg& b) {
 // One part of the graph: stations [first, first + n) of `all`, and the edges that end in them (the chain edge from the
 // station before). Returns the bytes, or 0 when they do not fit.
 inline std::size_t encode_map_stations(const StationsStamp& st, const StationMsg* all, std::size_t first, std::size_t n, unsigned char* buf,
-                                       std::size_t cap) {
+                                       std::size_t cap, const MatchEdgeMsg* matches = nullptr, std::size_t n_matches = 0) {
   using namespace station_wire;
   pb_out::Writer w(buf, cap);
   std::size_t m = w.begin(kMsHeader);
@@ -122,13 +134,32 @@ inline std::size_t encode_map_stations(const StationsStamp& st, const StationMsg
     if (i == 0) continue;
     const StationMsg& a = all[i - 1];
     const StationMsg& b = all[i];
-    const EdgeValue e = odometry_edge(a, b);
+    EdgeValue e = odometry_edge(a, b);
+    if (b.has_odo) {
+      e.x = b.odo_x;
+      e.y = b.odo_y;
+      e.yaw = b.odo_yaw;
+      e.sigma = b.odo_sigma;
+    }
     m = w.begin(kMsEdges);
     w.varint_field(kEdFrom, a.id);
     w.varint_field(kEdTo, b.id);
     w.string_field(kEdKind, "odometry", 8);
     encode_pose2d(&w, kEdRelative, e.x, e.y, e.yaw);
     w.float_field(kEdSigma, e.sigma);
+    w.end(m);
+  }
+  for (std::size_t k = 0; k < n_matches; ++k) {  // the matches that end in this part's stations
+    const MatchEdgeMsg& me = matches[k];
+    bool here = false;
+    for (std::size_t i = first; i < first + n && !here; ++i) here = all[i].id == me.to;
+    if (!here) continue;
+    m = w.begin(kMsEdges);
+    w.varint_field(kEdFrom, me.from);
+    w.varint_field(kEdTo, me.to);
+    w.string_field(kEdKind, "match", 5);
+    encode_pose2d(&w, kEdRelative, me.x, me.y, me.yaw);
+    w.float_field(kEdSigma, me.sigma);
     w.end(m);
   }
   w.varint_field(kMsPart, st.part);

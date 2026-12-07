@@ -27,6 +27,7 @@
 #include "boot_clock.hpp"
 #include "explore_wire.hpp"
 #include "explorer.hpp"
+#include "frame_origin.hpp"
 #include "messages.hpp"
 #include "spsc_ring.hpp"
 
@@ -80,6 +81,11 @@ class ExploreService : private ExploreSink {
   SpscRing<ExploreOut>& out() { return out_; }           // consumer: the bus thread
 
   void set_clock(ClockFn c) { explorer_.set_clock(c); }
+  // The filter's frame in the map's (rs-map's thread, the one that steps this): the saved map's origin, and after each correction C o O.
+  void set_frame(const FrameOrigin& f, bool changed) {
+    frame_ = f;
+    if (changed) frame_dirty_ = true;
+  }
   // Whether the wall clock is synchronised (the bus thread keeps this up to date); goes into the Headers.
   void set_synced(bool s) { synced_.store(s, std::memory_order_relaxed); }
   // Asks the run to end as a limit does (zero, HOME, RELEASE): the shutdown. Safe from any thread.
@@ -120,9 +126,15 @@ class ExploreService : private ExploreSink {
       }
       bus_.pop();
     }
+    if (frame_dirty_) {  // the map's frame changed (a correction): later poses are in the new one
+      frame_dirty_ = false;
+      explorer_.on_frame_change(now);
+    }
     while (ExplorePoseMsg* p = pose_.front()) {
       any = true;
-      explorer_.on_pose(p->rx_ns, p->pose);
+      ExplorePose ep = p->pose;  // the filter's own frame; the explorer plans on the map's
+      if (frame_.on) frame_.apply(&ep.x, &ep.y, &ep.heading, nullptr);
+      explorer_.on_pose(p->rx_ns, ep);
       pose_.pop();
     }
     if (end_requested_.load(std::memory_order_acquire)) explorer_.request_end(now, "roverslam is shutting down");
@@ -180,6 +192,8 @@ class ExploreService : private ExploreSink {
   }
 
   Explorer explorer_;
+  FrameOrigin frame_;
+  bool frame_dirty_ = false;
   SpscRing<BusMsg> bus_;
   SpscRing<ExplorePoseMsg> pose_;
   SpscRing<ExploreOut> out_;

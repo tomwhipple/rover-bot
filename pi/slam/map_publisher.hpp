@@ -40,6 +40,7 @@ namespace rover {
 namespace slam {
 
 struct MapPubStats {
+  std::uint64_t redraw_full = 0;  // full sets sent because the grid was redrawn after a correction
   std::uint64_t first_full = 0, incremental = 0, timed_full = 0;  // sets of messages sent (a set is one revision, one or more parts)
   std::uint64_t answers = 0;                                      // sets sent in answer to a request
   std::uint64_t requests = 0, refused_bad = 0, refused_map = 0, refused_layers = 0, refused_throttled = 0;
@@ -93,7 +94,7 @@ class MapPublisher {
         ring.pop();
       }
       const MapTileMsg* e = ring.front();
-      const End end{e->revision, e->change_boot_ns, e->tiles};
+      const End end{e->revision, e->change_boot_ns, e->tiles, e->redraw != 0};
       ring.pop();
       const std::int64_t dt = boot_ns() - t0;
       stats_.apply_ns_sum += dt;
@@ -172,6 +173,7 @@ class MapPublisher {
     std::uint64_t revision;
     std::int64_t change_boot_ns;
     std::uint32_t tiles;
+    bool redraw;  // the grid was redrawn (stations corrected): every tile goes out, as a full map
   };
 
   template <class Put>
@@ -183,7 +185,11 @@ class MapPublisher {
     last_change_boot_ = end.change_boot_ns != 0 ? end.change_boot_ns : boot_now;
     const std::int64_t change = last_change_boot_;
     bool ok;
-    if (sent_rev_ == 0) {
+    if (end.redraw && sent_rev_ != 0) {
+      ++stats_.redraw_full;
+      ok = send_set(true, end.revision, change, boot_now, wall_now, synced, put);
+      last_full_ns_ = boot_now;
+    } else if (sent_rev_ == 0) {
       ++stats_.first_full;
       ok = send_set(true, end.revision, change, boot_now, wall_now, synced, put);
       last_full_ns_ = boot_now;

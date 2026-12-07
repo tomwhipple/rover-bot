@@ -185,8 +185,10 @@ stations keep them.
 is wired into `roverslam` yet. `match_geometry.hpp` (heading change and direction of the camera's move from matched
 rays, RANSAC, refusals), `station_match.hpp` (descriptor matching, screening, pair matching), `sweep_check.hpp` (the
 sonar veto), `pose_graph.hpp` (robust station graph solve), the `slam-match` replay tool, and the numbers on the five
-real recordings. Not built: the corrector (applying a solve to the live pose, path, grid), the redraw, publishing match
-edges, starting on a saved map and joining, the twin evidence. See
+real recordings. Live corrections are wired (`--corrections`, off by default: pose
+`map_pose` against `odom_pose`, the redraw, match edges, the graph in the saved revisions, the explorer's re-plan; see
+[2026-12-06-live-corrections.md](2026-12-06-live-corrections.md) for what the twin showed: the real matcher finds no true matches on the twin's
+pictures yet). Not built: starting on a saved map and joining, the twin's loop-closure evidence. See
 [2026-12-06-station-matching.md](2026-12-06-station-matching.md). The camera's pitch and roll (the first matching run's
 wrong-tilt signature) are estimated from the matches: roll +1 degree, pitch 0 +- 4, so the floor follower's 1 m cap
 stays: [2026-12-06-mount-calibration.md](2026-12-06-mount-calibration.md).*

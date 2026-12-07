@@ -22,6 +22,7 @@
 #include "boot_clock.hpp"
 #include "frame_result.hpp"
 #include "pose_encode.hpp"
+#include "shared_frame.hpp"
 
 namespace rover {
 namespace slam {
@@ -72,6 +73,11 @@ class PosePublisher {
     st.map_revision = map_revision_;
     st.origin = origin_;
     st.unverified = unverified_;
+    if (shared_ != nullptr) {  // the correction's frame, and whether it changed a moment ago
+      std::int64_t corrected_at = 0;
+      st.origin = shared_->load(&corrected_at);
+      st.corrected = corrected_at != 0 && t0 - corrected_at < kCorrectedFlagNs;
+    }
     const std::size_t n = encode_pose(newest_.odom, st, buf, sizeof buf);
     const std::int64_t t1 = boot_ns();
     if (n == 0) {
@@ -105,8 +111,12 @@ class PosePublisher {
     origin_ = o;
     unverified_ = unverified;
   }
+  // The frame as corrections change it (live_correction.hpp): read for every pose; replaces set_origin's.
+  void set_shared_frame(const SharedFrame* f) { shared_ = f; }
+  static constexpr std::int64_t kCorrectedFlagNs = 3000000000LL;
 
  private:
+  const SharedFrame* shared_ = nullptr;
   FrameOrigin origin_;
   bool unverified_ = false;
   std::string map_id_;
