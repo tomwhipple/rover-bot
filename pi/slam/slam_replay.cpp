@@ -21,6 +21,7 @@
 
 #include "map_feed.hpp"
 #include "replay.hpp"
+#include "floor_replay.hpp"
 #include "station_feed.hpp"
 #include "keyframe_probe.hpp"  // (after map_feed.hpp: map_score.hpp declares its own kPi, which must come before camera_model.hpp's)
 #include "orb_describer.hpp"
@@ -54,6 +55,12 @@ const char* const kUsage =
     "                  hit_rate_max_dps, free_rate_max_dps, sigma0_m, sigma1_m, rel_window_s, jump_m, no_echo_m,\n"
     "                  clear_reach_m, clamp_lo, clamp_hi, layers, layerN_half, layerN_free, layerN_hit for N 0..4, run_one_edge_scale, run_step_m,\n"
     "                  run_min_width_deg, run_max_width_deg); may repeat\n"
+    "  --floor         with --map: the camera's floor as well (pi/slam/floor_layer.hpp): learned from the frames, followed up the image, put in\n"
+    "                  the map beside the sonar's; the published map is the fusion, the sonar's own and the camera's are written to OUT/sonar and\n"
+    "                  OUT/camera\n"
+    "  --floor-overlay DIR  with --floor: a picture (the frame with each band's followed floor and foot drawn) of every --floor-every N-th (default 1)\n"
+    "                  frame the camera layer dealt with, and DIR/floor.log with what became of every one\n"
+    "  --floor-param K=V  a camera-layer setting (floor_replay.hpp set_floor_param); may repeat\n"
     "  --stations      find the stations (pi/slam/station.hpp: a stop with a wide sweep of the head) and list them in the summary\n"
     "  --keyframes     with --stations: choose the keyframes of each station as roverslam would, decode them full size, find their ORB features\n"
     "                  and print their sizes and this machine's costs (nothing is written)\n"
@@ -173,8 +180,10 @@ int main(int argc, char** argv) {
     return argc < 2 ? 2 : 0;
   }
   std::string dir = argv[1], csv, odom_csv, summary, conf_path, decoder_name, map_dir, truth_path, world_path;
-  bool true_pose = false, stations_on = false, keyframes_on = false;
-  std::vector<std::string> map_params, station_params;
+  bool true_pose = false, stations_on = false, keyframes_on = false, floor_on = false;
+  std::string floor_overlay_dir;
+  int floor_every = 1;
+  std::vector<std::string> map_params, station_params, floor_params;
   bool timing = false;
   rover::slam::FrontEndParams front;
   std::vector<std::pair<std::string, std::string>> overrides;
@@ -208,6 +217,31 @@ int main(int argc, char** argv) {
       stations_on = true;
     } else if (a == "--keyframes") {
       keyframes_on = true;
+    } else if (a == "--floor") {
+      floor_on = true;
+    } else if (a == "--floor-overlay") {
+      v = val();
+      if (v == nullptr || *v == '\0') {
+        std::fputs(kUsage, stderr);
+        return 2;
+      }
+      floor_overlay_dir = v;
+    } else if (a == "--floor-every") {
+      v = val();
+      double d = 0;
+      if (v == nullptr || !to_double(v, &d) || d < 1) {
+        std::fputs(kUsage, stderr);
+        return 2;
+      }
+      floor_every = static_cast<int>(d);
+    } else if (a == "--floor-param") {
+      v = val();
+      rover::slam::FloorConfig probe_cfg;
+      if (v == nullptr || !set_floor_param(&probe_cfg, v)) {
+        std::fputs(kUsage, stderr);
+        return 2;
+      }
+      floor_params.emplace_back(v);
     } else if (a == "--station-param") {
       v = val();
       rover::slam::StationConfig probe;
@@ -320,6 +354,11 @@ int main(int argc, char** argv) {
   if (!map_dir.empty()) {
     MapConfig mc = map_config_from(opt.core);
     for (const std::string& kv : map_params) set_map_param(&mc, kv);
+    if (floor_on) {
+      mc.floor.enabled = true;
+      mc.floor.camera = opt.core.camera;
+      for (const std::string& kv : floor_params) set_floor_param(&mc.floor, kv);
+    }
     mapper = std::make_unique<Mapper>(mc);
     if (timing) mapper->set_clock(&boot_ns);
     feed = std::make_unique<MapFeed>(mapper.get());
@@ -368,6 +407,27 @@ int main(int argc, char** argv) {
     std::fputs("slam-replay: --station-param and --keyframes go with --stations\n", stderr);
     return 2;
   }
+  // The camera's floor: its own decoder instance (the replay is one thread, but the feed is written for rs-map's) and a tap on the frames.
+  std::unique_ptr<FloorFeed> floor_feed;
+  std::unique_ptr<FloorReplayTap> floor_tap;
+  std::unique_ptr<FloorOverlayWriter> overlays;
+  if (floor_on) {
+    if (!mapper) {
+      std::fputs("slam-replay: --floor goes with --map\n", stderr);
+      return 2;
+    }
+    floor_feed = std::make_unique<FloorFeed>(mapper.get(), dec, mapper->config().floor.period_s);
+    if (timing) floor_feed->set_clock(&boot_ns);
+    if (!floor_overlay_dir.empty()) {
+      overlays = std::make_unique<FloorOverlayWriter>(dec, floor_overlay_dir, "floor", floor_every);
+      mapper->set_floor_observer(overlays.get());
+    }
+    floor_tap = std::make_unique<FloorReplayTap>(floor_feed.get(), opt.frame_tap, overlays.get());
+    opt.frame_tap = floor_tap.get();
+  } else if (!floor_params.empty()) {
+    std::fputs("slam-replay: --floor-param goes with --floor\n", stderr);
+    return 2;
+  }
 
   const ReplayResult r = replay_recording(dir, opt, head);
   if (mapper) mapper->finish();
@@ -394,11 +454,20 @@ int main(int argc, char** argv) {
     FileMapSink sink(map_dir, mapper->config().cell_m);
     mapper->set_sink(&sink);
     mapper->publish();
-    if (!sink.ok() || !write_map_images(mapper->grid(), feed->path(), map_dir)) {
+    if (!sink.ok() || !write_map_images(mapper->grid(), feed->path(), map_dir, &mapper->sonar_grid())) {
       std::fprintf(stderr, "slam-replay: could not write the map to %s\n", map_dir.c_str());
       status = 1;
     }
     print_map_summary(out, *mapper, sink.tiles_written(), timing);
+    if (floor_feed) {
+      print_floor_summary(out, *mapper, *floor_feed, timing);
+      // the two layers the published map is the fusion of
+      std::string err;
+      if (rover::recording_detail::make_dirs(map_dir + "/sonar", err) && rover::recording_detail::make_dirs(map_dir + "/camera", err)) {
+        write_map_images(mapper->sonar_grid(), feed->path(), map_dir + "/sonar", &mapper->grid());
+        write_map_images(mapper->floor()->camera_grid(), feed->path(), map_dir + "/camera", &mapper->grid());
+      }
+    }
     if (!world_path.empty() && feed->have_origin()) {
       ScoreConfig scfg;
       scfg.occupied_at = mapper->config().occupied_at;

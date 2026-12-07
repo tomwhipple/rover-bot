@@ -195,7 +195,7 @@ inline unsigned char map_grey(int v) {
 
 // DIR/map.png and DIR/path.png, one pixel per cell. The picture covers the cells that are not zero and the
 // path's, with a margin of two cells. Returns false (and writes nothing more) on an I/O error.
-inline bool write_map_images(const TileGrid& g, const std::vector<PathPoint>& path, const std::string& dir) {
+inline bool write_map_images(const TileGrid& g, const std::vector<PathPoint>& path, const std::string& dir, const TileGrid* extent_of = nullptr) {
   if (!make_dirs(dir)) return false;
   const float cm = g.cell_m();
   bool any = false;
@@ -212,11 +212,18 @@ inline bool write_map_images(const TileGrid& g, const std::vector<PathPoint>& pa
     y0 = std::min(y0, cy);
     y1 = std::max(y1, cy);
   };
-  g.for_each_changed_since(0, [&](int tx, int ty, const std::int8_t* cells) {
+  g.for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
     for (int j = 0; j < TileGrid::kTileSide; ++j)
       for (int i = 0; i < TileGrid::kTileSide; ++i)
         if (cells[j * TileGrid::kTileSide + i] != 0) grow(tx * TileGrid::kTileSide + i, ty * TileGrid::kTileSide + j);
   });
+  // extent_of: another grid whose cells the picture must also cover (the layers of one map are drawn on one extent, to be set side by side)
+  if (extent_of != nullptr)
+    extent_of->for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
+      for (int j = 0; j < TileGrid::kTileSide; ++j)
+        for (int i = 0; i < TileGrid::kTileSide; ++i)
+          if (cells[j * TileGrid::kTileSide + i] != 0) grow(tx * TileGrid::kTileSide + i, ty * TileGrid::kTileSide + j);
+    });
   for (const PathPoint& p : path) grow(TileGrid::cell_of(static_cast<float>(p.x), cm), TileGrid::cell_of(static_cast<float>(p.y), cm));
   if (!any) return false;
   x0 -= 2;
@@ -225,7 +232,7 @@ inline bool write_map_images(const TileGrid& g, const std::vector<PathPoint>& pa
   y1 += 2;
   const int w = x1 - x0 + 1, h = y1 - y0 + 1;
   std::vector<unsigned char> grey(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), 128);
-  g.for_each_changed_since(0, [&](int tx, int ty, const std::int8_t* cells) {
+  g.for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
     for (int j = 0; j < TileGrid::kTileSide; ++j)
       for (int i = 0; i < TileGrid::kTileSide; ++i) {
         const int cx = tx * TileGrid::kTileSide + i, cy = ty * TileGrid::kTileSide + j;

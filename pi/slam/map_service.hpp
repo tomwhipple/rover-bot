@@ -56,6 +56,7 @@ inline MapConfig map_config_from(const CoreConfig& c) {
   m.head_ahead_m = c.odom.head_ahead_m;
   m.pan_sign = c.pan_sign;
   m.pan_lag_ns = c.pan_lag_ns != 0 ? c.pan_lag_ns : static_cast<std::int64_t>(c.odom.wheel_lag_ns);
+  m.floor.camera = c.camera;  // (the camera's floor stays off until asked: floor.enabled)
   return m;
 }
 
@@ -140,6 +141,7 @@ class MapWorker : private MapSink {
   SpscRing<MapEvent>& events() { return events_; }      // producer: rs-core
   SpscRing<MapTileMsg>& tiles() { return tiles_; }      // consumer: the bus thread
   const Mapper& mapper() const { return mapper_; }
+  Mapper* mapper_for_feed() { return &mapper_; }  // the camera's floor feed (floor_feed.hpp): rs-map's own, called only from this thread
   const MapWorkerStats& stats() const { return stats_; }
   void set_clock(MapClockFn c) { mapper_.set_clock(c); clock_ = c; }
 

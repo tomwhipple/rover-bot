@@ -48,6 +48,12 @@ class GreyDecoder {
                                 std::size_t /*cap*/, int* /*width*/, int* /*height*/) {
     return false;
   }
+  // The same at half size in colour: RGB, three bytes a pixel, rows packed (the camera's floor, floor_follower.hpp:
+  // a few times a second, not per frame). A decoder that cannot says false (the default).
+  virtual bool decode_half_rgb(const unsigned char* /*jpeg*/, std::size_t /*n*/, unsigned char* /*out*/,
+                               std::size_t /*cap*/, int* /*width*/, int* /*height*/) {
+    return false;
+  }
 };
 
 // "http://host[:port]/path". Only http. false (with err) for anything else.

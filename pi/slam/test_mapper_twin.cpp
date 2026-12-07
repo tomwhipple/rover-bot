@@ -18,6 +18,7 @@
 
 #include "map_feed.hpp"
 #include "map_score.hpp"
+#include "floor_replay.hpp"
 #include "replay.hpp"
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
 #include "tj_decoder.hpp"
@@ -92,8 +93,10 @@ int main() {
     std::fputs("FAIL: no world\n", stderr);
     return 1;
   }
-  std::printf("%-6s %-6s %8s %8s %8s %8s %9s %8s %6s %6s\n", "clip", "pose", "readings", "used", "occupied", "false%", "axis10%", "p90_cm", "win2", "win1");
-  for (const Case& c : kCases) {
+  std::printf("%-6s %-6s %-6s %8s %8s %8s %8s %9s %8s %6s %6s %9s\n", "clip", "pose", "camera", "readings", "used", "occupied", "false%", "axis10%", "p90_cm", "win2", "win1",
+              "solid>free");
+  for (const Case& c : kCases)
+  for (int cam = 0; cam < 2; ++cam) {
     const std::string dir = data_dir() + "/twin/" + c.name;
     std::vector<TruthRow> truth;
     if (!load_truth(dir + "/truth.csv", &truth)) {
@@ -107,10 +110,16 @@ int main() {
     opt.core.odom = OdomConfig::twin();
     opt.core.camera.height_m = 0.267;
     opt.core.camera.calibrated = true;
-    Mapper mapper(map_config_from(opt.core));
+    MapConfig mc = map_config_from(opt.core);
+    mc.floor.enabled = cam != 0;
+    mc.floor.camera = opt.core.camera;
+    Mapper mapper(mc);
     MapFeed feed(&mapper);
     feed.set_truth(truth, c.true_pose);
     opt.state_tap = &feed;
+    FloorFeed floor_feed(&mapper, &dec, mc.floor.period_s);
+    FloorReplayTap floor_tap(&floor_feed);
+    if (cam != 0) opt.frame_tap = &floor_tap;
     const ReplayResult r = replay_recording(dir, opt, &feed);
     mapper.finish();
     if (!r.ok || !feed.have_origin()) {
@@ -122,10 +131,41 @@ int main() {
     sc.occupied_at = mapper.config().occupied_at;
     const MapScore s = score_map(mapper.grid(), world, feed.frames(), feed.origin(), sc);
     const MapStats& st = mapper.stats();
-    std::printf("%-6s %-6s %8llu %8llu %8zu %8.1f %9.1f %8.1f %6llu %6llu\n", c.name, c.true_pose ? "true" : "filter",
+    std::printf("%-6s %-6s %-6s %8llu %8llu %8zu %8.1f %9.1f %8.1f %6llu %6llu %5zu/%-4zu\n", c.name, c.true_pose ? "true" : "filter", cam != 0 ? "on" : "off",
                 static_cast<unsigned long long>(st.readings), static_cast<unsigned long long>(st.used), s.occupied, 100 * s.false_frac,
                 100 * s.axis_recall10, s.thick_p90_cm, static_cast<unsigned long long>(st.runs_two_edges),
-                static_cast<unsigned long long>(st.runs_one_edge));
+                static_cast<unsigned long long>(st.runs_one_edge), s.solid_marked_free, s.solid_cells);
+    if (cam != 0) {
+      // What the camera changed against the sonar's own layer, on solid cells: made free that the sonar did not call free (the dangerous
+      // direction), and made occupied (>= occupied_at) that the sonar did not.
+      std::size_t made_free = 0, made_occ = 0, made_occ_solid = 0;
+      const double cw = std::cos(feed.origin().yaw), sw = std::sin(feed.origin().yaw), cell = static_cast<double>(mapper.grid().cell_m());
+      const rover::TileGrid& son = mapper.sonar_grid();
+      mapper.grid().for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
+        for (int j = 0; j < rover::TileGrid::kTileSide; ++j)
+          for (int i = 0; i < rover::TileGrid::kTileSide; ++i) {
+            const int cx = tx * rover::TileGrid::kTileSide + i, cy = ty * rover::TileGrid::kTileSide + j, v = cells[j * rover::TileGrid::kTileSide + i], sv = son.get(cx, cy);
+            const double mx = (cx + 0.5) * cell, my = (cy + 0.5) * cell;
+            const bool solid = world.sdf(feed.origin().x + cw * mx - sw * my, feed.origin().y + sw * mx + cw * my) <= 0.5 * cell;
+            if (solid && v <= sc.free_at && sv > sc.free_at) ++made_free;
+            if (v >= sc.occupied_at && sv < sc.occupied_at) {
+              ++made_occ;
+              if (solid) ++made_occ_solid;
+            }
+          }
+      });
+      std::printf("       camera changed: %zu solid cells made free (sonar did not call them free), %zu cells made occupied (%zu of them solid)\n", made_free, made_occ,
+                  made_occ_solid);
+      const FloorStats& fs = mapper.floor()->stats();
+      // Measured 2026-12-06 (docs/2026-12-06-floor-follower.md): 12, 11, 3, 4 solid cells made free; 3, 0, 0, 0 made occupied. The bounds are
+      // those with a little margin: the camera is held to not making more of the dangerous error than it did.
+      check(made_free <= (std::string(c.name) == "map_a" ? 16u : 6u), "solid cells the camera made free", static_cast<double>(made_free), 16);
+      check(made_occ <= 6, "cells the camera made occupied", static_cast<double>(made_occ), 6);
+      check(fs.used >= 20, "frames the camera put on the map", static_cast<double>(fs.used), 20);
+      std::printf("       camera: %llu frames put on the map, %llu skipped by gates, %llu foot marks, %llu free cells\n", static_cast<unsigned long long>(fs.used),
+                  static_cast<unsigned long long>(fs.skip_blur + fs.skip_lost + fs.skip_mismatch + fs.skip_no_model + fs.skip_no_pose),
+                  static_cast<unsigned long long>(fs.cells_foot), static_cast<unsigned long long>(fs.cells_free));
+    }
     check(s.axis >= 20, "the clip has wall points on the axis", static_cast<double>(s.axis), 20);
     // The path the pose took: no pose of it lies on an occupied cell (the rover was there), and some of it is in the
     // swept free area.
@@ -141,7 +181,7 @@ int main() {
     check(st.used >= c.min_used, "readings used", static_cast<double>(st.used), static_cast<double>(c.min_used));
     if (!c.true_pose) continue;  // see the note by kCases: the filter-pose numbers are printed, not asserted
     check(s.axis_recall10 >= c.min_axis_recall10, "axis recall within 10 cm", s.axis_recall10, c.min_axis_recall10);
-    check(s.false_frac <= c.max_false_frac, "false occupied share", s.false_frac, c.max_false_frac);
+    check(s.false_frac <= c.max_false_frac + (cam != 0 ? 0.06 : 0.0), "false occupied share", s.false_frac, c.max_false_frac);
     check(s.thick_p90_cm <= c.max_thick_p90_cm, "wall thickness p90", s.thick_p90_cm, c.max_thick_p90_cm);
     check(s.occupied >= c.min_occupied, "occupied cells", static_cast<double>(s.occupied), static_cast<double>(c.min_occupied));
   }

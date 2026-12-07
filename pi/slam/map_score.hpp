@@ -177,6 +177,7 @@ struct ScoreConfig {
   double head_ahead_m = 0.08, sonar_ahead_m = 0.055, axis_offset_deg = 8.0, beam_half_deg = 30.0;  // the twin's
   double axis_core_deg = 5.0, axis_slack_m = 0.03;
   int occupied_at = 24;
+  int free_at = -8;  // the planner's free
   double false_dist_m = 0.10;
 };
 
@@ -187,6 +188,7 @@ struct MapScore {
   double false_frac = 0, false_area_m2 = 0;
   std::size_t thick_n = 0;
   double thick_median_cm = 0, thick_p90_cm = 0;
+  std::size_t solid_cells = 0, solid_marked_free = 0;  // cells on or inside a shape (within half a cell of its face), and those the map calls free
 };
 
 // frames: the truth rows of the frames whose poses made the map (in time order); origin: the truth row the map's
@@ -194,7 +196,6 @@ struct MapScore {
 inline MapScore score_map(const TileGrid& g, const World& w, const std::vector<TruthRow>& frames, const TruthRow& origin,
                           const ScoreConfig& sc = ScoreConfig()) {
   MapScore out;
-  const double kPi = 3.14159265358979323846;
   const double co = std::cos(-origin.yaw), so = std::sin(-origin.yaw);
   // world -> map frame
   auto to_map = [&](double x, double y, double* mx, double* my) {
@@ -306,6 +307,19 @@ inline MapScore score_map(const TileGrid& g, const World& w, const std::vector<T
   });
   out.false_frac = frac(out.false_occupied, out.occupied);
   out.false_area_m2 = static_cast<double>(out.false_occupied) * cell * cell;
+  // The dangerous error: cells that are solid (the centre inside a shape, or within half a cell of its face) that the map calls free
+  // (at or below free_at, the planner's free). Only cells of the map's tiles are looked at.
+  g.for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
+    for (int j = 0; j < TileGrid::kTileSide; ++j)
+      for (int i = 0; i < TileGrid::kTileSide; ++i) {
+        const int v = cells[j * TileGrid::kTileSide + i];
+        const double mx = (tx * TileGrid::kTileSide + i + 0.5) * cell, my = (ty * TileGrid::kTileSide + j + 0.5) * cell;
+        const double wx = origin.x + cw * mx - sw * my, wy = origin.y + sw * mx + cw * my;
+        if (w.sdf(wx, wy) > 0.5 * cell) continue;
+        ++out.solid_cells;
+        if (v <= sc.free_at) ++out.solid_marked_free;
+      }
+  });
   return out;
 }
 
@@ -317,6 +331,7 @@ inline void print_map_score(std::FILE* f, const MapScore& s) {
                100 * s.false_frac, s.false_area_m2);
   std::fprintf(f, "  thickness on the free side (%zu points with an occupied cell near): median %.1f cm, 90th percentile %.1f cm\n", s.thick_n,
                s.thick_median_cm, s.thick_p90_cm);
+  std::fprintf(f, "  solid cells (on or inside a shape) in the map's tiles %zu, of them marked free: %zu\n", s.solid_cells, s.solid_marked_free);
 }
 
 }  // namespace slam
