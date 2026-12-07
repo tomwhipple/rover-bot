@@ -1,0 +1,415 @@
+// Host test of the explore service (pi/slam/explore_service.hpp): idle until the console asks, what it refuses and why, a run through the
+// control rules (a person's TAKE ends it and it does not resume, a stop request ends it and releases), save and new map, --explore
+// starting at once, and the status it publishes. Scripted bus messages and simulated time; no zenoh, protobuf or OpenCV.
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "explore_service.hpp"
+
+namespace {
+
+using namespace rover;
+using namespace rover::slam;
+namespace mw = rover::slam::map_wire;
+
+int failures = 0;
+void check(bool ok, const char* what) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s\n", what);
+    ++failures;
+  }
+}
+
+struct FakeActions : MapActions {
+  bool store_ok = true;
+  int saves = 0, new_maps = 0;
+  std::string last_name;
+  std::uint64_t rev = 0;
+  bool save(const char* name, std::string* why) override {
+    if (!store_ok) {
+      *why = "the save failed: disk full";
+      return false;
+    }
+    ++saves;
+    last_name = name;
+    ++rev;
+    return true;
+  }
+  bool new_map(std::string*) override {
+    ++new_maps;
+    return true;
+  }
+  std::uint64_t saved_revision() const override { return rev; }
+  const char* map_name() const override { return last_name.c_str(); }
+};
+
+struct Counts {
+  int take = 0, release = 0, intent = 0, home = 0, status = 0;
+};
+
+struct Rig {
+  ExploreParts parts;
+  std::unique_ptr<ExploreService> svc;
+  TileGrid grid{0.05f, 64};
+  FakeActions actions;
+  std::int64_t now = 10000000000LL;
+  std::uint64_t next_id = 100;
+  Counts n;
+  const char* holder = "";
+  bool stopped = false, state_on = true, pose_on = true;
+  std::uint32_t pose_flags = 0;
+  double px = 0, py = 0;
+
+  explicit Rig(bool start_now = false, bool unverified = false, bool store = true) {
+    parts.enabled = true;
+    parts.start_now = start_now;
+    parts.map_unverified = unverified;
+    parts.have_store = store;
+    parts.map_id = "map-test";
+    parts.config.ready_wait_s = 2;
+    svc.reset(new ExploreService(parts));
+    svc->set_actions(&actions);
+  }
+
+  void put(std::uint16_t kind, const unsigned char* d, std::size_t len) {
+    BusMsg* m = svc->bus_in().claim();
+    check(m != nullptr, "the ring has room");
+    m->t_ns = now;
+    m->kind = kind;
+    m->len = static_cast<std::uint16_t>(len);
+    std::memcpy(m->data, d, len);
+    svc->bus_in().publish();
+  }
+  void put_control_state() {
+    unsigned char b[64];
+    pb_out::Writer w(b, sizeof b);
+    w.string_field(2, holder, std::strlen(holder));
+    w.varint_field(3, holder[0] ? 2 : 0);
+    w.bool_field(6, stopped);
+    put(kEvControl, b, w.size());
+  }
+  void put_state() {
+    unsigned char b[64];
+    pb_out::Writer w(b, sizeof b);
+    w.string_field(2, "IDLE", 4);
+    put(kEvState, b, w.size());
+  }
+  void put_pose() {
+    ExplorePoseMsg* p = svc->pose_in().claim();
+    p->rx_ns = now;
+    p->pose = ExplorePose();
+    p->pose.valid = true;
+    p->pose.x = px;
+    p->pose.y = py;
+    p->pose.flags = pose_flags;
+    svc->pose_in().publish();
+  }
+  void command(std::uint32_t kind, const char* name = "", const mw::LimitsIn* l = nullptr, std::uint64_t id = 0) {
+    unsigned char b[512];
+    pb_out::Writer w(b, sizeof b);
+    w.varint_field(3, id != 0 ? id : ++next_id);
+    w.varint_field(4, kind);
+    if (l != nullptr) {
+      const std::size_t m = w.begin(5);
+      w.bool_field(1, l->has_box);
+      w.float_field(2, l->box_min_x);
+      w.float_field(3, l->box_min_y);
+      w.float_field(4, l->box_max_x);
+      w.float_field(5, l->box_max_y);
+      w.float_field(6, l->time_limit_s);
+      w.float_field(7, l->speed_cap_mps);
+      w.end(m);
+    }
+    w.string_field(6, name, std::strlen(name));
+    put(kEvMapCommand, b, w.size());
+  }
+  void drain() {
+    while (ExploreOut* o = svc->out().front()) {
+      if (o->kind == kOutTake) ++n.take;
+      else if (o->kind == kOutRelease) ++n.release;
+      else if (o->kind == kOutIntent) ++n.intent;
+      else if (o->kind == kOutHome) ++n.home;
+      else if (o->kind == kOutStatus) ++n.status;
+      svc->out().pop();
+    }
+  }
+  // Steps of 20 ms for `s` seconds; the bus's State and the filter's pose come every step (as the rover's do), ControlState when `cs` is set.
+  void run(double s, bool cs = false) {
+    const int steps = static_cast<int>(s / 0.02);
+    for (int i = 0; i < steps; ++i) {
+      now += 20000000;
+      if (state_on) put_state();
+      if (pose_on) put_pose();
+      if (cs && i == 0) put_control_state();
+      svc->step(now, grid);
+      drain();
+    }
+  }
+  const mw::StatusOut& st() const { return svc->status(); }
+  void grant() {  // roverd's answer to the Take: the explorer holds control
+    holder = parts.config.controller_id;
+    run(0.1, true);
+  }
+};
+
+// a free robot: ControlState known and free, State and pose flowing
+void ready(Rig& r) {
+  r.run(0.2, true);
+}
+
+void test_idle_and_heartbeat() {
+  Rig r;
+  r.run(0.1);
+  check(r.st().state == mw::kStateIdle && r.st().activity == mw::kActNone && r.svc->quiescent(), "idle at the start");
+  check(r.n.status == 1, "one status at the start");
+  r.run(4.2);
+  check(r.n.status >= 3 && r.n.status <= 4, "a status each 2 s while idle");
+  check(r.n.take == 0 && r.n.intent == 0, "idle: nothing sent to the robot");
+  check(std::strcmp(r.st().map_id, "map-test") == 0, "the map id is in it");
+}
+
+void test_refusals() {
+  {
+    Rig r;
+    r.run(0.1);
+    r.command(mw::kCmdExplore);
+    r.run(0.1);
+    check(r.st().reply_accepted == false && r.st().reply_refusal == mw::kRefRobotUnfit, "no ControlState yet: refused as unfit");
+    check(r.st().state == mw::kStateEnded && r.st().end_reason == mw::kEndRefused && r.st().refusal == mw::kRefRobotUnfit, "status says refused");
+    check(r.n.take == 0, "refused: no Take");
+  }
+  {
+    Rig r;
+    r.holder = "pad";
+    ready(r);
+    r.command(mw::kCmdExplore);
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefControlHeld && std::strstr(r.st().reply_text, "pad") != nullptr, "a holder: refused, naming it");
+    check(r.st().end_reason == mw::kEndRefused && r.n.take == 0 && r.svc->quiescent(), "refused: no run, no Take");
+  }
+  {
+    Rig r;
+    r.stopped = true;
+    ready(r);
+    r.command(mw::kCmdExplore);
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefStopLatched, "a latched Stop: refused");
+  }
+  {
+    Rig r;
+    r.pose_flags = kFlagLost;
+    ready(r);
+    r.command(mw::kCmdExplore);
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefPoseLost && r.st().refusal == mw::kRefPoseLost, "a LOST pose: refused");
+  }
+  {
+    Rig r(false, true);
+    ready(r);
+    r.command(mw::kCmdExplore);
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefMapUnverified, "an unverified map: refused");
+  }
+  {
+    Rig r;
+    ready(r);
+    mw::LimitsIn l;
+    l.has_box = true;
+    l.box_min_x = 0;
+    l.box_min_y = 0;
+    l.box_max_x = 0.2f;
+    l.box_max_y = 0.2f;
+    r.command(mw::kCmdExplore, "", &l);
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefBadLimits, "a box that is too small: refused");
+    l.box_max_x = l.box_max_y = 3;
+    l.box_min_x = l.box_min_y = 1;  // the robot is at 0, 0: outside
+    r.command(mw::kCmdExplore, "", &l);
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefBadLimits && std::strstr(r.st().reply_text, "outside") != nullptr, "a box without the robot: refused");
+    mw::LimitsIn s;
+    s.speed_cap_mps = 2.0f;
+    r.command(mw::kCmdExplore, "", &s);
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefBadLimits, "a speed cap that is too high: refused");
+    check(r.n.take == 0, "none of these took control");
+  }
+  {
+    Rig r;
+    r.state_on = false;
+    r.run(0.1, true);
+    r.command(mw::kCmdExplore);
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefRobotUnfit, "no State: refused as unfit");
+  }
+}
+
+void test_run_and_a_persons_take() {
+  Rig r;
+  ready(r);
+  mw::LimitsIn l;
+  l.has_box = true;
+  l.box_min_x = -2;
+  l.box_min_y = -2;
+  l.box_max_x = 2;
+  l.box_max_y = 2;
+  l.time_limit_s = 90;
+  l.speed_cap_mps = 0.1f;
+  r.command(mw::kCmdExplore, "", &l);
+  r.run(0.3);
+  check(r.st().reply_accepted && r.st().state == mw::kStateExploring, "accepted: exploring");
+  check(!r.svc->quiescent() && r.n.take == 1, "it asked for control once");
+  check(r.st().time_limit_s == 90 && r.st().speed_cap_mps == 0.1f && r.st().has_box && r.st().box_max_x == 2, "the limits in force");
+  r.command(mw::kCmdExplore);
+  r.run(0.1);
+  check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefAlreadyExploring && r.st().state == mw::kStateExploring,
+        "a second start while exploring is refused and the run goes on");
+  r.grant();
+  r.run(0.5);
+  check(r.svc->holding() && r.n.intent > 5, "granted: Intents go out");
+  const int takes = r.n.take;
+  // a person takes control
+  r.holder = "pad";
+  r.run(0.1, true);
+  const int intents = r.n.intent;
+  r.run(1.0);
+  check(r.st().state == mw::kStateEnded && r.st().end_reason == mw::kEndStoppedByPerson, "a person's TAKE ends the run");
+  check(std::strstr(r.st().end_text, "pad") != nullptr, "and says who");
+  check(r.n.intent == intents && r.n.release == 0 && r.n.home == 0, "no Intent, RELEASE or HOME after it saw the new holder");
+  r.holder = "";
+  r.run(0.2, true);  // the person lets go
+  r.run(5.0);
+  check(r.n.take == takes && r.st().state == mw::kStateEnded && r.svc->quiescent(), "it does not resume by itself");
+  check(r.svc->ended() && !r.svc->holding(), "ended, not holding");
+}
+
+void test_stop_request_releases() {
+  Rig r;
+  ready(r);
+  r.command(mw::kCmdExplore);
+  r.run(0.2);
+  r.grant();
+  r.run(0.5);
+  check(r.svc->holding(), "holding");
+  r.command(mw::kCmdStopExploring);
+  r.run(0.1);
+  check(r.st().reply_accepted && r.st().reply_kind == mw::kCmdStopExploring, "the stop is accepted");
+  check(r.st().activity == mw::kActFinishing, "finishing: zero, HOME, RELEASE");
+  r.run(10.0, false);
+  check(r.st().state == mw::kStateEnded && r.st().end_reason == mw::kEndStoppedByRequest, "ended by the request");
+  check(r.n.release == 1 && r.n.home >= 1, "HOME and RELEASE were sent");
+  r.command(mw::kCmdStopExploring);
+  r.run(0.1);
+  check(!r.st().reply_accepted && std::strcmp(r.st().reply_text, "not exploring") == 0, "stop when not exploring: not accepted");
+}
+
+void test_a_holder_appearing_during_the_take() {
+  Rig r;
+  ready(r);
+  r.command(mw::kCmdExplore);
+  r.run(0.1);
+  r.holder = "pad";  // someone took control between the check and the Take
+  r.run(0.2, true);
+  r.run(0.2);
+  check(r.st().state == mw::kStateEnded && r.st().end_reason == mw::kEndRefused && r.st().refusal == mw::kRefControlHeld,
+        "control not granted: held by a person: refused");
+}
+
+void test_save_and_new_map() {
+  Rig r;
+  ready(r);
+  r.command(mw::kCmdSaveMap, "kitchen");
+  r.run(0.1);
+  check(r.st().reply_accepted && r.actions.saves == 1 && r.actions.last_name == "kitchen", "a save goes to the keeper");
+  check(std::strcmp(r.st().map_name, "kitchen") == 0 && r.st().saved_revision == 1, "the status has the name and revision");
+  r.command(mw::kCmdSaveMap, "   ");
+  r.run(0.1);
+  check(r.st().reply_refusal == mw::kRefBadName && r.actions.saves == 1, "a blank name is refused");
+  r.command(mw::kCmdSaveMap, "bad\tname");
+  r.run(0.1);
+  check(r.st().reply_refusal == mw::kRefBadName, "a control character is refused");
+  const std::string long_name(65, 'a');
+  r.command(mw::kCmdSaveMap, long_name.c_str());
+  r.run(0.1);
+  check(r.st().reply_refusal == mw::kRefBadName, "65 characters are refused");
+  r.command(mw::kCmdSaveMap, "\xc3\xa4\xc3\xa4");  // two characters, four bytes
+  r.run(0.1);
+  check(r.st().reply_accepted, "a name counts characters, not bytes");
+  r.actions.store_ok = false;
+  r.command(mw::kCmdSaveMap, "again");
+  r.run(0.1);
+  check(!r.st().reply_accepted && std::strstr(r.st().reply_text, "disk full") != nullptr, "a failed save says why");
+  r.command(mw::kCmdNewMap);
+  r.run(0.1);
+  check(r.st().reply_accepted && r.actions.new_maps == 1 && r.svc->restart_requested(), "a new map: the marker is written and a restart asked for");
+  r.command(mw::kCmdExplore);
+  r.run(0.1);
+  check(r.st().reply_refusal == mw::kRefBusy, "no run starts while roverslam is restarting");
+  Rig s(false, false, false);
+  ready(s);
+  s.command(mw::kCmdSaveMap, "x");
+  s.run(0.1);
+  check(s.st().reply_refusal == mw::kRefNoMapStore, "no maps directory: save refused as such");
+  s.command(mw::kCmdNewMap);
+  s.run(0.1);
+  check(s.st().reply_refusal == mw::kRefNoMapStore && !s.svc->restart_requested(), "no maps directory: new map refused as such");
+  // a new map while exploring: busy
+  Rig e;
+  ready(e);
+  e.command(mw::kCmdExplore);
+  e.run(0.2);
+  e.command(mw::kCmdNewMap);
+  e.run(0.1);
+  check(e.st().reply_refusal == mw::kRefBusy && e.actions.new_maps == 0, "new map while exploring: busy");
+  e.command(mw::kCmdSaveMap, "while driving");
+  e.run(0.1);
+  check(e.st().reply_accepted && e.actions.saves == 1, "a save while exploring is fine");
+}
+
+void test_a_request_acts_once() {
+  Rig r;
+  ready(r);
+  r.command(mw::kCmdSaveMap, "once", nullptr, 777);
+  r.command(mw::kCmdSaveMap, "once", nullptr, 777);
+  r.run(0.2);
+  check(r.actions.saves == 1, "the same request id is acted on once");
+}
+
+void test_start_now() {
+  Rig r(true);
+  r.run(0.1);
+  check(r.st().state == mw::kStateExploring && !r.svc->quiescent(), "--explore: a run begins with the service");
+  check(r.st().reply_to == 0, "and nobody asked: no reply");
+  r.run(0.2, true);
+  r.grant();
+  check(r.n.take == 1, "it asked for control");
+  // shutdown while it holds control
+  r.run(0.5);
+  r.svc->request_end();
+  r.run(10.0);
+  check(r.svc->quiescent() && r.st().end_reason == mw::kEndShutdown && r.n.release == 1, "shutdown: HOME and RELEASE, then quiet");
+  Rig i;  // an idle service has nothing to wait for at shutdown
+  i.run(0.1);
+  i.svc->request_end();
+  i.run(0.1);
+  check(i.svc->quiescent() && !i.svc->ended(), "an idle service is quiescent at shutdown and no run ended");
+}
+
+}  // namespace
+
+int main() {
+  test_idle_and_heartbeat();
+  test_refusals();
+  test_run_and_a_persons_take();
+  test_stop_request_releases();
+  test_a_holder_appearing_during_the_take();
+  test_save_and_new_map();
+  test_a_request_acts_once();
+  test_start_now();
+  if (failures == 0) std::printf("test_explore_service: ok\n");
+  return failures == 0 ? 0 : 1;
+}

@@ -41,6 +41,7 @@ enum EventKind : std::uint16_t {
   kEvIntent = 2,
   kEvBusEvent = 3,
   kEvControl = 4,
+  kEvMapCommand = 5,  // the console's MapCommand (map/command): for the explore service only, never recorded
   kEvImu = 16,
   kEvImuRestart = 17,
   kEvStream = 18,

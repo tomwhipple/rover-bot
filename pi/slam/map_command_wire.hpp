@@ -1,0 +1,184 @@
+// pi/slam/map_command_wire.hpp: the console's requests to the mapper and the mapper's status, by hand like explore_wire.hpp
+// (robo-control's schemas/robo_v1.proto MapCommand and MapStatus, docs/interfaces.md section 10; rover-bot#46): no protobuf
+// library, no allocation, fixed buffers.
+//
+//   read      MapCommand on robot/<id>/map/command   (explore with limits, stop exploring, new map, save under a name)
+//   written   MapStatus  on robot/<id>/map/status    (idle, exploring or ended and why, what it does, the answer to the newest request)
+//
+// The enum numbers below are the schema's. The writer's bytes are the ones the library's own serialiser makes and the reader
+// reads what the library writes: test_map_command_wire.cpp --emit/--decode, held to robo-control's Python classes by
+// sim/tests/test_map_command_wire.py (which needs the robo-control that has these messages: ROBO_CONTROL_DIR).
+#ifndef ROVER_SLAM_MAP_COMMAND_WIRE_HPP
+#define ROVER_SLAM_MAP_COMMAND_WIRE_HPP
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+#include "explore_wire.hpp"
+
+namespace rover {
+namespace slam {
+namespace map_wire {
+
+// MapCommandKind
+constexpr std::uint32_t kCmdExplore = 1, kCmdStopExploring = 2, kCmdNewMap = 3, kCmdSaveMap = 4;
+// ExploreState
+constexpr std::uint32_t kStateIdle = 1, kStateExploring = 2, kStateEnded = 3;
+// ExploreActivity
+constexpr std::uint32_t kActNone = 1, kActStarting = 2, kActPlanning = 3, kActTurning = 4, kActDriving = 5, kActSweeping = 6,
+                        kActBackingOff = 7, kActFinishing = 8;
+// ExploreEnd
+constexpr std::uint32_t kEndNone = 1, kEndDone = 2, kEndStoppedByRequest = 3, kEndStoppedByPerson = 4, kEndBlocked = 5, kEndPoseLost = 6,
+                        kEndTimeLimit = 7, kEndDistanceLimit = 8, kEndRefused = 9, kEndRobotUnfit = 10, kEndShutdown = 11, kEndOther = 12;
+// MapRefusal
+constexpr std::uint32_t kRefNone = 0, kRefControlHeld = 1, kRefStopLatched = 2, kRefPoseLost = 3, kRefMapUnverified = 4, kRefRobotUnfit = 5,
+                        kRefAlreadyExploring = 6, kRefBadLimits = 7, kRefBadName = 8, kRefNoMapStore = 9, kRefNotSupported = 10,
+                        kRefBusy = 11, kRefControlNotGranted = 12;
+
+constexpr std::size_t kMaxNameChars = 64;  // a map's name: 1 to 64 characters (the console's rule; the service counts UTF-8 characters)
+constexpr std::size_t kMaxName = 256;      // ... and so many bytes at most (4 per character)
+constexpr std::size_t kMaxMapId = 64;
+constexpr std::size_t kMaxText = 120;      // end_text, reply_text
+constexpr std::size_t kMaxRequester = 48;
+// The largest MapStatus (every string at its limit).
+constexpr std::size_t kMaxStatusBytes = 1024;
+
+struct LimitsIn {
+  bool has_box = false;
+  float box_min_x = 0, box_min_y = 0, box_max_x = 0, box_max_y = 0;
+  float time_limit_s = 0;   // 0: the robot's default
+  float speed_cap_mps = 0;  // 0: no cap
+};
+
+struct CommandIn {
+  std::uint64_t request_id = 0;
+  std::uint32_t kind = 0;
+  LimitsIn limits;
+  char name[kMaxName + 1] = {0};
+  bool name_cut = false;  // longer than kMaxName: the service refuses it
+  char requester[kMaxRequester + 1] = {0};
+};
+
+inline bool decode_limits(const unsigned char* data, std::size_t len, LimitsIn* out) {
+  using namespace pb_detail;
+  LimitsIn l;
+  Reader r{data, data + len};
+  std::uint32_t f = 0, w = 0;
+  while (r.p < r.end) {
+    if (!r.tag(&f, &w)) return false;
+    if (f == 1 && w == 0) {
+      std::uint64_t v = 0;
+      if (!r.varint(&v)) return false;
+      l.has_box = v != 0;
+    } else if (f >= 2 && f <= 7 && w == 5) {
+      float v = 0;
+      if (!r.fixed32(&v)) return false;
+      float* dst[] = {&l.box_min_x, &l.box_min_y, &l.box_max_x, &l.box_max_y, &l.time_limit_s, &l.speed_cap_mps};
+      *dst[f - 2] = v;
+    } else if (!r.skip(w)) {
+      return false;
+    }
+  }
+  *out = l;
+  return true;
+}
+
+// Strict: a message that does not parse is refused, never half read.
+inline bool decode_map_command(const unsigned char* data, std::size_t len, CommandIn* out) {
+  using namespace pb_detail;
+  CommandIn c;
+  Reader r{data, data + len};
+  std::uint32_t f = 0, w = 0;
+  while (r.p < r.end) {
+    if (!r.tag(&f, &w)) return false;
+    if ((f == 2 || f == 5 || f == 6) && w == 2) {
+      const unsigned char* d = nullptr;
+      std::size_t n = 0;
+      if (!r.bytes(&d, &n)) return false;
+      if (f == 2) {
+        explore_wire::copy_string(d, n, c.requester, sizeof c.requester, nullptr);
+      } else if (f == 6) {
+        explore_wire::copy_string(d, n, c.name, sizeof c.name, &c.name_cut);
+      } else if (!decode_limits(d, n, &c.limits)) {
+        return false;
+      }
+    } else if ((f == 3 || f == 4) && w == 0) {
+      std::uint64_t v = 0;
+      if (!r.varint(&v)) return false;
+      if (f == 3) c.request_id = v;
+      else c.kind = static_cast<std::uint32_t>(v);
+    } else if (!r.skip(w)) {
+      return false;
+    }
+  }
+  *out = c;
+  return true;
+}
+
+// What the mapper says (the service's current status), for the writer below.
+struct StatusOut {
+  char map_id[kMaxMapId + 1] = {0};
+  char map_name[kMaxName + 1] = {0};
+  std::uint64_t saved_revision = 0;
+  std::uint32_t state = kStateIdle, activity = kActNone, end_reason = kEndNone;
+  char end_text[kMaxText + 1] = {0};
+  std::uint32_t refusal = kRefNone;
+  bool frontiers_known = false;
+  std::uint32_t frontiers_left = 0;
+  float explore_time_s = 0, path_m = 0;
+  bool has_box = false;
+  float box_min_x = 0, box_min_y = 0, box_max_x = 0, box_max_y = 0, time_limit_s = 0, speed_cap_mps = 0;
+  std::uint64_t reply_to = 0;
+  std::uint32_t reply_kind = 0;
+  bool reply_accepted = false;
+  std::uint32_t reply_refusal = kRefNone;
+  char reply_text[kMaxText + 1] = {0};
+};
+
+inline void set_text(char* dst, std::size_t cap_without_nul, const char* src) {
+  std::size_t n = std::strlen(src);
+  if (n > cap_without_nul) n = cap_without_nul;
+  std::memcpy(dst, src, n);
+  dst[n] = '\0';
+}
+
+// robot/<id>/map/status. Returns the size, 0 when it does not fit. Strings are cut at their limits (at a byte: the
+// console's texts are ASCII except a map's name, which the console keeps to 64 characters).
+inline std::size_t encode_map_status(const StatusOut& s, const explore_wire::Stamp& st, unsigned char* buf, std::size_t cap) {
+  pb_out::Writer w(buf, cap);
+  explore_wire::write_header(&w, st);
+  w.string_field(2, s.map_id, explore_wire::clip(s.map_id, kMaxMapId));
+  w.string_field(3, s.map_name, explore_wire::clip(s.map_name, kMaxName));
+  w.varint_field(4, s.saved_revision);
+  w.varint_field(5, s.state);
+  w.varint_field(6, s.activity);
+  w.varint_field(7, s.end_reason);
+  w.string_field(8, s.end_text, explore_wire::clip(s.end_text, kMaxText));
+  w.varint_field(9, s.refusal);
+  w.bool_field(10, s.frontiers_known);
+  w.varint_field(11, s.frontiers_left);
+  w.float_field(12, s.explore_time_s);
+  w.float_field(13, s.path_m);
+  const std::size_t m = w.begin(14);  // always written: the limits in force
+  w.bool_field(1, s.has_box);
+  w.float_field(2, s.box_min_x);
+  w.float_field(3, s.box_min_y);
+  w.float_field(4, s.box_max_x);
+  w.float_field(5, s.box_max_y);
+  w.float_field(6, s.time_limit_s);
+  w.float_field(7, s.speed_cap_mps);
+  w.end(m);
+  w.varint_field(15, s.reply_to);
+  w.varint_field(16, s.reply_kind);
+  w.bool_field(17, s.reply_accepted);
+  w.varint_field(18, s.reply_refusal);
+  w.string_field(19, s.reply_text, explore_wire::clip(s.reply_text, kMaxText));
+  return w.size();
+}
+
+}  // namespace map_wire
+}  // namespace slam
+}  // namespace rover
+
+#endif  // ROVER_SLAM_MAP_COMMAND_WIRE_HPP

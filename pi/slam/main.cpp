@@ -548,13 +548,15 @@ int main(int argc, char** argv) {
   parts.map.publish = map_on;
   parts.map.config = map_config_from(parts.core);
 
-  // The explorer: only when asked, and only with the bus (it is a controller) and the map (it plans on it).
-  if (o.explore) {
-    if (!map_on) {
-      std::fputs("roverslam: --explore needs the bus and the map (no --no-bus, no --no-map)\n", stderr);
-      return 2;
-    }
+  // The explore service (explore_service.hpp): there whenever there is the bus (it is a controller) and the map (it plans on it), and
+  // idle until the console asks for a run (MapCommand). --explore starts a run at once, as it always did.
+  if (o.explore && !map_on) {
+    std::fputs("roverslam: --explore needs the bus and the map (no --no-bus, no --no-map)\n", stderr);
+    return 2;
+  }
+  if (map_on) {
     parts.explore.enabled = true;
+    parts.explore.start_now = o.explore;
     parts.explore.exit_when_done = o.explore_exit;
     parts.explore.config = o.explore_cfg;
     parts.explore.config.track_m = parts.core.odom.track_m;
@@ -569,6 +571,17 @@ int main(int argc, char** argv) {
   bool have_loaded = false;
   FrameOrigin origin;
   if (keep_on && !o.maps_dir.empty()) {
+    {  // the console asked for a new map (MapCommand NEW_MAP; the run before this one saved its map and ended): begin one, whatever was configured
+      const std::string marker = o.maps_dir + "/" + kStartNewMarker;
+      struct stat msb;
+      if (::stat(marker.c_str(), &msb) == 0) {
+        std::fprintf(stderr, "roverslam: the console asked for a new map: starting a NEW map%s\n",
+                     o.continue_map ? " (not continuing the newest, as configured)" : "");
+        o.continue_map = false;
+        o.map_id_given = false;
+        std::remove(marker.c_str());
+      }
+    }
     const std::vector<MapSummary> saved = list_maps(o.maps_dir);
     if (o.continue_map) {
       std::string note;
@@ -617,6 +630,9 @@ int main(int argc, char** argv) {
     const std::string base = o.map_id;
     while (::stat((o.maps_dir + "/" + o.map_id).c_str(), &sb) == 0 && n < 100) o.map_id = base + "-" + std::to_string(++n);
   }
+  parts.explore.map_id = o.map_id;
+  parts.explore.map_unverified = have_loaded;  // a continued map is unverified until the matcher confirms it: no start from the console on it
+  parts.explore.have_store = keep_on && !o.maps_dir.empty();
   parts.keep.enabled = keep_on;
   parts.keep.loaded = have_loaded ? &loaded : nullptr;
   parts.keep.origin = origin;
@@ -853,7 +869,8 @@ int main(int argc, char** argv) {
         if (slam.explore() != nullptr) {
           SpscRing<ExploreOut>& q = slam.explore()->out();
           while (ExploreOut* m = q.front()) {
-            bus.put_control(m->kind == kOutIntent ? 3 : m->kind == kOutHome ? 4 : 1, m->data, m->len);
+            if (m->kind == kOutStatus) bus.put_status(m->data, m->len);
+            else bus.put_control(m->kind == kOutIntent ? 3 : m->kind == kOutHome ? 4 : 1, m->data, m->len);
             q.pop();
           }
         }
@@ -931,6 +948,7 @@ int main(int argc, char** argv) {
   std::int64_t next_status = o.status_s > 0 ? t_start + static_cast<std::int64_t>(o.status_s * 1e9) : 0;
   std::uint64_t last_frames = 0;
   bool bus_required_and_failed = false;
+  bool restart_for_new_map = false;
   while (g_signal == 0) {
     const std::int64_t now = boot_ns();
     if (t_end != 0 && now >= t_end) break;
@@ -942,6 +960,14 @@ int main(int argc, char** argv) {
     }
     if (o.explore_exit && slam.explore() != nullptr && slam.explore()->ended()) {
       sleep_for_ns(500000000);  // what the run sent last (RELEASE) is on its way out of the session
+      break;
+    }
+    if (slam.explore() != nullptr && slam.explore()->restart_requested()) {
+      // A new map was asked for (MapCommand NEW_MAP): end as for a signal (the map is saved at the end), with a code that the service manager
+      // restarts (roverslam.service has Restart=on-failure); the next start reads the marker in the maps' directory.
+      sleep_for_ns(1000000000);  // the answer (in the status) is on its way out of the session
+      std::fputs("roverslam: ending for a new map (exit code 75: the service manager starts it again)\n", stderr);
+      restart_for_new_map = true;
       break;
     }
     if (slam.recorder_stats().failed.load()) {
@@ -984,8 +1010,8 @@ int main(int argc, char** argv) {
   bus_stop.store(true);
   if (bus_thread.joinable()) bus_thread.join();
   drain_results();
-  if (slam.explore() != nullptr) {
-    const Explorer& ex = slam.explore()->explorer();
+  if (slam.explore() != nullptr && slam.explore()->explorer() != nullptr) {  // (a run was made: by --explore or the console)
+    const Explorer& ex = *slam.explore()->explorer();
     const ExploreStats& es = ex.stats();
     float fl[4];
     ex.floors(fl);
@@ -1124,5 +1150,6 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "roverslam: the recording failed: %s\n", writer.error().c_str());
     return 4;
   }
-  return bus_required_and_failed ? 1 : 0;
+  if (bus_required_and_failed) return 1;
+  return restart_for_new_map ? 75 : 0;  // 75 = EX_TEMPFAIL: not an error, a restart that was asked for
 }

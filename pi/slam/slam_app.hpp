@@ -117,6 +117,11 @@ class BusIngest {
   void on_message(std::uint16_t kind, std::int64_t t_ns, const unsigned char* data, std::size_t len) {
     std::lock_guard<std::mutex> lock(mu_);
     ++received_;
+    if (kind == kEvMapCommand) {  // the console's request: the explore service's alone (not recorded, not the core's)
+      if (len > kMaxBusPayload || explore_ == nullptr) return;
+      push(explore_, kind, t_ns, data, len);
+      return;
+    }
     if (len > kMaxBusPayload) {
       ++oversize_;
       if (rec_ != nullptr) rec_->count_drop();
@@ -294,6 +299,35 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
   }
 
+  // What the explore service asks of the map's keeping (explore_service.hpp MapActions), on rs-map's thread: a save goes to the keeper
+  // (the same commit a station's is), a new map is a marker file in the maps' directory that the next start reads (main.cpp) and a
+  // request to end roverslam, which the service manager starts again: no map is swapped under the threads that hold it.
+  class Actions : public MapActions {
+   public:
+    Actions(MapWorker* m, Keeper* k, std::string root) : map_(m), keeper_(k), root_(std::move(root)) {}
+    bool save(const char* name, std::string* why) override { return map_->save_now(name, why); }
+    bool new_map(std::string* why) override {
+      if (keeper_ == nullptr || root_.empty()) {
+        *why = "this run keeps no saved map (no maps directory)";
+        return false;
+      }
+      static const char text[] = "a new map was asked for from the console\n";
+      std::string err;
+      if (!map_dir_detail::atomic_write(root_ + "/" + kStartNewMarker, text, sizeof text - 1, &err)) {
+        *why = "cannot write the marker for the next start: " + err;
+        return false;
+      }
+      return true;
+    }
+    std::uint64_t saved_revision() const override { return keeper_ != nullptr ? keeper_->saved_revision() : 0; }
+    const char* map_name() const override { return keeper_ != nullptr ? keeper_->map_name() : ""; }
+
+   private:
+    MapWorker* map_;
+    Keeper* keeper_;
+    std::string root_;
+  };
+
   // Before start(): opens the saved map's directory, loads the saved map into the mapper and arms the station
   // detector. False when the saved map does not fit this run's mapper; true with *err set when only the directory cannot be
   // used (the run then saves nothing).
@@ -313,6 +347,10 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     map_->set_origin(parts_.keep.origin);
     shared_frame_.store(parts_.keep.origin, 0);
     map_->set_frame_sink([](void* c, const FrameOrigin& f, std::int64_t t) { static_cast<SharedFrame*>(c)->store(f, t); }, &shared_frame_);
+    if (explore_) {
+      actions_.reset(new Actions(map_.get(), keeper_.get(), parts_.keep.keeper.root));
+      explore_->set_actions(actions_.get());
+    }
     if (!keeper_) return true;
     if (parts_.explore.have_floors) keeper_->set_floors(parts_.explore.floors);  // a run that does not explore saves the floors it started with
     if (!keeper_->start(lm, err)) {
@@ -398,7 +436,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (explore_) {
       explore_->request_end();
       const std::int64_t give_up = boot_ns() + 8000000000;
-      while (!explore_->ended() && boot_ns() < give_up) sleep_for_ns(20000000);
+      while (!explore_->quiescent() && boot_ns() < give_up) sleep_for_ns(20000000);
     }
     stop_.store(true, std::memory_order_release);
     if (frame_thread_.joinable()) frame_thread_.join();
@@ -790,8 +828,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (explore_ && !done) any = explore_->step(boot_ns(), map_->mapper().grid()) || any;
       if (explore_ && keeper_) {  // the floors it has learned go into the next saved revision
         float f[4];
-        explore_->explorer().floors(f);
-        keeper_->set_floors(f);
+        if (explore_->floors(f)) keeper_->set_floors(f);
       }
       if (done && !any) break;
       if (!any) sleep_for_ns(5000000);
@@ -838,6 +875,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   SharedFrame shared_frame_;
   std::unique_ptr<SpscRing<ImuMsg>> keep_imu_;  // declared before keeper_: the keeper holds a pointer to it
   std::unique_ptr<Keeper> keeper_;
+  std::unique_ptr<Actions> actions_;  // after map_ and keeper_ (it points at both)
   FrameSource source_;
   RecorderStats rec_stats_;
 

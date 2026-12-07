@@ -26,7 +26,7 @@ host: $(CORE_BUILD)/.host.ok ## the firmware core's host test, under ASan/UBSan
 # a robo-control Python client on the pose topic; real time, rendered on the CPU) and checks the pose message's
 # bytes against robo-control's generated classes (test_pose_wire.py), so on Linux it builds roverd, roverslam and
 # the encoder's test binary first. roverslam needs OpenCV (`make opencv`) for the live test, which says so and skips without.
-_sim_pose_deps = $(if $(ON_LINUX),$(ROVERD_BIN) $(ROVERSLAM_BIN) $(ROVERSLAM_BUILD)/.replay.stamp build/test/test_pose_encode build/test/test_map_publish build/test/test_explore_wire build/test/test_station_publish)
+_sim_pose_deps = $(if $(ON_LINUX),$(ROVERD_BIN) $(ROVERSLAM_BIN) $(ROVERSLAM_BUILD)/.replay.stamp build/test/test_pose_encode build/test/test_map_publish build/test/test_explore_wire build/test/test_map_command_wire build/test/test_station_publish)
 sim-test: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(_sim_pose_deps) ## the simulated twin's tests, in parallel workers (ROVER_CORE_LIB=path picks another firmware library; the generated robo_v1_pb2 is for the twin's pose on the bus); includes roverslam's pose on the bus against the twin's truth
 	$(call run_pytest,PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)),sim/tests)
 
@@ -129,6 +129,8 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	@build/test/test_pan_mount_accept
 	@build/test/test_pan_mount_fit_accept
 	@build/test/test_explore_wire
+	@build/test/test_map_command_wire
+	@build/test/test_explore_service
 	@build/test/test_planner_accept
 	@build/test/test_explorer
 	@build/test/test_map_store

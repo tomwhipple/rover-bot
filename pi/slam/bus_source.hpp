@@ -58,6 +58,9 @@ class ZenohBus {
         ctl_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, "control/request"));
         intent_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, "cmd/intent"));
         home_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, "cmd/home"));
+        // The console's way to the explore service: its MapStatus out (reliable, dropped on congestion by robo-control's core when it
+        // knows the topic), its MapCommands in (below).
+        status_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, "map/status"));
       }
       if (publish_map) {
         map_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, robo::bus::TOPIC_MAP_TILES));
@@ -82,8 +85,10 @@ class ZenohBus {
       const Topic topics[] = {{"state", kEvState},
                               {"cmd/intent", kEvIntent},
                               {"event", kEvBusEvent},
-                              {"control/state", kEvControl}};
+                              {"control/state", kEvControl},
+                              {"map/command", kEvMapCommand}};
       for (const Topic& t : topics) {
+        if (t.kind == kEvMapCommand && !publish_control) continue;  // only the explore service reads it
         const std::uint16_t kind = t.kind;
         subs_.push_back(session_->declare_subscriber(
             zenoh::KeyExpr(robo::bus::robot_key(robot_id, t.name)),
@@ -122,6 +127,9 @@ class ZenohBus {
              zenoh::Publisher::PutOptions::create_default(), &err);
     return err == 0;
   }
+
+  // One MapStatus (already serialised) on robot/<id>/map/status. From the bus thread only.
+  bool put_status(const unsigned char* data, std::size_t len) { return put_on(status_pub_, data, len); }
 
   // One MapTiles (already serialised) on robot/<id>/map/tiles. From the bus thread only.
   bool put_map(const unsigned char* data, std::size_t len) {
@@ -170,6 +178,7 @@ class ZenohBus {
     ctl_pub_.reset();
     intent_pub_.reset();
     home_pub_.reset();
+    status_pub_.reset();
     stations_pub_.reset();
     keyframe_pub_.reset();
     session_.reset();
@@ -184,6 +193,7 @@ class ZenohBus {
   }
   std::optional<zenoh::Publisher> stations_pub_;
   std::optional<zenoh::Publisher> keyframe_pub_;
+  std::optional<zenoh::Publisher> status_pub_;
   static constexpr std::size_t kMaxPendingQueries = 8;
   std::optional<zenoh::Session> session_;
   std::optional<zenoh::Publisher> pose_pub_;
