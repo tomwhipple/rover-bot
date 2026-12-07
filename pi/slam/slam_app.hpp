@@ -42,6 +42,7 @@
 #include "recorder.hpp"
 #include "slam_lib.hpp"
 #include "spsc_ring.hpp"
+#include "station_keeper.hpp"
 
 namespace rover {
 namespace slam {
@@ -218,8 +219,21 @@ struct MapParts {
   std::int64_t publish_period_ns = 1000000000;  // the schema: at most one revision a second
 };
 
+// The stations, their keyframes and the saved map (station.hpp, station_keeper.hpp). Needs the map.
+struct KeepParts {
+  bool enabled = false;                 // detect stations and announce them
+  KeeperConfig keeper;                  // root empty: stations only, nothing kept on disk, no keyframes
+  StationConfig station;
+  KeyframeDescriber* describer = nullptr;  // null: no keyframes
+  GreyDecoder* decoder = nullptr;       // the keyframes' full-size decode: its own instance (the frame thread's is not shared)
+  const LoadedMap* loaded = nullptr;    // the saved map this run goes on with (a new map: null)
+  FrameOrigin origin;                   // where the filter's frame is in that map
+  std::size_t frame_ring = 64;          // frames waiting for rs-map
+};
+
 struct Parts {
   MapParts map;
+  KeepParts keep;
   StreamUrl url;
   FrameSourceOptions source;
   GreyDecoder* decoder = nullptr;   // null: frames are recorded but not decoded
@@ -253,7 +267,46 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         ingest_(writer != nullptr ? &rec_bus_ : nullptr, &core_bus_, explore_ ? &explore_->bus_in() : nullptr),
         source_(parts.url, stop_, parts.source) {
     if (parts.map.enabled) map_.reset(new MapWorker(parts.map.config, parts.cap.map_events, parts.map.publish_period_ns));
+    if (map_ && parts.keep.enabled) {
+      keep_frames_.reset(new SpscRing<KeyFrameSlot>(parts.keep.frame_ring));
+      keep_msgs_.reset(new SpscRing<KeepMsg>(256));
+      keeper_.reset(new Keeper(parts.keep.keeper, parts.keep.decoder, parts.keep.describer, keep_frames_.get(), keep_msgs_.get()));
+    }
   }
+
+  // Before start(): opens the saved map's directory, loads the saved map into the mapper and arms the station
+  // detector. False when the saved map does not fit this run's mapper; true with *err set when only the directory cannot be
+  // used (the run then saves nothing).
+  bool prepare_keep(std::string* err) {
+    if (!map_) return true;
+    const LoadedMap* lm = parts_.keep.loaded;
+    if (lm != nullptr && lm->grid && !map_->load_map(*lm->grid)) {
+      *err = "the saved map's tiles do not fit this run's mapper";
+      return false;
+    }
+    map_->set_origin(parts_.keep.origin);
+    if (!keeper_) return true;
+    if (!keeper_->start(lm, err)) {
+      // The maps' directory cannot be used: the run goes on, finds and announces stations, and saves nothing (*err says why).
+    }
+    bool have_last = false;
+    double lx = 0, ly = 0, lh = 0;
+    if (lm != nullptr && !lm->info.stations.empty()) {
+      const StationRow& s = lm->info.stations.back();
+      have_last = true;
+      lx = s.x;
+      ly = s.y;
+      lh = s.heading;
+    }
+    map_->enable_stations(parts_.keep.station, keeper_->next_station_id(), have_last, lx, ly, lh, keeper_.get());
+    return true;
+  }
+
+  Keeper* keeper() { return keeper_.get(); }
+  const Keeper* keeper() const { return keeper_.get(); }
+  // The keeper's announcements for the bus thread's StationPublisher (one consumer), or null.
+  SpscRing<KeepMsg>* keep_msgs() { return keep_msgs_.get(); }
+  const StationDetector* stations() const { return map_ ? map_->stations() : nullptr; }
 
   Slam(const Slam&) = delete;
   Slam& operator=(const Slam&) = delete;
@@ -420,6 +473,19 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
                 g->index = f.index;
                 g->width = w;
                 g->height = h;
+                if (keep_frames_) {  // a frame for the keyframes: its JPEG as it came, and how sharp it is (a few thousand pixels)
+                  if (f.size > kMaxKeyJpeg) {
+                    keep_frames_->count_drop();
+                  } else if (KeyFrameSlot* k = keep_frames_->claim()) {
+                    k->sensor_boot_ns = t;
+                    k->arrival_ns = arrival_ns;
+                    k->index = f.index;
+                    k->sharpness = frame_sharpness(g->data, w, h);
+                    k->size = static_cast<std::uint32_t>(f.size);
+                    std::memcpy(k->data, f.jpeg, f.size);
+                    keep_frames_->publish();
+                  }
+                }
                 core_frames_.publish();
               } else {
                 decode_failures_.fetch_add(1, std::memory_order_relaxed);
@@ -581,6 +647,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (explore_) explore_->set_clock(&boot_ns);  // the cost of a plan
     for (;;) {
       const bool done = core_done_.load(std::memory_order_acquire);
+      if (keeper_) keeper_->drain_frames();
       bool any = map_->step(boot_ns(), publish);
       // The explorer, if it is on, looks at the map this thread has just brought up to date.
       if (explore_ && !done) any = explore_->step(boot_ns(), map_->mapper().grid()) || any;
@@ -622,6 +689,9 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::atomic<bool> producers_done_{false};
   std::atomic<bool> core_done_{false};
   std::unique_ptr<MapWorker> map_;
+  std::unique_ptr<SpscRing<KeyFrameSlot>> keep_frames_;
+  std::unique_ptr<SpscRing<KeepMsg>> keep_msgs_;
+  std::unique_ptr<Keeper> keeper_;
   FrameSource source_;
   RecorderStats rec_stats_;
 

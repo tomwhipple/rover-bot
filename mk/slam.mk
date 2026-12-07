@@ -85,7 +85,7 @@ build/test/test_frontier_accept: pi/slam/test_frontier_accept.cpp $(SLAM_HEADERS
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-build/test/test_map_store:pi/slam/test_map_store.cpp pi/slam/map_store.hpp pi/vision/grid.hpp
+build/test/test_map_store: pi/slam/test_map_store.cpp pi/slam/map_store.hpp pi/slam/map_files.hpp pi/slam/crc32.hpp pi/vision/grid.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
@@ -111,7 +111,14 @@ build/test/test_explorer: pi/slam/test_explorer.cpp pi/slam/explorer.hpp pi/slam
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_explorer build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish
+SLAM_TESTS := build/test/test_explorer build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http
+
+# Stations (the rule), keyframes (the choice), the saved map's directory (a kill test inside), the station and keyframe
+# messages (`--emit` is what sim/tests/test_station_wire.py checks against robo-control's classes: sim-test builds it first)
+# and the keyframes' HTTP endpoint over loopback. No protobuf, zenoh or OpenCV.
+build/test/test_station build/test/test_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http: build/test/%: pi/slam/%.cpp $(SLAM_HEADERS)
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
 # The map's messages, their publisher and the mapper's stage (no protobuf, zenoh or OpenCV). `--emit` and
 # `--decode-requests` are what sim/tests/test_map_wire.py checks against robo-control's Python classes; sim-test builds it first.

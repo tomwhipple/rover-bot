@@ -262,16 +262,43 @@ def start(cmd, env, log_path, **kw):
     return subprocess.Popen(cmd, env=env, stdout=kw.get("stdout", fh), stderr=fh), fh
 
 
+class SlamRig:
+    """The roverslam of a run, which a test may kill and start again while the drive goes on (`during`): each start
+    is a new process with its own log (roverslam.log, roverslam.2.log, ...), the arguments the run gave and its own."""
+
+    def __init__(self, binary, base_args, env, out, procs):
+        self.binary, self.base_args, self.env, self.out, self.procs = binary, base_args, env, out, procs
+        self.current = None
+        self.starts = 0
+        self.logs = []
+
+    def launch(self, extra_args):
+        self.starts += 1
+        log = self.out / ("roverslam.log" if self.starts == 1 else "roverslam.%d.log" % self.starts)
+        self.logs.append(log)
+        proc, _ = start([self.binary, *self.base_args, *extra_args], self.env, log)
+        self.procs.append(proc)
+        self.current = proc
+        return proc
+
+    def kill(self):
+        """SIGKILL, as a power cut would end it for the program: no handler runs. Returns the exit status."""
+        self.current.send_signal(signal.SIGKILL)
+        return self.current.wait(10)
+
+
 def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, jpeg_gray=False,
                  wheel_mismatch=None, pan_noise=0.0, service=False, on_bus_ready=None, quiet=False, slam_conf=None,
-                 slam_args=()):
+                 slam_args=(), during=None):
     """Runs one scenario in real time and returns {"out": its directory, "ns": the bus namespace, "end": the
     twin's end pose}. `service` runs roverslam as the unit on the Pi does (no recording, the bus required);
     otherwise it records to OUTDIR/SCENARIO/rec. `on_bus_ready(ns, endpoints)` is called once roverd's session
     is up and before roverslam starts (endpoints: roverd's and roverslam's, to connect to), so that a subscriber
     is there for its first pose. `slam_conf` is a
     dict of /etc/rover.conf settings for roverslam alone (the twin's camera, see TWIN_CAMERA); `slam_args` are
-    more command-line arguments for roverslam (--map-full, --map-dump, ...)."""
+    more command-line arguments for roverslam (--map-full, --map-dump, ...); without --maps-dir a run saves nothing
+    (--no-save). `during(rig)`, when given, runs on a thread while the scenario's script plays, and may kill roverslam and
+    start it again through the SlamRig (it then runs as the service does, not recording)."""
     sc = SCENARIOS[scenario]
     out = pathlib.Path(outdir) / scenario
     out.mkdir(parents=True, exist_ok=False)
@@ -332,16 +359,26 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
             on_bus_ready(ns, ["tcp/127.0.0.1:%d" % zport, "tcp/127.0.0.1:%d" % sport])
         # The unit's arguments on the Pi are `--no-record --require-bus --status 60` (pi/roverslam.service); the
         # twin has no IMU, so --no-imu. Otherwise it records, as it always did here.
-        mode = ["--no-record", "--require-bus"] if service else ["--record", str(out / "rec")]
-        slam, _ = start([roverslam, *mode, "--url", "http://127.0.0.1:%d/mast.mjpg" % http,
-                         "--no-imu", "--bus-connect", "tcp/127.0.0.1:%d" % zport, "--status", "0", *slam_args], slam_env,
-                        out / "roverslam.log")
-        procs.append(slam)
+        mode = ["--no-record", "--require-bus"] if service or during is not None else ["--record", str(out / "rec")]
+        # A run saves nothing unless it is given a maps directory: the tests must not write to the machine's /var/lib/rover.
+        save_args = [] if any(a == "--maps-dir" for a in slam_args) else ["--no-save"]
+        rig = SlamRig(roverslam, [*mode, "--url", "http://127.0.0.1:%d/mast.mjpg" % http, "--no-imu", "--bus-connect",
+                                  "tcp/127.0.0.1:%d" % zport, "--status", "0", *save_args], slam_env, out, procs)
+        rig.launch(list(slam_args))
+        slam = rig.current
         time.sleep(1.0)
         t0 = time.monotonic()
+        helper = None
+        if during is not None:
+            import threading
+            helper = threading.Thread(target=during, args=(rig,), name="slam-rig", daemon=True)
+            helper.start()
         ctl.run(sc["script"])
         ctl.hold(0.3)
         elapsed = time.monotonic() - t0
+        if helper is not None:
+            helper.join(timeout=120)
+        slam = rig.current
         slam.send_signal(signal.SIGTERM)
         try:
             slam.wait(15)
@@ -353,7 +390,7 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
                                         elapsed, end))
         if not quiet:
             print("%s: %.1f s, end pose x %.3f y %.3f yaw %.1f" % (scenario, elapsed, end["x"], end["y"], end["yaw_deg"]))
-        return {"out": out, "ns": ns, "end": end, "slam_exit": slam.returncode}
+        return {"out": out, "ns": ns, "end": end, "slam_exit": slam.returncode, "rig": rig}
     finally:
         for p in reversed(procs):
             if p.poll() is None:

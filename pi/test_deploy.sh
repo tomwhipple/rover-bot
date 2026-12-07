@@ -68,6 +68,10 @@ case "\$*" in *i2c*) echo "robot video i2c" > "$t/groups" ;; esac
 EOS
 echo "robot video" > "$t/groups"; : > "$t/usermod.log"
 chmod +x "$t/bin/getent" "$t/bin/usermod"
+# the saved-maps directory: deploy makes it and gives it to robot (chown here only records)
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$t/chown.log" > "$t/bin/chown"
+chmod +x "$t/bin/chown"
+: > "$t/chown.log"
 cat > "$t/bin/fake-ldd" <<'EOS'
 #!/bin/sh
 if grep -q NEEDS_MISSING_LIB "$1"; then echo "	libzenohc.so => not found"; else echo "	libc.so.6 => /lib/aarch64-linux-gnu/libc.so.6 (0x1)"; fi
@@ -96,7 +100,7 @@ manifest() {
 deploy() {
   rc=0
   env HOME="$home" PATH="$t/bin:$PATH" PI_DIR=rover-cam PREFIX="$t/prefix" CONF="$t/rover.conf" \
-    UNIT_DIR="$t/units" TIMESYNC_DIR="$t/ts" SUDO=sudo DEPLOY_LDD="$t/bin/fake-ldd" DEPLOY_SETTLE=0 \
+    UNIT_DIR="$t/units" TIMESYNC_DIR="$t/ts" MAPS_DIR="$t/var/lib/rover/maps" SUDO=sudo DEPLOY_LDD="$t/bin/fake-ldd" DEPLOY_SETTLE=0 \
     OPENCV_PREFIX="$t/no-opencv" "$@" sh "$repo/pi/deploy.sh" < /dev/null > "$t/out" 2>&1 || rc=$?
 }
 reset_logs() { : > "$t/systemctl.log"; : > "$t/sudo.log"; : > "$t/board.log"; }
@@ -115,6 +119,9 @@ grep -Fq '"image": "rover-cross:test sha256:feedface"' "$t/prefix/share/rover/de
 grep -Fq '"rover_dirty": false' "$t/prefix/share/rover/deployed.json" || fail "first deploy: dirty flag"
 grep -Fqx 'ROVER_DESCRIPTION_COMMIT=1111111' "$t/prefix/share/rover/deployed.env" || fail "first deploy: description commit"
 [ -e "$t/rover.conf" ] || fail "first deploy: rover.conf not installed"
+[ -d "$t/var/lib/rover/maps" ] || fail "first deploy: the saved-maps directory was not made"
+grep -Fqx "robot:robot $t/var/lib/rover/maps" "$t/chown.log" || fail "first deploy: the saved-maps directory is not given to robot"
+printf 'x' > "$t/var/lib/rover/maps/keep"
 calls "daemon-reload" "first deploy"; calls "restart roverd" "first deploy"; calls "restart rovercam" "first deploy"
 # roverslam is a service like the other two: enabled at boot, started after them, in the i2c group for the IMU, no recording
 calls "restart roverslam" "first deploy"
@@ -138,6 +145,7 @@ reset_logs
 deploy
 expect_rc 0 "second deploy"
 lacks "installed " "second deploy installs nothing"
+[ "$(cat "$t/var/lib/rover/maps/keep")" = x ] || fail "second deploy: the saved maps were touched"
 nocalls "restart" "second deploy"; nocalls "daemon-reload" "second deploy"
 has "roverd unchanged, left running" "second deploy"; has "rovercam unchanged, left running" "second deploy"
 has "roverslam unchanged, left running" "second deploy"

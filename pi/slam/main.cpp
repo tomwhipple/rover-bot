@@ -13,6 +13,7 @@
 // service, records, and starts it again).
 #include <pthread.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -28,11 +29,14 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #include "../rover_conf.hpp"
 #include "../vision/recording.hpp"
 #include "boot_clock.hpp"
 #include "frame_source.hpp"
+#include "keyframe_http.hpp"
+#include "map_dir.hpp"
 #include "map_files.hpp"
 #include "odom_csv.hpp"
 #include "pose_publisher.hpp"
@@ -42,6 +46,7 @@
 #include "summary.hpp"
 
 #if defined(ROVERSLAM_HAVE_OPENCV)
+#include "orb_describer.hpp"
 #include "tracker_factory.hpp"
 #endif
 
@@ -71,7 +76,7 @@ class PiImuBus : public rover::bno08x::LinuxI2c {
   void sleep_until(std::int64_t t_ns) { sleep_until_boot(t_ns); }
 };
 
-struct Options {
+struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per run, grouped by meaning
   std::string url;
   std::string record;
   bool no_record = false;
@@ -86,6 +91,13 @@ struct Options {
   std::string map_id;       // the map's id on the bus (default map-YYYYMMDD-HHMMSS, UTC, at start)
   double map_full_s = 60;   // a full map on the bus this often
   std::string map_dump;     // at the end, write the map's tiles to this directory (slam-replay --map's files)
+  bool keep = true;         // stations, keyframes and the saved map (needs the map)
+  bool keyframes = true;    // keep and announce keyframes (needs the maps' directory and the HTTP port)
+  std::string maps_dir;     // where maps are saved ("" = nowhere)
+  bool continue_map = false;  // go on with a saved map (--map-id names it, else the newest) instead of a new one
+  bool map_id_given = false;
+  int http_port = 8081;     // 0 = no HTTP
+  std::string keyframe_host;  // the host in each keyframe's URL ("" = <hostname>.local)
   bool require_bus = false; // exit 1 when the bus session cannot be opened (the service: systemd then restarts it)
   bool quiet = false;
   double status_s = 10;
@@ -129,7 +141,17 @@ const char* const kUsage =
     "  --no-bus            no State or commands from the bus (and so no pose published)\n"
     "  --no-pose           do not publish the pose\n"
     "  --no-map            do not run the sonar mapper (no map/tiles, and the pose's map_id stays empty)\n"
-    "  --map-id ID         the map's id on the bus (default map-<UTC date>-<time> at start)\n"
+    "  --map-id ID         the map's id on the bus (default map-<UTC date>-<time> at start); with --continue-map, the saved map to go on with\n"
+    "  --new-map           start a new map (the default, slam_map_start = new); the saved maps stay as they are on disk\n"
+    "  --continue-map      go on with the newest saved map (same id, revisions continue, the old map is published at once). It takes the\n"
+    "                      rover to be where that map last had it: nothing checks (matching is to come), so use it only when the rover was not\n"
+    "                      moved while roverslam was down. Every pose then carries the flag MAP_UNVERIFIED.\n"
+    "  --maps-dir DIR      where maps are saved (default slam_maps_dir, /var/lib/rover/maps)\n"
+    "  --no-save           save nothing (stations are still found and announced, no keyframes are kept)\n"
+    "  --no-keep           no stations, no keyframes, no saved map\n"
+    "  --no-keyframes      stations and the saved map, but no keyframes (no ORB, no HTTP)\n"
+    "  --http-port N       the keyframes' JPEGs over HTTP on this port (default slam_http_port, 8081; 0 = no keyframes)\n"
+    "  --keyframe-host H   the host in a keyframe's URL (default slam_keyframe_host, else <this machine's name>.local)\n"
     "  --map-full S        publish the whole map every S seconds (default 60; the schema's)\n"
     "  --map-dump DIR      at the end write the map's tiles to DIR in slam-replay --map's files (a debugging dump)\n"
     "  --require-bus       exit 1 at once when the bus session cannot be opened (the service's setting)\n"
@@ -179,6 +201,10 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->imu_dev = conf.at("slam_imu_dev");
   o->imu_addr = std::stoi(conf.at("slam_imu_addr"));
   o->cv_threads = std::stoi(conf.at("slam_cv_threads"));
+  o->maps_dir = conf.at("slam_maps_dir");
+  o->http_port = std::stoi(conf.at("slam_http_port"));
+  o->keyframe_host = conf.at("slam_keyframe_host");
+  o->continue_map = conf.at("slam_map_start") == "continue";
   std::uint32_t all_us = 0;
   to_us(conf.at("slam_imu_hz").c_str(), &all_us);
   o->grv_us = o->gyro_us = o->accel_us = all_us;
@@ -203,6 +229,26 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       o->pose = false;
     } else if (a == "--no-map") {
       o->map = false;
+    } else if (a == "--new-map") {
+      o->continue_map = false;
+    } else if (a == "--continue-map") {
+      o->continue_map = true;
+    } else if (a == "--no-save") {
+      o->maps_dir.clear();
+    } else if (a == "--no-keep") {
+      o->keep = false;
+    } else if (a == "--no-keyframes") {
+      o->keyframes = false;
+    } else if (a == "--http-port") {
+      const char* v = val();
+      double d;
+      if (v == nullptr || !to_double(v, &d) || d > 65535) return false;
+      o->http_port = static_cast<int>(d);
+    } else if (a == "--keyframe-host" || a == "--maps-dir") {
+      const char* v = val();
+      if (v == nullptr || *v == '\0') return false;
+      if (a == "--maps-dir") o->maps_dir = v;
+      else o->keyframe_host = v;
     } else if (a == "--map-full") {
       const char* v = val();
       double d;
@@ -262,8 +308,9 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       const char* v = val();
       if (v == nullptr || *v == '\0') return false;
       if (a == "--map-id") {
-        if (std::strlen(v) > kMaxMapIdBytes) return false;
+        if (!valid_map_id(v)) return false;
         o->map_id = v;
+        o->map_id_given = true;
       } else if (a == "--map-dump") {
         o->map_dump = v;
       } else if (a == "--record") o->record = v;
@@ -450,7 +497,6 @@ int main(int argc, char** argv) {
   // published on the bus. It needs the bus (State is the sonar and the pan). Its id names the map on the bus:
   // a new run is a new map until the maps are saved and loaded (rover-bot#44).
   const bool map_on = o.map && o.bus;
-  if (o.map_id.empty()) o.map_id = "map-" + stamp_utc();
   parts.map.enabled = map_on;
   parts.map.publish = map_on;
   parts.map.config = map_config_from(parts.core);
@@ -468,6 +514,84 @@ int main(int argc, char** argv) {
     parts.explore.trace_path = o.explore_trace;
   }
 
+  // Stations, keyframes and the saved map (station_keeper.hpp). A start is a NEW map unless --continue-map (or
+  // slam_map_start = continue) says the rover is where the newest saved map left it: nothing here can check that
+  // (matching is to come), so the default never draws a new reading into an old map at a place it may not be.
+  const bool keep_on = map_on && o.keep;
+  LoadedMap loaded;
+  bool have_loaded = false;
+  FrameOrigin origin;
+  if (keep_on && !o.maps_dir.empty()) {
+    const std::vector<MapSummary> saved = list_maps(o.maps_dir);
+    if (o.continue_map) {
+      std::string note;
+      std::vector<std::string> ids;
+      if (o.map_id_given) ids.push_back(o.map_id);
+      else for (const MapSummary& m : saved) ids.push_back(m.id);
+      for (const std::string& id : ids) {
+        std::string why;
+        if (load_map(o.maps_dir, id, parts.map.config.max_tiles, &loaded, &why)) {
+          have_loaded = true;
+          break;
+        }
+        note += (note.empty() ? "" : "; ") + id + ": " + why;
+      }
+      if (have_loaded) {
+        o.map_id = loaded.info.map_id;
+        origin.on = true;
+        if (loaded.info.have_last_pose) {
+          origin.x = loaded.info.last_x;
+          origin.y = loaded.info.last_y;
+          origin.heading = loaded.info.last_heading;
+        }
+        std::fprintf(stderr,
+                     "roverslam: continuing map %s: saved revision %llu (map revision %llu, %u tiles, %zu stations, %zu keyframes, %s); the rover is TAKEN to be at "
+                     "x %.2f y %.2f heading %.0f deg where it was left: nothing checks that (poses carry MAP_UNVERIFIED)%s%s\n",
+                     o.map_id.c_str(), static_cast<unsigned long long>(loaded.info.seq), static_cast<unsigned long long>(loaded.info.map_revision),
+                     static_cast<unsigned>(loaded.info.tile_count), loaded.info.stations.size(), loaded.info.keyframes.size(),
+                     loaded.info.clean ? "saved at a clean shutdown" : "NOT saved at a clean shutdown: the last stop of the run may be missing",
+                     origin.x, origin.y, origin.heading * 180.0 / kPi, loaded.revisions_refused ? "; newer revisions were damaged and are skipped: " : "",
+                     loaded.note.c_str());
+      } else {
+        std::fprintf(stderr, "roverslam: --continue-map: no saved map could be loaded from %s%s%s: starting a new map\n", o.maps_dir.c_str(),
+                     note.empty() ? "" : " (", note.empty() ? "" : (note + ")").c_str());
+        o.map_id_given = false;
+      }
+    } else if (!saved.empty()) {
+      std::fprintf(stderr, "roverslam: %zu saved map(s) in %s, the newest %s: starting a NEW map (--continue-map goes on with it, if the rover was not moved)\n",
+                   saved.size(), o.maps_dir.c_str(), saved.front().id.c_str());
+    }
+  }
+  if (o.map_id.empty() || (!have_loaded && o.continue_map && !o.map_id_given)) o.map_id = "map-" + stamp_utc();
+  if (!have_loaded && o.maps_dir.size() > 0 && keep_on && !o.map_id.empty()) {
+    // a new id that is already a directory (two starts in one second, or an id that was asked for): a suffix, never over a saved map
+    struct stat sb;
+    int n = 1;
+    const std::string base = o.map_id;
+    while (::stat((o.maps_dir + "/" + o.map_id).c_str(), &sb) == 0 && n < 100) o.map_id = base + "-" + std::to_string(++n);
+  }
+  parts.keep.enabled = keep_on;
+  parts.keep.loaded = have_loaded ? &loaded : nullptr;
+  parts.keep.origin = origin;
+  parts.keep.keeper.root = keep_on ? o.maps_dir : std::string();
+  parts.keep.keeper.map_id = o.map_id;
+  parts.keep.keeper.pan_lag_ns = parts.map.config.pan_lag_ns;
+  parts.keep.keeper.rule.pan_lag_ns = parts.map.config.pan_lag_ns;
+  parts.keep.keeper.cell_m = parts.map.config.cell_m;
+  {
+    std::FILE* bf = std::fopen("/proc/sys/kernel/random/boot_id", "r");
+    char bid[80] = {};
+    if (bf != nullptr) {
+      if (std::fgets(bid, sizeof bid, bf) != nullptr) {
+        char* nl = std::strchr(bid, '\n');
+        if (nl != nullptr) *nl = '\0';
+      }
+      std::fclose(bf);
+    }
+    parts.keep.keeper.boot_id = bid;
+  }
+  parts.keep.station.pan_sign = parts.core.pan_sign;
+
   // The camera front end: made here, before any thread runs, so that OpenCV's buffers exist (it
   // warms them up in its constructor) before the first frame.
 #if defined(ROVERSLAM_HAVE_OPENCV)
@@ -478,6 +602,38 @@ int main(int argc, char** argv) {
   if (o.frontend && o.decode) std::fputs("roverslam: built without OpenCV: no camera front end\n", stderr);
 #endif
   const bool frontend_on = parts.tracker != nullptr;
+
+  // The keyframes: ORB (orb_describer.cpp), its own JPEG decoder (the frame thread's handle is not shared) and the HTTP
+  // endpoint that serves the JPEGs. All three or none: a keyframe is announced with a URL that must work.
+  std::unique_ptr<KeyframeDescriber> describer;
+  std::unique_ptr<KeyframeHttp> http;
+  GreyDecoder* keep_decoder = nullptr;
+#if defined(ROVERSLAM_HAVE_TURBOJPEG)
+  TjDecoder tj_keep;
+  if (decoder != nullptr && tj_keep.ok()) keep_decoder = &tj_keep;
+#elif defined(ROVERSLAM_HAVE_LIBJPEG)
+  LibjpegDecoder lj_keep;
+  if (decoder != nullptr) keep_decoder = &lj_keep;
+#endif
+  const bool keyframes_wanted = keep_on && o.keyframes && !o.maps_dir.empty() && o.http_port > 0 && keep_decoder != nullptr;
+#if defined(ROVERSLAM_HAVE_OPENCV)
+  if (keyframes_wanted) describer = make_orb_describer(500);
+#endif
+  if (keyframes_wanted && describer) {
+    http.reset(new KeyframeHttp(o.maps_dir + "/" + o.map_id, o.http_port));
+    std::string he;
+    if (!http->start(&he)) {
+      std::fprintf(stderr, "roverslam: warning: no keyframes: the HTTP endpoint cannot start (%s)\n", he.c_str());
+      http.reset();
+      describer.reset();
+    }
+  } else if (keep_on && o.keyframes && !o.maps_dir.empty() && o.http_port > 0) {
+    std::fputs("roverslam: warning: no keyframes: this build has no OpenCV or no JPEG decoder\n", stderr);
+  }
+  parts.keep.describer = describer.get();
+  parts.keep.decoder = keep_decoder;
+  std::string keyframe_host = o.keyframe_host.empty() ? hostname() + ".local" : o.keyframe_host;
+  const std::string url_base = "http://" + keyframe_host + ":" + std::to_string(http ? http->port() : o.http_port);
   parts.imu.game_rotation_us = o.grv_us;
   parts.imu.gyro_us = o.gyro_us;
   parts.imu.accel_us = o.accel_us;
@@ -485,6 +641,14 @@ int main(int argc, char** argv) {
   parts.imu_keep_on = o.keep_imu;
 
   Slam<rover::RecordingWriter, PiImuBus> slam(parts, recording ? &writer : nullptr, imu);
+  {
+    std::string kerr;
+    if (!slam.prepare_keep(&kerr)) {
+      std::fprintf(stderr, "roverslam: %s\n", kerr.c_str());
+      return 1;
+    }
+    if (!kerr.empty()) std::fprintf(stderr, "roverslam: warning: maps are NOT saved: %s\n", kerr.c_str());
+  }
 
   // The recording's first meta lines, on disk before anything runs, so that a run that dies leaves
   // them.
@@ -523,6 +687,8 @@ int main(int argc, char** argv) {
   PoseStats pose_stats;
   MapPubStats map_pub_stats;
   bool map_pub_ran = false;
+  StationPubStats stn_pub_stats;
+  bool stn_pub_ran = false;
   const bool pose_on = o.bus && o.pose;
   std::thread bus_thread;
 #if defined(ROVERSLAM_HAVE_ZENOH)
@@ -531,7 +697,7 @@ int main(int argc, char** argv) {
       name_thread("rs-bus");
       ZenohBus bus;
       std::string e;
-      if (!bus.open(o.robot_id, &slam.ingest(), o.connect, &e, pose_on, map_on, slam.explore() != nullptr)) {
+      if (!bus.open(o.robot_id, &slam.ingest(), o.connect, &e, pose_on, map_on, slam.explore() != nullptr, keep_on)) {
         bus_error = e;
         bus_failed.store(true);
         return;
@@ -543,6 +709,37 @@ int main(int argc, char** argv) {
       if (map_on) {
         map_pub.reset(new MapPublisher(o.map_id, parts.map.config.max_tiles, static_cast<std::int64_t>(o.map_full_s * 1e9),
                                        parts.map.config.cell_m));
+      }
+      pose.set_origin(origin, have_loaded);
+      std::unique_ptr<StationPublisher> stn_pub;
+      if (keep_on && slam.keep_msgs() != nullptr) {
+        CameraMsg cam;
+        cam.width = static_cast<std::uint32_t>(std::stoi(conf.at("stream_width")));
+        cam.height = static_cast<std::uint32_t>(std::stoi(conf.at("stream_height")));
+        cam.fx = cam.fy = static_cast<float>(std::stod(conf.at("slam_cam_focal_px")));
+        cam.cx = 0.5f * static_cast<float>(cam.width);
+        cam.cy = 0.5f * static_cast<float>(cam.height);
+        cam.mount_x_m = static_cast<float>(std::stod(conf.at("slam_cam_ahead_mm")) / 1000.0);
+        cam.mount_height_m = static_cast<float>(parts.core.camera.height_m);
+        cam.mount_pitch_rad = static_cast<float>(parts.core.camera.tilt_deg * kPi / 180.0);
+        stn_pub.reset(new StationPublisher(o.map_id, url_base, cam));
+        if (have_loaded) {
+          std::vector<StationMsg> ms;
+          for (const StationRow& r : loaded.info.stations) {
+            StationMsg m;
+            m.id = r.id;
+            m.x = static_cast<float>(r.x);
+            m.y = static_cast<float>(r.y);
+            m.yaw = static_cast<float>(r.heading);
+            m.stamp_ns = static_cast<std::uint64_t>(r.stamp_wall_ns);
+            m.n_keyframes = static_cast<std::uint32_t>(std::min<std::size_t>(r.keyframe_ids.size(), kMaxStationKeyframeIds));
+            for (std::uint32_t k = 0; k < m.n_keyframes; ++k) m.keyframe_ids[k] = r.keyframe_ids[k];
+            m.var_x = static_cast<float>(r.cov[0]);
+            m.var_y = static_cast<float>(r.cov[4]);
+            ms.push_back(m);
+          }
+          stn_pub->load(ms, loaded.info.map_revision);
+        }
       }
       bool synced = robo::bus::clock_synced();
       std::int64_t synced_at = boot_ns();
@@ -575,6 +772,10 @@ int main(int argc, char** argv) {
           }
           pose.set_map_revision(map_pub->revision());
         }
+        if (stn_pub) {
+          stn_pub->poll(*slam.keep_msgs(), [&](const unsigned char* d, std::size_t n) { return bus.put_stations(d, n); },
+                        [&](const unsigned char* d, std::size_t n) { return bus.put_keyframe(d, n); }, synced, now, wall_ns());
+        }
         if (pose_on) {
           pose.drain([&](FrameResult* r) { return slam.pop_pose(r); },
                      [&](const unsigned char* d, std::size_t n) { return bus.put_pose(d, n); }, synced);
@@ -583,6 +784,10 @@ int main(int argc, char** argv) {
         sleep_for_ns(5000000);
       }
       pose_stats = pose.stats();
+      if (stn_pub) {
+        stn_pub_stats = stn_pub->stats();
+        stn_pub_ran = true;
+      }
       if (map_pub) {
         map_pub_stats = map_pub->stats();
         map_pub_ran = true;
@@ -721,6 +926,42 @@ int main(int argc, char** argv) {
   s.map_pub = map_pub_stats;
   KeyValues kv = summary_pairs(s, duration_s, writer.bytes_written());
   if (o.bus && !bus_ok.load()) kv.emplace_back("bus_status", bus_error.empty() ? "not opened" : "unavailable: " + bus_error);
+  if (http) http->stop();
+  if (slam.keeper() != nullptr) {
+    const KeeperStats& k = slam.keeper()->stats();
+    const auto num = [](std::uint64_t v) { return std::to_string(v); };
+    const auto ms = [](std::int64_t ns) { return std::to_string(static_cast<double>(ns) / 1e6); };
+    kv.emplace_back("map_id", o.map_id);
+    kv.emplace_back("map_start", have_loaded ? "continued (MAP_UNVERIFIED)" : "new");
+    kv.emplace_back("stations", num(k.stations));
+    if (slam.stations() != nullptr) {
+      const StationStats& ss = slam.stations()->stats();
+      kv.emplace_back("station_repeats", num(ss.repeats));
+      kv.emplace_back("station_stops_without_sweep", num(ss.rests_no_sweep));
+    }
+    kv.emplace_back("keyframes", num(k.keyframes));
+    kv.emplace_back("keyframe_features_mean", k.keyframes != 0 ? num(k.features_sum / k.keyframes) : "0");
+    kv.emplace_back("keyframe_jpeg_bytes_mean", k.keyframes != 0 ? num(k.jpeg_bytes_sum / k.keyframes) : "0");
+    kv.emplace_back("keyframe_decode_ms_max", ms(k.decode_ns_max));
+    kv.emplace_back("keyframe_orb_ms_max", ms(k.describe_ns_max));
+    kv.emplace_back("keyframe_orb_ms_mean", k.keyframes != 0 ? ms(k.describe_ns_sum / static_cast<std::int64_t>(k.keyframes)) : "0");
+    kv.emplace_back("station_work_ms_max", ms(k.station_ns_max));
+    kv.emplace_back("map_saves", num(k.saves));
+    kv.emplace_back("map_save_failures", num(k.save_failures));
+    kv.emplace_back("map_save_ms_max", ms(k.save_ns_max));
+    kv.emplace_back("map_save_bytes_last", num(k.save_bytes_last));
+    kv.emplace_back("keyframe_frames_dropped", num(k.frames_too_big));
+    if (!slam.keeper()->last_error().empty()) kv.emplace_back("map_save_error", slam.keeper()->last_error());
+  }
+  if (http) {
+    const HttpStats& h = http->stats();
+    kv.emplace_back("http_served", std::to_string(h.served.load()));
+    kv.emplace_back("http_not_found", std::to_string(h.not_found.load()));
+  }
+  if (stn_pub_ran) {
+    kv.emplace_back("station_graph_messages", std::to_string(stn_pub_stats.graph_messages));
+    kv.emplace_back("keyframe_messages", std::to_string(stn_pub_stats.keyframes));
+  }
   if (recording) {
     // bytes_written counts what the recording holds before these closing lines; they are a few KB.
     writer.meta("stopped_boot_ns", std::to_string(t_stop));

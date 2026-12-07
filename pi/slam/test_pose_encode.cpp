@@ -114,7 +114,7 @@ std::vector<Case> cases() {
     for (int k = 0; k < 9; ++k) c.odom.pose_cov[k] = cov[k];
     c.odom.used = kMeasFloorFwd | kMeasFloorTurn | kMeasFarTurn;
     c.odom.driven = true;
-    c.stamp = {1796000000123456789ULL, true, 42, 1796000000100000000ULL, "", 0};
+    c.stamp = {1796000000123456789ULL, true, 42, 1796000000100000000ULL, "", 0, FrameOrigin(), false};
     out.push_back(c);
   }
   {  // every flag, every source, the largest map id, a big revision and sequence
@@ -134,7 +134,7 @@ std::vector<Case> cases() {
     c.odom.used = kMeasFloorFwd | kMeasFloorLeft | kMeasFloorTurn | kMeasFarTurn | kMeasGyro | kMeasSonar | kMeasNoMotion | kMeasReacquired;
     c.odom.driven = true;
     c.map_id = std::string(kMaxMapIdBytes, 'm');
-    c.stamp = {18446744073709551615ULL, true, 18446744073709551615ULL, 1796000000100000000ULL, "", 18446744073709551615ULL};
+    c.stamp = {18446744073709551615ULL, true, 18446744073709551615ULL, 1796000000100000000ULL, "", 18446744073709551615ULL, FrameOrigin(), false};
     out.push_back(c);
   }
   {  // the flags one at a time, with the sources that go with them
@@ -147,7 +147,7 @@ std::vector<Case> cases() {
       c.odom.flags = f;
       c.odom.used = kMeasNoMotion;
       c.odom.driven = (f & kFlagStuck) != 0;
-      c.stamp = {1796000000000000000ULL, false, 7, 1796000000000000000ULL - 66000000ULL, "room-1", 3};
+      c.stamp = {1796000000000000000ULL, false, 7, 1796000000000000000ULL - 66000000ULL, "room-1", 3, FrameOrigin(), false};
       c.map_id = "room-1";
       out.push_back(c);
     }
@@ -335,6 +335,39 @@ void test_publisher() {
               static_cast<double>(pub.stats().put_ns_sum) / 3 / 1e3);
 }
 
+// A run that goes on with a saved map: map_pose is the filter's pose carried by the origin, odom_pose is not, the covariance is
+// rotated with the pose, and the flag says nothing has checked the claim.
+void test_origin() {
+  FrameOrigin o;
+  o.on = true;
+  o.x = 2.0;
+  o.y = -1.0;
+  o.heading = 3.14159265358979323846 / 2;  // the filter's x axis is the map's y axis
+  double x = 1.0, y = 0.0, h = 0.25;
+  double cov[9] = {0.04, 0, 0, 0, 0.01, 0, 0, 0, 0.002};
+  o.apply(&x, &y, &h, cov);
+  check(std::fabs(x - 2.0) < 1e-9 && std::fabs(y - 0.0) < 1e-9 && std::fabs(h - (0.25 + 3.14159265358979323846 / 2)) < 1e-9, "a pose is carried by the origin", x, 2.0);
+  check(std::fabs(cov[0] - 0.01) < 1e-12 && std::fabs(cov[4] - 0.04) < 1e-12 && std::fabs(cov[8] - 0.002) < 1e-12, "and its covariance is rotated", cov[0], 0.01);
+  double h2 = 3.0, x2 = 0, y2 = 0;
+  o.apply(&x2, &y2, &h2, nullptr);
+  check(h2 > -3.15 && h2 <= 3.1416, "a heading stays in (-pi, pi]", h2, 0);
+  FrameOrigin off;
+  double a = 5, b = 6, c = 7;
+  off.apply(&a, &b, &c, nullptr);
+  check(a == 5 && b == 6 && c == 7, "no origin, no change");
+
+  Case k = cases()[1];
+  unsigned char plain[kMaxPoseBytes], carried[kMaxPoseBytes];
+  PoseStamp st = k.stamp;
+  const std::size_t n0 = encode_pose(k.odom, st, plain, sizeof plain);
+  st.origin = o;
+  st.unverified = true;
+  const std::size_t n1 = encode_pose(k.odom, st, carried, sizeof carried);
+  const std::string s1(reinterpret_cast<const char*>(carried), n1), s0(reinterpret_cast<const char*>(plain), n0);
+  check(n1 > n0 && s1.find("MAP_UNVERIFIED") != std::string::npos && s0.find("MAP_UNVERIFIED") == std::string::npos, "the flag is there only with --continue-map");
+  check(n1 <= kMaxPoseBytes, "it fits the buffer");
+}
+
 // Time per encode, for the record (the Pi's number is measured by roverslam itself on the Pi).
 void time_encode() {
   const Case c = cases()[1];
@@ -365,6 +398,7 @@ int main(int argc, char** argv) {
   test_sizes_and_allocation();
   test_long_submessage();
   test_publisher();
+  test_origin();
   time_encode();
   if (failures != 0) {
     std::fprintf(stderr, "test_pose_encode: %d failure(s)\n", failures);

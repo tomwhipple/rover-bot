@@ -32,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 from typing import Any
 
 import numpy as np
@@ -158,13 +159,15 @@ class MapTap:
 
 
 def read_tile_files(directory):
-    """slam-replay's tile files (pi/slam/map_files.hpp): {(tx, ty): (revision, 64 x 64 int8)}."""
+    """slam-replay's tile files (pi/slam/map_files.hpp): one record of the map store each (tx, ty, revision, 4096
+    cells, CRC-32 of the rest): {(tx, ty): (revision, 64 x 64 int8)}."""
     out = {}
     for p in sorted(pathlib.Path(directory, "tiles").glob("t_*_*.bin")):
         raw = p.read_bytes()
-        magic, tx, ty, rlo, rhi, cell_m, side = struct.unpack("<4siiIIfI", raw[:28])
-        assert magic == b"RMT1" and side == 64 and len(raw) == 28 + 4096, p
-        out[(tx, ty)] = ((rhi << 32) | rlo, np.frombuffer(raw[28:], dtype=np.int8).reshape(64, 64).copy())
+        assert len(raw) == 4116, p
+        tx, ty, rev = struct.unpack("<iiQ", raw[:16])
+        assert struct.unpack("<I", raw[-4:])[0] == zlib.crc32(raw[:-4]), "bad CRC in %s" % p
+        out[(tx, ty)] = (rev, np.frombuffer(raw[16:-4], dtype=np.int8).reshape(64, 64).copy())
     return out
 
 

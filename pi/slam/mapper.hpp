@@ -144,6 +144,12 @@ struct PoseIn {
   double w = 0;                      // turning speed, rad/s, left positive
   double var_x = 0, var_y = 0, var_h = 0;
   std::uint32_t flags = 0;           // OdomFlag
+  // What the stations (station.hpp) take from the filter besides the pose: the forward speed, whether the
+  // wheels are driven, and the whole 3 x 3 covariance of (x, y, heading), row-major (var_x, var_y and var_h
+  // are its diagonal).
+  double v = 0;
+  bool driven = false;
+  double cov[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
 };
 
 inline PoseIn pose_from(const OdomOut& o) {
@@ -158,6 +164,9 @@ inline PoseIn pose_from(const OdomOut& o) {
   p.var_y = o.pose_cov[4];
   p.var_h = o.pose_cov[8];
   p.flags = o.flags;
+  p.v = o.v;
+  p.driven = o.driven;
+  for (int k = 0; k < 9; ++k) p.cov[k] = o.pose_cov[k];
   return p;
 }
 
@@ -254,6 +263,19 @@ class Mapper {
 
   const TileGrid& grid() const { return grid_; }
   const MapBounds& bounds() const { return bounds_; }
+
+  // Starts from a saved map: its tiles (with their revisions) become this map's, before any reading. The first
+  // publish() then sends every one of them. False when the cell size differs or the tiles do not fit.
+  bool load_grid(const TileGrid& src) {
+    if (src.cell_m() != grid_.cell_m() || grid_.tiles() != 0 || src.tiles() > cfg_.max_tiles) return false;
+    bool ok = true;
+    src.for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
+      ok = grid_.load_tile(tx, ty, cells, src.tile_revision(tx, ty)) && ok;
+      note_tile(tx, ty);
+    });
+    grid_.restore_revision(src.revision());
+    return ok;
+  }
   const MapStats& stats() const { return stats_; }
   const MapConfig& config() const { return cfg_; }
 

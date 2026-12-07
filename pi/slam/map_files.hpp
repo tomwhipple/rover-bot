@@ -2,11 +2,13 @@
 // thread: it allocates and does I/O).
 //
 //   FileMapSink       a MapSink that writes each changed tile to DIR/tiles/t_<tx>_<ty>.bin and, after each
-//                     publish, DIR/map.txt (revision, tile bounds, cell size). A tile file is a 28-byte
-//                     header (little-endian, as the Pi and the lab server are): "RMT1", int32 tx, int32 ty,
-//                     the revision as two uint32 (low, high), float cell_m, uint32 cells per side (64); then the 4096 cells as signed
-//                     bytes, row-major with x fastest, the tile's cell (0,0) at x = tx * 64 * cell_m.
-//                     This is the viewer's live feed, not the map's saved copy: that is pi/slam/map_store.hpp.
+//                     publish, DIR/map.txt (revision, tile bounds, cell size). A tile file is ONE RECORD OF
+//                     THE MAP STORE (map_store.hpp: 4116 bytes, little-endian: int32 tx, int32 ty, uint64
+//                     revision, the 4096 cells as signed bytes row-major with x fastest, uint32 CRC-32 of the
+//                     rest), the one on-disk form of a tile; the tile's cell (0,0) is at x = tx * 64 * cell_m,
+//                     the cell size is in map.txt. This is the viewer's live feed (files unsynced and
+//                     overwritten in place), not the map's saved copy, which is the same records in one
+//                     synced file: pi/slam/map_store.hpp.
 //   write_map_images  DIR/map.png (grey, one pixel per cell, +x to the right and +y up, unknown mid-grey, free
 //                     lighter, occupied darker) and DIR/path.png (the same in colour with the path drawn: the
 //                     start green, the end blue, the line red), both cropped to what the map holds.
@@ -26,6 +28,8 @@
 #include <string>
 #include <vector>
 
+#include "crc32.hpp"
+#include "map_store.hpp"
 #include "mapper.hpp"
 
 namespace rover {
@@ -44,15 +48,12 @@ inline bool make_dirs(const std::string& dir) {
   return ::stat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+// What a tile file says besides its cells (read_tile_file).
 struct TileFileHeader {
-  char magic[4];
-  std::int32_t tx, ty;
-  std::uint32_t revision_lo, revision_hi;  // the revision, low word first
-  float cell_m;
-  std::uint32_t side;
-  std::uint64_t revision() const { return (static_cast<std::uint64_t>(revision_hi) << 32) | revision_lo; }
+  std::int32_t tx = 0, ty = 0;
+  std::uint64_t rev = 0;
+  std::uint64_t revision() const { return rev; }
 };
-static_assert(sizeof(TileFileHeader) == 28, "the tile file's header is 28 bytes");
 
 class FileMapSink : public MapSink {
  public:
@@ -72,15 +73,9 @@ class FileMapSink : public MapSink {
       ok_ = false;
       return;
     }
-    TileFileHeader h;
-    std::memcpy(h.magic, "RMT1", 4);
-    h.tx = tx;
-    h.ty = ty;
-    h.revision_lo = static_cast<std::uint32_t>(revision & 0xffffffffu);
-    h.revision_hi = static_cast<std::uint32_t>(revision >> 32);
-    h.cell_m = cell_m_;
-    h.side = TileGrid::kTileSide;
-    const bool good = std::fwrite(&h, sizeof h, 1, f) == 1 && std::fwrite(cells, 1, TileGrid::kTileCells, f) == TileGrid::kTileCells;
+    unsigned char rec[map_store_detail::kRecordSize];
+    map_store_detail::encode_tile_record(rec, tx, ty, revision, cells);
+    const bool good = std::fwrite(rec, 1, sizeof rec, f) == sizeof rec;
     ok_ = std::fclose(f) == 0 && good && ok_;
     ++tiles_;
   }
@@ -105,31 +100,21 @@ class FileMapSink : public MapSink {
   std::uint64_t tiles_ = 0;
 };
 
-// Reads a tile file back (the tests, and anything that wants a saved map). False when it is not one.
+// Reads a tile file back (the tests, and anything that wants a saved map). False when it is not one: the
+// wrong size, or a CRC that does not match.
 inline bool read_tile_file(const std::string& path, TileFileHeader* h, std::vector<std::int8_t>* cells) {
   std::FILE* f = std::fopen(path.c_str(), "rb");
   if (f == nullptr) return false;
-  cells->assign(TileGrid::kTileCells, 0);
-  const bool good = std::fread(h, sizeof *h, 1, f) == 1 && std::memcmp(h->magic, "RMT1", 4) == 0 &&
-                    h->side == static_cast<std::uint32_t>(TileGrid::kTileSide) &&
-                    std::fread(cells->data(), 1, TileGrid::kTileCells, f) == TileGrid::kTileCells;
+  unsigned char rec[map_store_detail::kRecordSize + 1];
+  const std::size_t n = std::fread(rec, 1, sizeof rec, f);
   std::fclose(f);
-  return good;
+  if (n != map_store_detail::kRecordSize) return false;
+  if (!map_store_detail::decode_tile_record(rec, &h->tx, &h->ty, &h->rev)) return false;
+  cells->assign(reinterpret_cast<const std::int8_t*>(rec + 16), reinterpret_cast<const std::int8_t*>(rec + 16) + TileGrid::kTileCells);
+  return true;
 }
 
 namespace map_files_detail {
-
-inline std::uint32_t crc32(const unsigned char* d, std::size_t n, std::uint32_t crc = 0) {
-  std::uint32_t table[256];
-  for (std::uint32_t i = 0; i < 256; ++i) {
-    std::uint32_t c = i;
-    for (int k = 0; k < 8; ++k) c = (c & 1u) ? 0xedb88320u ^ (c >> 1) : c >> 1;
-    table[i] = c;
-  }
-  crc = ~crc;
-  for (std::size_t i = 0; i < n; ++i) crc = table[(crc ^ d[i]) & 0xffu] ^ (crc >> 8);
-  return ~crc;
-}
 
 inline void put32(std::vector<unsigned char>* v, std::uint32_t x) {
   for (int s = 24; s >= 0; s -= 8) v->push_back(static_cast<unsigned char>((x >> s) & 0xffu));
