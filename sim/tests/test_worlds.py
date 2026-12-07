@@ -222,7 +222,7 @@ def test_surfaces_stiff_deep_and_board(make_twin):
     assert twin.drive_for(100, 100, 40, until=stalled), "the rover did not stop at the board"
     poses = log.stop()
     assert -1.70 < poses[-1]["x"] < -1.60, "the wheels stop at the board's near face (x = -1.60) less their radius"
-    assert max(p["range_cm"] for p in poses[-20:]) - min(p["range_cm"] for p in poses[-20:]) <= 1
+    assert min(p["range_cm"] for p in poses[-20:]) > 100, "the sonar reads the far wall, not the board at the wheels"
 
 
 # ---- the doorway
