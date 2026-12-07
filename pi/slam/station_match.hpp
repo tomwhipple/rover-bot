@@ -1,0 +1,314 @@
+// pi/slam/station_match.hpp: matching a new station against the ones already made (docs/slam.md, "Staying right:
+// correction"). Plain C++ (no OpenCV): the keyframes' ORB descriptors are compared by brute-force Hamming distance, the
+// matches are turned into rays (match_geometry.hpp), and the sonar sweeps vote as a veto (sweep_check.hpp).
+// Everything here runs at stations, on rs-map or a thread of its own; nothing is on the camera's per-frame path.
+//
+// CANDIDATES. Two kinds: stations NEAR the new one by the current estimate (within near_m plus 3 sd of the estimate's
+// position error: the estimate is the graph's) and stations that LOOK ALIKE: a cheap screen over every other station
+// compares the strongest `screen_features` descriptors of every keyframe pair (25 pairs of 100 x 100) and keeps the
+// stations whose screen finds at least screen_min mutual matches, best `max_candidates` first. Nearness alone would miss
+// a loop closed after a long drift; looks alone would let a repeated poster pull in a faraway station: both go through the
+// same geometric and sonar checks.
+//
+// COST. One Hamming distance of 256 bits is four 64-bit XORs and population counts (CNT on the Cortex-A72's NEON, POPCNT
+// or its table lookup here); a keyframe pair of 400 x 400 features is 160 000 of them. The tool reports what it measured.
+//
+// A CANDIDATE PASSES when: the pooled matches of its 25 keyframe pairs give a TwoView that is ok (match_geometry.hpp:
+// enough inliers over a wide enough band, a heading change with a small sd, no second motion that fits as well) and the sonar
+// check does not veto it. Of several candidates for one new station, two that both pass and do not agree with each other (their poses
+// for the new station differ by more than agree_m / agree_deg in the odometry frame) refuse each other: that is repeated structure.
+#ifndef ROVER_SLAM_STATION_MATCH_HPP
+#define ROVER_SLAM_STATION_MATCH_HPP
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
+#include "keyframe.hpp"
+#include "match_geometry.hpp"
+#include "station.hpp"
+#include "sweep_check.hpp"
+
+namespace rover {
+namespace slam {
+
+// ---- Hamming distance and the matcher ----
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+// The Cortex-A72's NEON: two 16-byte loads, XOR, per-byte population count (CNT), the two counts added and summed across
+// the lanes with a widening add. Four instructions of work for the 256 bits. (Written for the Pi; this machine's test
+// holds the portable version below to the byte-wise reference, and the Pi's own run of test_station_match holds this one.)
+inline int hamming256(const unsigned char* a, const unsigned char* b) {
+  const uint8x16_t x0 = veorq_u8(vld1q_u8(a), vld1q_u8(b));
+  const uint8x16_t x1 = veorq_u8(vld1q_u8(a + 16), vld1q_u8(b + 16));
+  return static_cast<int>(vaddlvq_u8(vaddq_u8(vcntq_u8(x0), vcntq_u8(x1))));
+}
+#else
+// Four 64-bit XORs and population counts (POPCNT where the build has it: -mpopcnt on x86-64; without it GCC calls a table lookup).
+inline int hamming256(const unsigned char* a, const unsigned char* b) {
+  std::uint64_t x[4], y[4];
+  std::memcpy(x, a, 32);
+  std::memcpy(y, b, 32);
+  return __builtin_popcountll(x[0] ^ y[0]) + __builtin_popcountll(x[1] ^ y[1]) + __builtin_popcountll(x[2] ^ y[2]) + __builtin_popcountll(x[3] ^ y[3]);
+}
+#endif
+
+// The same by bytes, the reference the test holds hamming256 to.
+inline int hamming256_reference(const unsigned char* a, const unsigned char* b) {
+  int n = 0;
+  for (int i = 0; i < 32; ++i) {
+    unsigned v = static_cast<unsigned>(a[i] ^ b[i]);
+    while (v != 0) {
+      n += static_cast<int>(v & 1u);
+      v >>= 1;
+    }
+  }
+  return n;
+}
+
+struct DescMatch {
+  int q = 0, t = 0, dist = 0;
+};
+
+struct DescMatchParams {
+  int max_dist = 64;       // of 256 bits
+  double ratio = 0.80;     // best / second best
+  bool mutual = true;      // the best of the query is also the best of the target
+};
+
+// Brute force: for each query the best two distances over all targets (nq x nt distances, a tight loop of loads, XORs and
+// counts that the compiler keeps in registers); then, only for the queries that pass the ratio test, the mutual check
+// scans the queries for that target (a few percent of the work). Scratch is the caller's (reused between calls).
+struct MatchScratch {
+  std::vector<int> unused;
+};
+
+inline void match_descriptors(const unsigned char* q, int nq, const unsigned char* t, int nt, const DescMatchParams& p, MatchScratch* /*sc*/,
+                              std::vector<DescMatch>* out) {
+  out->clear();
+  if (nq <= 0 || nt <= 1) return;
+  for (int i = 0; i < nq; ++i) {
+    const unsigned char* a = q + static_cast<std::size_t>(i) * 32;
+    int d1 = 1 << 20, d2 = 1 << 20, i1 = -1;
+    for (int j = 0; j < nt; ++j) {
+      const int d = hamming256(a, t + static_cast<std::size_t>(j) * 32);
+      if (d < d1) {
+        d2 = d1;
+        d1 = d;
+        i1 = j;
+      } else if (d < d2) {
+        d2 = d;
+      }
+    }
+    if (i1 < 0 || d1 > p.max_dist || static_cast<double>(d1) >= p.ratio * static_cast<double>(d2)) continue;
+    if (p.mutual) {  // is this query also the target's nearest?
+      const unsigned char* b = t + static_cast<std::size_t>(i1) * 32;
+      bool mine = true;
+      for (int k = 0; k < nq && mine; ++k)
+        if (k != i && hamming256(q + static_cast<std::size_t>(k) * 32, b) < d1) mine = false;
+      if (!mine) continue;
+    }
+    out->push_back({i, i1, d1});
+  }
+}
+
+// ---- the stations as the matcher sees them ----
+
+struct KeyframeFeat {
+  double pan_rad = 0;
+  int width = 648, height = 486;
+  std::vector<KeyPointRec> pts;
+  std::vector<unsigned char> desc;  // pts.size() * 32
+  std::vector<int> strongest;       // indices of the strongest `screen_features` points, by response (set by StationRec::finish)
+};
+
+struct StationRec {
+  std::uint32_t id = 0;
+  double x = 0, y = 0, heading = 0;  // the graph's current estimate
+  double cov[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};  // the filter's at the anchor (odometry frame)
+  std::vector<KeyframeFeat> kf;
+  SweepSet sweep;
+
+  void finish(int screen_features) {
+    for (KeyframeFeat& k : kf) {
+      std::vector<int> idx(k.pts.size());
+      for (std::size_t i = 0; i < idx.size(); ++i) idx[i] = static_cast<int>(i);
+      const std::size_t n = std::min<std::size_t>(idx.size(), static_cast<std::size_t>(std::max(screen_features, 0)));
+      std::partial_sort(idx.begin(), idx.begin() + static_cast<long>(n), idx.end(),
+                        [&](int a, int b) { return k.pts[static_cast<std::size_t>(a)].response > k.pts[static_cast<std::size_t>(b)].response; });
+      idx.resize(n);
+      k.strongest = idx;
+    }
+  }
+};
+
+struct StationMatchParams {
+  geom::TwoViewParams two_view;
+  DescMatchParams desc;
+  SweepCheckParams sweep;
+  geom::CameraIntrinsics cam;       // for a frame of cam_width pixels across; scaled to each keyframe's own width
+  int cam_width = 648;
+  int max_pool = 400;               // matches given to the geometry (the strongest by Hamming distance)
+  int screen_features = 100;
+  int screen_min = 8;               // mutual matches in the screen (summed over the keyframe pairs) to be a candidate by looks
+  int max_candidates = 6;
+  double near_m = 2.5;              // plus 3 sd of the position estimate
+  double agree_m = 0.5, agree_deg = 10.0;
+  double prior_sd_delta_rad = 0.17;  // the pose estimate's own opinion of a pair, for the near-planar case: generous (10 deg),
+  double prior_sd_alpha_rad = 0.35;  // and 20 deg for the direction (it is 3 sd of a leg of a metre)
+  double length_lo_frac = 0.4, length_hi_frac = 2.0, length_slack_m = 0.4;  // the length scan around odometry's idea
+};
+
+inline geom::CameraIntrinsics scaled_cam(const StationMatchParams& p, int width, int height) {
+  geom::CameraIntrinsics k = p.cam;
+  const double s = static_cast<double>(width) / static_cast<double>(p.cam_width);
+  k.f *= s;
+  k.cx = 0.5 * static_cast<double>(width);
+  k.cy = 0.5 * static_cast<double>(height);
+  return k;
+}
+
+// The cheap screen: mutual matches among the strongest features of every keyframe pair.
+inline int screen_score(const StationRec& a, const StationRec& b, const StationMatchParams& p, MatchScratch* sc) {
+  int total = 0;
+  std::vector<unsigned char> qa, tb;
+  std::vector<DescMatch> dm;
+  for (const KeyframeFeat& ka : a.kf) {
+    qa.resize(ka.strongest.size() * 32);
+    for (std::size_t i = 0; i < ka.strongest.size(); ++i) std::memcpy(&qa[i * 32], &ka.desc[static_cast<std::size_t>(ka.strongest[i]) * 32], 32);
+    for (const KeyframeFeat& kb : b.kf) {
+      tb.resize(kb.strongest.size() * 32);
+      for (std::size_t i = 0; i < kb.strongest.size(); ++i) std::memcpy(&tb[i * 32], &kb.desc[static_cast<std::size_t>(kb.strongest[i]) * 32], 32);
+      match_descriptors(qa.data(), static_cast<int>(ka.strongest.size()), tb.data(), static_cast<int>(kb.strongest.size()), p.desc, sc, &dm);
+      total += static_cast<int>(dm.size());
+    }
+  }
+  return total;
+}
+
+struct PairMatch {
+  bool ok = false;
+  const char* why = "";
+  geom::TwoView tv;
+  int raw_matches = 0;            // descriptor matches pooled over the keyframe pairs
+  SweepVerdict sweep;
+  // for pictures and reports: which keyframe pairs the inliers came from
+  struct Used {
+    int ka = 0, kb = 0, matches = 0, inliers = 0;
+  };
+  std::vector<Used> used;
+  // the matches themselves, pooled, with their origin (kept for drawing)
+  struct Origin {
+    int ka = 0, kb = 0, ia = 0, ib = 0;
+  };
+  std::vector<Origin> origin;
+};
+
+// Station b against station a (a is the "first view": delta and alpha say where b is, in a's frame). `odo_*` is the
+// estimate's own placement of b in a's frame (for the prior and the length scan); has_odo false: none.
+inline PairMatch match_pair(const StationRec& a, const StationRec& b, const StationMatchParams& p, MatchScratch* sc, bool has_odo, double odo_delta,
+                            double odo_dx, double odo_dy) {
+  PairMatch pm;
+  std::vector<geom::RayMatch> rays;
+  std::vector<DescMatch> dm;
+  std::vector<int> dists;
+  for (std::size_t ia = 0; ia < a.kf.size(); ++ia) {
+    const KeyframeFeat& ka = a.kf[ia];
+    const geom::CameraIntrinsics cka = scaled_cam(p, ka.width, ka.height);
+    for (std::size_t ib = 0; ib < b.kf.size(); ++ib) {
+      const KeyframeFeat& kb = b.kf[ib];
+      const geom::CameraIntrinsics ckb = scaled_cam(p, kb.width, kb.height);
+      match_descriptors(ka.desc.data(), static_cast<int>(ka.pts.size()), kb.desc.data(), static_cast<int>(kb.pts.size()), p.desc, sc, &dm);
+      if (dm.empty()) continue;
+      for (const DescMatch& m : dm) {
+        const KeyPointRec& pa = ka.pts[static_cast<std::size_t>(m.q)];
+        const KeyPointRec& pb = kb.pts[static_cast<std::size_t>(m.t)];
+        geom::RayMatch rm;
+        rm.a = geom::ray_from_pixel(cka, static_cast<double>(pa.x), static_cast<double>(pa.y), ka.pan_rad);
+        rm.b = geom::ray_from_pixel(ckb, static_cast<double>(pb.x), static_cast<double>(pb.y), kb.pan_rad);
+        rays.push_back(rm);
+        pm.origin.push_back({static_cast<int>(ia), static_cast<int>(ib), m.q, m.t});
+        dists.push_back(m.dist);
+      }
+    }
+  }
+  pm.raw_matches = static_cast<int>(rays.size());
+  if (rays.size() > static_cast<std::size_t>(p.max_pool)) {  // the strongest by Hamming distance: a same-place pair has a thousand
+    std::vector<std::size_t> ord(rays.size());
+    for (std::size_t i = 0; i < ord.size(); ++i) ord[i] = i;
+    std::stable_sort(ord.begin(), ord.end(), [&](std::size_t x, std::size_t y) { return dists[x] < dists[y]; });
+    ord.resize(static_cast<std::size_t>(p.max_pool));
+    std::sort(ord.begin(), ord.end());
+    std::vector<geom::RayMatch> r2;
+    std::vector<PairMatch::Origin> o2;
+    for (std::size_t i : ord) {
+      r2.push_back(rays[i]);
+      o2.push_back(pm.origin[i]);
+    }
+    rays.swap(r2);
+    pm.origin.swap(o2);
+  }
+  for (const PairMatch::Origin& o : pm.origin) {  // the keyframe pairs the pooled matches came from, in order
+    if (pm.used.empty() || pm.used.back().ka != o.ka || pm.used.back().kb != o.kb) {
+      PairMatch::Used u;
+      u.ka = o.ka;
+      u.kb = o.kb;
+      pm.used.push_back(u);
+    }
+    ++pm.used.back().matches;
+  }
+  geom::TwoViewParams tvp = p.two_view;
+  if (has_odo) {
+    // the camera's move in a's frame from the estimate: station b's origin plus (R(delta) - I) h
+    const double c = std::cos(odo_delta), s = std::sin(odo_delta), h = p.sweep.head_ahead_m;
+    const double tx = odo_dx + (c - 1.0) * h, ty = odo_dy + s * h;
+    tvp.has_prior = true;
+    tvp.prior_delta = odo_delta;
+    tvp.prior_alpha = std::atan2(ty, tx);
+    tvp.prior_sd_delta = p.prior_sd_delta_rad;
+    tvp.prior_sd_alpha = p.prior_sd_alpha_rad;
+  }
+  pm.tv = geom::estimate_two_view(rays, tvp);
+  // inlier bookkeeping per keyframe pair (also for a refused pair: the pictures show what it had)
+  if (pm.tv.inlier.size() == rays.size()) {
+    std::size_t k = 0;
+    for (PairMatch::Used& u : pm.used) {
+      u.inliers = 0;
+      for (int i = 0; i < u.matches; ++i, ++k) u.inliers += pm.tv.inlier[k] ? 1 : 0;
+    }
+  }
+  if (!pm.tv.ok) {
+    pm.why = pm.tv.why;
+    return pm;
+  }
+  // the sonar's check, at the lengths odometry allows
+  double lo = p.sweep.lambda_lo, hi = p.sweep.lambda_hi;
+  if (has_odo) {
+    const double len = std::hypot(odo_dx, odo_dy);
+    lo = std::max(lo, p.length_lo_frac * len - p.length_slack_m);
+    hi = p.length_hi_frac * len + p.length_slack_m;
+  }
+  if (pm.tv.translation) {
+    pm.sweep = check_match(a.sweep, b.sweep, pm.tv.delta, pm.tv.alpha, lo, hi, p.sweep);
+  } else if (has_odo) {
+    // rotation only: the stations are within a few cm: the placement is odometry's own
+    pm.sweep = check_pose(a.sweep, b.sweep, pm.tv.delta, odo_dx, odo_dy, p.sweep);
+  }
+  if (pm.sweep.veto) {
+    pm.why = "vetoed by the sonar sweeps";
+    return pm;
+  }
+  pm.ok = true;
+  return pm;
+}
+
+}  // namespace slam
+}  // namespace rover
+
+#endif  // ROVER_SLAM_STATION_MATCH_HPP

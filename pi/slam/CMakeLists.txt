@@ -149,6 +149,16 @@ if(_have_cv)
     target_include_directories(slam-replay SYSTEM PRIVATE "${_replay_dec_inc}")
     target_link_libraries(slam-replay PRIVATE rover_cv ${_replay_dec_libs} Threads::Threads)
 
+    # slam-match: the station matcher over recordings, across recordings too (pi/slam/slam_match.cpp).
+    add_executable(slam-match slam_match.cpp orb_describer.cpp ${_replay_dec_src})
+    target_compile_definitions(slam-match PRIVATE ${_replay_dec_defs})
+    target_compile_options(slam-match PRIVATE ${_warn})
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+      target_compile_options(slam-match PRIVATE -mpopcnt)  # this machine's Hamming distance: POPCNT, not libgcc's table (the Pi has NEON's CNT)
+    endif()
+    target_include_directories(slam-match SYSTEM PRIVATE "${_replay_dec_inc}")
+    target_link_libraries(slam-match PRIVATE rover_cv ${_replay_dec_libs} Threads::Threads)
+
     # The front end's tests and the replay's: synthetic image pairs, a real recording cut to a few
     # seconds (pi/slam/testdata), and the allocation count. Run by `make slam-cv-test`.
     foreach(_t test_front_end test_front_end_alloc test_replay test_odometry_twin test_odometry_real test_mapper_twin test_map_live)
