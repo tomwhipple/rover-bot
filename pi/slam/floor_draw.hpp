@@ -86,9 +86,27 @@ class FloorOverlayWriter : public FloorObserver {
 
   void on_floor_frame(std::int64_t t_ns, const char* status, const FloorColumns* cols, const FloorGeometry& geom) override {
     const long ms = static_cast<long>((t_ns - t0_) / 1000000);
-    if (log_ != nullptr)
-      std::fprintf(log_, "%ld ms  %s  foot %d clear %d unknown %d\n", ms, status, cols != nullptr ? cols->n_foot : 0, cols != nullptr ? cols->n_clear : 0,
-                   cols != nullptr ? cols->n_unknown : 0);
+    if (log_ != nullptr) {
+      // The distances of the feet from the lens along the floor (m): the nearest and the median over the bands that have one (-1: none),
+      // for comparing with the sonar's range and a tape measure.
+      double nearest = -1, median = -1;
+      if (cols != nullptr) {
+        double r[kFloorBands];
+        int n = 0;
+        for (int b = 0; b < geom.bands; ++b) {
+          double x = 0, y = 0;
+          if (cols->state[b] == kFloorFoot && geom.cam.pixel_to_floor(geom.u_centre[b], static_cast<double>(geom.h - geom.cell_h * cols->foot[b]), &x, &y, 1e6))
+            r[n++] = std::hypot(x, y);
+        }
+        if (n > 0) {
+          std::sort(r, r + n);
+          nearest = r[0];
+          median = r[n / 2];
+        }
+      }
+      std::fprintf(log_, "%ld ms  %s  foot %d clear %d unknown %d  nearest %.3f median %.3f\n", ms, status, cols != nullptr ? cols->n_foot : 0,
+                   cols != nullptr ? cols->n_clear : 0, cols != nullptr ? cols->n_unknown : 0, nearest, median);
+    }
     if ((seen_++ % static_cast<long>(every_)) != 0) return;
     for (const Held& h : ring_) {
       if (h.t != t_ns) continue;

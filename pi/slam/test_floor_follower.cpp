@@ -229,9 +229,55 @@ void fusion() {
   check(layer.sigma(1.0) > 0.10 && layer.sigma(1.0) < 0.12, "1 degree of tilt is about 11 cm at 1 m", layer.sigma(1.0), 0.11);
 }
 
+// The follower's geometry for a camera on a tilted pan axis: a level mount gives the level model's distances at every pan, the real mount's change
+// with the pan and from one side of the image to the other (the roll), and the level model's geometry is untouched by set_pan.
+void mounted_geometry() {
+  CameraConfig lv;
+  lv.height_m = 0.15;
+  lv.tilt_deg = 3.0;
+  FloorParams prm;
+  FloorGeometry glv;
+  check(glv.set(CameraModel(lv, kW, kH), kW, kH, prm), "the level geometry");
+  const FloorGeometry glv0 = glv;
+  glv.set_pan(0.7);
+  bool same_level = true;
+  for (int r = 0; r < glv.rows; ++r) same_level = same_level && glv.d_near[r] == glv0.d_near[r] && glv.d_far[r] == glv0.d_far[r] && glv.band_near(3, r) == glv.d_near[r];
+  check(same_level, "the level model's distances do not move with set_pan");
+
+  CameraConfig mc;
+  mc.mounted = true;
+  mc.mount.mount_pitch = deg_to_rad(3.0);
+  mc.mount.pivot_height_m = 0.15;
+  FloorGeometry gm;
+  check(gm.set(CameraModel(mc, kW, kH), kW, kH, prm), "the level-mount geometry");
+  check(gm.rows == glv.rows, "the same rows", gm.rows, glv.rows);
+  for (double pan : {-0.9, 0.0, 0.6}) {
+    gm.set_pan(pan);
+    bool eq = true;
+    for (int r = 0; r < gm.rows; ++r) eq = eq && std::fabs(gm.d_near[r] - glv0.d_near[r]) < 1e-9 && std::fabs(gm.band_near(5, r) - glv0.d_near[r]) < 1e-9;
+    check(eq, "a level mount has the level model's distances at every pan");
+  }
+
+  mc.mount.axis_pitch = deg_to_rad(-2.04);
+  mc.mount.axis_roll = deg_to_rad(-0.15);
+  mc.mount.mount_pitch = deg_to_rad(-2.66);
+  mc.mount.mount_roll = deg_to_rad(2.34);
+  mc.mount.gain = 1.016;
+  FloorGeometry gr;
+  check(gr.set(CameraModel(mc, kW, kH), kW, kH, prm), "the real mount's geometry");
+  gr.set_pan(0.0);
+  const int row = gr.rows / 3;
+  const double d0 = gr.d_near[row];
+  const double left0 = gr.band_near(1, row), right0 = gr.band_near(gr.bands - 2, row);
+  check(std::fabs(left0 - right0) > 0.01 * d0, "a rolled camera sees the floor at different distances on its left and right", left0 - right0, 0.01 * d0);
+  gr.set_pan(0.78);  // 45 degrees
+  check(std::fabs(gr.d_near[row] - d0) > 0.02 * d0, "and at another pan the same row is a different distance", gr.d_near[row] - d0, 0.02 * d0);
+}
+
 }  // namespace
 
 int main() {
+  mounted_geometry();
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
   TjDecoder dec;
   if (!dec.ok()) {
