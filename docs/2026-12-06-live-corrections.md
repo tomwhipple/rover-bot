@@ -31,12 +31,16 @@ The runs are real time and vary, so the numbers are ranges. Errors are against t
   scene)", "too few inliers", "heading change too uncertain", "two different motions fit (repeated structure)"); the few that pass are WRONG against truth:
   0 to 1 (truth: same heading) matched at -38 and -44 degrees, 0 to 2 (truth about 88 degrees) at 63 degrees, 2 to 3 (truth about 90) at 96 to 113 degrees, with
   stated sd of 1 to 2 degrees. The graph rejects them (Cauchy), so a wrong match does no harm here, and no right one arrives.
-- A probable cause found on the way, NOT fixed: roverslam is given the real rover's camera (focal 632 px at 648 wide) while the twin renders 640 x 480
-  at fovy 60 degrees (`sim/rover.xml`), 416 px at 640 wide: the matcher's geometry is 50 % off for the twin's pictures. With `slam_cam_focal_px = 421` the
-  passing matches get plausible (0 to 1: 2.1 degrees against about 0; 2 to 3: 99 to 102 degrees against 90), but the twin's floor-fit odometry scale
-  then breaks (legs 0.5 m for 0.83 m): the floor fit and the twin's profile were fitted with 632. So the twin's camera model is inconsistent with the
-  renderer in one of the two, and that needs its own look (the same applies to the pivot-error residual in the rest-lock record). I did not tune
-  to make a number appear.
+- NOT the focal length (an earlier version of this record said it was; that was wrong). `sim/rover.xml` says fovy 60 and 640 x 480, but the worlds
+  override both: the mast camera of `doorway` and `doorway_lived` has fovy 42.06 and the offscreen buffer is 648 x 486, so the twin's focal length is
+  632.05 px at 648 wide, pitch 0, height 0.280 m (configured 267 mm for the odometry). roverslam's matcher takes 632 at 648 and scales to each keyframe's
+  own width: the same intrinsics as the renderer's. (A run with `slam_cam_focal_px = 421` broke the odometry scale, as it should.)
+- A cause that does matter, found with `slam-match` on the same recording (the offline tool gives the same pair results as the live wiring, so it is not the wiring):
+  the twin's head follows its pan command with a lag of about 0.2 s (`--pan-kp` default), while roverslam is told `slam_pan_lag_ms = 0`, so a keyframe's pan
+  is the command and not what the picture shows. Driving with `--pan-kp 5` (as `sim/tests/test_labeller_bus.py` does; `sim/slam_drive.py --twin-arg=--pan-kp --twin-arg=5`):
+  1 to 2 now 92.6 degrees against about 88 true, 2 to 3 100.6 against about 91, but 0 to 1 still -42 (true 0, refused as repeated structure) and 0 to 4
+  ACCEPTED at +13 degrees with sd 2.7 against -91 true (sonar violations 6 of 34). So the lag explains part, and the matcher still accepts a confident wrong
+  match on this world; no tuning was done to make a number appear. Still to find: the rest of the heading bias (9 degrees on 2 to 3) and why 0 to 4 passes.
 - The sonar veto was exercised: "vetoed by the sonar sweeps" refused one real-looking pair on the first station pair of one run (truth: the match
   was wrong by 40 degrees, so the veto was right). Its thresholds are NOT yet set from twin truth (item 2d), and the real pair
   floor-02#0 / floor-03#0 (the board's truth: 9 cm and -6.4 degrees; the sonar comparison chose 1.45 m) is not yet a recorded regression.
