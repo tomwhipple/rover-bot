@@ -49,7 +49,7 @@ constexpr std::uint32_t kTimeBaseUtc = 1;   // TimeBase
 }  // namespace map_wire
 
 constexpr std::size_t kMapTileCells = 4096;           // 64 x 64 one-byte cells
-constexpr std::size_t kMaxMapMessageBytes = 32 * 1024;  // docs/interfaces.md section 9: slam.MAX_MESSAGE_BYTES
+constexpr std::size_t kMaxMapMessageBytes = std::size_t{32} * 1024; // docs/interfaces.md section 9: slam.MAX_MESSAGE_BYTES
 // A message's own fields (header, ids, the layer spec) are under 200 bytes with a 64-byte map id; a tile is
 // 4096 bytes of cells and under 30 of tag, length, coordinates and layer name. 7 tiles take about 28.9 KB.
 constexpr std::size_t kTilesPerPart = 7;
@@ -113,7 +113,7 @@ inline std::size_t encode_map_tiles(const MapStamp& st, const TileView* tiles, s
   const std::size_t layer_len = std::strlen(kOccupancyLayer);
   for (std::size_t i = 0; i < n; ++i) {
     const std::int32_t tx = static_cast<std::int32_t>(tiles[i].tx), ty = static_cast<std::int32_t>(tiles[i].ty);
-    const auto zz = [](std::int32_t v) { return static_cast<std::uint32_t>((static_cast<std::uint32_t>(v) << 1) ^ static_cast<std::uint32_t>(v >> 31)); };
+    const auto zz = [](std::int32_t v) { return static_cast<std::uint32_t>((static_cast<std::uint32_t>(v) << 1) ^ (v < 0 ? 0xFFFFFFFFu : 0u)); };
     // the body's size is known, so its length goes first and nothing is moved afterwards
     std::size_t body = 0;
     if (tx != 0) body += 1 + pb_out::Writer::varint_size(zz(tx));

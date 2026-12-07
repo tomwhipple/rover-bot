@@ -277,8 +277,9 @@ def test_stuck_reaches_the_bus_in_service_mode(tools, tmp_path):
     # the flags come out as the tab prints them and the covariance as the ellipse it draws
     from robo.console.mapmodel import MapModel
     model = MapModel()
-    for _, m in run.rx:
-        assert model.apply_pose(m) is False, "a pose switched the map"
+    for i, (_, m) in enumerate(run.rx):
+        # roverslam names its map (map_id) from the start: the first pose takes the model to it, no later one moves it
+        assert model.apply_pose(m) is (i == 0 and bool(m.map_id)), "a pose switched the map"
         ellipse = model.uncertainty()
         assert ellipse is not None and 0 < ellipse[1] <= ellipse[0] < 1.0, ellipse
         if "STUCK" in m.flags:

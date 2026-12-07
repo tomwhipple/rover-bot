@@ -142,7 +142,7 @@ class BusIngest {
 };
 
 // Everything the run counted, gathered after it ended (or while it runs, from the atomics).
-struct Summary {
+struct Summary {  // NOLINT(clang-analyzer-optin.performance.Padding): grouped by meaning, one per run
   // frames
   std::uint64_t frames_received = 0;
   std::uint64_t frames_without_sensor_time = 0;
