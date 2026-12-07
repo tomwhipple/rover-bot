@@ -126,6 +126,11 @@ struct OdomConfig {
   // Process noise: standard deviation per square root of a second.
   double q_v = 0.35;        // m/s: what the model does not know of the speed
   double q_w = 0.6;         // rad/s
+  // The motor model's change of the turn rate over a frame is good to this share of the change (a pivot's response is not the
+  // model's: the twin's pivots turn at 0.6 of what the gains learned on straights predict). Without it the filter is sure of the
+  // model at the start of a pivot, refuses the gyro there as an outlier and turns 3 to 13 degrees too far before the fourth
+  // refusal lets it in (docs/2026-12-07-labeller-test-drift.md). 0 = off.
+  double w_step_rel = 0.5;
   double q_gain = 0.025;    // m/s/V: how fast the floor may change the gain (tuned: docs/2026-12-06-slam-odometry-twin.md)
   double q_gain_diff = 0.004;  // m/s/V: how fast the two sides' gains may part (the motors', not the floor's)
   double q_deadband = 0.004;  // V
@@ -460,6 +465,7 @@ class OdometryFilter {
         for (int k = 0; k < kOdomN; ++k) a += fp[i][k] * f[j][k];
         p_[i][j] = a;
       }
+    p_[kW][kW] += sq(cfg_.w_step_rel * (w - x_[kW]));
     x_[kV] = v;
     x_[kW] = w;
 
