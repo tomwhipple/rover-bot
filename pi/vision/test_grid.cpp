@@ -398,9 +398,43 @@ void allocation_test() {
   check_eq(g_allocations, before, "no allocation in add or cone");
 }
 
+// for_each_tile, load_tile and restore_revision (the map store's way in and out of a grid).
+void tile_put_back_test() {
+  using rover::TileGrid;
+  TileGrid g(0.05f, 2);
+  g.add(0, 0, 3);   // tile (0, 0) at revision 0: for_each_changed_since(0) does not list it
+  g.begin_revision();
+  g.add(64, 0, 4);  // tile (1, 0) at revision 1
+  int seen = 0;
+  g.for_each_tile([&](int, int, const std::int8_t*) { ++seen; });
+  check_eq(seen, 2, "for_each_tile: visits every tile, whatever its revision");
+  seen = 0;
+  g.for_each_changed_since(0, [&](int, int, const std::int8_t*) { ++seen; });
+  check_eq(seen, 1, "for_each_changed_since(0) skips the tile of revision 0");
+
+  std::int8_t cells[TileGrid::kTileCells];
+  std::memset(cells, 0, sizeof cells);
+  cells[5] = 42;
+  TileGrid h(0.05f, 2);
+  check(h.load_tile(-3, 7, cells, 9), "load_tile: puts a tile in");
+  check_eq(h.tile_revision(-3, 7), 9, "load_tile: the tile has the revision it was given");
+  check_eq(h.get(-3 * 64 + 5, 7 * 64), 42, "load_tile: the cells are as given");
+  check(!h.load_tile(-3, 7, cells, 1), "load_tile: refuses a tile already in place");
+  check_eq(h.tile_revision(-3, 7), 9, "load_tile: and leaves it as it was");
+  check(h.load_tile(0, 0, cells, 2), "load_tile: a second tile");
+  check(!h.load_tile(1, 1, cells, 2), "load_tile: refuses when the grid is full");
+  check_eq(static_cast<long long>(h.refused()), 1, "load_tile: counts the refusal");
+  check_eq(h.revision(), 0, "load_tile: does not move the grid's revision");
+  h.restore_revision(9);
+  check_eq(h.revision(), 9, "restore_revision: raises the counter");
+  h.restore_revision(3);
+  check_eq(h.revision(), 9, "restore_revision: never lowers it");
+}
+
 }  // namespace
 
 int main() {
+  tile_put_back_test();
   coordinate_test();
   basic_test();
   full_test();
