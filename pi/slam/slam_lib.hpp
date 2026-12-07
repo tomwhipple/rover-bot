@@ -220,6 +220,17 @@ class Core {
   }
 
   void on_imu(const ImuIn& s) {
+    if (s.report_id == kTruthReport) {  // the twin's true pose (sim sensors): x, y, yaw in v[0..2]
+      if (cfg_.sim_true_pose) {
+        TruthPt& p = truth_[truth_head_ % kTruthRing];
+        p.t_ns = s.t_ns;
+        p.x = s.v[0];
+        p.y = s.v[1];
+        p.yaw = s.v[2];
+        ++truth_head_;
+      }
+      return;
+    }
     r_.imu[imu_stream_index(s.report_id)].note(s.t_ns);
     if (s.report_id == 0x02) {
       const std::uint64_t before = gyro_.refused();
@@ -395,6 +406,7 @@ class Core {
 
     const std::int64_t t0 = clock_ != nullptr ? clock_() : 0;
     odom_.step(in, &r.odom);
+    if (cfg_.sim_true_pose) apply_truth(&r);
     FrontEndStats& fe = r_.fe;
     if (clock_ != nullptr) {
       const std::int64_t dt = clock_() - t0;
@@ -413,6 +425,56 @@ class Core {
     if (r.odom.flags & kFlagSlip) ++fe.odom_slip_frames;
     fe.odom_resets = odom_.resets();
   }
+
+  // The true pose at a frame's time, linearly between the two truth samples around it (the latest when the frame is
+  // newer than all of them by under 0.1 s); the filter's own pose is kept when there is none.
+  void apply_truth(FrameResult* r) {
+    if (truth_head_ == 0 || !r->odom.valid) return;
+    const std::size_t n = truth_head_ < kTruthRing ? truth_head_ : kTruthRing;
+    const TruthPt* prev = nullptr;
+    const TruthPt* next = nullptr;
+    for (std::size_t k = 0; k < n; ++k) {  // oldest to newest
+      const TruthPt& p = truth_[(truth_head_ - n + k) % kTruthRing];
+      if (p.t_ns <= r->t_ns) prev = &p;
+      else {
+        next = &p;
+        break;
+      }
+    }
+    double x, y, yaw;
+    if (prev != nullptr && next != nullptr && next->t_ns > prev->t_ns) {
+      const double a = static_cast<double>(r->t_ns - prev->t_ns) / static_cast<double>(next->t_ns - prev->t_ns);
+      x = prev->x + a * (next->x - prev->x);
+      y = prev->y + a * (next->y - prev->y);
+      yaw = prev->yaw + a * (next->yaw - prev->yaw);
+    } else if (prev != nullptr && r->t_ns - prev->t_ns < 100000000) {
+      x = prev->x;
+      y = prev->y;
+      yaw = prev->yaw;
+    } else if (next != nullptr && next->t_ns - r->t_ns < 100000000) {
+      x = next->x;
+      y = next->y;
+      yaw = next->yaw;
+    } else {
+      return;
+    }
+    constexpr double kTwoPi = 6.283185307179586;
+    yaw = std::fmod(yaw, kTwoPi);
+    if (yaw > 3.141592653589793) yaw -= kTwoPi;
+    if (yaw <= -3.141592653589793) yaw += kTwoPi;
+    r->odom.x = x;
+    r->odom.y = y;
+    r->odom.heading = yaw;
+  }
+
+  static constexpr std::uint8_t kTruthReport = 0xF0;
+  struct TruthPt {
+    std::int64_t t_ns = 0;
+    double x = 0, y = 0, yaw = 0;
+  };
+  static constexpr std::size_t kTruthRing = 256;
+  TruthPt truth_[kTruthRing];
+  std::size_t truth_head_ = 0;
 
   Report r_;
   CoreConfig cfg_;

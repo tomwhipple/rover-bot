@@ -1,0 +1,8 @@
+<!-- The patches world with walls that carry what a real room's do (parts/walldetail.xml). -->
+<mujoco model="rover-patches-lived">
+  <include file="parts/base.xml"/>
+  <include file="parts/rover.xml"/>
+  <include file="parts/rooms.xml"/>
+  <include file="parts/patches.xml"/>
+  <include file="parts/walldetail.xml"/>
+</mujoco>

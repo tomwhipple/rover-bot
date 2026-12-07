@@ -314,8 +314,11 @@ def replay_map(tiles_msgs, upto_boot_ns=None):
 
 
 def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit_s=420.0, wall_limit_s=2400.0,
-                mismatch=0.0, intervene=None, speed=None, leg=None, box=None, slam_extra=(), quiet=False, truth_pose=False):
-    """One exploring run. `intervene` = dict(kind="human"|"agent"|"stop", at="sim seconds" or ("legs", n)) plays a second
+                mismatch=0.0, intervene=None, speed=None, leg=None, box=None, slam_extra=(), quiet=False, sensors="none",
+                twin_extra=()):
+    """One exploring run. `sensors`: "none" (the filter without a gyro, as before), "gyro" (the twin's simulated gyro through
+    roverslam's --sim-sensors), "truth" (the gyro and the twin's true pose in place of the filter's: a bound on the explorer
+    itself). `twin_extra`: more arguments for rover_twin.py (a textured world, the gyro's dropouts). `intervene` = dict(kind="human"|"agent"|"stop", at="sim seconds" or ("legs", n)) plays a second
     controller. Returns a dict of what happened (also written to OUTDIR/NAME/result.json)."""
     out = pathlib.Path(outdir) / name
     out.mkdir(parents=True, exist_ok=False)
@@ -333,6 +336,9 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
                 "--start", *[str(v) for v in start], "--dump-pose-file", pose_file, "--pose-period", "0.05",
                 "--truth-log", str(out / "truth.csv"), "--jpeg-quality", "10", "--jpeg-gray",
                 "--wheel-mismatch", str(mismatch), "--pan-kp", "5.0"]
+    if sensors != "none":
+        twin_cmd += ["--sim-sensors", str(out / "sim_sensors.bin")]
+    twin_cmd += list(twin_extra)
     procs = []
     mon = None
     result = dict(name=name, world=world, start=list(start), mismatch=mismatch, intervene=intervene)
@@ -367,6 +373,10 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
                 "--bus-connect", "tcp/127.0.0.1:%d" % zport, "--status", "0", "--map-full", "8",
                 "--explore", "--explore-exit", "--explore-box", ",".join("%.3f" % v for v in bx),
                 "--explore-time", "100000", "--explore-trace", str(out / "trace.csv"), "--map-dump", str(out / "map")]
+        if sensors != "none":
+            args += ["--sim-sensors", str(out / "sim_sensors.bin")]
+        if sensors == "truth":
+            args += ["--sim-true-pose"]
         if speed is not None:
             args += ["--explore-speed", str(speed)]
         if leg is not None:
@@ -590,6 +600,14 @@ def main():
     ap.add_argument("--speed", type=float, default=None)
     ap.add_argument("--leg", type=float, default=None)
     ap.add_argument("--mismatch", type=float, default=None)
+    ap.add_argument("--sensors", choices=("none", "gyro", "truth"), default=None,
+                    help="none: the filter without a gyro; gyro: the twin's simulated gyro; truth: the twin's true pose")
+    ap.add_argument("--lived", action="store_true",
+                    help="the world's *_lived variant: walls with skirting and posters (worlds/parts/walldetail.xml)")
+    ap.add_argument("--blind", type=int, default=None, metavar="N",
+                    help="roverslam --explore-blind N: legs on the wheels alone after VISION_LOST (default: none)")
+    ap.add_argument("--twin-arg", action="append", default=[], metavar="ARG",
+                    help="one more argument for rover_twin.py (repeat; e.g. --twin-arg=--world --twin-arg=...)")
     ap.add_argument("--roverd", default=str(REPO / "build/roverd/roverd"))
     ap.add_argument("--roverslam", default=str(REPO / "build/roverslam/roverslam"))
     ap.add_argument("--lib", default=str(REPO / "build/librover_core.so"))
@@ -614,8 +632,15 @@ def main():
         spec["sim_limit_s"] = args.sim_limit
     if args.mismatch is not None:
         spec["mismatch"] = args.mismatch
+    if args.lived and spec["world"] in ("doorway", "patches"):
+        spec["world"] += "_lived"
+    if args.sensors:
+        spec["sensors"] = args.sensors
+    if args.twin_arg:
+        spec["twin_extra"] = tuple(args.twin_arg)
     run_explore(args.name, args.outdir, roverd=args.roverd, roverslam=args.roverslam, lib=args.lib, speed=args.speed, leg=args.leg,
-                slam_extra=tuple(args.slam_extra), **spec)
+                slam_extra=tuple(args.slam_extra) + (("--explore-blind", str(args.blind)) if args.blind is not None else ()),
+                **spec)
     return 0
 
 

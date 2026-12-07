@@ -31,9 +31,11 @@
 //   map changed       every 0.2 s a leg's remaining path (the body's width, up to 1.2 m ahead) is checked against the
 //                     map as it now is: an occupied cell or a no-go in it abandons the leg (stop, sweep, plan)
 //   LOST, VISION_LOST stop and sweep; with a wall under 80 cm ahead it first backs off (1.2 s, twice at most: a
-//                     camera facing a blank wall has nothing to track); LOST not cleared lost_wait_s (8) after the sweep
-//                     ends the run; VISION_LOST alone not cleared vision_wait_s (3) after it goes on, on the wheels
-//                     and at the creep, for max_blind_legs (4) legs, then ends
+//                     camera facing a blank wall has nothing to track); still lost after the sweep: the head sweeps
+//                     again, lost_resweeps (2) times, looking for texture; LOST not cleared lost_wait_s (16) after the
+//                     first sweep ends the run; VISION_LOST alone not cleared vision_wait_s (3) after it ends the run,
+//                     unless --explore-blind N (max_blind_legs, default 0): then it goes on, on the wheels and at the
+//                     creep, for N legs, then ends
 //   pose or State     no pose for 0.4 s or no State for 0.5 s zeroes motion; 5 s of it ends the run
 //   limits            max_run_s (600) of run time and max_path_m (40) of path ends the run; the area is a box (box_*, in
 //                     the map frame, origin where the rover started): nothing outside it is planned
@@ -148,11 +150,13 @@ struct ExploreConfig {
   double backoff_level = 0.40;
   int max_stucks = 8;
   double stuck_mark_ahead_m = 0.14, stuck_mark_half_m = 0.5, stuck_mark_r_m = 0.05;
-  double lost_wait_s = 8;
-  int lost_backoffs = 2;                 // lost with a wall under lost_backoff_range_cm ahead: back off (backoff_s) this many times first
+  double lost_wait_s = 16;               // lost this long after the first sweep (and lost_resweeps more) ends the run
+  int lost_resweeps = 2;                 // still lost after a sweep: sweep the head again this many times (more of the room in view) before giving up
+  int lost_backoffs = 2;                // lost with a wall under lost_backoff_range_cm ahead: back off (backoff_s) this many times first
   double lost_backoff_range_cm = 80;
   double vision_wait_s = 3;              // VISION_LOST (not LOST) still set this long after the sweep: go on, on the wheels, at the creep
-  int max_blind_legs = 4;                // ... for this many legs, then the run ends
+  int max_blind_legs = 0;                // ... for this many legs, then the run ends. 0 (default): never drive on the wheels alone, the
+                                         // run ends when the camera does not recover; an option (--explore-blind N) for the twin's blank wall
   double corridor_check_s = 0.2, corridor_len_m = 1.2;
   double pose_stale_s = 0.4, pose_dead_s = 5, state_stale_s = 0.5, unfit_end_s = 5;
   int max_aborted_legs = 6;
@@ -523,12 +527,23 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
       if (lost_since_ == 0) lost_since_ = now;
       const bool vision_only = !(pose_.flags & kFlagLost);
+      // Look around for texture: the head sweeps again, from here, before the run gives up (the camera may see more of
+      // the room, or a skirting line, from another angle).
+      if (lost_resweeps_ < cfg_.lost_resweeps && since(now, lost_since_) <= cfg_.lost_wait_s) {
+        ++lost_resweeps_;
+        note("explore: still lost: sweeping the head again (%.0f of %.0f)", static_cast<double>(lost_resweeps_),
+             static_cast<double>(cfg_.lost_resweeps));
+        phase_ = Phase::kSweep;
+        t_phase_ = now;
+        return;
+      }
       if (vision_only && since(now, lost_since_) > cfg_.vision_wait_s && blind_legs_ < cfg_.max_blind_legs) {
         // The camera has nothing to track but the wheels still say where it is: a few legs on them, at the creep.
         blind_ = true;
         note("explore: VISION_LOST has not cleared: going on at the creep on the wheels (leg %.0f)", static_cast<double>(blind_legs_ + 1));
         lost_mode_ = false;
-      } else if (since(now, lost_since_) > cfg_.lost_wait_s || (vision_only && blind_legs_ >= cfg_.max_blind_legs)) {
+      } else if (since(now, lost_since_) > cfg_.lost_wait_s ||
+                 (vision_only && blind_legs_ >= cfg_.max_blind_legs && since(now, lost_since_) > cfg_.vision_wait_s)) {
         begin_finish(now, "the pose is lost");
         return;
       } else {
@@ -536,6 +551,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
     }
     lost_backoffs_ = 0;
+    lost_resweeps_ = 0;
     // What this station looked at is done.
     {
       // The sector the sweep covered: frontier cells still in it are what the sonar could not settle from here.
@@ -853,6 +869,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void leg_done(std::int64_t now) {
     ++stats_.legs_done;
     aborted_in_row_ = 0;
+    range_in_row_ = 0;
     set_cmd(0, 0, 0);
     if (leg_.last && have_target_) {
       const double bearing = std::atan2(target_y_ - pose_.y, target_x_ - pose_.x);
@@ -895,6 +912,19 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     g.by = static_cast<float>(cy - ux * 0.15);
     g.r = static_cast<float>(cfg_.stuck_mark_r_m);
     if (n_nogo_ < kMaxNoGo) nogo_[n_nogo_++] = g;
+    // The sonar stops a leg that the map says is clear (a table's leg is a few cells, a wall less than the sonar's stop
+    // distance away): the same frontier again, from a few centimetres off the same place, stops again. The second time in a
+    // row, the frontier it was for is given up (looked at: the planner goes to another one).
+    if (++range_in_row_ >= 2 && have_target_ && n_ex_ < kMaxExhausted) {
+      Wedge w;
+      w.x = static_cast<float>(target_x_);
+      w.y = static_cast<float>(target_y_);
+      w.r = static_cast<float>(cfg_.look_r_m);
+      w.heading = 0;
+      w.half_angle = static_cast<float>(kPi);
+      exhausted_[n_ex_++] = w;
+      note("explore: stopped by the sonar again on the way to the same frontier: giving that frontier up");
+    }
     have_target_ = false;
   }
 
@@ -946,6 +976,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool blind_ = false;
   int blind_legs_ = 0;
   int lost_backoffs_ = 0;
+  int lost_resweeps_ = 0;
   bool backing_from_lost_ = false;
   double cmd_lin_ = 0, cmd_ang_ = 0, cmd_pan_ = 0;
   ExploreStats stats_;
@@ -960,6 +991,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   Leg leg_;
   double leg_sx_ = 0, leg_sy_ = 0, leg_hdg_ = 0, leg_len_ = 0;
   int aborted_in_row_ = 0;
+  int range_in_row_ = 0;  // sonar stops since a leg was last driven to its end
 
   // turning
   double turn_target_ = 0, turn_ref_heading_ = 0, stalled_at_cap_ = 0;

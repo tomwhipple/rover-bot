@@ -123,6 +123,10 @@ struct CoreConfig {
   std::int64_t result_wait_ns = 60000000;  // a result is given up on waiting for the next State after this
   OdomConfig odom;                         // the odometry filter's (odometry.hpp)
   double pack_default_v = 9.0;             // the pack voltage when a State carries none
+  // TWIN ONLY (--sim-sensors with --sim-true-pose, refused unless slam_odom_profile = twin): the pose the filter
+  // reports is replaced by the twin's true pose, in the frame of its start, from the 0xF0 "truth" samples the twin
+  // sends. It bounds what the explorer and the mapper can do with a perfect pose (docs/2026-12-06-explorer-twin.md).
+  bool sim_true_pose = false;
 };
 
 }  // namespace slam

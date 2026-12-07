@@ -289,7 +289,7 @@ class SlamRig:
 
 def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, jpeg_gray=False,
                  wheel_mismatch=None, pan_noise=0.0, service=False, on_bus_ready=None, quiet=False, slam_conf=None,
-                 slam_args=(), during=None):
+                 slam_args=(), during=None, sensors=False, twin_extra=()):
     """Runs one scenario in real time and returns {"out": its directory, "ns": the bus namespace, "end": the
     twin's end pose}. `service` runs roverslam as the unit on the Pi does (no recording, the bus required);
     otherwise it records to OUTDIR/SCENARIO/rec. `on_bus_ready(ns, endpoints)` is called once roverd's session
@@ -321,6 +321,10 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
                 "--pan-noise", str(pan_noise)]
     if jpeg_gray:
         twin_cmd.append("--jpeg-gray")
+    if sensors:  # the twin's simulated gyro (rover_twin.py SimSensors) through roverslam's --sim-sensors; the recording has it
+        twin_cmd += ["--sim-sensors", str(out / "sim_sensors.bin")]
+        slam_args = (*slam_args, "--sim-sensors", str(out / "sim_sensors.bin"))
+    twin_cmd += list(twin_extra)
     if "pan_kp" in sc:
         twin_cmd += ["--pan-kp", str(sc["pan_kp"])]
     procs = []
@@ -414,6 +418,7 @@ def main():
     ap.add_argument("--jpeg-gray", action="store_true", help="grey JPEGs (smaller; the front end decodes grey)")
     ap.add_argument("--wheel-mismatch", type=float, default=None)
     ap.add_argument("--pan-noise", type=float, default=0.0)
+    ap.add_argument("--sensors", action="store_true", help="the twin's simulated gyro (needs slam_odom_profile=twin: it is set)")
     ap.add_argument("--service", action="store_true",
                     help="run roverslam as the service does (no recording, the bus required) instead of recording")
     args = ap.parse_args()
@@ -425,7 +430,8 @@ def main():
         ap.error("SCENARIO (see --list) and OUTDIR")
     run_scenario(args.scenario, args.outdir, roverd=args.roverd, roverslam=args.roverslam, lib=args.lib,
                  jpeg_quality=args.jpeg_quality, jpeg_gray=args.jpeg_gray, wheel_mismatch=args.wheel_mismatch,
-                 pan_noise=args.pan_noise, service=args.service)
+                 pan_noise=args.pan_noise, service=args.service, slam_conf=TWIN_CAMERA if args.sensors else None,
+                 sensors=args.sensors)
     return 0
 
 
