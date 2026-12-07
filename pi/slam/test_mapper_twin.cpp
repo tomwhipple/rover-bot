@@ -157,9 +157,9 @@ int main() {
       std::printf("       camera changed: %zu solid cells made free (sonar did not call them free), %zu cells made occupied (%zu of them solid)\n", made_free, made_occ,
                   made_occ_solid);
       const FloorStats& fs = mapper.floor()->stats();
-      // Measured 2026-12-06 (docs/2026-12-06-floor-follower.md): 12, 11, 3, 4 solid cells made free; 3, 0, 0, 0 made occupied. The bounds are
-      // those with a little margin: the camera is held to not making more of the dangerous error than it did.
-      check(made_free <= (std::string(c.name) == "map_a" ? 16u : 6u), "solid cells the camera made free", static_cast<double>(made_free), 16);
+      // Measured 2026-12-06 (docs/2026-12-06-floor-follower.md): 0, 0, 3, 1 solid cells made free; none made occupied. The bound is those
+      // with a little margin: the camera is held to not making more of the dangerous error than it did.
+      check(made_free <= 5, "solid cells the camera made free", static_cast<double>(made_free), 5);
       check(made_occ <= 6, "cells the camera made occupied", static_cast<double>(made_occ), 6);
       check(fs.used >= 20, "frames the camera put on the map", static_cast<double>(fs.used), 20);
       std::printf("       camera: %llu frames put on the map, %llu skipped by gates, %llu foot marks, %llu free cells\n", static_cast<unsigned long long>(fs.used),
@@ -181,7 +181,7 @@ int main() {
     check(st.used >= c.min_used, "readings used", static_cast<double>(st.used), static_cast<double>(c.min_used));
     if (!c.true_pose) continue;  // see the note by kCases: the filter-pose numbers are printed, not asserted
     check(s.axis_recall10 >= c.min_axis_recall10, "axis recall within 10 cm", s.axis_recall10, c.min_axis_recall10);
-    check(s.false_frac <= c.max_false_frac + (cam != 0 ? 0.06 : 0.0), "false occupied share", s.false_frac, c.max_false_frac);
+    check(s.false_frac <= c.max_false_frac, "false occupied share", s.false_frac, c.max_false_frac);
     check(s.thick_p90_cm <= c.max_thick_p90_cm, "wall thickness p90", s.thick_p90_cm, c.max_thick_p90_cm);
     check(s.occupied >= c.min_occupied, "occupied cells", static_cast<double>(s.occupied), static_cast<double>(c.min_occupied));
   }

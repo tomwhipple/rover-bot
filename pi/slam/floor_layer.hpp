@@ -13,10 +13,10 @@
 // -8 and treats +8 and above as occupied (grid_planner.hpp), and what hurts is a cell called free that is not. Added into one
 // byte, a camera that sees "floor" through a glass door, a chair's thin leg or something above its view would pay down the sonar's
 // mark; kept apart, the rule says what the camera may and may not do:
-//   * camera free (< 0) adds to a cell that is unknown, free or weakly marked by the sonar (< hold_at, 24): the sonar's wide arcs
-//     are sharpened where the camera looked and saw floor. The weak marks (a reading's arc when no window could be placed: +1 or
-//     +2 a reading) are the rings and wedges of the real-floor maps, and are what the camera carves.
-//   * a cell the sonar holds at hold_at or more (a window's arc: an object seen to be there from a sweep) is NEVER lowered by
+//   * camera free (< 0) adds to a cell that is unknown, free or weakly marked by the sonar (< hold_at, 8): the sonar's wide arcs
+//     are sharpened where the camera looked and saw floor, and only within max_mark_m (1 m) of the camera. The weak marks (a
+//     reading's arc when no window could be placed: +1 or +2 a reading) are the rings and wedges of the real-floor maps.
+//   * a cell the sonar holds at hold_at (8, the planner's occupied) or more is NEVER lowered by
 //     the camera. Only the sonar's own later free readings carve it, as before.
 //   * camera foot (> 0) adds to any cell: more occupied, never less. A false foot (a board's edge, a shadow) therefore costs
 //     driving room, not safety; and a foot is weak (+3 a frame at best, up to +12), so one frame does not make an obstacle
@@ -69,7 +69,10 @@ struct FloorConfig {
   double lens_height_m = 0.165;    // used for sigma(x); the camera model's height when the layer is made
   int free_w0 = 4, foot_w0 = 3;    // a frame's evidence at full weight
   int cam_lo = -24, cam_hi = 12;
-  int hold_at = 24;                // a sonar cell at or above this is never lowered by the camera
+  int hold_at = 8;                 // a sonar cell at or above this is never lowered by the camera (8: what the planner already treats as occupied)
+  // Nothing is marked beyond this distance (m): a 1 degree tilt error is 11 cm (two cells) here and 45 cm at 2 m, and a dark skirting or a
+  // low base taken for floor moves the foot to about twice the wall's distance (the twin's exploration run, docs/2026-12-06-floor-follower.md).
+  double max_mark_m = 1.0;
   double cell_m = 0.05;
   // What a frame has to be.
   double blur_dps = 30.0;          // the body's turn or the head's pan faster than this: no frame (smear of a pixel at half size at 15 fps)
@@ -362,7 +365,7 @@ class FloorLayer {
       for (int ix = ix0; ix <= ix1; ++ix) {
         const double dx = (static_cast<double>(ix) + 0.5) * cell - cx0, dy = (static_cast<double>(iy) + 0.5) * cell - cy0;
         const double xa = dx * cph + dy * sph, yl = -dx * sph + dy * cph;
-        if (xa < geom_.d_near[0] || xa >= geom_.d_far[geom_.rows - 1]) continue;
+        if (xa < geom_.d_near[0] || xa >= geom_.d_far[geom_.rows - 1] || xa > cfg_.max_mark_m) continue;
         double u = 0, v = 0;
         if (!geom_.cam.floor_to_pixel(xa, yl, &u, &v)) continue;
         const int band = static_cast<int>(std::floor((u - geom_.x0) / geom_.band_w));

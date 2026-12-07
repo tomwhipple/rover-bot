@@ -7,11 +7,15 @@ follower), `floor_layer.hpp` (geometry to the map, the camera layer, the fusion)
 
 **Summary.** The camera now says where the floor is, per column, and the map takes it. On the real floor the follower puts the foot
 where the frames show the wall's skirting, the bin's base and the desk's legs for about 85 % of the columns by eye, calls floor an
-obstacle (stops early) for about 13 %, and calls an obstacle floor (runs on) for about 1.5 %. On the twin, with the true pose, the
-camera adds almost nothing to the sonar map's scores and made 3 to 12 solid cells free that the sonar had not called free. That is the
-dangerous direction, and it is why **`roverslam --floor` is off by default** and the sonar keeps the last word (below). What is not
-established is listed at the end: the real recordings barely move, so learning from the floor the rover drove over never ran on real
-data, and nothing here has run on the Pi.
+obstacle (stops early) for about 13 %, and calls an obstacle floor (runs on) for about 1.5 %. On the twin the camera's marks, as first
+designed (full weight to 0.7 m, falling beyond, the sonar held at 24), **erased walls**: in a whole exploration run the share of
+free cells that are not free in the world went from 24 % to 52 %, because a dark skirting board taken for floor paints free floor
+through the wall. The design was changed (nothing marked beyond 1 m, the sonar held at the planner's 8) and the same run then gave
+28 % (24 % without the camera), coverage 97 % against 95 %, 95 % of the room reached in 60 s against 240 s, no contacts; the tours'
+scores are unchanged to the cell and 0 to 3 solid cells were made free. The gain is therefore small and what it costs is
+margin, and `roverslam --floor` is **off by default** (below). What is not established is listed at the end: the real recordings
+barely move, so learning from the floor the rover drove over never ran on the real floor, one exploration pair is not a result,
+and nothing here has run on the Pi.
 
 ## Method
 
@@ -63,7 +67,10 @@ Frames are taken at most once in 0.25 s.
 
 A foot at image row v is at ground distance x = h f / (v - cy). A tilt error e moves it by sigma(x) = x^2 e / h. With the level-by-eye
 camera (e = 1 deg, rover-bot#39) that is **3 cm at 0.5 m, 11 cm at 1 m, 45 cm at 2 m**. A 5 cm cell can be trusted while sigma is at
-most a cell: **to about 0.7 m**. So every mark's weight is full out to 0.7 m and falls as cell / sigma(x) beyond it (0.2 at 2 m).
+most a cell: **to about 0.7 m**. So every mark's weight is full out to 0.7 m and falls as cell / sigma(x) beyond it, and **nothing is
+marked beyond 1.0 m** (`max_mark_m`: sigma is 11 cm, two cells, there). The hard cap came from the twin's exploration run (below): the
+weights alone let a camera that took a dark skirting board for floor paint free floor through the wall, because a point 8 cm up the
+wall projects to about twice the wall's distance whatever the tilt, and the small weights add up over many frames.
 
 For each cell of the camera's fan (its bearing from the pan, the pose and the camera model; its distance from the cell's place) the
 layer finds the band and the cell row the cell projects to, then:
@@ -79,7 +86,8 @@ layer finds the band and the cell row the cell projects to, then:
 The mapper holds three grids when the camera is on: `sonar_` (what it always made), `cam_` (the camera layer), and the published grid
 `grid_` (the **fusion**; the tiles on the bus, the planner, the frontier finder, the saved map all read it, so the tile format and
 every reader are unchanged). The fusion of one cell (`floor_fuse`) is: the sum of the two, **except that the camera's free never
-lowers a sonar cell that is already at 24 or more** (the map image's and the score's "occupied"). A camera foot always adds. With the camera off
+lowers a sonar cell that is already at 8 or more** (the planner's "occupied"; it was 24, the image's, in the first design, and the
+exploration run below shows why that was too weak). A camera foot always adds. With the camera off
 there is one grid and the mapper is bit-identical to before.
 
 Why a separate layer fused this way and not the camera's evidence written into the sonar's cells: (1) the camera must **not erase a
@@ -88,7 +96,7 @@ beyond the camera's reach. (2) The camera's marks are weak, level-limited (-24 t
 cannot saturate or flip a sonar cell by accumulating. (3) The planner reads occupied at +8 or more and free at -8 or less: a camera
 foot alone (up to +12) is occupied to the planner and **not** drawn as occupied in the map image (24), so the planner is the more
 careful reader; a camera free alone (to -24) is free to the planner. (4) Each layer can be seen on its own (`slam-replay --floor`
-writes `OUT/sonar` and `OUT/camera`). The cost is that sonar marks below 24 can be carved by the camera: that is the sharpening of
+writes `OUT/sonar` and `OUT/camera`). The cost is that sonar marks below 8 can be carved by the camera: that is the sharpening of
 the wide arcs, and also where the dangerous error comes from (see the twin).
 
 ## Evidence on real frames
@@ -130,19 +138,20 @@ Causes, by kind:
   walked up its white face for 2 or 3 bands, to its top edge); cardboard boxes' pale faces at floor-05's frames' left side (the foot at
   the box's top flap and not at its base for a band or two); a cable crossing pale carpet is the right size to be missed. These
   stay "floor" in the camera layer; the sonar sees these boxes and binders (they are higher than the beam) and the fusion does not
-  let the camera lower a sonar cell that is held at 24 or more.
+  let the camera lower a sonar cell that is held (at 8 or more in the final design).
 * **Blur**: a pivot frame of floor-04 and one of floor-05 went through the blur gate (30 deg/s, the gate is on the body's turn plus the
   pan's rate, and the image is a frame behind) and its feet were roughly right anyway. They are not a pass of the gate.
 
-**The maps**, with and without the camera: `~/rover-data/maps/2026-12-06/floor/<recording>/side.png` is **sonar only | camera + sonar
+(The counts were made with the first design. The follower's decisions did not change after; only the marks did, below.)
+
+**The maps**, with and without the camera (the pictures were remade with the final design): `~/rover-data/maps/2026-12-06/floor/<recording>/side.png` is **sonar only | camera + sonar
 (the published, fused map) | the camera's layer alone**, at 8 pixels a cell, for floor-02, -03, -04-pivots, -05-straight and -06-wander50
 (`fused-big.png`, `sonar-big.png`, `camera-big.png` are the three alone; `summary.txt` has the counts). Looking at them: the fused map
 is the sonar's with faint texture inside the free area (the camera's free, sharpening the arc-edge a little), the sonar's arcs and
 wedges are still there, and **the camera's feet do not show as walls or furniture feet in the picture**: a foot is +3 a frame up to +12,
-and the picture draws only 24 and up as occupied. In the camera's own layer the floor's reach is a patch about 1 to 1.5 m deep (the
-weights fall past 0.7 m; the wall in these rooms is 2 to 3 m away, where a tilt error is more than 45 cm and the follower says so by
-marking nothing). So on this evidence the camera does not turn the sonar's rings into walls; to the planner (+8) its feet are
-obstacles, and its free floor is free.
+and the picture draws only 24 and up as occupied. In the camera's own layer the floor's reach is a patch at most 1 m deep (nothing
+is marked beyond; the wall in these rooms is 2 to 3 m away). So on this evidence the camera does not turn the sonar's rings into walls;
+to the planner (+8) its feet are obstacles, and its free floor is free.
 
 ## Evidence on the twin
 
@@ -151,37 +160,72 @@ floor** and **grey checker or noise-textured walls**, a table with four dark leg
 (carpet noise), which makes the follower's texture feature work harder than on the real floor; there is **no chroma at all**, so the
 brightness-normalised chroma feature is idle. The walls and the floor differ in brightness and texture, enough for the follower to
 find their base. So the twin test is not "too easy" in the way a flat-coloured floor would be, but it is **too easy where colour and
-shadow matter** and **too hard where its noisy carpet fools the texture limit** (below: stops early on carpet noise). The other
-builder's branch (`feat/46-explorer-twin-fidelity`) had not landed when I measured; its textured walls would change these numbers.
+shadow matter** and **too hard where its noisy carpet fools the texture limit** (below: stops early on carpet noise). These are the
+plain worlds; the `*_lived` worlds of #46 (landed, main 700af5f) are in the next sub-section and are the more realistic.
 
 `test_mapper_twin` (map_a, tuned on; map_b, held out), true pose, the same scores as the sonar map's, sonar only against sonar + camera
 (printed by the test; the camera cases are asserted):
 
-| clip, pose | camera | occupied cells | false occupied | axis recall (10 cm) | wall thickness p90 | solid cells marked free* |
+| clip, pose | camera | occupied cells | false occupied | axis recall (10 cm) | wall thickness p90 | solid cells made free by the camera |
 |---|---|---|---|---|---|---|
-| map_a, true | off | 36 | 5.6 % | 92.7 % | 8.8 cm | 58 of 764 |
-| map_a, true | **on** | 39 | **12.8 %** | 92.7 % | 8.8 cm | 70 of 1455 |
-| map_b, true | off | 37 | 18.9 % | 21.7 % | 12.5 cm | 204 of 1161 |
-| map_b, true | **on** | 37 | 18.9 % | 21.7 % | 12.5 cm | 207 of 1401 |
-| map_a, filter pose | off / on | 16 / 16 | 12.5 / 12.5 % | 49.1 / 49.1 % | 8.8 / 8.8 cm | 0 of 608 / 11 of 1455 |
-| map_b, filter pose | off / on | 20 / 20 | 35.0 / 35.0 % | 47.8 / 47.8 % | 8.8 / 8.8 cm | 120 of 987 / 122 of 1401 |
+| map_a, true | off | 36 | 5.6 % | 92.7 % | 8.8 cm | |
+| map_a, true | on, final design | 36 | 5.6 % | 92.7 % | 8.8 cm | 0 |
+| map_a, true | on, first design | 39 | 12.8 % | 92.7 % | 8.8 cm | 12 |
+| map_b, true | off | 37 | 18.9 % | 21.7 % | 12.5 cm | |
+| map_b, true | on, final design | 37 | 18.9 % | 21.7 % | 12.5 cm | 3 |
+| map_a, filter pose | off / on (final) | 16 / 16 | 12.5 / 12.5 % | 49.1 / 49.1 % | 8.8 / 8.8 cm | 0 |
+| map_b, filter pose | off / on (final) | 20 / 20 | 35.0 / 35.0 % | 47.8 / 47.8 % | 8.8 / 8.8 cm | 1 |
 
-\* **Truly occupied cells marked free**: cells whose centre is inside a world shape or within half a cell of its face, that the map
-calls free (planner's free, -8 or lower). It is counted over the map's tiles, and the camera makes the map's tiles bigger, so the
-second figure has to be read against what the sonar-only layer called free. The cleaner measure, which the test prints: **solid
-cells the camera made free that the sonar's own layer had not called free: 12 (map_a, true pose), 11 (map_a, filter), 3 (map_b, true),
-4 (map_b, filter)**; cells the camera made occupied that the sonar had not: 3 on map_a (true pose; **none** of them solid: three more
-false occupied cells, which is the 5.6 % to 12.8 %), none elsewhere. The camera put 32 and 40 frames on the map (45 and 42 skipped:
-blur and model mismatch).
+**Truly occupied cells marked free** (new in `map_score.hpp`, and printed by `test_mapper_twin`): cells whose centre is inside a world
+shape or within half a cell of its face, that the map calls free (planner's free, -8 or lower). The sonar alone already calls many
+of them free (58 of 764 on map_a, 204 of 1161 on map_b: its free cone is carved up to the surface of thick walls), so the figure that
+matters is the **cells the camera made free that the sonar's own layer had not**, the last column. The camera made no cell occupied
+that the sonar had not in the final design (3 in the first). It put 32 and 40 frames on the map (45 and 42 skipped: blur and model
+mismatch). The first design's 12 were the table's four dark legs: **the follower runs through them to the wall behind** (their grey
+and texture sit inside the dark carpet's model; a leg is one or two bands wide), and the sonar had marked them only weakly. An
+object whose appearance is inside the floor model is not seen: the same run-on as the real frames' pale boxes. The final design
+(sonar held at 8, nothing beyond 1 m) takes the legs' marks away because most of them are beyond 1 m or held by the sonar. The follower
+also stops early at random places in the twin's noisy carpet (`frames/twin-map_a.png`).
 
-What the twin says: the camera does not sharpen the sonar's scores (recall and thickness are unchanged: the sonar's recall is on
-the axis points, which the camera's marks do not touch), it adds 3 false occupied cells on map_a (the foot at a carpet-noise stop),
-and it **made 3 to 12 solid cells free**. Looking at the overlays (`frames/twin-map_a.png`): the follower stops early at random places in the
-twin's noisy carpet (a foot a few cells ahead of nothing), and **runs through the table's four dark legs to the wall behind them**
-(the legs' grey and texture sit inside the dark carpet's model; a leg is 1 or 2 bands wide). The legs are the cells made free. The
-sonar did not mark all of them at 24 or more (it saw them in a sweep or two), so the camera's free carved them. This is the same
-run-on as the real frames' pale boxes: **an object whose appearance is inside the floor model is not seen**. It is also why the free
-carve is limited to cells below 24 and why the camera cannot raise a cell alone above its +12 clamp.
+What the twin says: the camera does not sharpen the sonar's scores (recall and thickness are unchanged: they are the axis points,
+which the camera's marks do not touch); at best it is neutral.
+
+### The lived worlds, with the gyro (after rebasing on #46's twin fidelity, main 700af5f)
+
+The plain worlds above are the hard case (grey, no skirting). The `doorway_lived` world (colour: blue and green checks, brick, plaster,
+skirting boards, a brown table with four legs) was toured as `tour_a` and `tour_b` (`sim/slam_drive.py tour_a_lived|tour_b_lived
+--sensors`, new scenarios, 62 and 45 s, the twin's gyro in the recording), replayed with `slam-replay --conf slam.conf --truth ...
+--world doorway.walls [--true-pose] [--floor]`. Frames looked at: `~/rover-data/maps/2026-12-06/floor/frames/lived-tour_a.png`: the feet land
+on the skirting and at the table's legs' bases, the bands between legs go to the skirting; the back pair's legs are partly
+run on (two bands cyan). The follower learned 106 patches by the sonar's certificate and 26 by driving over them: **the driven-over
+learning does fire here**.
+
+Final design (first design in brackets where it was different); "solid cells" are all cells on or inside a shape in the map's tiles
+(920 on tour_a, 1161 on tour_b); the sonar alone calls 214 to 246 of them free, so the camera's figure is the difference:
+
+| tour, pose | camera | occupied | false occupied | axis recall 10 cm | thickness p90 | solid cells marked free | camera frames used |
+|---|---|---|---|---|---|---|---|
+| tour_a_lived, true | off | 86 | 2.3 % | 83.8 % | 8.8 cm | 246 | |
+| tour_a_lived, true | on | 86 [89] | 2.3 % | 83.8 % | 8.8 cm | 247 (+1) [+40] | 108 of 236 |
+| tour_a_lived, filter + gyro | off | 65 | 3.1 % | 67.6 % | 8.8 cm | 231 | |
+| tour_a_lived, filter + gyro | on | 65 [70] | 3.1 % | 67.6 % [69.4] | 8.8 cm | 228 (-3) [+21] | 112 of 236 |
+| tour_b_lived, true | off | 66 | 4.5 % | 72.7 % | 8.8 cm | 214 | |
+| tour_b_lived, true | on | 67 [68] | 4.5 % | 72.7 % | 8.8 cm | 214 (0) [+1] | 69 of 173 |
+| tour_b_lived, filter + gyro | off | 55 | 9.1 % | 67.3 % | 8.8 cm | 220 | |
+| tour_b_lived, filter + gyro | on | 58 [57] | 10.3 % [10.5] | 67.3 % | 8.8 cm | 217 (-3) [+3] | 70 of 173 |
+
+The camera changes the sonar's scores by under 2 points either way and makes no solid cell free beyond one. As on the plain world:
+**no gain in the scores**; its safety margin is now the sonar's. That the follower's feet are right in the frames and the scores no
+better says the sonar map's limits here are its pose and its arcs, which a free-floor layer within 1 m does not sharpen.
+
+**An exploration run, with and without the camera** (`sim/explore_run.py doorway_south_east OUT --lived --sensors gyro [-- --floor]`, the
+explorer driving, the filter's pose with the gyro, real time; a pair only, so it is not a result): without 95.0 % coverage in 249 s,
+`false_free` 24.3 %, 95 % reached at 240 s; **with the first design 99.1 % in 289 s, `false_free` 51.6 %**, the walls mostly gone from
+the map (`~/rover-data/maps/2026-12-06/floor/lived/explore-on-first-design-path.png` against `explore-off-path.png`); **with the final
+design 97.2 % in 319 s, `false_free` 28.1 %, 95 % reached at 60 s**, no contacts in any of the three
+(`explore-on-final-path.png`). The camera's free floor, where it is marked, lets the explorer finish its frontiers sooner; the
+`false_free` rise from 24 % to 28 % is the margin it spends. The live path (the frame thread's ring, `rs-map`'s decoder) ran in the
+two camera runs: in the first, 1076 frames taken, 419 followed, none dropped by the ring, none failed to decode.
 
 ## Cost
 
@@ -225,8 +269,9 @@ band by band, exactly.
   planner read the fused grid: **the format is unchanged**. It does not touch `rover.conf` (there is no key).
 * `slam-replay --map OUT --floor [--floor-param K=V ...] [--floor-overlay DIR --floor-every N]`: the same feed as a frame tap; `OUT/map.png`
   is the fused map, `OUT/sonar`, `OUT/camera` the layers.
-* **Off by default, because** (1) the twin says it makes the dangerous error (3 to 12 solid cells free; the table's legs, a pale object
-  on pale carpet on the real floor); (2) the real evidence is the 44 frames above and 5 recordings that barely move (path lengths
+* **Off by default, because** (1) the first design erased walls on the twin and the fix (nothing beyond 1 m, the sonar held at 8) was
+  made on the strength of one exploration run; the error is the follower's blind spot (dark skirting and legs inside the floor model;
+  pale objects on pale carpet on the real floor) and is only bounded, not removed; (2) the real evidence is the 44 frames above and 5 recordings that barely move (path lengths
   0.2 to 3 m) so the driven-over learning, the only way the model gets another floor than the carpet it started on, never fired on
   real data (once, on floor-06); (3) no run on the Pi; (4) its gain, a sharper free area, is small in the pictures. The camera should
   be on when the planner needs the sharper free area or the narrow gaps, after a first run on the real floor with the rover driving.
@@ -234,7 +279,7 @@ band by band, exactly.
 ## What is not established
 
 * Anything on the Pi: the cost is a ratio; the Pi's turbojpeg decode (`tj_decoder.cpp`) is compiled by the cross-build, not here; no
-  `roverslam --floor` run live. **Needs the real Pi** (and the rover powered on): a drive with `--floor`, the printed status, the
+  `roverslam --floor` run live on the Pi (it ran live on the twin through `sim/explore_run.py`). **Needs the real Pi** (and the rover powered on): a drive with `--floor`, the printed status, the
   ring's drops, `rs-map`'s load.
 * Learning from driving over a flat patch on the real floor: the recordings do not drive enough. The twin's four learns by driving
   (map_a) show it fires; whether a board is learned on the lab floor is not shown.
