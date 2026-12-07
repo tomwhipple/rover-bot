@@ -123,11 +123,11 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	    PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/bad.conf" ./pi/rover snap >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: drive_trim = $$v should exit 1"; exit 1; }; done && \
 	  for v in 0 300 -300 -25; do printf 'drive_trim = %s\n' "$$v" > "$$t/ok.conf"; \
 	    PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/ok.conf" ./pi/rover snap >/dev/null 2>&1 || { echo "FAIL: drive_trim = $$v should load"; exit 1; }; done && \
-	  for kv in slam_gyro_sign=2 slam_gyro_sign=0 slam_pan_sign=-2 slam_cam_calibrated=2 slam_cam_height_mm=10 slam_cam_focal_px=50 slam_cam_tilt_decideg=601 \
+	  for kv in slam_gyro_sign=2 slam_gyro_sign=0 slam_pan_sign=-2 slam_cam_calibrated=2 slam_cam_height_mm=10 slam_cam_focal_px=50 slam_cam_tilt_decideg=601 slam_cam_roll_decideg=301 \
 	            slam_gyro_gap_ms=5 slam_pan_lag_ms=501 slam_cv_threads=5 slam_cv_threads=-1 slam_cam_height_mm=-5 \
 	            slam_wheel_lag_ms=501 slam_wheel_lag_ms=-1 slam_track_mm=10 slam_cam_ahead_mm=600; do printf '%s\n' "$${kv%%=*} = $${kv#*=}" > "$$t/bad.conf"; \
 	    PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/bad.conf" ./pi/rover snap >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: $$kv should exit 1"; exit 1; }; done && \
-	  for kv in slam_gyro_sign=-1 slam_pan_sign=-1 slam_cam_tilt_decideg=-80 slam_cam_height_mm=300 slam_cam_calibrated=1 slam_pan_lag_ms=-45 slam_cv_threads=0 slam_cv_threads=4 \
+	  for kv in slam_gyro_sign=-1 slam_pan_sign=-1 slam_cam_tilt_decideg=-80 slam_cam_roll_decideg=10 slam_cam_height_mm=300 slam_cam_calibrated=1 slam_pan_lag_ms=-45 slam_cv_threads=0 slam_cv_threads=4 \
 	            slam_wheel_lag_ms=0 slam_wheel_lag_ms=500 slam_track_mm=190 slam_cam_ahead_mm=100; do \
 	    printf '%s\n' "$${kv%%=*} = $${kv#*=}" > "$$t/ok.conf"; \
 	    PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/ok.conf" ./pi/rover snap >/dev/null 2>&1 || { echo "FAIL: $$kv should load"; exit 1; }; done

@@ -36,6 +36,7 @@ struct CameraConfig {
   // faces straight out; not calibrated (rover-bot#39). The twin sets its own true geometry.
   double height_m = 0.165;
   double tilt_deg = 0.0;
+  double roll_deg = 0.0;    // about the optical axis (positive: the image's right side down); station matching only (the floor fit assumes 0)
   bool calibrated = false;  // true only when height and tilt come from a calibration
 };
 

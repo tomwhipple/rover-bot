@@ -303,7 +303,8 @@ inline bool ransac(const std::vector<RayMatch>& ms, const std::vector<char>* ski
     if ((skip == nullptr || !(*skip)[i]) && std::fabs(ms[i].a.z) + std::fabs(ms[i].b.z) > 0.02) pool.push_back(i);  // rays on the horizon say nothing
   if (pool.size() < 2) return false;
   best->inliers = -1;
-  for (int it = 0; it < p.iterations; ++it) {
+  int limit = p.iterations;  // adaptive: with the inlier share w seen so far, 99.9 % of two-match samples are all inliers after log(0.001) / log(1 - w^2)
+  for (int it = 0; it < limit; ++it) {
     const std::size_t i = pool[rng->below(pool.size())];
     const std::size_t j = pool[rng->below(pool.size())];
     if (i == j) continue;
@@ -321,6 +322,10 @@ inline bool ransac(const std::vector<RayMatch>& ms, const std::vector<char>* ski
           best->inliers = c;
           best->delta = ds[k];
           best->alpha = alpha;
+          const double w = static_cast<double>(c) / static_cast<double>(pool.size());
+          const double w2 = w * w;
+          if (w2 > 0.02 && w2 < 0.999) limit = std::min(limit, std::max(40, static_cast<int>(std::ceil(6.9 / -std::log(1.0 - w2)))));
+          else if (w2 >= 0.999) limit = std::min(limit, 40);
         }
       }
     }
