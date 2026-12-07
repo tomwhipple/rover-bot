@@ -22,6 +22,7 @@ import os
 import pathlib
 import subprocess
 import sys
+from typing import Any
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -85,7 +86,7 @@ def main():
     scens = [s for s in args.scenarios.split(",") if s]
     todo = [(s, k) for k in range(args.runs) for s in scens]
     if not args.no_drive:
-        running = []
+        running: list[Any] = []
         queue = list(todo)
         t0 = time.monotonic()
         while queue or running:
