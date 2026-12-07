@@ -61,7 +61,7 @@ class Writer {
   void sint32_field(std::uint32_t field, std::int32_t v) {
     if (v == 0) return;
     tag(field, 0);
-    varint(static_cast<std::uint32_t>((static_cast<std::uint32_t>(v) << 1) ^ static_cast<std::uint32_t>(v >> 31)));
+    varint(static_cast<std::uint32_t>((static_cast<std::uint32_t>(v) << 1) ^ (v < 0 ? 0xFFFFFFFFu : 0u)));  // zigzag: the sign fills the word
   }
   // A bytes field: its length and the bytes (nothing when n = 0, the proto3 default).
   void bytes_field(std::uint32_t field, const unsigned char* data, std::size_t n) {

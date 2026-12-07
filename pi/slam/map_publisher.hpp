@@ -204,7 +204,8 @@ class MapPublisher {
     std::size_t n = 0;
     for (std::size_t i = 0; i < used_; ++i)
       if (full || tiles_[i].rev > base) order_[n++] = static_cast<std::uint16_t>(i);
-    std::sort(order_.get(), order_.get() + n, [&](std::uint16_t a, std::uint16_t b) {
+    std::uint16_t* const ord = order_.get();
+    std::sort(ord, ord + n, [&](std::uint16_t a, std::uint16_t b) {
       return tiles_[a].ty != tiles_[b].ty ? tiles_[a].ty < tiles_[b].ty : tiles_[a].tx < tiles_[b].tx;
     });
     const std::size_t parts = n == 0 ? 1 : (n + kTilesPerPart - 1) / kTilesPerPart;

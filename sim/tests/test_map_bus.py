@@ -32,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+from typing import Any
 
 import numpy as np
 import pytest
@@ -183,7 +184,7 @@ class Run:
         self.scenario = scenario
         self.tap = MapTap(capture)
         self.dump = tmp_path / ("dump_" + scenario)
-        self.drive = None
+        self.drive: Any = None
         try:
             self.drive = slam_drive.run_scenario(scenario, str(tmp_path), roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB),
                                                  jpeg_gray=True, jpeg_quality=10, service=False, on_bus_ready=self.tap.start, quiet=True,
@@ -201,7 +202,7 @@ class Run:
 
     def sets(self):
         """The messages grouped by revision and kind: [(revision, [parts])] in arrival order."""
-        out = []
+        out: list[Any] = []
         for m in self.messages():
             if out and out[-1][0] == (m.revision, m.base_revision, m.full) and (m.part or 1) > (out[-1][1][-1].part or 1):
                 out[-1][1].append(m)
