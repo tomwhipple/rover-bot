@@ -199,14 +199,21 @@ Additive messages in robo-control's schema, none of them specific to this rover:
   runs, none when it does not: a pose the filter did not compute is not published as a fresh one, and the
   console shows one older than 2 s as stale), written by `pi/slam/pose_encode.hpp` (a hand-written protobuf
   encoder, no allocation, byte-identical to the library's) and put on the bus by the bus thread, never by
-  `rs-core`. Until a map exists `map_pose` and `odom_pose` are the same pose, `map_id` is empty and
-  `map_revision` 0 (the mapper, #44, sets them). `stamp_ns` is the frame's exposure start on UTC
+  `rs-core`. Until stations and corrections exist (#45) `map_pose` and `odom_pose` are the same pose; `map_id`
+  is the live map's id (`map-YYYYMMDD-HHMMSS` of the start, or `--map-id`) and `map_revision` the revision of
+  the last map message put on the bus (0 before the first). `stamp_ns` is the frame's exposure start on UTC
   (`TIME_BASE_UTC`); `Header.source_time_ns` is the moment of publication. `sources` lists what contributed
   to the frame: `camera` (a floor, far-field or no-motion measurement was used), `imu` (the gyro), `sonar`,
   `wheels` (the wheels were driven); `surface_gains` has `gain_left`, `gain_right` (m/s per volt) and
   `deadband_v`.
 - `robot/<id>/map/tiles`: changed tiles only, compressed, at most once a second; the whole map on
-  request.
+  request. *Built (2026-12-06):* the sonar map runs live in `roverslam` (a thread `rs-map`, fed by `rs-core`
+  in the order the replay uses, so the live map is `slam-replay --map`'s, cell for cell) and the bus thread
+  publishes `MapTiles`: the occupancy layer (int8, log-odds x 10 uncalibrated evidence units, clamp
+  -50..+100, unscaled), `TILE_NONE`, 7 tiles to a message (`parts`), changed tiles at most once a second, a
+  `full` map every 60 s and as the answer to a `MapRequest` query. Measured, with the Pi's cost still to
+  measure: [2026-12-06-map-on-the-bus.md](2026-12-06-map-on-the-bus.md). Not yet: saving the map (#45),
+  other layers, stations, keyframes, objects.
 - `robot/<id>/map/stations`: the station graph, so the path redraws after a correction.
 - `robot/<id>/map/keyframe`: a keyframe exists: its id, pose, pan, capture time and where to
   fetch the JPEG (HTTP, like the cameras; images do not travel on the bus).

@@ -28,6 +28,10 @@ $(ROVERSLAM_BIN): $(_slam_deps) $(ROVERSLAM_BUILD)/.vars
 	cmake --build $(ROVERSLAM_BUILD) --parallel --target roverslam
 	@touch $@
 
+# The replay tool beside roverslam, for sim/tests/test_map_bus.py (it replays the run's recording); nothing without OpenCV.
+$(ROVERSLAM_BUILD)/.replay.stamp: $(ROVERSLAM_BIN)
+	@if [ -n "$(_slam_cv)" ]; then cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-replay && touch $@; fi
+
 roverslam: $(ROVERSLAM_BIN) ## build roverslam here (no JPEG decode without turbojpeg.h) into build/roverslam (ROBO_CONTROL_BUILD=dir: dir/roverslam)
 
 # What the host tests of the slam pieces are built with: the repo's flags, ASan and UBSan, threads.

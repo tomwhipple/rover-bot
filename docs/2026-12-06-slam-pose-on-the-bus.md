@@ -21,7 +21,7 @@ waiting, only the newest is put and the rest are counted (`pose_skipped`: 0 in e
 | `header` | `source_time_ns` UTC at publication, `synced` (the kernel's NTP flag, read once a second), `seq` from 1 |
 | `stamp_ns`, `stamp_clock` | the frame's exposure start on UTC: its boot-clock time plus the offset of the two clocks read together; `TIME_BASE_UTC` |
 | `map_pose`, `odom_pose` | the filter's pose, the same until a map corrects one; x ahead, y left, yaw counter-clockwise, from where the filter started |
-| `map_id`, `map_revision` | empty, 0, until the mapper (#44) exists |
+| `map_id`, `map_revision` | the live map's id and the revision of the last map message put on the bus (empty, 0 before the map was published or with `--no-map`; see 2026-12-06-map-on-the-bus.md) |
 | `covariance` | the filter's 3 x 3 of (x, y, yaw), nine floats |
 | `forward_mps`, `turn_radps` | the filter's speeds |
 | `surface_gains` | `gain_left`, `gain_right` (m/s per volt), `deadband_v` |
