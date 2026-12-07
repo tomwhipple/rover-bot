@@ -180,8 +180,8 @@ struct ExploreConfig {
   bool gyro_hold = true;                 // stop the wheels while the gyro is away, and drive on when it is back (the head, sweeps and settling go on)
   int gyro_resume_frames = 2;            // pose frames in a row with the gyro back before it drives on
   double gyro_wait_s = 9;                // the gyro away this long at rest (the hub's longest gap was 6.5 s) ends the run
-  double gyro_window_s = 30;             // the share of the wanted driving the gyro was away is taken over about this long (a decaying sum)
-  double gyro_min_driven_s = 8;          // ... judged once this much driving was wanted ...
+  double gyro_window_s = 40;             // the share of the wanted driving the gyro was away is taken over about this long (a decaying sum)
+  double gyro_min_driven_s = 20;         // ... judged once this much driving was wanted (8 s ended a twin run on a first burst and a 6 s gap) ...
   double gyro_max_away = 0.85;           // ... and over this share ends the run: the hub is too far gone for this to be exploring (0: no limit)
 
   // Stations.
@@ -229,7 +229,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   };
 
   Explorer(const ExploreConfig& cfg, ExploreSink* sink)
-      : cfg_(cfg), sink_(sink) {
+      : cfg_(cfg), sink_(sink), gyro_(cfg.gyro_window_s) {
     const double cell = 0.05;
     max_cells_ = static_cast<std::size_t>(std::ceil(std::max(cfg_.box_x1 - cfg_.box_x0, cfg_.box_y1 - cfg_.box_y0) / cell)) + 4;
     planner_.reset(new GridPlanner(max_cells_, max_cells_, 32, 4096));
@@ -1209,7 +1209,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::int64_t ba_last_ = 0;
   double out_lin_ = 0, out_ang_ = 0;           // what goes out: the level asked with the controller's raise
   std::int64_t gyro_t_ = 0;
-  GyroWatch gyro_{30.0};
+  GyroWatch gyro_;
   int gyro_good_frames_ = 0;
   bool gyro_held_ = false;
   double gyro_held_s_ = 0;

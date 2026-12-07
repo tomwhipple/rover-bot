@@ -53,6 +53,8 @@ def main():
                    "--sensors", "gyro", "--sim-limit", limit, "--roverslam", exe, "--twin-arg=--seed", "--twin-arg=%d" % seed]
             if gaps != "continuous":
                 cmd += ["--twin-arg=--gyro-gaps", "--twin-arg=" + gaps]
+            if cond.endswith("+off"):  # the explorer as it was: no hold, no limit (the "before" arm, from the same binary)
+                cmd += ["--", "--explore-gyro-hold", "0", "--explore-gyro-max-away", "0"]
             running.append(subprocess.Popen(cmd, stdout=open(d / (name + ".out"), "w"), stderr=subprocess.STDOUT, cwd=HERE, env=dict(os.environ)))
             print("%5.0fs started %s/%s" % (time.time() - t0, cond, name), flush=True)
         time.sleep(2)

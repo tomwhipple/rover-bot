@@ -228,12 +228,12 @@ void test_refusals() {
     Rig d;
     d.wheel_pwm = 70;
     d.gyro_ok = false;
-    d.run(12, true);  // 12 s of driving with the gyro away (a person's drive before the start)
+    d.run(45, true);  // 45 s of driving with the gyro away (a person's drive before the start)
     d.wheel_pwm = 0;
     d.run(1, true);
     d.command(mw::kCmdExplore);
     d.run(0.1);
-    check(!d.st().reply_accepted && d.st().reply_refusal == mw::kRefRobotUnfit && d.st().refusal == mw::kRefRobotUnfit, "the gyro away all of 12 s of driving: refused");
+    check(!d.st().reply_accepted && d.st().reply_refusal == mw::kRefRobotUnfit && d.st().refusal == mw::kRefRobotUnfit, "the gyro away all of 45 s of driving: refused");
     check(std::strstr(d.st().reply_text, "gyro was away 100 %") != nullptr && std::strstr(d.st().end_text, "gyro") != nullptr,
           "with the share in the answer and in the status line");
     Rig h;  // half of it away: not refused
@@ -251,12 +251,12 @@ void test_refusals() {
     Rig f;  // a little driving only (4 s): too little to judge by
     f.wheel_pwm = 70;
     f.gyro_ok = false;
-    f.run(4, true);
+    f.run(12, true);
     f.wheel_pwm = 0;
     f.run(1, true);
     f.command(mw::kCmdExplore);
     f.run(0.1);
-    check(f.st().reply_accepted, "under 8 s of driving seen: not judged");
+    check(f.st().reply_accepted, "under 20 s of driving seen: not judged (a first burst and a 6 s gap are not a verdict)");
   }
   {
     Rig r(false, true);

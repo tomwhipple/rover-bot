@@ -185,7 +185,7 @@ const char* const kUsage =
     "  --explore-blind N   when the camera has lost track and does not recover, go on N legs on the wheels alone at\n"
     "                      the creep (default 0: the run ends; for the twin's blank walls, not for the real rover)\n"
     "  --explore-gyro-hold 0|1   stop the wheels while the gyro is away and drive on when it is back (default 1)\n"
-    "  --explore-gyro-max-away X the run ends when the gyro was away over this share (0 to 1) of the last 30 s of wanted driving\n"
+    "  --explore-gyro-max-away X the run ends when the gyro was away over this share (0 to 1) of the last 40 s of wanted driving (judged after 20 s of it)\n"
     "                      (default 0.85; 0: no limit)\n"
     "  --sim-sensors FILE  TWIN ONLY: the twin's simulated gyro from FILE (sim/rover_twin.py --sim-sensors); needs\n"
     "                      slam_odom_profile = twin and --no-imu, refused otherwise\n"
