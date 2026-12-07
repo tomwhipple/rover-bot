@@ -62,6 +62,7 @@ inline bool set_floor_param(FloorConfig* c, const std::string& kv) {
   else if (k == "cam_lo") c->cam_lo = i;
   else if (k == "cam_hi") c->cam_hi = i;
   else if (k == "hold_at") c->hold_at = i;
+  else if (k == "max_mark_m") c->max_mark_m = d;
   else if (k == "blur_dps") c->blur_dps = d;
   else if (k == "mismatch_min") c->mismatch_min = d;
   else if (k == "cert_clear_m") c->cert_clear_m = d;

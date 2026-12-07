@@ -147,9 +147,10 @@ layer and a careful approach settle those.
 
 *Status (2026-12-06, #44):* built, in `roverslam --floor` (**off by default**) and `slam-replay --map --floor`
 ([docs/2026-12-06-floor-follower.md](2026-12-06-floor-follower.md)). The camera keeps its own layer, fused with the sonar's so that it never
-lowers a sonar cell held at 24 or more; weights are full to 0.7 m and fall with the tilt error beyond. On the real floor: about 85 %
-of columns right by eye, 13 % stopped early, 1.7 % run on (pale objects on pale carpet); on the twin it made 3 to 12 solid cells free,
-which is why it is off. About 0.4 ms a frame on mira, 3 to 5 ms expected on the Pi, four frames a second. Not run on the Pi.
+lowers a sonar cell held at 8 or more (the planner's occupied); weights are full to 0.7 m, fall with the tilt error beyond, and nothing is
+marked past 1 m. On the real floor: about 85 % of columns right by eye, 13 % stopped early, 1.7 % run on (pale objects on pale carpet).
+On the twin its first design erased walls (a dark skirting taken for floor); the fixed one is neutral in the scores and in one exploration
+run reached 95 % in 60 s against 240 s: not enough evidence to turn it on, so it is off. About 0.4 ms a frame on mira, 3 to 5 ms expected on the Pi, four frames a second. Not run on the Pi.
 
 ## Rhythm: drive, stop, sweep
 

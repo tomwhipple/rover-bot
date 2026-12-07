@@ -114,6 +114,10 @@ SCENARIOS: "dict[str, dict[str, typing.Any]]" = {
 # (docs/2026-12-06-slam-odometry-twin.md). Without this roverslam runs on the rover's placeholders.
 # The twin's State and image share a clock (no pan lag), and its motors and floor fit are not the real rover's
 # (OdomConfig::twin()).
+# The tours in the doorway world with skirting boards and posters on its walls (worlds/parts/walldetail.xml; docs/2026-12-06-floor-follower.md).
+SCENARIOS["tour_a_lived"] = dict(SCENARIOS["tour_a"], world="doorway_lived")
+SCENARIOS["tour_b_lived"] = dict(SCENARIOS["tour_b"], world="doorway_lived")
+
 TWIN_CAMERA = {"slam_cam_height_mm": "267", "slam_cam_calibrated": "1", "slam_pan_lag_ms": "0", "slam_odom_profile": "twin"}
 
 
