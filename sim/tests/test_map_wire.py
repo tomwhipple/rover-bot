@@ -1,0 +1,137 @@
+"""The map messages roverslam publishes and reads, byte for byte against robo-control's generated Python classes.
+
+roverslam writes `MapTiles` with a small hand-written encoder (pi/slam/map_encode.hpp, on pb_encode.hpp) and reads
+`MapRequest` with the reader of state_decode.hpp, not the protobuf library. `test_map_publish --emit` prints, for
+126 cases (an empty full map, an empty delta, one tile at the origin, negative and extreme coordinates, the largest
+message, parts left at zero, 120 random messages), the inputs (a tile's 4096 cells as the pattern
+`cell[i] = (i * a + b) mod 256`) and the bytes the encoder made. Here each case is built again as a Python
+`MapTiles` and
+
+  * the C++ bytes parse with the library and give the same message (C++ encodes, Python decodes), and
+  * they are identical to what the library serialises for it (deterministic), so neither side differs in field
+    order, in the omission of default values, or in the zigzag of a tile's coordinates.
+
+The layer spec the cases carry is robo-control's own (`robo.slam.layer_spec("occupancy")`), so a change to what the
+rover's layer is called or how it is scaled in robo-control fails here. The other direction, for `MapRequest`: the
+requests the Python client sends (`Bus.request_all(map_tiles_key, MapRequest(...))`) are read by the C++ reader the
+way they say, and junk is refused.
+"""
+import os
+import pathlib
+import subprocess
+import sys
+
+import pytest
+
+import robo_v1_pb2 as pb
+
+if sys.platform != "linux":
+    pytest.skip("roverslam is a Linux program: its tests run on Linux", allow_module_level=True)
+
+slam = pytest.importorskip("robo.slam", reason="robo-control's Python on PYTHONPATH (make sim-test sets it)")
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
+BIN = pathlib.Path(os.environ.get("MAP_PUBLISH_BIN", REPO / "build/test/test_map_publish"))
+
+
+def pattern(a, b):
+    return bytes(((i * a + b) & 0xFF) for i in range(4096))
+
+
+def expected(tokens):
+    t = iter(tokens)
+    source_time, synced, seq, stamp = int(next(t)), int(next(t)), int(next(t)), int(next(t))
+    map_id = next(t)
+    revision, base, full = int(next(t)), int(next(t)), int(next(t))
+    cell_m = float.fromhex(next(t))
+    part, parts, n = int(next(t)), int(next(t)), int(next(t))
+    tiles = []
+    for _ in range(n):
+        tx, ty, a, b = (int(x) for x in next(t).split(":"))
+        tiles.append(pb.MapTile(tx=tx, ty=ty, layer="occupancy", cells=pattern(a, b)))
+    layers = [slam.layer_spec("occupancy")] if (full or n) else []
+    return pb.MapTiles(header=pb.Header(source_time_ns=source_time, synced=bool(synced), seq=seq),
+                       map_id="" if map_id == "-" else map_id, revision=revision, base_revision=base, full=bool(full),
+                       cell_m=cell_m, tile_cells=64, compression=pb.TILE_NONE, layers=layers, tiles=tiles,
+                       part=part, parts=parts, stamp_ns=stamp, stamp_clock=pb.TIME_BASE_UTC)
+
+
+def run(*args, stdin=None):
+    if not BIN.exists():
+        pytest.fail("%s is not built: make build/test/test_map_publish (make sim-test does)" % BIN)
+    return subprocess.run([str(BIN), *args], check=True, capture_output=True, text=True, input=stdin, timeout=120).stdout
+
+
+@pytest.fixture(scope="module")
+def cases():
+    rows = [line.split() for line in run("--emit").splitlines() if line.strip()]
+    assert len(rows) >= 120
+    return rows
+
+
+def test_cpp_bytes_are_the_librarys(cases):
+    for row in cases:
+        *tokens, hexbytes = row
+        want = expected(tokens)
+        raw = bytes.fromhex(hexbytes)
+        got = pb.MapTiles()
+        got.ParseFromString(raw)
+        assert got == want, "C++ bytes decode to a different message for %s" % " ".join(tokens[:14])
+        assert raw == want.SerializeToString(deterministic=True), "C++ bytes differ from the library's serialisation for %s" % " ".join(tokens[:14])
+        assert len(raw) <= slam.MAX_MESSAGE_BYTES
+
+
+def test_a_message_of_every_kind_is_in_the_cases(cases):
+    parsed = []
+    for row in cases:
+        m = pb.MapTiles()
+        m.ParseFromString(bytes.fromhex(row[-1]))
+        parsed.append(m)
+    assert any(m.full and not m.tiles for m in parsed)
+    assert any(not m.full and not m.tiles and not m.layers for m in parsed)
+    assert any(len(m.tiles) == 7 for m in parsed)
+    assert any(t.tx < 0 and t.ty > 0 for m in parsed for t in m.tiles)
+    assert any(t.tx == 2147483647 and t.ty == -2147483648 for m in parsed for t in m.tiles)
+    assert all(m.compression == pb.TILE_NONE and m.tile_cells == 64 for m in parsed)
+    assert max(len(bytes.fromhex(r[-1])) for r in cases) < 32 * 1024
+    spec = slam.layer_spec("occupancy")
+    assert all(list(m.layers) == [spec] for m in parsed if m.full or m.tiles)
+
+
+def test_the_tiles_decode_with_the_librarys_own_decoder(cases):
+    row = next(r for r in cases if "-64:63:7:7" in r)
+    m = pb.MapTiles()
+    m.ParseFromString(bytes.fromhex(row[-1]))
+    for t in m.tiles:
+        arr = slam.decode_cells(t.cells, m.layers[0], m.compression, m.tile_cells)
+        assert arr.shape == (64, 64) and arr.dtype.str == "|i1"
+
+
+def test_requests_are_read_as_the_client_means_them():
+    reqs = [
+        pb.MapRequest(),
+        pb.MapRequest(header=pb.Header(source_time_ns=5, seq=9)),
+        pb.MapRequest(map_id="map-20261206-134501"),
+        pb.MapRequest(layers=["occupancy"]),
+        pb.MapRequest(layers=["seen", "stuck"]),
+        pb.MapRequest(layers=["surface_gain", "occupancy", "seen"], map_id="x"),
+        pb.MapRequest(map_id="m" * 64),
+        pb.MapRequest(map_id="m" * 65),
+    ]
+    out = run("--decode-requests", stdin="\n".join(r.SerializeToString().hex() for r in reqs) + "\n").splitlines()
+    assert len(out) == len(reqs)
+    for r, line in zip(reqs, out):
+        fields = line.split()
+        assert fields[0] == "ok", (r, line)
+        mid = "-" if not r.map_id or len(r.map_id) > 64 else r.map_id
+        assert fields[1] == mid
+        assert fields[2] == str(int(bool(r.layers)))
+        assert fields[3] == str(int(not r.layers or "occupancy" in r.layers))
+        assert fields[4] == str(int(len(r.map_id) > 64))
+
+
+def test_junk_is_not_a_request():
+    # a tag with no length, a cut varint, a cut field, a varint that never ends, a cut string, field number 0
+    junk = ["12", "8001", "0a05", "ffff", "1a096f63", "07"]
+    out = run("--decode-requests", stdin="\n".join(junk) + "\n").splitlines()
+    assert out == ["bad"] * len(junk)

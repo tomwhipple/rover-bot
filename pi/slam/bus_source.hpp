@@ -14,7 +14,9 @@
 #define ROVER_SLAM_BUS_SOURCE_HPP
 
 #include <cstdlib>
+#include <deque>
 #include <exception>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -42,12 +44,26 @@ class ZenohBus {
   // session cannot be opened.
   // With `publish_pose` it also declares the publisher of robot/<id>/pose (best effort, dropped on
   // congestion, as robo-control's bus_env.hpp says for that topic).
+  // With `publish_map` it declares the publisher of robot/<id>/map/tiles (reliable, dropped on congestion) and a
+  // queryable on the same key, which answers a MapRequest with the whole map (take_map_query, reply_map).
   bool open(const std::string& robot_id, BusIngest* ingest, const std::string& connect, std::string* err,
-            bool publish_pose = false) {
+            bool publish_pose = false, bool publish_map = false) {
     try {
       if (!connect.empty()) ::setenv("ROBO_ZENOH_CONNECT", connect.c_str(), 0);
       session_.emplace(robo::bus::open_session_from_env());
       if (publish_pose) pose_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, robo::bus::TOPIC_POSE));
+      if (publish_map) {
+        map_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, robo::bus::TOPIC_MAP_TILES));
+        // The callback runs on zenoh's thread: it only keeps a handle on the query (the answer is made on the bus
+        // thread, which owns the map's mirror). A query's replies are sent from any thread until its last handle is dropped.
+        map_query_.emplace(session_->declare_queryable(
+            zenoh::KeyExpr(robo::bus::robot_key(robot_id, robo::bus::TOPIC_MAP_TILES)),
+            [this](zenoh::Query& q) {
+              std::lock_guard<std::mutex> lock(query_mu_);
+              if (queries_.size() < kMaxPendingQueries) queries_.push_back(q.clone());
+            },
+            zenoh::closures::none));
+      }
       struct Topic {
         const char* name;
         std::uint16_t kind;
@@ -85,16 +101,57 @@ class ZenohBus {
     return err == 0;
   }
 
-  // Undeclares the subscribers (waiting for callbacks in flight) and the publisher, then closes the session.
+  // One MapTiles (already serialised) on robot/<id>/map/tiles. From the bus thread only.
+  bool put_map(const unsigned char* data, std::size_t len) {
+    if (!map_pub_) return false;
+    zenoh::ZResult err = 0;
+    map_pub_->put(zenoh::Bytes(std::string_view(reinterpret_cast<const char*>(data), len)),
+                  zenoh::Publisher::PutOptions::create_default(), &err);
+    return err == 0;
+  }
+
+  // The oldest query on the map's key that has not been answered, or none. From the bus thread only.
+  std::optional<zenoh::Query> take_map_query() {
+    std::lock_guard<std::mutex> lock(query_mu_);
+    if (queries_.empty()) return std::nullopt;
+    std::optional<zenoh::Query> q(std::move(queries_.front()));
+    queries_.pop_front();
+    return q;
+  }
+  // The query's payload (a serialised MapRequest; empty when it has none).
+  static std::string query_payload(const zenoh::Query& q) {
+    const auto p = q.get_payload();
+    return p ? p->get().as_string() : std::string();
+  }
+  // One reply to the query, on its key. The asker collects every reply until the query's last handle is dropped.
+  static bool reply_map(const zenoh::Query& q, const unsigned char* data, std::size_t len) {
+    zenoh::ZResult err = 0;
+    q.reply(q.get_keyexpr(), zenoh::Bytes(std::string_view(reinterpret_cast<const char*>(data), len)),
+            zenoh::Query::ReplyOptions::create_default(), &err);
+    return err == 0;
+  }
+
+  // Undeclares the subscribers (waiting for callbacks in flight) and the publishers, then closes the session.
   void close() {
     subs_.clear();
+    map_query_.reset();
+    {
+      std::lock_guard<std::mutex> lock(query_mu_);
+      queries_.clear();
+    }
     pose_pub_.reset();
+    map_pub_.reset();
     session_.reset();
   }
 
  private:
+  static constexpr std::size_t kMaxPendingQueries = 8;
   std::optional<zenoh::Session> session_;
   std::optional<zenoh::Publisher> pose_pub_;
+  std::optional<zenoh::Publisher> map_pub_;
+  std::optional<zenoh::Queryable<void>> map_query_;
+  std::mutex query_mu_;
+  std::deque<zenoh::Query> queries_;
   std::vector<zenoh::Subscriber<void>> subs_;
 };
 

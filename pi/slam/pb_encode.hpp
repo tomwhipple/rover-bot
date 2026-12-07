@@ -57,6 +57,34 @@ class Writer {
     varint(n * 4);
     for (std::size_t i = 0; i < n; ++i) fixed32(v[i]);
   }
+  // sint32 (zigzag): a tile's coordinates, which are negative when the map grows to the left or down.
+  void sint32_field(std::uint32_t field, std::int32_t v) {
+    if (v == 0) return;
+    tag(field, 0);
+    varint(static_cast<std::uint32_t>((static_cast<std::uint32_t>(v) << 1) ^ static_cast<std::uint32_t>(v >> 31)));
+  }
+  // A bytes field: its length and the bytes (nothing when n = 0, the proto3 default).
+  void bytes_field(std::uint32_t field, const unsigned char* data, std::size_t n) {
+    if (n == 0) return;
+    tag(field, 2);
+    varint(n);
+    raw(reinterpret_cast<const char*>(data), n);
+  }
+  // The tag and length of a sub-message whose body size is known beforehand: no placeholder, no move of the
+  // body afterwards (a map tile is 4 KB; begin()/end() would move it to widen the length).
+  void message_header(std::uint32_t field, std::size_t body_bytes) {
+    tag(field, 2);
+    varint(body_bytes);
+  }
+  // The bytes a varint takes.
+  static std::size_t varint_size(std::uint64_t v) {
+    std::size_t n = 1;
+    while (v >= 0x80) {
+      v >>= 7;
+      ++n;
+    }
+    return n;
+  }
   // A float that is always written (a map entry's value, whose zero is not left out).
   void float_always(std::uint32_t field, float v) {
     tag(field, 5);

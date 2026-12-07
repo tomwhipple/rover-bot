@@ -151,7 +151,7 @@ if(_have_cv)
 
     # The front end's tests and the replay's: synthetic image pairs, a real recording cut to a few
     # seconds (pi/slam/testdata), and the allocation count. Run by `make slam-cv-test`.
-    foreach(_t test_front_end test_front_end_alloc test_replay test_odometry_twin test_mapper_twin)
+    foreach(_t test_front_end test_front_end_alloc test_replay test_odometry_twin test_mapper_twin test_map_live)
       add_executable(${_t} ${_t}.cpp ${_replay_dec_src})
       target_compile_definitions(${_t} PRIVATE ${_replay_dec_defs} ROVERSLAM_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata")
       target_compile_options(${_t} PRIVATE ${_warn})

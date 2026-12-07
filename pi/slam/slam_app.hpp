@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -34,6 +35,8 @@
 #include "boot_clock.hpp"
 #include "frame_source.hpp"
 #include "messages.hpp"
+#include "map_publisher.hpp"
+#include "map_service.hpp"
 #include "pose_publisher.hpp"
 #include "recorder.hpp"
 #include "slam_lib.hpp"
@@ -59,6 +62,7 @@ struct Capacities {
   std::size_t rec_notes = 64;
   std::size_t odom_rows = 256;  // the filter's frame results to the main thread (odom.csv): 17 s at 15 Hz; a full queue drops
   std::size_t pose_rows = 64;   // and to the bus thread (the pose message): 4 s at 15 Hz; a full queue drops
+  std::size_t map_events = 2048;  // the mapper's inputs (a pose per frame, every State): about 37 a second, 55 s; a full queue drops
 };
 
 inline void name_thread(const char* name) { pthread_setname_np(pthread_self(), name); }
@@ -67,10 +71,13 @@ inline void name_thread(const char* name) { pthread_setname_np(pthread_self(), n
 // queue of its own: never blocks (a full queue drops the result and counts it).
 class ResultRing : public ResultSink {
  public:
-  ResultRing(SpscRing<FrameResult>* rows, SpscRing<FrameResult>* pose) : rows_(rows), pose_(pose) {}
+  // `map`, when given, is told each result too (one small copy into the mapper's event ring).
+  ResultRing(SpscRing<FrameResult>* rows, SpscRing<FrameResult>* pose, MapEventTap* map = nullptr)
+      : rows_(rows), pose_(pose), map_(map) {}
   void on_result(const FrameResult& r) override {
     push(rows_, r);
     push(pose_, r);
+    if (map_ != nullptr) map_->on_result(r);
   }
 
  private:
@@ -82,6 +89,7 @@ class ResultRing : public ResultSink {
   }
   SpscRing<FrameResult>* rows_;
   SpscRing<FrameResult>* pose_;
+  MapEventTap* map_;
 };
 
 // The bus thread's way in: a message's kind (EventKind), its arrival time and bytes. The zenoh
@@ -177,9 +185,26 @@ struct Summary {
   bool pose_on = false;
   PoseStats pose;
   std::uint64_t pose_dropped_queue = 0;  // results rs-core could not hand over: the queue was full
+  // the map (map_service.hpp, map_publisher.hpp): rs-map's counts and the mapper's, and what the bus thread did
+  bool map_on = false;
+  MapWorkerStats map_worker;
+  MapStats mapper;
+  std::uint64_t map_tiles = 0, map_revision = 0;
+  std::uint64_t map_events_dropped = 0;   // events rs-core could not hand over: the ring was full
+  bool map_published = false;
+  MapPubStats map_pub;
+};
+
+// The sonar map as a stage of the run (map_service.hpp).
+struct MapParts {
+  bool enabled = false;
+  bool publish = false;  // batches are handed to the bus thread (it must take them: Slam::map_tiles())
+  MapConfig config;
+  std::int64_t publish_period_ns = 1000000000;  // the schema: at most one revision a second
 };
 
 struct Parts {
+  MapParts map;
   StreamUrl url;
   FrameSourceOptions source;
   GreyDecoder* decoder = nullptr;   // null: frames are recorded but not decoded
@@ -209,7 +234,9 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         odom_rows_(parts.cap.odom_rows),
         pose_rows_(parts.cap.pose_rows),
         ingest_(writer != nullptr ? &rec_bus_ : nullptr, &core_bus_),
-        source_(parts.url, stop_, parts.source) {}
+        source_(parts.url, stop_, parts.source) {
+    if (parts.map.enabled) map_.reset(new MapWorker(parts.map.config, parts.cap.map_events, parts.map.publish_period_ns));
+  }
 
   Slam(const Slam&) = delete;
   Slam& operator=(const Slam&) = delete;
@@ -236,6 +263,11 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return true;
   }
   std::uint64_t poses_dropped() const { return pose_rows_.dropped(); }
+  // The map's batches of changed tiles, for the bus thread's MapPublisher (one consumer: that thread), or null
+  // when the run has no map. Only batches the mapper made with Parts::map.publish.
+  SpscRing<MapTileMsg>* map_tiles() { return map_ ? &map_->tiles() : nullptr; }
+  // The mapper, to read once stop() has returned (its thread has ended).
+  const MapWorker* map_worker() const { return map_.get(); }
   const std::atomic<bool>& stop_flag() const { return stop_; }
   const FrameSourceStats& source_stats() const { return source_.stats(); }
   const RecorderStats& recorder_stats() const { return rec_stats_; }
@@ -245,6 +277,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (started_) return;
     started_ = true;
     if (writer_ != nullptr) recorder_thread_ = std::thread([this] { recorder_main(); });
+    if (map_) map_thread_ = std::thread([this] { map_main(); });
     core_thread_ = std::thread([this] { core_main(); });
     if (imu_bus_ != nullptr) imu_thread_ = std::thread([this] { imu_main(); });
     frame_thread_ = std::thread([this] { frame_main(); });
@@ -259,6 +292,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (imu_thread_.joinable()) imu_thread_.join();
     producers_done_.store(true, std::memory_order_release);
     if (core_thread_.joinable()) core_thread_.join();
+    if (map_thread_.joinable()) map_thread_.join();
     if (recorder_thread_.joinable()) recorder_thread_.join();
   }
 
@@ -306,6 +340,16 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     s.rec_slow_writes = rec_stats_.slow_writes.load();
     s.rec_max_write_ns = rec_stats_.max_write_ns.load();
     s.rec_failed = rec_stats_.failed.load();
+    if (map_) {
+      s.map_on = true;
+      s.map_events_dropped = map_->events().dropped();
+      if (stopped_) {
+        s.map_worker = map_->stats();
+        s.mapper = map_->mapper().stats();
+        s.map_tiles = map_->mapper().grid().tiles();
+        s.map_revision = map_->mapper().grid().revision();
+      }
+    }
     if (stopped_) {
       s.core = core_report_;
       s.core_frame_latency_max_ns = core_latency_max_;
@@ -438,9 +482,11 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // ---- core thread ----
   void core_main() {
     name_thread("rs-core");
-    ResultRing results(&odom_rows_, &pose_rows_);
+    MapEventTap map_tap(map_ ? &map_->events() : nullptr);
+    ResultRing results(&odom_rows_, &pose_rows_, map_ ? &map_tap : nullptr);
     Core core(parts_.core, parts_.tracker, &results);
     core.set_clock(&boot_ns);  // the filter's cost per frame
+    if (map_) core.set_state_tap(&map_tap);
     for (;;) {
       const bool done = producers_done_.load(std::memory_order_acquire);
       bool any = false;
@@ -498,6 +544,21 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     core.flush();
     core_report_ = core.report();
+    core_done_.store(true, std::memory_order_release);  // the map's inputs are complete
+  }
+
+  // ---- map thread: the mapper (map_service.hpp) ----
+  void map_main() {
+    name_thread("rs-map");
+    map_->set_clock(&boot_ns);  // the cost of a reading and of a batch
+    const bool publish = parts_.map.publish;
+    for (;;) {
+      const bool done = core_done_.load(std::memory_order_acquire);
+      const bool any = map_->step(boot_ns(), publish);
+      if (done && !any) break;
+      if (!any) sleep_for_ns(5000000);
+    }
+    map_->finish(boot_ns(), publish);
   }
 
   // ---- recorder thread ----
@@ -529,6 +590,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   std::atomic<bool> stop_{false};
   std::atomic<bool> producers_done_{false};
+  std::atomic<bool> core_done_{false};
+  std::unique_ptr<MapWorker> map_;
   FrameSource source_;
   RecorderStats rec_stats_;
 
@@ -544,7 +607,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   bool started_ = false;
   bool stopped_ = false;
-  std::thread frame_thread_, imu_thread_, core_thread_, recorder_thread_;
+  std::thread frame_thread_, imu_thread_, core_thread_, map_thread_, recorder_thread_;
 };
 
 }  // namespace slam

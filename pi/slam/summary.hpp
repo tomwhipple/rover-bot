@@ -173,6 +173,58 @@ inline KeyValues summary_pairs(const Summary& s, double duration_s, std::uint64_
     add("pose_frame_to_bus_mean_ms", ms(p.lag_ns_sum / np));
     add("pose_frame_to_bus_max_ms", ms(p.lag_ns_max));
   }
+  // The sonar map (map_service.hpp, map_publisher.hpp): the mapper's counts, rs-map's, and what the bus thread sent.
+  add("map_on", s.map_on ? "yes" : "no");
+  if (s.map_on) {
+    const MapStats& m = s.mapper;
+    const MapWorkerStats& w = s.map_worker;
+    add("map_events", num(w.events));
+    add("map_events_dropped", num(s.map_events_dropped));
+    add("map_states", num(m.states));
+    add("map_readings", num(m.readings));
+    add("map_used", num(m.used));
+    add("map_skipped_lost", num(m.skip_lost));
+    add("map_skipped_uncertain", num(m.skip_uncertain));
+    add("map_tiles", num(s.map_tiles));
+    add("map_revision", num(s.map_revision));
+    add("map_cells_changed", num(m.cells_changed));
+    add("map_batches", num(w.batches));
+    add("map_batch_tiles", num(w.batch_tiles));
+    add("map_batches_deferred", num(w.deferred));
+    add("map_tile_drops", num(w.tile_drops));
+    const std::int64_t nu = static_cast<std::int64_t>(m.timed > 0 ? m.timed : 1);
+    const std::int64_t nb = static_cast<std::int64_t>(w.batches > 0 ? w.batches : 1);
+    add("map_update_mean_us", dec(static_cast<double>(m.ns_sum) / static_cast<double>(nu) / 1e3, 2));
+    add("map_update_max_us", dec(static_cast<double>(m.ns_max) / 1e3, 2));
+    add("map_step_max_us", dec(static_cast<double>(w.step_ns_max) / 1e3, 2));
+    add("map_batch_mean_us", dec(static_cast<double>(w.publish_ns_sum) / static_cast<double>(nb) / 1e3, 2));
+    add("map_batch_max_us", dec(static_cast<double>(w.publish_ns_max) / 1e3, 2));
+  }
+  add("map_published_on_bus", s.map_published ? "yes" : "no");
+  if (s.map_published) {
+    const MapPubStats& p = s.map_pub;
+    const std::int64_t nm = static_cast<std::int64_t>(p.messages > 0 ? p.messages : 1);
+    const std::int64_t na = static_cast<std::int64_t>(p.batches > 0 ? p.batches : 1);
+    add("map_msgs", num(p.messages));
+    add("map_msg_bytes", num(p.bytes));
+    add("map_msg_largest", num(static_cast<std::uint64_t>(p.largest_message)));
+    add("map_sets_first_full", num(p.first_full));
+    add("map_sets_incremental", num(p.incremental));
+    add("map_sets_timed_full", num(p.timed_full));
+    add("map_requests", num(p.requests));
+    add("map_answers", num(p.answers));
+    add("map_requests_refused", num(p.refused_bad + p.refused_map + p.refused_layers + p.refused_throttled));
+    add("map_tiles_sent", num(p.tiles_sent));
+    add("map_encode_failures", num(p.encode_failures));
+    add("map_put_failures", num(p.put_failures));
+    add("map_mirror_refused", num(p.tiles_refused));
+    add("map_apply_mean_us", dec(static_cast<double>(p.apply_ns_sum) / static_cast<double>(na) / 1e3, 2));
+    add("map_apply_max_us", dec(static_cast<double>(p.apply_ns_max) / 1e3, 2));
+    add("map_encode_mean_us", dec(static_cast<double>(p.encode_ns_sum) / static_cast<double>(nm) / 1e3, 2));
+    add("map_encode_max_us", dec(static_cast<double>(p.encode_ns_max) / 1e3, 2));
+    add("map_put_mean_us", dec(static_cast<double>(p.put_ns_sum) / static_cast<double>(nm) / 1e3, 2));
+    add("map_put_max_us", dec(static_cast<double>(p.put_ns_max) / 1e3, 2));
+  }
   return kv;
 }
 

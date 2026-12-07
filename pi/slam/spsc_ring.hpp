@@ -67,6 +67,14 @@ class SpscRing {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return &slots_[static_cast<std::size_t>(h % cap_)];
   }
 
+  // The i-th published slot from the front (0 = front()), or nullptr when fewer than i + 1 are published. For a
+  // consumer that takes items only once a group of them is complete.
+  Slot* peek(std::size_t i) {
+    const std::uint64_t h = head_.load(std::memory_order_relaxed);
+    if (h + i >= tail_.load(std::memory_order_acquire)) return nullptr;
+    return &slots_[static_cast<std::size_t>((h + i) % cap_)];
+  }
+
   void pop() { head_.store(head_.load(std::memory_order_relaxed) + 1, std::memory_order_release); }
 
   // ---- any thread ----

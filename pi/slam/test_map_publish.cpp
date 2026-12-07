@@ -1,0 +1,683 @@
+// Host test of the map on the bus without OpenCV or zenoh: the MapTiles encoder and the MapRequest reader
+// (map_encode.hpp), the bus-thread publisher with its mirror (map_publisher.hpp), and the mapper's stage and
+// hand-over (map_service.hpp), on synthetic inputs. Built with the sanitizers (mk/slam.mk).
+//
+//   test_map_publish                  the checks below; exit 0 when they pass
+//   test_map_publish --emit           one line per MapTiles case on stdout for sim/tests/test_map_wire.py: the
+//                                     inputs (the tiles as a pattern, so the line stays short) and the bytes the
+//                                     encoder made, which that test compares, byte for byte, with robo-control's
+//                                     generated Python MapTiles
+//   test_map_publish --decode-requests   reads one hex-encoded MapRequest per line on stdin, prints how the reader
+//                                     took each (the same test checks them against the library's serialisation)
+//
+// Held to:
+//   * the encoder and the publisher's poll and answer, and the worker's step and publish, allocate nothing;
+//   * the largest message (7 tiles, a 64-byte map id, the biggest numbers) is under the schema's 32 KiB, a buffer
+//     that is too small gives 0 and never a part of a message;
+//   * the publisher sends the first map as a `full` message, then each batch as the tiles that changed with
+//     base_revision the revision before, in parts of at most 7 tiles when it takes more, a `full` map every
+//     period, and the whole map on a request (and not for a request that is not one, for another map, for layers
+//     that are not there, or twice within a second);
+//   * a batch whose end marker has not arrived is not taken (a query between its tiles and its marker is
+//     answered with the map before it), and a batch that changes no tile sends nothing;
+//   * what a consumer rebuilds from the messages is the mapper's grid, cell for cell;
+//   * the worker publishes at most one batch a period, defers (and counts) a batch when the ring has no room, and
+//     takes the mapper's events in the order they were pushed.
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <map>
+#include <new>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "map_encode.hpp"
+#include "map_publisher.hpp"
+#include "map_service.hpp"
+#include "test_map_decode.hpp"
+
+namespace {
+std::uint64_t g_allocs = 0;
+bool g_count = false;
+}  // namespace
+
+void* operator new(std::size_t n) {
+  if (g_count) ++g_allocs;
+  void* p = std::malloc(n > 0 ? n : 1);
+  if (p == nullptr) throw std::bad_alloc();
+  return p;
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+
+namespace {
+
+using namespace rover::slam;
+using rover::TileGrid;
+
+int failures = 0;
+void check(bool ok, const char* what, double got = 0, double want = 0) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s (got %.9g, want %.9g)\n", what, got, want);
+    ++failures;
+  }
+}
+
+struct Lcg {
+  std::uint64_t s;
+  std::uint64_t next() {
+    s = s * 6364136223846793005ULL + 1442695040888963407ULL;
+    return s >> 11;
+  }
+};
+
+// A tile's cells as a pattern the Python side rebuilds: cell i = (i * a + b) mod 256.
+void fill_pattern(std::int8_t* cells, unsigned a, unsigned b) {
+  for (unsigned i = 0; i < kMapTileCells; ++i) cells[i] = static_cast<std::int8_t>(static_cast<std::uint8_t>((i * a + b) & 0xff));
+}
+
+struct EmitTile {
+  int tx, ty;
+  unsigned a, b;
+};
+struct EmitCase {
+  MapStamp st;
+  std::string map_id;
+  std::vector<EmitTile> tiles;
+};
+
+void emit(const EmitCase& c) {
+  std::vector<std::vector<std::int8_t>> cells(c.tiles.size(), std::vector<std::int8_t>(kMapTileCells));
+  std::vector<TileView> views(c.tiles.size());
+  for (std::size_t i = 0; i < c.tiles.size(); ++i) {
+    fill_pattern(cells[i].data(), c.tiles[i].a, c.tiles[i].b);
+    views[i].tx = c.tiles[i].tx;
+    views[i].ty = c.tiles[i].ty;
+    views[i].cells = cells[i].data();
+  }
+  MapStamp st = c.st;
+  st.map_id = c.map_id.c_str();
+  std::vector<unsigned char> buf(kMaxMapMessageBytes);
+  const std::size_t n = encode_map_tiles(st, views.data(), views.size(), buf.data(), buf.size());
+  std::printf("%llu %d %llu %llu %s %llu %llu %d %a %u %u %zu", static_cast<unsigned long long>(st.source_time_ns), st.synced ? 1 : 0,
+              static_cast<unsigned long long>(st.seq), static_cast<unsigned long long>(st.stamp_ns), c.map_id.empty() ? "-" : c.map_id.c_str(),
+              static_cast<unsigned long long>(st.revision), static_cast<unsigned long long>(st.base_revision), st.full ? 1 : 0,
+              static_cast<double>(st.cell_m), st.part, st.parts, c.tiles.size());
+  for (const EmitTile& t : c.tiles) std::printf(" %d:%d:%u:%u", t.tx, t.ty, t.a, t.b);
+  std::printf(" ");
+  for (std::size_t k = 0; k < n; ++k) std::printf("%02x", buf[k]);
+  std::printf("\n");
+}
+
+std::vector<EmitCase> emit_cases() {
+  std::vector<EmitCase> out;
+  {  // a full map of nothing: only the header, the ids and the layer
+    EmitCase c;
+    c.st.source_time_ns = 1;
+    c.st.full = true;
+    out.push_back(c);
+  }
+  {  // a delta with no tile (not sent by the publisher, but a legal message): no layer
+    EmitCase c;
+    c.st.source_time_ns = 1;
+    c.st.revision = 7;
+    c.st.base_revision = 6;
+    out.push_back(c);
+  }
+  {  // one tile at the origin: both coordinates are the default and are left out
+    EmitCase c;
+    c.st.source_time_ns = 1796000000123456789ULL;
+    c.st.synced = true;
+    c.st.seq = 1;
+    c.st.stamp_ns = 1796000000100000000ULL;
+    c.map_id = "map-20261206-134501";
+    c.st.revision = 12;
+    c.st.base_revision = 0;
+    c.st.full = true;
+    c.tiles = {{0, 0, 3, 5}};
+    out.push_back(c);
+  }
+  {  // negative and extreme coordinates
+    EmitCase c;
+    c.st.source_time_ns = 5;
+    c.map_id = "m";
+    c.st.revision = 100;
+    c.st.base_revision = 99;
+    c.tiles = {{-1, -1, 1, 0}, {-64, 63, 7, 7}, {2147483647, -2147483647 - 1, 255, 255}, {1, 0, 0, 0}, {0, -1, 0, 1}};
+    out.push_back(c);
+  }
+  {  // the largest: 7 tiles, a 64-byte id, the biggest numbers
+    EmitCase c;
+    c.st.source_time_ns = 18446744073709551615ULL;
+    c.st.synced = true;
+    c.st.seq = 18446744073709551615ULL;
+    c.st.stamp_ns = 18446744073709551615ULL;
+    c.map_id = std::string(kMaxMapIdBytes, 'm');
+    c.st.revision = 18446744073709551615ULL;
+    c.st.base_revision = 18446744073709551614ULL;
+    c.st.part = 5;
+    c.st.parts = 5;
+    for (int i = 0; i < 7; ++i) c.tiles.push_back({-1000000 * i, 1000000 * i, 37u * static_cast<unsigned>(i) + 1, 11u * static_cast<unsigned>(i)});
+    out.push_back(c);
+  }
+  {  // part and parts left at zero (read as 1)
+    EmitCase c;
+    c.st.source_time_ns = 9;
+    c.st.part = 0;
+    c.st.parts = 0;
+    c.st.revision = 2;
+    c.st.base_revision = 1;
+    c.tiles = {{3, 4, 5, 6}};
+    out.push_back(c);
+  }
+  Lcg g{12345};
+  for (int k = 0; k < 120; ++k) {
+    EmitCase c;
+    c.st.source_time_ns = g.next();
+    c.st.synced = (g.next() & 1) != 0;
+    c.st.seq = g.next() >> (g.next() % 40);
+    c.st.stamp_ns = g.next();
+    const std::size_t idl = g.next() % (kMaxMapIdBytes + 1);
+    for (std::size_t i = 0; i < idl; ++i) c.map_id += static_cast<char>('a' + g.next() % 26);
+    c.st.revision = g.next() >> (g.next() % 50);
+    c.st.full = (g.next() & 1) != 0;
+    c.st.base_revision = c.st.full ? 0 : g.next() >> (g.next() % 50);
+    const float cells[] = {0.05f, 0.1f, 0.025f, 0.0f};
+    c.st.cell_m = cells[g.next() % 4];
+    c.st.parts = static_cast<std::uint32_t>(g.next() % 6);
+    c.st.part = c.st.parts == 0 ? 0 : static_cast<std::uint32_t>(1 + g.next() % c.st.parts);
+    const std::size_t nt = g.next() % (kTilesPerPart + 1);
+    for (std::size_t i = 0; i < nt; ++i)
+      c.tiles.push_back({static_cast<int>(static_cast<std::int64_t>(g.next() % 4001) - 2000), static_cast<int>(static_cast<std::int64_t>(g.next() % 4001) - 2000),
+                         static_cast<unsigned>(g.next() % 256), static_cast<unsigned>(g.next() % 256)});
+    out.push_back(c);
+  }
+  return out;
+}
+
+int hex_val(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
+
+int decode_requests() {
+  std::string line;
+  while (std::getline(std::cin, line)) {
+    std::vector<unsigned char> bytes;
+    for (std::size_t i = 0; i + 1 < line.size(); i += 2) bytes.push_back(static_cast<unsigned char>(hex_val(line[i]) * 16 + hex_val(line[i + 1])));
+    MapRequest r;
+    if (!decode_map_request(bytes.data(), bytes.size(), &r)) {
+      std::puts("bad");
+      continue;
+    }
+    std::printf("ok %s %d %d %d\n", r.map_id_len == 0 ? "-" : r.map_id, r.layers_listed ? 1 : 0, r.wants_occupancy ? 1 : 0, r.map_id_too_long ? 1 : 0);
+  }
+  return 0;
+}
+
+// ---- the publisher ----
+
+// What a consumer rebuilds from the messages (the library's MapMirror, reduced to what is checked here).
+struct Consumer : MapConsumer {
+  ~Consumer() { check(problems.empty(), "every message decodes, is within 32 KiB, and its parts agree"); }
+};
+
+struct Rig {
+  explicit Rig(std::size_t cap = 256, std::int64_t full_period = 60000000000LL) : ring(cap + 8), pub("map-test", cap, full_period) {}
+  SpscRing<MapTileMsg> ring;
+  MapPublisher pub;
+  Consumer sink;
+  std::int64_t boot = 1000000000, wall = 1796000000000000000LL;
+
+  // A batch: these tiles (pattern a, b) at the tile revision rev, then the marker with the map's revision.
+  void batch(const std::vector<EmitTile>& tiles, std::uint64_t rev, bool with_end = true, std::uint32_t declared = 0xffffffffu) {
+    for (const EmitTile& t : tiles) {
+      MapTileMsg* m = ring.claim();
+      check(m != nullptr, "the test's ring has room");
+      m->kind = MapTileMsg::kTile;
+      m->tx = t.tx;
+      m->ty = t.ty;
+      m->revision = rev;
+      fill_pattern(m->cells, t.a, t.b);
+      ring.publish();
+    }
+    if (!with_end) return;
+    MapTileMsg* e = ring.claim();
+    e->kind = MapTileMsg::kEnd;
+    e->revision = rev;
+    e->change_boot_ns = boot - 5000000;
+    e->tiles = declared == 0xffffffffu ? static_cast<std::uint32_t>(tiles.size()) : declared;
+    ring.publish();
+  }
+  bool poll(bool synced = true) {
+    return pub.poll(ring, [&](const unsigned char* d, std::size_t n) { sink.on_message(d, n); return true; }, synced, boot, wall);
+  }
+  MapAnswer ask(const std::vector<unsigned char>& req, Consumer* into) {
+    return pub.answer(req.data(), req.size(), [&](const unsigned char* d, std::size_t n) { into->on_message(d, n); return true; }, true, boot, wall);
+  }
+};
+
+std::vector<EmitTile> grid_of(int w, int h, unsigned a0 = 1) {
+  std::vector<EmitTile> v;
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) v.push_back({x - w / 2, y - h / 2, a0 + static_cast<unsigned>(x + 7 * y), 3u * static_cast<unsigned>(x) + static_cast<unsigned>(y)});
+  return v;
+}
+
+bool same_tile(const std::vector<std::int8_t>& cells, unsigned a, unsigned b) {
+  std::vector<std::int8_t> want(kMapTileCells);
+  fill_pattern(want.data(), a, b);
+  return cells == want;
+}
+
+void test_encoder() {
+  std::vector<std::vector<std::int8_t>> cells(kTilesPerPart, std::vector<std::int8_t>(kMapTileCells));
+  TileView views[kTilesPerPart];
+  for (std::size_t i = 0; i < kTilesPerPart; ++i) {
+    fill_pattern(cells[i].data(), static_cast<unsigned>(i + 1), 1);
+    views[i] = {-100000 * static_cast<int>(i), 100000 * static_cast<int>(i), cells[i].data()};
+  }
+  MapStamp st;
+  st.source_time_ns = 18446744073709551615ULL;
+  st.seq = 18446744073709551615ULL;
+  st.stamp_ns = 18446744073709551615ULL;
+  const std::string id(kMaxMapIdBytes, 'm');
+  st.map_id = id.c_str();
+  st.revision = st.base_revision = 18446744073709551615ULL;
+  st.part = st.parts = 99;
+  std::vector<unsigned char> buf(kMaxMapMessageBytes);
+  g_allocs = 0;
+  g_count = true;
+  const std::size_t n = encode_map_tiles(st, views, kTilesPerPart, buf.data(), buf.size());
+  g_count = false;
+  check(g_allocs == 0, "encode_map_tiles allocates nothing", static_cast<double>(g_allocs), 0);
+  check(n > 7 * 4096 && n < kMaxMapMessageBytes, "the largest message is under 32 KiB", static_cast<double>(n), static_cast<double>(kMaxMapMessageBytes));
+  std::printf("largest message: %zu bytes (7 tiles, 64-byte id, the largest numbers)\n", n);
+  DecodedMap m;
+  check(decode_map_tiles(buf.data(), n, &m) && m.tiles.size() == 7 && m.tiles[6].tx == -600000 && m.tiles[6].ty == 600000, "the largest message decodes");
+  check(m.compression == map_wire::kTileNone && m.layers.size() == 1, "TILE_NONE, and the layer's spec because it holds tiles");
+  // a buffer that is too small: nothing, never a part of a message
+  for (std::size_t cap : {std::size_t{0}, std::size_t{1}, std::size_t{50}, n - 1, std::size_t{4000}}) {
+    check(encode_map_tiles(st, views, kTilesPerPart, buf.data(), cap) == 0, "a buffer that is too small gives 0", static_cast<double>(cap), 0);
+  }
+  check(encode_map_tiles(st, views, kTilesPerPart, buf.data(), n) == n, "a buffer of exactly the size is enough");
+  // 8 tiles do not fit 32 KiB: that is why a part holds 7
+  std::vector<std::int8_t> c8(kMapTileCells);
+  TileView eight[8];
+  for (auto& v : eight) v = {1000000, 1000000, c8.data()};
+  check(encode_map_tiles(st, eight, 8, buf.data(), kMaxMapMessageBytes) == 0, "eight tiles do not fit 32 KiB");
+}
+
+void test_request_reader() {
+  MapRequest r;
+  const unsigned char empty[1] = {0};
+  check(decode_map_request(empty, 0, &r) && r.map_id_len == 0 && !r.layers_listed && r.wants_occupancy, "an empty request asks for everything");
+  // map_id = "abc", layers = ["occupancy", "seen"]
+  const unsigned char req[] = {0x12, 3, 'a', 'b', 'c', 0x1a, 9, 'o', 'c', 'c', 'u', 'p', 'a', 'n', 'c', 'y', 0x1a, 4, 's', 'e', 'e', 'n'};
+  check(decode_map_request(req, sizeof req, &r) && std::string(r.map_id) == "abc" && r.layers_listed && r.wants_occupancy, "id and layers");
+  const unsigned char other[] = {0x1a, 4, 's', 'e', 'e', 'n'};
+  check(decode_map_request(other, sizeof other, &r) && r.layers_listed && !r.wants_occupancy, "layers without occupancy");
+  const unsigned char cut[] = {0x12, 9, 'a'};
+  check(!decode_map_request(cut, sizeof cut, &r), "a cut field is refused");
+  const unsigned char junk[] = {0xff, 0xff, 0xff};
+  check(!decode_map_request(junk, sizeof junk, &r), "junk is refused");
+  Lcg g{99};
+  for (int k = 0; k < 2000; ++k) {  // random bytes never crash the reader
+    unsigned char b[40];
+    const std::size_t n = g.next() % sizeof b;
+    for (std::size_t i = 0; i < n; ++i) b[i] = static_cast<unsigned char>(g.next());
+    (void)decode_map_request(b, n, &r);
+  }
+}
+
+void test_publisher() {
+  // 1. a batch without its marker is not taken; with it, the first map goes out as a full message in parts of 7
+  {
+    Rig rig;
+    rig.batch(grid_of(4, 3), 5, /*with_end=*/false);  // 12 tiles, no marker yet
+    check(!rig.poll() && rig.sink.got.empty(), "tiles without their marker send nothing");
+    check(rig.pub.tiles() == 0 && rig.ring.size() == 12, "...and are not taken off the ring", static_cast<double>(rig.ring.size()), 12);
+    Consumer late;
+    check(rig.ask({}, &late) == MapAnswer::kAnswered && late.got.size() == 1 && late.got[0].tiles.empty() && late.got[0].full && late.got[0].revision == 0,
+          "a query before any map is answered with an empty full map at revision 0");
+    {  // the marker arrives
+      MapTileMsg* e = rig.ring.claim();
+      e->kind = MapTileMsg::kEnd;
+      e->revision = 5;
+      e->change_boot_ns = rig.boot;
+      e->tiles = 12;
+      rig.ring.publish();
+    }
+    check(rig.poll(), "the whole batch goes out once its marker is there");
+    check(rig.sink.got.size() == 2, "12 tiles are 2 parts (7 + 5)", static_cast<double>(rig.sink.got.size()), 2);
+    if (rig.sink.got.size() == 2) {
+      const DecodedMap &a = rig.sink.got[0], &b = rig.sink.got[1];
+      check(a.full && b.full && a.base_revision == 0 && a.revision == 5 && b.revision == 5, "the first map is full, base 0, revision 5");
+      check(a.part == 1 && b.part == 2 && a.parts == 2 && b.parts == 2, "parts 1 of 2 and 2 of 2");
+      check(a.tiles.size() == 7 && b.tiles.size() == 5, "7 and 5 tiles");
+      check(a.seq == 2 && b.seq == 3, "the sequence counts every message (the empty answer was 1)", static_cast<double>(a.seq), 2);  // answer was seq 1
+      check(a.map_id == "map-test" && a.cell_m == 0.05f && a.tile_cells == 64 && a.compression == 1 && a.stamp_clock == 1, "id, cell, tile, TILE_NONE, UTC");
+      check(a.layers.size() == 1 && a.layers[0].name == "occupancy" && a.layers[0].type == 1 && a.layers[0].scale == 0.1f && a.layers[0].unit == "log-odds",
+            "the occupancy layer: int8, 0.1, log-odds");
+      // the marker said the newest change was at this very boot time (change_boot_ns = boot): its UTC is the wall time read with it
+      check(a.stamp_ns == static_cast<std::uint64_t>(rig.wall), "the stamp is the newest change on UTC", static_cast<double>(a.stamp_ns), static_cast<double>(rig.wall));
+      check(a.source_time_ns == static_cast<std::uint64_t>(rig.wall) && a.synced, "the header's time is now, on UTC, and synced");
+    }
+    check(rig.pub.revision() == 5 && rig.sink.revision == 5 && rig.sink.tiles.size() == 12, "revision 5 and 12 tiles at the consumer");
+    for (const EmitTile& t : grid_of(4, 3)) {
+      const auto it = rig.sink.tiles.find({t.tx, t.ty});
+      check(it != rig.sink.tiles.end() && same_tile(it->second, t.a, t.b), "a tile arrived whole");
+    }
+    // 2. an incremental: 9 tiles changed (some new): base = 5, parts 7 + 2, only those tiles
+    rig.boot += 1000000000;
+    rig.wall += 1000000000;
+    std::vector<EmitTile> changed = grid_of(3, 3, 101);  // coordinates overlap the first grid and extend it
+    rig.sink.got.clear();
+    rig.batch(changed, 9);
+    check(rig.poll() && rig.sink.got.size() == 2, "an incremental of 9 tiles is 2 parts", static_cast<double>(rig.sink.got.size()), 2);
+    if (rig.sink.got.size() == 2) {
+      check(!rig.sink.got[0].full && rig.sink.got[0].base_revision == 5 && rig.sink.got[0].revision == 9, "base 5, revision 9, not full");
+      check(rig.sink.got[0].tiles.size() + rig.sink.got[1].tiles.size() == 9, "only the changed tiles");
+    }
+    check(!rig.sink.needs_full && rig.sink.revision == 9, "the consumer follows it with no gap");
+    for (const EmitTile& t : changed) {
+      const auto it = rig.sink.tiles.find({t.tx, t.ty});
+      check(it != rig.sink.tiles.end() && same_tile(it->second, t.a, t.b), "a changed tile arrived whole");
+    }
+    // 3. a batch that changed no tile sends nothing and does not move the revision
+    rig.sink.got.clear();
+    rig.batch({}, 11);
+    check(!rig.poll() && rig.sink.got.empty() && rig.pub.revision() == 9, "an empty batch sends nothing");
+    // 4. a full map every period, not before
+    rig.boot += 58000000000LL;
+    check(!rig.poll(), "no full map before its period");
+    rig.boot += 2000000000LL;
+    rig.sink.got.clear();
+    check(rig.poll(), "a full map when the period is up");
+    check(!rig.sink.got.empty() && rig.sink.got[0].full && rig.sink.got[0].revision == 9 && rig.sink.got[0].base_revision == 0, "full, base 0, at the last revision");
+    std::size_t total = 0;
+    for (const DecodedMap& m : rig.sink.got) total += m.tiles.size();
+    check(total == rig.pub.tiles() && rig.sink.got.size() == (rig.pub.tiles() + 6) / 7, "every tile, in parts of 7", static_cast<double>(total), static_cast<double>(rig.pub.tiles()));
+    rig.sink.got.clear();
+    check(!rig.poll(), "and the next one a period later");
+    // 5. requests
+    rig.boot += 1500000000LL;
+    check(rig.ask({0xff, 0xff}, &late) == MapAnswer::kBadRequest, "a request that is not one is not answered");
+    check(rig.ask({0x12, 5, 'o', 't', 'h', 'e', 'r'}, &late) == MapAnswer::kOtherMap, "another map's id is not answered");
+    check(rig.ask({0x1a, 4, 's', 'e', 'e', 'n'}, &late) == MapAnswer::kNoSuchLayer, "layers that are not there are not answered");
+    Consumer asker;
+    check(rig.ask({0x12, 8, 'm', 'a', 'p', '-', 't', 'e', 's', 't'}, &asker) == MapAnswer::kAnswered, "the map's own id is answered");
+    check(asker.revision == 9 && asker.tiles == rig.sink.tiles && !asker.needs_full, "the answer is the whole map as the consumer holds it");
+    check(rig.ask({}, &asker) == MapAnswer::kThrottled, "a second request within a second is not answered");
+    rig.boot += 1100000000LL;
+    check(rig.ask({}, &asker) == MapAnswer::kAnswered, "...but one a second later is");
+    // a late joiner's answer takes the next incremental without a gap
+    rig.batch({grid_of(1, 1, 200)[0]}, 20);
+    rig.poll();
+    check(rig.sink.revision == 20, "the next incremental follows");
+    Consumer asker2;
+    rig.boot += 2000000000LL;
+    check(rig.ask({}, &asker2) == MapAnswer::kAnswered && asker2.revision == 20 && asker2.tiles == rig.sink.tiles, "an answer made after a batch holds it");
+  }
+  // 6. a mirror that is full refuses a new tile (counted), the rest goes on
+  {
+    Rig rig(4);
+    rig.batch(grid_of(3, 2), 3);
+    rig.poll();
+    check(rig.pub.stats().tiles_refused == 2 && rig.pub.tiles() == 4, "a mirror of 4 tiles refuses the 5th and 6th", static_cast<double>(rig.pub.stats().tiles_refused), 2);
+  }
+  // 7. nothing allocates in poll and answer
+  {
+    Rig rig;
+    rig.batch(grid_of(4, 3), 5);
+    std::vector<unsigned char> sink_buf;
+    sink_buf.reserve(1 << 16);
+    std::size_t sent = 0;
+    g_allocs = 0;
+    g_count = true;
+    rig.pub.poll(rig.ring, [&](const unsigned char*, std::size_t n) { sent += n; return true; }, true, rig.boot, rig.wall);
+    rig.pub.answer(nullptr, 0, [&](const unsigned char*, std::size_t n) { sent += n; return true; }, true, rig.boot + 5000000000LL, rig.wall);
+    g_count = false;
+    check(g_allocs == 0, "poll and answer allocate nothing", static_cast<double>(g_allocs), 0);
+    check(sent > 0, "...and sent something");
+  }
+}
+
+// ---- the worker ----
+
+constexpr double kPi = 3.14159265358979323846;
+
+double wall_range_cm(double d, double sx, double axis) {
+  const double half = 30.0 * kPi / 180.0;
+  double best = 1e9;
+  for (int k = -30; k <= 30; ++k) {
+    const double a = axis + k * half / 30.0;
+    const double c = std::cos(a);
+    if (c <= 1e-6) continue;
+    best = std::min(best, (d - sx) / c);
+  }
+  return best > 3.7 ? 373.0 : std::round(best * 100.0);
+}
+
+MapConfig plain_cfg() {
+  MapConfig c;
+  c.head_ahead_m = 0;
+  c.sonar_ahead_m = 0;
+  c.axis_offset_deg = 0;
+  c.pan_lag_ns = 0;
+  return c;
+}
+
+// Pushes the events of a sweep across a wall at x = d, from (sx, 0): poses every 66 ms, States every 50 ms, pan from -60 to +60.
+void push_sweep(MapWorker* w, std::int64_t* t, double secs, double sx, double wall_x) {
+  const std::int64_t t0 = *t, end = *t + static_cast<std::int64_t>(secs * 1e9);
+  std::int64_t ns = t0, np = t0;
+  while (ns < end || np < end) {
+    if (ns <= np && ns < end) {
+      const double ts = static_cast<double>(ns - t0) * 1e-9;
+      const double pan = -60.0 + 120.0 * std::min(1.0, ts / (secs * 0.9));
+      MapEvent* e = w->events().claim();
+      e->t_ns = ns;
+      e->is_pose = false;
+      e->have_pan = true;
+      e->pan_deg = static_cast<float>(pan);
+      e->have_range = true;
+      e->range_cm = static_cast<float>(wall_range_cm(wall_x, sx, pan * kPi / 180.0));
+      w->events().publish();
+      ns += 50000000;
+    } else if (np < end) {
+      MapEvent* e = w->events().claim();
+      e->t_ns = np;
+      e->is_pose = true;
+      e->pose = PoseIn();
+      e->pose.t_ns = np;
+      e->pose.valid = true;
+      e->pose.x = sx;
+      e->pose.var_x = e->pose.var_y = e->pose.var_h = 1e-8;
+      w->events().publish();
+      np += 66000000;
+    } else {
+      break;
+    }
+  }
+  *t = end;
+}
+
+void test_worker() {
+  const std::int64_t period = 1000000000;
+  MapWorker w(plain_cfg(), 4096, period);
+  MapPublisher pub("map-test", 256);
+  Consumer cons;
+  const auto put = [&](const unsigned char* d, std::size_t n) { cons.on_message(d, n); return true; };
+  std::int64_t t = 1000000000;
+  const std::int64_t wall0 = 1796000000000000000LL;
+  push_sweep(&w, &t, 3.0, 0.0, 1.0);
+  g_allocs = 0;
+  g_count = true;
+  bool any = w.step(t, true);
+  g_count = false;
+  check(any, "the worker took the events");
+  check(g_allocs == 0, "step() allocates nothing (events in, a batch out)", static_cast<double>(g_allocs), 0);
+  check(w.stats().batches == 1 && w.stats().batch_tiles > 0, "the first batch went out at once", static_cast<double>(w.stats().batches), 1);
+  check(w.mapper().stats().used > 20, "the mapper used the readings", static_cast<double>(w.mapper().stats().used), 20);
+  // a second step within the period makes no second batch, even with more events
+  push_sweep(&w, &t, 0.5, 0.0, 1.0);
+  w.step(t, true);
+  check(w.stats().batches == 1, "at most one batch a period", static_cast<double>(w.stats().batches), 1);
+  check(pub.poll(w.tiles(), put, true, t, wall0), "the publisher took the batch");
+  check(cons.revision > 0 && cons.revision == w.mapper().published_revision(), "the consumer holds the first batch's revision", static_cast<double>(cons.revision),
+        static_cast<double>(w.mapper().published_revision()));
+  // the period is up: the second batch goes out as an incremental based on the first
+  const std::uint64_t first_rev = cons.revision;
+  w.step(t + period, true);
+  check(w.stats().batches == 2, "the next batch after the period", static_cast<double>(w.stats().batches), 2);
+  pub.poll(w.tiles(), put, true, t + period, wall0 + period);
+  check(cons.revision == w.mapper().published_revision() && cons.revision > first_rev, "the consumer is at the batch's revision", static_cast<double>(cons.revision),
+        static_cast<double>(w.mapper().published_revision()));
+  check(!cons.needs_full, "no gap");
+  // what the consumer rebuilt is the grid, cell for cell
+  std::size_t tiles = 0, mismatched = 0;
+  w.mapper().grid().for_each_changed_since(0, [&](int tx, int ty, const std::int8_t* cells) {
+    ++tiles;
+    const auto it = cons.tiles.find({tx, ty});
+    if (it == cons.tiles.end() || std::memcmp(it->second.data(), cells, kMapTileCells) != 0) ++mismatched;
+  });
+  check(tiles == cons.tiles.size() && mismatched == 0, "the consumer's map is the mapper's grid", static_cast<double>(mismatched), 0);
+  // no room in the ring (the bus thread is not taking batches): the batch is deferred, counted, and the mapper goes on
+  MapWorker w2(plain_cfg(), 4096, period);
+  std::int64_t t2 = 1000000000;
+  push_sweep(&w2, &t2, 3.0, 0.0, 1.0);
+  w2.step(t2, true);
+  const std::uint64_t b1 = w2.stats().batches;
+  // fill the ring (nobody takes the batch), then ask for another: it is deferred for want of room
+  push_sweep(&w2, &t2, 3.0, 0.4, 1.0);
+  std::size_t free_slots = w2.tiles().capacity() - w2.tiles().size();
+  while (free_slots > 1) {
+    MapTileMsg* m = w2.tiles().claim();
+    m->kind = MapTileMsg::kTile;
+    w2.tiles().publish();
+    --free_slots;
+  }
+  w2.step(t2 + period, true);
+  check(w2.stats().batches == b1 && w2.stats().deferred >= 1, "a batch is deferred when the ring has no room", static_cast<double>(w2.stats().deferred), 1);
+  check(w2.stats().tile_drops == 0, "and no tile is ever lost", static_cast<double>(w2.stats().tile_drops), 0);
+  // finish: the last batch goes out
+  MapWorker w3(plain_cfg(), 4096, period);
+  std::int64_t t3 = 1000000000;
+  push_sweep(&w3, &t3, 3.0, 0.0, 1.0);
+  w3.finish(t3, true);
+  check(w3.stats().batches == 1 && w3.mapper().grid().revision() == w3.mapper().published_revision(), "finish() publishes what is left");
+}
+
+// The three threads as they run in roverslam: events in (rs-core's part), the worker (rs-map), the publisher (rs-bus).
+void test_threads() {
+  MapWorker w(plain_cfg(), 8192, 5000000);
+  MapPublisher pub("map-threads", 256);
+  MapConsumer cons;
+  std::atomic<bool> producing{true}, mapping{true};
+  std::thread map_thread([&] {
+    for (;;) {
+      const bool done = !producing.load(std::memory_order_acquire);
+      const bool any = w.step(boot_ns(), true);
+      if (done && !any) break;
+      if (!any) std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    w.finish(boot_ns(), true);
+    mapping.store(false, std::memory_order_release);
+  });
+  std::thread bus_thread([&] {
+    const auto put = [&](const unsigned char* d, std::size_t n) { cons.on_message(d, n); return true; };
+    for (;;) {
+      const bool stopping = !mapping.load(std::memory_order_acquire);
+      pub.poll(w.tiles(), put, true, 1000000000, 1796000000000000000LL);
+      if (stopping) break;
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+  });
+  // the producer: a wall seen from three places, the events as fast as the ring takes them
+  std::int64_t t = 1000000000;
+  for (int k = 0; k < 6; ++k) {
+    SpscRing<MapEvent>& ring = w.events();
+    const double sx = 0.2 * k;
+    const std::int64_t t0 = t;
+    std::int64_t ns = t, np = t;
+    const std::int64_t end = t + 3000000000LL;
+    while (ns < end || np < end) {
+      MapEvent* e = nullptr;
+      while ((e = ring.claim()) == nullptr) std::this_thread::sleep_for(std::chrono::microseconds(100));  // a test must not drop what it compares
+      if (ns <= np && ns < end) {
+        const double pan = -60.0 + 120.0 * std::min(1.0, static_cast<double>(ns - t0) * 1e-9 / 2.7);
+        e->t_ns = ns;
+        e->is_pose = false;
+        e->have_pan = e->have_range = true;
+        e->pan_deg = static_cast<float>(pan);
+        e->range_cm = static_cast<float>(wall_range_cm(1.0 + 0.1 * k, sx, pan * kPi / 180.0));
+        ns += 50000000;
+      } else if (np < end) {
+        e->t_ns = np;
+        e->is_pose = true;
+        e->pose = PoseIn();
+        e->pose.t_ns = np;
+        e->pose.valid = true;
+        e->pose.x = sx;
+        e->pose.var_x = e->pose.var_y = e->pose.var_h = 1e-8;
+        np += 66000000;
+      } else {
+        e->t_ns = ns;  // nothing left of this leg: a harmless late State without a range
+        e->is_pose = false;
+        e->have_pan = false;
+        e->have_range = false;
+        ns = end;
+      }
+      ring.publish();
+      std::this_thread::sleep_for(std::chrono::microseconds(100));  // events come over time, so batches do
+    }
+    t = end;
+  }
+  producing.store(false, std::memory_order_release);
+  map_thread.join();
+  bus_thread.join();
+  check(w.events().dropped() == 0 && w.stats().tile_drops == 0, "nothing dropped between three threads");
+  check(w.stats().batches > 2, "several batches", static_cast<double>(w.stats().batches), 2);
+  check(cons.problems.empty() && !cons.needs_full, "the consumer saw no gap and no bad message");
+  std::size_t tiles = 0, bad = 0;
+  w.mapper().grid().for_each_changed_since(0, [&](int tx, int ty, const std::int8_t* cells) {
+    ++tiles;
+    const auto it = cons.tiles.find({tx, ty});
+    if (it == cons.tiles.end() || std::memcmp(it->second.data(), cells, kMapTileCells) != 0) ++bad;
+  });
+  check(tiles > 0 && tiles == cons.tiles.size() && bad == 0, "the consumer's map is the grid, cell for cell", static_cast<double>(bad), 0);
+  std::printf("threads: %llu events, %llu used, %zu tiles, %llu batches, %llu messages\n", static_cast<unsigned long long>(w.stats().events),
+              static_cast<unsigned long long>(w.mapper().stats().used), tiles, static_cast<unsigned long long>(w.stats().batches),
+              static_cast<unsigned long long>(pub.stats().messages));
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc == 2 && std::strcmp(argv[1], "--emit") == 0) {
+    for (const EmitCase& c : emit_cases()) emit(c);
+    return 0;
+  }
+  if (argc == 2 && std::strcmp(argv[1], "--decode-requests") == 0) return decode_requests();
+  if (argc != 1) {
+    std::fputs("usage: test_map_publish [--emit | --decode-requests]\n", stderr);
+    return 2;
+  }
+  test_encoder();
+  test_request_reader();
+  test_publisher();
+  test_worker();
+  test_threads();
+  if (failures != 0) {
+    std::fprintf(stderr, "test_map_publish: %d failures\n", failures);
+    return 1;
+  }
+  std::puts("test_map_publish: ok");
+  return 0;
+}
