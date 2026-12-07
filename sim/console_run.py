@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import typing
 import uuid
 
 import numpy as np
@@ -49,7 +50,8 @@ class Client(explore_run.Monitor):
         self.statuses = []      # (boot_ns, MapStatus)
         self.poses = []         # (boot_ns, x, y)
         self.model = MapModel()
-        self.control = mapcontrol.MapControl(lambda c: self.bus.publish(self.robo_bus.map_command_key(ROBOT), c), requester="console_run")
+        self.mapctl: typing.Any = mapcontrol.MapControl(lambda c: self.bus.publish(self.robo_bus.map_command_key(ROBOT), c), requester="console_run")
+        self.control = self.mapctl  # type: ignore[assignment]  # (the console's name for it; the Monitor's list of that name is ctl_rows here)
         self.bus.subscribe(self.robo_bus.map_status_key(ROBOT), self._on_status)
         self.bus.subscribe(self.robo_bus.pose_key(ROBOT), self._on_pose)
         self.bus.subscribe(self.robo_bus.robot_key(ROBOT, "map/tiles"), self._on_model_tiles)
@@ -71,7 +73,7 @@ class Client(explore_run.Monitor):
     def _on_status(self, key, m):
         with self.lock:
             self.statuses.append((self.now(), m))
-            self.control.apply_status(m)
+            self.mapctl.apply_status(m)
 
     def _on_pose(self, key, m):
         with self.lock:
@@ -84,7 +86,7 @@ class Client(explore_run.Monitor):
     @property
     def status(self):
         with self.lock:
-            return self.control.status or self.pb.MapStatus()
+            return self.mapctl.status or self.pb.MapStatus()
 
     def reply(self, cmd):
         """The mapper's answer to cmd, once it is in a status: (accepted, refusal, text), or None."""
@@ -125,8 +127,8 @@ class Chain:
         self.out.mkdir(parents=True, exist_ok=False)
         self.world, self.start = world, start
         self.procs = []
-        self.client = None
-        self.slam = None
+        self.client: typing.Any = None
+        self.slam: typing.Any = None
         ns = "console" + uuid.uuid4().hex[:8]
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -261,7 +263,7 @@ def run_short(outdir, roverd, roverslam, lib, quiet=True):
     out = pathlib.Path(outdir) / "short"
     maps = pathlib.Path(outdir) / "maps"
     maps.mkdir(parents=True, exist_ok=True)
-    res = dict(marks={})
+    res: dict[str, typing.Any] = dict(marks={})
     ch = Chain(out, world="doorway", start=start, roverd=roverd, roverslam=roverslam, lib=lib, maps_dir=maps)
     try:
         c = ch.client
@@ -380,7 +382,7 @@ def run_long(outdir, roverd, roverslam, lib, world="doorway_lived", start=None, 
     with the twin's seconds, and the run scored as explore_run does (coverage, contacts)."""
     start = start or explore_run.STARTS["east"]
     out = pathlib.Path(outdir) / ("console_" + world)
-    res = dict(name="console_" + world, world=world, start=list(start))
+    res: dict[str, typing.Any] = dict(name="console_" + world, world=world, start=list(start))
     ch = Chain(out, world=world, start=start, roverd=roverd, roverslam=roverslam, lib=lib, maps_dir=None)
     tiles, intents = [], []
     try:

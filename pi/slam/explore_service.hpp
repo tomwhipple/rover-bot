@@ -418,17 +418,17 @@ class ExploreService : private ExploreSink {
     else if (starts("time limit")) end = map_wire::kEndTimeLimit;
     else if (starts("distance limit")) end = map_wire::kEndDistanceLimit;
     else if (starts("stuck too often") || starts("no leg could be driven")) end = map_wire::kEndBlocked;
-    else if (starts("the pose is lost")) end = map_wire::kEndPoseLost;
+    else if (starts("the pose is lost") || (granted_ && starts("no pose"))) end = map_wire::kEndPoseLost;
     else if (!granted_ && (starts("control is held by") || starts("a Stop is latched") || starts("control not granted") ||
                            starts("no ControlState") || starts("no State") || starts("the robot is not fit") || starts("no pose"))) {
       end = map_wire::kEndRefused;  // the run never began: control was not (or could not be) taken
-      refusal = starts("control is held by") ? map_wire::kRefControlHeld
-                : starts("a Stop is latched") ? map_wire::kRefStopLatched
-                : starts("control not granted:") ? map_wire::kRefControlHeld
-                : starts("control not granted") ? map_wire::kRefControlNotGranted
-                                                : map_wire::kRefRobotUnfit;
-    } else if (starts("no pose")) end = map_wire::kEndPoseLost;
-    else if (starts("the robot is not fit") || starts("no State")) end = map_wire::kEndRobotUnfit;
+      if (starts("control is held by") || starts("control not granted:")) refusal = map_wire::kRefControlHeld;
+      else if (starts("a Stop is latched")) refusal = map_wire::kRefStopLatched;
+      else if (starts("control not granted")) refusal = map_wire::kRefControlNotGranted;
+      else refusal = map_wire::kRefRobotUnfit;
+    } else if (starts("the robot is not fit") || starts("no State")) {
+      end = map_wire::kEndRobotUnfit;
+    }
     status_.state = map_wire::kStateEnded;
     status_.activity = map_wire::kActNone;
     status_.end_reason = end;
