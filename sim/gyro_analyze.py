@@ -122,9 +122,9 @@ def fmt_cond(cond, rows):
 
 
 def figure(path, cond, typical, worst):
-    import matplotlib
+    import matplotlib  # type: ignore[import-not-found]  # not in the repo's venv: run this script with one that has it
     matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
+    import matplotlib.pyplot as plt  # type: ignore[import-not-found]
     fig, axes = plt.subplots(2, 2, figsize=(12, 6.5), sharex="col")
     for col, (label, r) in enumerate((("typical", typical), ("worst", worst))):
         if "t" not in r:
