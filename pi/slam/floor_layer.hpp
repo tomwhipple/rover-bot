@@ -397,7 +397,7 @@ class FloorLayer {
         }
         if (!tl.have) continue;
         const int k = TileGrid::in_tile(iy) * TileGrid::kTileSide + TileGrid::in_tile(ix);
-        const int c0 = tl.c[k];
+        const int c0 = tl.c[k] + 0;  // (arithmetic promotes; a plain int = int8_t trips bugprone-signed-char-misuse)
         const int c1 = std::max(cfg_.cam_lo, std::min(cfg_.cam_hi, c0 + delta));
         if (c1 == c0) continue;
         tl.c[k] = static_cast<std::int8_t>(c1);

@@ -151,10 +151,11 @@ inline void floor_features_reference(const unsigned char* rgb, const FloorGeomet
       for (int j = 0; j < g.cell_h; ++j) {
         const unsigned char* row = rgb + static_cast<std::size_t>(i0 + j) * stride;
         for (int x = bx; x < bx + g.band_w; ++x) {
-          sr += row[3 * x];
-          sg += row[3 * x + 1];
-          sb += row[3 * x + 2];
-          if (x + 1 < bx + g.band_w) st += std::abs(static_cast<int>(row[3 * x + 4]) - static_cast<int>(row[3 * x + 1]));
+          const unsigned char* p = row + 3 * static_cast<std::ptrdiff_t>(x);
+          sr += p[0];
+          sg += p[1];
+          sb += p[2];
+          if (x + 1 < bx + g.band_w) st += std::abs(static_cast<int>(p[4]) - static_cast<int>(p[1]));
         }
       }
       floor_cell_from_sums(sr, sg, sb, st, &f->y[r][b], &f->cu[r][b], &f->cv[r][b], &f->t[r][b], g.band_w * g.cell_h, (g.band_w - 1) * g.cell_h);
@@ -181,12 +182,14 @@ inline void floor_features(const unsigned char* __restrict rgb, const FloorGeome
     for (int j = 0; j < g.cell_h; ++j) {
       const unsigned char* __restrict row = rgb + static_cast<std::size_t>(i0 + j) * stride;
       for (int x = 0; x < w; ++x) {
-        cr[x] = static_cast<std::uint16_t>(cr[x] + row[3 * x]);
-        cg[x] = static_cast<std::uint16_t>(cg[x] + row[3 * x + 1]);
-        cb[x] = static_cast<std::uint16_t>(cb[x] + row[3 * x + 2]);
+        const unsigned char* p = row + 3 * static_cast<std::ptrdiff_t>(x);
+        cr[x] = static_cast<std::uint16_t>(cr[x] + p[0]);
+        cg[x] = static_cast<std::uint16_t>(cg[x] + p[1]);
+        cb[x] = static_cast<std::uint16_t>(cb[x] + p[2]);
       }
       for (int x = 0; x + 1 < w; ++x) {
-        const int a = row[3 * x + 1], c = row[3 * x + 4];
+        const unsigned char* p = row + 3 * static_cast<std::ptrdiff_t>(x);
+        const int a = p[1], c = p[4];
         ct[x] = static_cast<std::uint16_t>(ct[x] + (a > c ? a - c : c - a));
       }
     }

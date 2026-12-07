@@ -64,8 +64,7 @@ class FloorOverlayWriter : public FloorObserver {
  public:
   // Writes DIR/<tag>_<ms since the first frame>.png for every `every`-th frame the mapper dealt with, and one line for each in DIR/<tag>.log.
   FloorOverlayWriter(GreyDecoder* dec, const std::string& dir, const std::string& tag, int every)
-      : dec_(dec), dir_(dir), tag_(tag), every_(every < 1 ? 1 : every), rgb_(400 * 300 * 3) {
-    std::string err;
+      : dec_(dec), dir_(dir), tag_(tag), every_(every < 1 ? 1 : every), rgb_(std::size_t{400} * 300 * 3) {
     make_dirs(dir_);
     log_ = std::fopen((dir_ + "/" + tag_ + ".log").c_str(), "w");
   }
