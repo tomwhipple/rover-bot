@@ -189,11 +189,12 @@ cells marked by a person as off limits. A doorway is a gap the camera sees as fr
 two obstacle feet wide enough for the body, whatever the sonar's wide beam says about it.
 
 *Status (rover-bot#46, first slice):* the control client, the planner and the safety rules are built and tested, and the
-rover explores one room on the twin, **off unless `roverslam --explore` is given** (no console control yet). On the twin it
-reaches 27 to 76 % of the reachable floor and ends when the camera loses track; the filter's pose without a gyro is the limit. No
-contact with a wall in 11 runs; a person's TAKE and a Stop end it in about 0.05 s. Doorways, other rooms and the real rover
-are not done. Runs, rules with their numbers, and what the first real-floor run needs:
-[2026-12-06-explorer-twin.md](2026-12-06-explorer-twin.md).
+rover explores one room on the twin, **off unless `roverslam --explore` is given** (no console control yet). On the twin
+without a gyro it reaches 27 to 76 % of the reachable floor and ends when the camera loses track; with the twin's gyro
+(simulated from the real recordings) and walls that carry skirting and posters it reaches 94 to 99 %, and with the twin's true
+pose 99 to 100 % ([2026-12-06-explorer-twin-fidelity.md](2026-12-06-explorer-twin-fidelity.md)). A person's TAKE and a Stop end
+it in about 0.05 s. Doorways, other rooms and the real rover are not done. Runs, rules with their numbers, and what the first
+real-floor run needs: [2026-12-06-explorer-twin.md](2026-12-06-explorer-twin.md).
 
 ## Keeping the map
 

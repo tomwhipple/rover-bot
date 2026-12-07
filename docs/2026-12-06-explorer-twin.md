@@ -95,7 +95,7 @@ A frontier is looked at from a reachable cell within 0.60 m of it (cost + 14 per
 | Last stretch of a leg, and SLIP | creep for the last 0.25 m; creep while SLIP is set |
 | STUCK | stop, back off 1.2 s at 0.40, mark a no-go capsule 0.14 m ahead, 0.5 m each side, radius 0.05, for the rest of the run, sweep, plan; over 8 STUCKs ends the run |
 | Map changed under the leg | every 0.2 s, the body's width up to 1.2 m ahead; an occupied cell or no-go in it abandons the leg |
-| LOST or VISION_LOST | stop and sweep; with a wall under 80 cm ahead back off 1.2 s first (at most twice); LOST not cleared 8 s after the sweep ends the run; VISION_LOST alone not cleared 3 s after goes on at the creep for 4 legs, then ends |
+| LOST or VISION_LOST | stop and sweep; with a wall under 80 cm ahead back off 1.2 s first (at most twice); still lost after the sweep: the head sweeps again, twice (2026-12-06 fidelity record); LOST not cleared 16 s after the first sweep ends the run; VISION_LOST alone not cleared 3 s after ends the run (until 2026-12-06 fidelity: it went on at the creep for 4 legs; now `--explore-blind N`, default 0) |
 | Pose or State | no pose for 0.4 s or no State for 0.5 s zeroes motion; 5 s of either ends the run |
 | Limits | 600 s of run time and 40 m of path (options); the box: nothing outside it is planned |
 | Aborted legs | 6 in a row end the run |
@@ -182,4 +182,4 @@ and does not touch the camera path. Memory: the planner holds about 20 bytes per
 - The look radius (0.8 m) and the wedge that drops frontier cells: too small and it revisits unresolvable cells, too large and it
   leaves floor unseen; set by a few runs.
 - Whether continuing on the wheels after VISION_LOST (4 legs at the creep) is acceptable on the real rover; it is conservative in speed but
-  not in position. It is a number to change (`max_blind_legs`).
+  not in position. It is a number to change (`max_blind_legs`). (Answered in 2026-12-06-explorer-twin-fidelity.md: the default is now 0.)
