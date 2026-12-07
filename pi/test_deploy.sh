@@ -153,6 +153,28 @@ has "roverslam unchanged, left running" "second deploy"
 grep -Fq 'board-clock ran' "$t/board.log" || fail "second deploy: the board scripts are idempotent checks and still run"
 nocompiler "second deploy"
 
+# --- the temporary drop-in of 2026-12-07 (--imu-dev /dev/i2c-3 by hand, #43) is removed, by its exact path, and nothing else in its directory ---
+mkdir -p "$t/units/roverslam.service.d"
+printf '[Service]\nExecStart=\nExecStart=/usr/local/bin/roverslam --no-record --require-bus --imu-dev /dev/i2c-3\n' > "$t/units/roverslam.service.d/imu-bus-temp.conf"
+printf '[Service]\nNice=5\n' > "$t/units/roverslam.service.d/other.conf"
+reset_logs
+deploy
+expect_rc 0 "a deploy with the temporary IMU drop-in on the Pi"
+[ ! -e "$t/units/roverslam.service.d/imu-bus-temp.conf" ] || fail "the temporary IMU drop-in was not removed"
+[ -e "$t/units/roverslam.service.d/other.conf" ] || fail "another drop-in was removed"
+has "removed $t/units/roverslam.service.d/imu-bus-temp.conf" "the removal is reported"
+calls "daemon-reload" "after the drop-in's removal"; calls "restart roverslam" "after the drop-in's removal"
+rm -f "$t/units/roverslam.service.d/other.conf"
+printf '[Service]\n' > "$t/units/roverslam.service.d/imu-bus-temp.conf"
+reset_logs
+deploy
+expect_rc 0 "a deploy with only the temporary IMU drop-in"
+[ ! -e "$t/units/roverslam.service.d" ] || fail "the emptied drop-in directory was left"
+reset_logs
+deploy
+expect_rc 0 "a deploy with no drop-in"
+nocalls "daemon-reload" "no drop-in: nothing to reload"; nocalls "restart" "no drop-in: nothing to restart"
+
 # --- the same programs built again (another built_at): the record is left alone, nothing is "installed" ---
 old_built=$(sed -n 's/^built_at=//p' "$t/prefix/share/rover/manifest")
 cp "$t/prefix/share/rover/deployed.json" "$t/deployed.json.before"
