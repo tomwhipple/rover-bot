@@ -41,6 +41,8 @@ inline Conf defaults() {
           {"slam_cam_roll_decideg", "0"},    // its roll about the optical axis, tenths of a degree, positive: image's right side down
                                              // (station matching's estimate, docs/2026-12-06-station-matching.md; not used by the floor fit)
           {"slam_cam_calibrated", "0"},      // 1 when the two above are measured
+          {"slam_floor_scale_permille", "1350"},  // an overall factor on the floor fit's metres, in thousandths (1000 = none): the real rover's,
+                                                  // fitted to the taped drives of 2026-12-07, +-150 (docs/2026-12-07-tape-drive.md); ignored by the twin profile
           // The camera on a head with a tilted pan axis (pi/slam/pan_mount.hpp, docs/2026-12-07-measured-camera.md). "level": the model of
           // the three keys above (the twin's, and what the real rover used until the mount was measured); "pan": the camera's pitch and
           // roll are those of the mount below at the head's pan angle, in the floor fit, the far field's turn and the floor follower
@@ -127,6 +129,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_cam_height_mm") ok = std::stoi(val) >= 50 && std::stoi(val) <= 2000;
     if (ok && key == "slam_cam_tilt_decideg") ok = std::abs(std::stoi(val)) <= 600;
     if (ok && key == "slam_cam_roll_decideg") ok = std::abs(std::stoi(val)) <= 300;
+    if (ok && key == "slam_floor_scale_permille") ok = std::stoi(val) >= 300 && std::stoi(val) <= 3000;
     if (ok && key == "slam_cam_calibrated") ok = val == "0" || val == "1";
     if (ok && key == "slam_cam_mount") ok = val == "level" || val == "pan";
     if (ok && (key == "slam_mount_axis_pitch_decideg" || key == "slam_mount_axis_roll_decideg" || key == "slam_mount_pitch_decideg" ||

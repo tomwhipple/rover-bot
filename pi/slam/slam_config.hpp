@@ -21,6 +21,9 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
   c.camera.tilt_deg = std::stod(conf.at("slam_cam_tilt_decideg")) / 10.0;
   c.camera.roll_deg = std::stod(conf.at("slam_cam_roll_decideg")) / 10.0;
   c.camera.calibrated = conf.at("slam_cam_calibrated") == "1";
+  // The factor is the real rover's (fitted to its taped drives); the twin's camera is true by construction and keeps 1.
+  if (conf.at("slam_odom_profile") != "twin") c.camera.floor_scale = std::stod(conf.at("slam_floor_scale_permille")) / 1000.0;
+  c.odom.stuck_floor_speed *= c.camera.floor_scale;  // tuned in the level model's metres, with scale 1
   c.gyro_sign = std::stod(conf.at("slam_gyro_sign"));
   c.pan_sign = std::stod(conf.at("slam_pan_sign"));
   c.gyro_gap_ns = static_cast<std::int64_t>(std::stoi(conf.at("slam_gyro_gap_ms"))) * 1000000;
@@ -61,6 +64,15 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
   return c;
 }
 
+// What the floor scale says (nothing when it is 1): the factor, where it comes from and how uncertain it is.
+inline std::string scale_text(const CameraConfig& c) {
+  if (c.floor_scale == 1.0) return "";
+  char b[160];
+  std::snprintf(b, sizeof b, "; floor scale x%.2f, fitted to taped drives 2026-12-07 (+-0.15, cause not separated: docs/2026-12-07-tape-drive.md)",
+                c.floor_scale);
+  return b;
+}
+
 // One line saying what the geometry is, for outputs: the floor numbers depend on it.
 inline std::string geometry_text(const CameraConfig& c) {
   char buf[320];
@@ -72,12 +84,12 @@ inline std::string geometry_text(const CameraConfig& c) {
                   c.focal_px_full, c.full_width, m.pivot_height_m, rad_to_deg(a.pitch_down), rad_to_deg(a.roll), rad_to_deg(m.axis_pitch),
                   rad_to_deg(m.axis_roll), rad_to_deg(m.mount_pitch), rad_to_deg(m.mount_roll), m.gain, 1000.0 * m.lens_ahead_m,
                   c.calibrated ? "calibrated" : "measured from the board and the floor tag in recordings, not calibrated (rover-bot#39)");
-    return buf;
+    return buf + scale_text(c);
   }
   std::snprintf(buf, sizeof buf, "focal %.1f px at %d wide, height %.3f m, tilt %.1f deg down, %s", c.focal_px_full, c.full_width,
                 c.height_m, c.tilt_deg,
                 c.calibrated ? "calibrated" : "measured by hand, not calibrated (height and tilt: ruler, to about a cm; rover-bot#39)");
-  return buf;
+  return buf + scale_text(c);
 }
 
 }  // namespace slam

@@ -40,6 +40,10 @@ struct CameraConfig {
   double tilt_deg = 0.0;
   double roll_deg = 0.0;    // about the optical axis (positive: the image's right side down); station matching only (the floor fit assumes 0)
   bool calibrated = false;  // true only when height and tilt come from a calibration
+  // An overall factor on the floor fit's metres (forward and sideways, not the turn), 1 = the geometry above as it stands. The real rover's
+  // fit read 0.65 of the taped distance on 2026-12-07 (docs/2026-12-07-tape-drive.md) and the data cannot say which of pitch, height,
+  // principal point and focal length it is, so the factor is named and measured instead of being hidden in a false height.
+  double floor_scale = 1.0;
   // The camera as the real rover has it (docs/2026-12-07-measured-camera.md): on a head whose pan axis is tilted, the camera's
   // pitch and roll change with the pan. mounted = false (the default, and the twin's) keeps the level model above, exactly as it
   // was; mounted = true uses `mount` (pan_mount.hpp) instead of height_m, tilt_deg and roll_deg for the floor fit, the far field's

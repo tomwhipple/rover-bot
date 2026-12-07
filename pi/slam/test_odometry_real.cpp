@@ -104,6 +104,42 @@ Pivot pivot(const std::vector<FrameResult>& res, int sign) {
   return p;
 }
 
+// Two of the straight drives along a tape (2026-12-07, docs/2026-12-07-tape-drive.md): 800 mm in 4 s and 343 mm in 2 s on the same carpet, the
+// camera's lens read against the tape by eye, each reading good to about 25 mm. With the floor scale of 1 (the geometry as it stood) the
+// estimate read 0.65 and 0.65 of them; with the shipped factor it is within 50 mm (two readings' worst case) of the tape. The clips are
+// cropped (1.5 s before the drive to the stop and a little after), which moves the end by up to a few centimetres against the whole
+// recording's replay (the filter is a different run); the bound is the reading error, not the filter's repeatability.
+void run_tape(GreyDecoder* dec) {
+  struct Leg {
+    const char* name;
+    double tape_mm;
+  };
+  const Leg legs[] = {{"real-tape-leg6", 800.0}, {"real-tape-leg7", 343.0}};
+  for (const Leg& leg : legs) {
+    double end_mm[2] = {0, 0};
+    for (int i = 0; i < 2; ++i) {
+      ReplayOptions opt;
+      opt.decoder = dec;
+      opt.threads = 2;
+      rover_conf::Conf conf = rover_conf::defaults();
+      if (i == 1) conf["slam_floor_scale_permille"] = "1000";  // the old configuration
+      opt.core = core_config_from(conf);
+      VectorSink keep;
+      const ReplayResult r = replay_recording(data_dir() + "/" + leg.name, opt, &keep);
+      if (!r.ok || keep.results.empty()) {
+        std::fprintf(stderr, "FAIL: replay of %s: %s\n", leg.name, r.error.c_str());
+        ++failures;
+        return;
+      }
+      end_mm[i] = 1000.0 * keep.results.back().odom.x;
+    }
+    std::printf("%-15s tape %.0f mm: shipped scale %.0f mm (%+.0f), scale 1 %.0f mm (%+.0f)\n", leg.name, leg.tape_mm, end_mm[0],
+                end_mm[0] - leg.tape_mm, end_mm[1], end_mm[1] - leg.tape_mm);
+    check(std::fabs(end_mm[0] - leg.tape_mm) <= 50.0, "the shipped configuration is within the reading error of the tape", end_mm[0], leg.tape_mm);
+    check(std::fabs(end_mm[1] - leg.tape_mm) > 50.0, "the old configuration (scale 1) was not", end_mm[1], leg.tape_mm);
+  }
+}
+
 void run_clips(GreyDecoder& dec) {
   std::vector<FrameResult> res;
 
@@ -182,6 +218,15 @@ int main() {
     check(std::fabs(pc.odom.head_ahead_m - 0.08) < 1e-9, "the pan axis stays where it was (130 mm - 50 mm)", pc.odom.head_ahead_m, 0.08);
     check(pc.odom.pan_turn_gain == 0.985 && pc.odom.pan_lever_fwd_m == 0.07, "the mounted camera's head constants", pc.odom.pan_turn_gain, 0.985);
   }
+  {  // the floor scale: the real rover's, fitted to the taped drives; the twin's camera is true and keeps 1
+    check(std::fabs(core_config_from(rover_conf::defaults()).camera.floor_scale - 1.35) < 1e-9, "the shipped floor scale is 1.35", 0, 1.35);
+    rover_conf::Conf tw = rover_conf::defaults();
+    tw["slam_odom_profile"] = "twin";
+    check(core_config_from(tw).camera.floor_scale == 1.0, "the twin keeps a floor scale of 1", core_config_from(tw).camera.floor_scale, 1.0);
+    check(geometry_text(core_config_from(rover_conf::defaults()).camera).find("fitted to taped drives 2026-12-07") != std::string::npos,
+          "the start-up line says where the scale comes from");
+  }
+  run_tape(&dec);
   std::puts("the shipped defaults (slam_cam_mount = level):");
   run_clips(dec);
   std::puts("the camera on its tilted pan axis (slam_cam_mount = pan):");
