@@ -31,6 +31,8 @@ import mujoco  # noqa: E402
 import numpy as np  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import wheel_model  # noqa: E402
 REPO = HERE.parent
 
 # Nominal electrical parameters; none measured.
@@ -176,6 +178,58 @@ class SimSensors:
 
     def close(self):
         self.f.close()
+
+
+class Drive:
+    """The twin's two motors (and, for a fitted setting, the body's drag): one step's torques from the firmware's PWMs.
+
+    "equal" is the twin as it always was: the motor tau = kt (V g - w / kv) with g = 1 on the left and 1 - mismatch on the right, the wheel's
+    frictionloss as sim/rover.xml has it. Any other name is a setting of sim/wheel_model.py: each wheel's gain and gearbox friction, the
+    carpet's drag on the body (a force against its motion along its heading) and the scrub of its turning (a torque), and the delay of the
+    drive after the PWM the firmware showed (the real rover's State-to-gyro lag, 0.08 s). The same code replays a recording
+    (sim/twin_replay.py)."""
+
+    def __init__(self, model, wheels="equal", mismatch=0.0):
+        self.left_gain, self.right_gain = 1.0, 1.0 - mismatch
+        self.drag_n = self.scrub_nm = 0.0
+        ws = wheel_model.WHEELS[wheels] if isinstance(wheels, str) else wheels  # a setting's name, or a wheel_model.Wheels (the fit's)
+        self.delay_steps = int(round(ws.delay_s / STEP_S))
+        self.pending = []  # (left, right) PWMs of the last delay_s, oldest first
+        self.dofs = {n: model.joint(n).dofadr[0] for n in ("root", "wheel_l", "wheel_r")}
+        self.qpos_root = model.joint("root").qposadr[0]
+        self.body = model.body("rover").id
+        if wheels != "equal":
+            self.left_gain = ws.left.gain / wheel_model.G_NOMINAL
+            self.right_gain = ws.right.gain / wheel_model.G_NOMINAL
+            model.dof_frictionloss[self.dofs["wheel_l"]] = ws.left.friction_n * wheel_model.WHEEL_R
+            model.dof_frictionloss[self.dofs["wheel_r"]] = ws.right.friction_n * wheel_model.WHEEL_R
+            self.drag_n, self.scrub_nm = ws.drag_n, ws.scrub_nm
+            # the fitted friction is all the wheel's friction there is: sim/rover.xml's viscous damping (0.002 N m s/rad, a stiffness of
+            # 1.8 N per m/s at the ground against the motor's 6.6) is not in the model that was fitted
+            model.dof_damping[self.dofs["wheel_l"]] = model.dof_damping[self.dofs["wheel_r"]] = 0.0
+
+    def apply(self, data, left_pwm, right_pwm, v_motor):
+        if self.delay_steps:
+            self.pending.append((left_pwm, right_pwm))
+            left_pwm, right_pwm = self.pending.pop(0) if len(self.pending) > self.delay_steps else (0, 0)
+        for act, dof, pwm, gain in ((0, "wheel_l", left_pwm, self.left_gain), (1, "wheel_r", right_pwm, self.right_gain)):
+            if pwm == 0:
+                tau = 0.0
+            else:
+                v = math.copysign(abs(pwm) / 255.0 * v_motor * gain, pwm)
+                tau = MOTOR_STALL_NM_PER_V * (v - data.qvel[self.dofs[dof]] / MOTOR_RAD_S_PER_V)
+            data.ctrl[act] = tau
+        if self.drag_n or self.scrub_nm:
+            q = self.qpos_root + 3
+            w, qx, qy, qz = data.qpos[q:q + 4]
+            yaw = math.atan2(2 * (w * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
+            d = self.dofs["root"]
+            fwd = data.qvel[d] * math.cos(yaw) + data.qvel[d + 1] * math.sin(yaw)
+            f = -self.drag_n * max(-1.0, min(1.0, fwd / wheel_model.SMOOTH_MS))
+            data.xfrc_applied[self.body, 0] = f * math.cos(yaw)
+            data.xfrc_applied[self.body, 1] = f * math.sin(yaw)
+            data.xfrc_applied[self.body, 5] = -self.scrub_nm * max(
+                -1.0, min(1.0, data.qvel[d + 5] / (wheel_model.SMOOTH_MS / wheel_model.TRACK_M)))
 
 
 def load_core(path):
@@ -330,6 +384,10 @@ def main():
     ap.add_argument("--wheel-mismatch", type=float, default=WHEEL_MISMATCH, metavar="M",
                     help="the right wheel's motor gain as a fraction below the left's; 0 = matched "
                          "(default), positive curves right (default: %(default)s)")
+    ap.add_argument("--wheels", default="equal", choices=sorted(wheel_model.WHEELS),
+                    help="the drive's motors, a setting of sim/wheel_model.py: equal (default: matched wheels, the twin's nominal motors) or "
+                         "carpet-2026-12-07, fitted to the real rover (a weak right wheel with more friction, a drag the carpet adds, "
+                         "a delay of the drive; docs/2026-12-07-unequal-wheels.md). Not with --wheel-mismatch")
     ap.add_argument("--sim-sensors", metavar="PATH",
                     help="write the simulated gyro and the true pose to PATH for `roverslam --sim-sensors PATH` "
                          "(SimSensors: noise, bias and timing from the real recordings)")
@@ -364,6 +422,8 @@ def main():
         ap.error("--beam-axis-offset must be in -45..45 degrees")
     if not -1 < args.wheel_mismatch < 1:
         ap.error("--wheel-mismatch must be in -1..1: both wheels keep a gain")
+    if args.wheels != "equal" and args.wheel_mismatch:
+        ap.error("--wheels %s sets each wheel's gain: not with --wheel-mismatch" % args.wheels)
 
     libpath = args.lib
     if not libpath:
@@ -482,7 +542,7 @@ def main():
     pan_off = 0.0
     kv, kt = MOTOR_RAD_S_PER_V, MOTOR_STALL_NM_PER_V
     act_l, act_r, act_pan = 0, 1, 2
-    right_gain = 1.0 - args.wheel_mismatch
+    drive = Drive(model, args.wheels, args.wheel_mismatch)
     # the fan's angles across the pan, in the head's frame: the sensor's axis (offset left of the pan) and,
     # each side of it, rays out to the half-angle, the half-angle included; one ray at the axis
     n_rays = int(round(args.beam_half_angle / BEAM_RAY_STEP_DEG))
@@ -566,14 +626,7 @@ def main():
                     next_range = sim_t + RANGE_PERIOD_S
                 core.rc_host_tick(rc, int(sim_t * 1000) & 0xFFFFFFFF, args.pack_mv, range_cm, LOOP_US,
                                   ctypes.byref(left), ctypes.byref(right), ctypes.byref(pan))
-                for side, act, pwm, gain in (("wheel_l", act_l, left.value, 1.0),
-                                             ("wheel_r", act_r, right.value, right_gain)):
-                    if pwm == 0:
-                        tau = 0.0
-                    else:
-                        v = math.copysign(abs(pwm) / 255.0 * v_motor * gain, pwm)
-                        tau = kt * (v - data.qvel[vadr[side]] / kv)
-                    data.ctrl[act] = tau
+                drive.apply(data, left.value, right.value, v_motor)
                 if args.pan_noise:  # an Ornstein-Uhlenbeck wander of the actual angle, rms pan_noise
                     pan_off += -pan_off * STEP_S / PAN_NOISE_TAU_S + math.radians(args.pan_noise) * \
                         math.sqrt(2 * STEP_S / PAN_NOISE_TAU_S) * rng.gauss(0.0, 1.0)

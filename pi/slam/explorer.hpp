@@ -151,6 +151,23 @@ struct ExploreConfig {
   double k_cross = 1.0;        // rad per metre of cross-track error
   double max_cross_rad = 0.26;
   double repivot_deg = 30;     // a heading error this large stops the leg and turns again
+  // The heading loop is damped on the turn rate and trimmed for unequal wheels (docs/2026-12-07-unequal-wheels.md): omega = kp * error -
+  // kd * turn rate, and an angular level of trim * (the linear level) is added for the weaker wheel. The trim starts at steer_trim0 (the
+  // real rover on carpet, 2026-12-07: the right wheel needed 0.05 at a linear level of 0.6), is learned from what the heading loop has to
+  // add (an integral with time constant steer_trim_ti_s, held within +-steer_trim_max, only on a leg at cruise with the pose good), and
+  // is kept from leg to leg. The filter's per-side gains are NOT used to steer: on the real rover their ratio ranged from 0.17 to 1.02 between
+  // runs on the same carpet; only their mean (kept within gain_ref_ratio of gain_ref) turns a speed into a level.
+  double kd_heading = 0.4;       // omega per rad/s of turn rate; the loop's gain and phase margin are in the dated record
+  double steer_trim0 = 0.08;     // angular level per unit of linear level, positive turns left (the right wheel is the weak one)
+  double steer_trim_max = 0.25;
+  double steer_trim_ti_s = 2.5;
+  double gain_ref = 0.07;        // m/s per volt when the filter has not learned a gain
+  double gain_ref_ratio = 1.5;   // the mean gain is kept within gain_ref / this and gain_ref * this (the loop's margins, sim/loop_margins.py)
+  // A pivot is cut when the angle still to go is what the rover will coast: its turn rate times coast_tau_s, which is learned from the
+  // coast after each pivot (the angle it went on turning after the cut over the rate at the cut), within [coast_tau_min_s, coast_tau_max_s].
+  double coast_tau0_s = 0.18;
+  double coast_tau_min_s = 0.05, coast_tau_max_s = 0.30;
+  double coast_learn = 0.5;
 
   // Safety.
   double stop_cm = 32;
@@ -229,7 +246,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   };
 
   Explorer(const ExploreConfig& cfg, ExploreSink* sink)
-      : cfg_(cfg), sink_(sink), gyro_(cfg.gyro_window_s) {
+      : cfg_(cfg), sink_(sink), coast_tau_(cfg.coast_tau0_s), trim_(cfg.steer_trim0), gyro_(cfg.gyro_window_s) {
     const double cell = 0.05;
     max_cells_ = static_cast<std::size_t>(std::ceil(std::max(cfg_.box_x1 - cfg_.box_x0, cfg_.box_y1 - cfg_.box_y0) / cell)) + 4;
     planner_.reset(new GridPlanner(max_cells_, max_cells_, 32, 4096));
@@ -847,11 +864,16 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
   void turn(std::int64_t now) {
-    const double err = wrap(turn_target_ - pose_.heading);
+    // The heading is carried forward at the turn rate from the pose's arrival to now: poses come 15 a second and a pivot turns 7 degrees
+    // between two of them, so the cut would otherwise land on the frame boundary, up to a frame's turn too late.
+    const double age = std::min(since(now, pose_rx_), 0.2);
+    const double heading = wrap(pose_.heading + pose_.w * age);
+    const double err = wrap(turn_target_ - heading);
     const double tol = cfg_.turn_tol_deg * kPi / 180.0;
     if (turn_step_ == 1) {  // settling after a pivot
       set_cmd(0, 0, 0);
       if (since(now, t_settle_) < cfg_.pivot_settle_s) return;
+      learn_coast();
       if (std::fabs(err) <= 1.3 * tol) return turned(now);
       if (++turn_tries_ > cfg_.pivot_tries) {
         ++stats_.pivot_stalls;
@@ -860,10 +882,13 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
       turn_step_ = 0;
     }
-    const double coast = std::max(0.7 * tol, std::fabs(pose_.w) * 0.12);
+    const double coast = std::max(0.7 * tol, std::fabs(pose_.w) * coast_tau_);
     if (std::fabs(err) <= coast) {
       turn_step_ = 1;
       t_settle_ = now;
+      cut_pending_ = std::fabs(pose_.w) > 0.3;  // a pivot that was cut while turning teaches the coast; one cut at rest does not
+      cut_heading_ = heading;
+      cut_rate_ = pose_.w;
       set_cmd(0, 0, 0);
       return;
     }
@@ -878,6 +903,18 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       return give_up_here(now, turn_target_, true);
     }
     set_cmd(0, err > 0 ? level : -level, 0);
+  }
+
+  // The coast of the pivot just cut: the angle it went on turning, in the direction it was turning, over its rate at the cut. Weighted into
+  // coast_tau_ and kept within its limits, so that one odd pivot (a bump, a stale pose) cannot move the cut far.
+  void learn_coast() {
+    if (!cut_pending_) return;
+    cut_pending_ = false;
+    const double dir = cut_rate_ > 0 ? 1.0 : -1.0;
+    const double went = dir * wrap(pose_.heading - cut_heading_);
+    if (went < 0) return;
+    const double obs = went / std::fabs(cut_rate_);
+    coast_tau_ = clampd(coast_tau_ + cfg_.coast_learn * (obs - coast_tau_), cfg_.coast_tau_min_s, cfg_.coast_tau_max_s);
   }
 
   // A leg ended STUCK or blocked: stop, back off, mark a no-go across `heading` (and the map's stuck layer), then sweep and plan again.
@@ -903,6 +940,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void begin_drive(std::int64_t now) {
     phase_ = Phase::kDrive;
     t_phase_ = now;
+    drive_t0_ = now;
+    trim_t_ = now;
     drive_ref_t_ = now;
     drive_ref_prog_ = 0;
     corridor_t_ = now;
@@ -914,17 +953,23 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   // The speed asked for, as a command: each wheel's speed over its gain, plus the deadband, as volts, as PWM, held
   // inside [min_pwm, max_pwm], then mixed back into linear and angular the way roverd mixes them.
-  void drive_command(double v, double omega) {
+  // The speed asked for (v, omega) as a command: the mean PWM of the two wheels from v over the mean of the filter's gains plus its
+  // deadband, held inside [min_pwm, max_pwm]; the difference between them, half of it each side, from omega over the same gain; and the
+  // trim for the weak wheel on top, in proportion to the level. The filter's two gains are not used one against the other (see
+  // ExploreConfig::steer_trim0); `learn` lets the heading loop's own effort move the trim (see drive()).
+  void drive_command(std::int64_t now, double v, double omega, bool learn) {
     const double volts_per_pwm = (std::max(pack_v_, 6.0) - cfg_.drop_v) / 255.0;
-    const double gl = pose_.gain_l > 0.005 ? pose_.gain_l : 0.07, gr = pose_.gain_r > 0.005 ? pose_.gain_r : 0.07;
+    double gm = cfg_.gain_ref;
+    if (pose_.gain_l > 0.005 && pose_.gain_r > 0.005) gm = 0.5 * (pose_.gain_l + pose_.gain_r);
+    gm = clampd(gm, cfg_.gain_ref / cfg_.gain_ref_ratio, cfg_.gain_ref * cfg_.gain_ref_ratio);
     const double db = pose_.deadband > 0 ? pose_.deadband : 1.7;
-    const double vl = v - omega * cfg_.track_m / 2, vr = v + omega * cfg_.track_m / 2;
-    auto pwm = [&](double vw, double gain) {
-      if (vw <= 0) return cfg_.min_pwm;
-      return clampd((vw / gain + db) / volts_per_pwm, cfg_.min_pwm, cfg_.max_pwm);
-    };
-    const double pl = pwm(vl, gl), pr = pwm(vr, gr);
-    set_cmd((pl + pr) / (2 * cfg_.pwm_max_firmware), (pr - pl) / (2 * cfg_.pwm_max_firmware), 0);
+    const double pwm_mean = clampd((std::max(v, 0.0) / gm + db) / volts_per_pwm, cfg_.min_pwm, cfg_.max_pwm);
+    const double lin = pwm_mean / cfg_.pwm_max_firmware;
+    const double ang_loop = (omega * cfg_.track_m / 2 / (gm * volts_per_pwm)) / cfg_.pwm_max_firmware;
+    const double dt = std::min(trim_t_ != 0 ? since(now, trim_t_) : 0.0, 0.1);
+    trim_t_ = now;
+    if (learn && lin > 0.05) trim_ = clampd(trim_ + (ang_loop / lin) * dt / cfg_.steer_trim_ti_s, -cfg_.steer_trim_max, cfg_.steer_trim_max);
+    set_cmd(lin, ang_loop + trim_ * lin, 0);
   }
 
   // Whether a point is inside a no-go capsule.
@@ -1059,8 +1104,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     // Heading hold: toward the line, by the pose.
     const double aim = leg_hdg_ - clampd(cfg_.k_cross * cross, -cfg_.max_cross_rad, cfg_.max_cross_rad);
-    const double omega = clampd(cfg_.kp_heading * wrap(aim - pose_.heading), -cfg_.max_turn_rate, cfg_.max_turn_rate);
-    drive_command(v, omega);
+    const double herr = wrap(aim - pose_.heading);
+    const double omega = clampd(cfg_.kp_heading * herr - cfg_.kd_heading * pose_.w, -cfg_.max_turn_rate, cfg_.max_turn_rate);
+    // The trim learns from a leg at cruise, past its start and its end, with the heading near the line and the gyro there.
+    const bool learn = !creep && pose_.gyro_valid && since(now, drive_t0_) > 0.8 && std::fabs(herr) < 20.0 * kPi / 180.0;
+    drive_command(now, v, omega, learn);
   }
 
   void leg_done(std::int64_t now) {
@@ -1196,6 +1244,14 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::int64_t t_settle_ = 0;
   int turn_step_ = 0, turn_tries_ = 0;
   After after_ = After::kDrive;
+  double coast_tau_;               // seconds: the angle a pivot goes on turning after the cut, over its turn rate at the cut (learned)
+  bool cut_pending_ = false;       // a pivot was cut and its coast has not been read yet
+  double cut_heading_ = 0, cut_rate_ = 0;
+
+  // steering
+  double trim_;                    // angular level per unit of linear level for the weak wheel (learned, kept from leg to leg)
+  std::int64_t trim_t_ = 0;        // the last time the trim was updated
+  std::int64_t drive_t0_ = 0;      // when the drive of this leg began
 
   // driving
   std::int64_t drive_ref_t_ = 0, corridor_t_ = 0, stuck_since_ = 0;
