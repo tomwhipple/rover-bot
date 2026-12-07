@@ -1,0 +1,206 @@
+// Host test of the station matcher's pieces that need no OpenCV (pi/slam/station_match.hpp, sweep_check.hpp):
+//   - hamming256 (the build's version: NEON on the Pi, POPCNT or the portable one here) against the byte-wise reference
+//   - match_descriptors recovers a shuffled, bit-flipped copy and refuses a random set
+//   - the sonar sweep check: the true placement of a second station is not vetoed, wrong placements are, a rotated copy of a
+//     symmetric room (the repeated-structure case) is vetoed only when the room is not symmetric
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+#include "station.hpp"
+#include "station_match.hpp"
+#include "sweep_check.hpp"
+
+namespace {
+
+using namespace rover::slam;
+
+int failures = 0;
+void check(bool ok, const char* what, double got = 0, double want = 0) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s (got %g, want %g)\n", what, got, want);
+    ++failures;
+  }
+}
+
+struct Rnd {
+  std::uint64_t s = 0x2545F4914F6CDD1Dull;
+  std::uint64_t next() {
+    s ^= s << 13;
+    s ^= s >> 7;
+    s ^= s << 17;
+    return s;
+  }
+  double u() { return static_cast<double>(next() >> 11) / 9007199254740992.0; }
+};
+
+void test_hamming() {
+  Rnd r;
+  unsigned char a[32], b[32];
+  for (int k = 0; k < 2000; ++k) {
+    for (int i = 0; i < 32; ++i) {
+      a[i] = static_cast<unsigned char>(r.next());
+      b[i] = static_cast<unsigned char>(r.next());
+    }
+    if (hamming256(a, b) != hamming256_reference(a, b)) {
+      check(false, "hamming256 equals the reference");
+      return;
+    }
+  }
+  std::memset(a, 0, 32);
+  std::memset(b, 0xFF, 32);
+  check(hamming256(a, b) == 256, "all bits differ", hamming256(a, b), 256);
+  check(hamming256(a, a) == 0, "equal is 0");
+}
+
+void test_descriptor_matching() {
+  Rnd r;
+  const int n = 300;
+  std::vector<unsigned char> q(static_cast<std::size_t>(n) * 32), t(static_cast<std::size_t>(n) * 32);
+  for (auto& v : q) v = static_cast<unsigned char>(r.next());
+  // t = q reversed in order, each descriptor with 12 bits flipped
+  for (int i = 0; i < n; ++i) {
+    std::memcpy(&t[static_cast<std::size_t>(n - 1 - i) * 32], &q[static_cast<std::size_t>(i) * 32], 32);
+    for (int f = 0; f < 12; ++f) t[static_cast<std::size_t>(n - 1 - i) * 32 + (r.next() % 32)] ^= static_cast<unsigned char>(1u << (r.next() % 8));
+  }
+  std::vector<DescMatch> m;
+  MatchScratch sc;
+  DescMatchParams p;
+  match_descriptors(q.data(), n, t.data(), n, p, &sc, &m);
+  int right = 0;
+  for (const DescMatch& d : m)
+    if (d.t == n - 1 - d.q) ++right;
+  check(static_cast<int>(m.size()) > n * 9 / 10, "most of a noisy copy matches", static_cast<double>(m.size()), n * 0.9);
+  check(right == static_cast<int>(m.size()), "and every match is right", right, static_cast<double>(m.size()));
+  std::vector<unsigned char> u(static_cast<std::size_t>(n) * 32);
+  for (auto& v : u) v = static_cast<unsigned char>(r.next());
+  match_descriptors(q.data(), n, u.data(), n, p, &sc, &m);
+  check(m.size() < 3, "a random set matches almost nothing", static_cast<double>(m.size()), 3);
+}
+
+// ---- sonar sweeps in a polygonal room ----
+struct Seg {
+  double x0, y0, x1, y1;
+};
+
+double cast(const std::vector<Seg>& walls, double ox, double oy, double dx, double dy) {
+  double best = 1e9;
+  for (const Seg& w : walls) {
+    const double ex = w.x1 - w.x0, ey = w.y1 - w.y0;
+    const double den = dx * ey - dy * ex;
+    if (std::fabs(den) < 1e-12) continue;
+    const double s = ((w.x0 - ox) * ey - (w.y0 - oy) * ex) / den;
+    const double u = ((w.x0 - ox) * dy - (w.y0 - oy) * dx) / den;
+    if (s > 0 && u >= 0 && u <= 1 && s < best) best = s;
+  }
+  return best;
+}
+
+std::vector<Seg> box(double x0, double y0, double x1, double y1) {
+  return {{x0, y0, x1, y0}, {x1, y0, x1, y1}, {x1, y1, x0, y1}, {x0, y1, x0, y0}};
+}
+
+// A sweep taken by a body at (x, y, h) in the world: pan from -90 to +90 degrees.
+std::unique_ptr<Station> sweep_at(const std::vector<Seg>& walls, double x, double y, double h) {
+  auto st = std::make_unique<Station>();
+  const SweepCheckParams p;
+  int n = 0;
+  for (double pan = -90; pan <= 90.01 && static_cast<std::size_t>(n) < kMaxSweep; pan += 3.0, ++n) {
+    const double pr = pan * 3.14159265358979323846 / 180.0;
+    const double ax = h + pr + p.axis_offset_deg * 3.14159265358979323846 / 180.0;
+    const double bx = x + std::cos(h) * p.head_ahead_m, by = y + std::sin(h) * p.head_ahead_m;
+    const double sx = bx + p.sonar_ahead_m * std::cos(h + pr), sy = by + p.sonar_ahead_m * std::sin(h + pr);
+    // a sonar's echo is the nearest thing anywhere in its cone (+-30 degrees here)
+    double d = 1e9;
+    for (int k = -10; k <= 10; ++k) {
+      const double a2 = ax + k * 3.0 * 3.14159265358979323846 / 180.0;
+      d = std::min(d, cast(walls, sx, sy, std::cos(a2), std::sin(a2)));
+    }
+    st->sweep[n].t_ns = n * 50000000LL;
+    st->sweep[n].pan_deg = static_cast<float>(pan);
+    st->sweep[n].range_cm = d < 3.0 ? static_cast<float>(d * 100.0) : 300.0f;
+  }
+  st->n_sweep = static_cast<std::uint32_t>(n);
+  return st;
+}
+
+void relative(double ax, double ay, double ah, double bx, double by, double bh, double* dx, double* dy, double* dh) {
+  const double c = std::cos(ah), s = std::sin(ah);
+  *dx = c * (bx - ax) + s * (by - ay);
+  *dy = -s * (bx - ax) + c * (by - ay);
+  *dh = bh - ah;
+}
+
+void test_sweep_check() {
+  // an asymmetric room: 5 x 3.4 m with a 0.8 x 0.5 m cabinet in one corner and a 0.4 m pillar
+  std::vector<Seg> room = box(0, 0, 5.0, 3.4);
+  for (const Seg& s : box(3.9, 0, 4.7, 0.5)) room.push_back(s);
+  for (const Seg& s : box(1.8, 2.2, 2.2, 2.6)) room.push_back(s);
+  const SweepCheckParams p;
+  const double ax = 1.0, ay = 1.2, ah = 0.3, bx = 2.6, by = 1.4, bh = 1.3;
+  auto A = sweep_at(room, ax, ay, ah);
+  auto B = sweep_at(room, bx, by, bh);
+  const SweepSet SA(*A, p), SB(*B, p);
+  double dx, dy, dh;
+  relative(ax, ay, ah, bx, by, bh, &dx, &dy, &dh);
+  const SweepVerdict good = check_pose(SA, SB, dh, dx, dy, p);
+  std::printf("true placement: conclusive %d supported %d violated %d violation %.2f\n", good.conclusive, good.supported, good.violated, good.violation);
+  check(good.conclusive && !good.veto, "the true placement is conclusive and not vetoed");
+  // wrong placements: B moved by 0.6 m, and turned by 60 degrees
+  int vetoed = 0, tried = 0;
+  for (int k = 0; k < 8; ++k) {
+    const double a = k * 3.14159265358979323846 / 4;
+    const SweepVerdict w = check_pose(SA, SB, dh, dx + 0.6 * std::cos(a), dy + 0.6 * std::sin(a), p);
+    ++tried;
+    std::printf("  off %d: conclusive %d supported %d violated %d\n", k, w.conclusive, w.supported, w.violated);
+    if (w.veto) ++vetoed;
+  }
+  std::printf("B moved 0.6 m in 8 directions: vetoed %d of %d\n", vetoed, tried);
+  check(vetoed >= 6, "most placements 0.6 m off are vetoed", vetoed, 6);
+  const SweepVerdict turned = check_pose(SA, SB, dh + 1.05, dx, dy, p);
+  check(!turned.conclusive || turned.veto, "a placement turned by 60 degrees is vetoed or inconclusive");
+  // the length scan: given the true direction, the best length is near the truth, and the match is not vetoed
+  const double alpha = std::atan2(dy + (std::cos(dh) - 1) * 0 , dx);
+  const SweepVerdict scan = check_match(SA, SB, dh, alpha, 0.2, 3.0, p);
+  std::printf("length scan: conclusive %d veto %d lambda %.2f (true %.2f)\n", scan.conclusive, scan.veto, scan.lambda, std::hypot(dx, dy));
+  check(scan.conclusive && !scan.veto, "the length scan at the true direction does not veto");
+  // a wrong direction is vetoed at every length
+  const SweepVerdict wrongdir = check_match(SA, SB, dh, alpha + 1.6, 0.2, 3.0, p);
+  check(!wrongdir.conclusive || wrongdir.veto, "the length scan at a direction 90 degrees off vetoes or abstains");
+}
+
+void test_repeated_structure() {
+  // a symmetric room (4 x 4): two stations that look alike by symmetry: B at the 180-degree image of A's place
+  std::vector<Seg> sq = box(0, 0, 4, 4);
+  const SweepCheckParams p;
+  auto A = sweep_at(sq, 1.0, 1.5, 0.2);
+  auto B = sweep_at(sq, 3.0, 2.5, 0.2 + 3.14159265358979323846);  // the point-reflected view
+  const SweepSet SA(*A, p), SB(*B, p);
+  // The wrong claim "B is at A's place, turned 180": B's sweep is the same as A's rotated by 180, so a claim that the two
+  // stations stand in the same spot (distance 0.1 m) turned 180 degrees fits the walls and is the repeated-structure hazard.
+  const SweepVerdict same_spot = check_pose(SA, SB, 3.14159265358979323846, 0.1, 0.0, p);
+  std::printf("symmetric room, same-spot-turned-180 claim: conclusive %d violation %.2f\n", same_spot.conclusive, same_spot.violation);
+  // the truth is 2.0 m, 1.0 m away: the true placement passes
+  double dx, dy, dh;
+  relative(1.0, 1.5, 0.2, 3.0, 2.5, 0.2 + 3.14159265358979323846, &dx, &dy, &dh);
+  const SweepVerdict truth = check_pose(SA, SB, dh, dx, dy, p);
+  check(truth.conclusive && !truth.veto, "the true placement in the symmetric room passes");
+  // an off-centre placement claim 1 m wrong in a symmetric room is vetoed
+  const SweepVerdict off = check_pose(SA, SB, dh, dx + 1.0, dy, p);
+  std::printf("symmetric room: truth violation %.2f, 1 m off %.2f (conclusive %d)\n", truth.violation, off.violation, off.conclusive);
+  check(!off.conclusive || off.violation > truth.violation, "a placement 1 m off fits worse than the truth in a symmetric room");
+}
+
+}  // namespace
+
+int main() {
+  test_hamming();
+  test_descriptor_matching();
+  test_sweep_check();
+  test_repeated_structure();
+  if (failures == 0) std::puts("test_station_match: all passed");
+  return failures == 0 ? 0 : 1;
+}

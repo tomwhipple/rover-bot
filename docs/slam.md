@@ -174,6 +174,14 @@ Odometry drifts. A pose graph over the stations is corrected by:
 After a correction the grid is redrawn from the stations' arcs and floor traces, which is why the
 stations keep them.
 
+*Status 2026-12-06 (second slice of #45, PR for `feat/45-station-matching`): the LIBRARY is built and tested, none of it
+is wired into `roverslam` yet. `match_geometry.hpp` (heading change and direction of the camera's move from matched
+rays, RANSAC, refusals), `station_match.hpp` (descriptor matching, screening, pair matching), `sweep_check.hpp` (the
+sonar veto), `pose_graph.hpp` (robust station graph solve), the `slam-match` replay tool, and the numbers on the five
+real recordings. Not built: the corrector (applying a solve to the live pose, path, grid), the redraw, publishing match
+edges, starting on a saved map and joining, the twin evidence. See
+[2026-12-06-station-matching.md](2026-12-06-station-matching.md).*
+
 **Starting on a saved map.** At start the rover sweeps once and matches the station against the
 saved ones. A match places it on the old map and the session extends it; no match starts a new
 map, which is joined to the old one when a later station matches.

@@ -124,7 +124,8 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   the head sweeping wide), keeps five keyframes at each with ORB descriptors, serves their JPEGs on port 8081, and
   saves the map under `/var/lib/rover/maps` (`make pull-maps` copies it to the lab server); a start is a new map
   unless `--continue-map` ([docs/2026-12-06-stations-keyframes-saving.md](docs/2026-12-06-stations-keyframes-saving.md);
-  matching and the pose graph's corrections are still to build, #45). `make deployed` shows its state, restarts and last
+  keyframe matching, the sonar veto and the pose graph's solver are built as a tested library and the `slam-match` replay tool, not yet
+  wired in: [docs/2026-12-06-station-matching.md](docs/2026-12-06-station-matching.md); the corrections themselves are still to build, #45). `make deployed` shows its state, restarts and last
   journal lines; `journalctl -u roverslam` its status every minute. `robot` joins the `i2c` group (the deploy
   does it, once) for the IMU. Only one `roverslam` may use the IMU's I2C bus: a second one refuses to start,
   saying so. That is why a recording steps the service aside: `make slam-record` stops the service, records
