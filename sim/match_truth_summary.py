@@ -15,6 +15,7 @@ import collections
 import csv
 import math
 import sys
+from typing import Any
 
 WRONG_DELTA_DEG = 5.0
 WRONG_ALPHA_DEG = 20.0
@@ -121,7 +122,7 @@ def main():
     rows = read(args.tsv)
     keyframe_pans(args.tsv)
     summarise(rows, "all %d tables" % len(args.tsv), args.worst)
-    groups = collections.OrderedDict()
+    groups: Any = collections.OrderedDict()
     for r in rows:
         key = r["run"].rsplit("-", 1)[0]
         groups.setdefault(key, []).append(r)
@@ -138,7 +139,7 @@ def main():
                     fnum(r["err_delta"]), r["err_alpha"], r["inliers"], r["unique"], r["az_span"], r["rot_fraction"], r["second_inl"], r["truth_inl"],
                     r["sonar_viol"] if r["sonar_conclusive"] == "1" else "-", r.get("cells", "-"), "WRONG" if wrong(r) else ""))
     if args.by_run:
-        runs = collections.OrderedDict()
+        runs: Any = collections.OrderedDict()
         for r in rows:
             runs.setdefault(r["run"], []).append(r)
         for k, v in runs.items():

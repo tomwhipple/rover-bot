@@ -118,6 +118,9 @@ SCENARIOS: "dict[str, dict[str, typing.Any]]" = {
 SCENARIOS["tour_a_lived"] = dict(SCENARIOS["tour_a"], world="doorway_lived")
 SCENARIOS["tour_b_lived"] = dict(SCENARIOS["tour_b"], world="doorway_lived")
 
+# With the twin's head made fast (--pan-kp) its pan follows the command: no lag to model (the default head's servo is tau 0.19 s).
+FAST_HEAD = {"slam_pan_lag_ms": "0", "slam_pan_tau_ms": "0"}
+
 TWIN_CAMERA = {"slam_cam_height_mm": "267", "slam_cam_calibrated": "1", "slam_pan_lag_ms": "10", "slam_pan_tau_ms": "190", "slam_odom_profile": "twin"}
 
 
@@ -383,6 +386,8 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
             sport = s2.getsockname()[1]
         slam_env = dict(env, ROBO_ZENOH_LISTEN="tcp/127.0.0.1:%d" % sport)
         if slam_conf:
+            if any(a in twin_cmd for a in ("--pan-kp",)):  # a fast head follows its command: no servo lag to model
+                slam_conf = dict(slam_conf, **FAST_HEAD)
             conf_path = out / "slam.conf"
             conf_path.write_text("".join("%s = %s\n" % kv for kv in slam_conf.items()))
             slam_env["ROVER_CONF"] = str(conf_path)

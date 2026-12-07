@@ -366,7 +366,7 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
         mon = Monitor(ns, ["tcp/127.0.0.1:%d" % zport])
         slam_env = dict(env, ROBO_ZENOH_LISTEN="tcp/127.0.0.1:%d" % sport)
         conf_path = out / "slam.conf"
-        conf_path.write_text("".join("%s = %s\n" % kv for kv in slam_drive.TWIN_CAMERA.items()))
+        conf_path.write_text("".join("%s = %s\n" % kv for kv in dict(slam_drive.TWIN_CAMERA, **slam_drive.FAST_HEAD).items()))
         slam_env["ROVER_CONF"] = str(conf_path)
         bx = box if box is not None else box_in_start_frame(start)
         args = [roverslam, "--no-record", "--no-save", "--require-bus", "--no-imu", "--url", "http://127.0.0.1:%d/mast.mjpg" % http,
