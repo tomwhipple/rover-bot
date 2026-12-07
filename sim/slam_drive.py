@@ -268,7 +268,7 @@ class SlamRig:
 
     def __init__(self, binary, base_args, env, out, procs):
         self.binary, self.base_args, self.env, self.out, self.procs = binary, base_args, env, out, procs
-        self.current = None
+        self.current: typing.Any = None
         self.starts = 0
         self.logs = []
 
