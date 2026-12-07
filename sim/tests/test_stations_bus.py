@@ -382,9 +382,11 @@ def test_kill_restart_new_map(tools, tmp_path):
         # least the saved map's (revisions continue)
         saved_rev = int(seen[n - 1]["newest"]["map_revision"]) if seen[n - 1]["newest"] else 0
         later = [m for _, m in tap.tiles[t_i:] if m.revision >= saved_rev]
-        assert later and later[0].full, "after restart %d the first map message was not a full map" % n
-        # the first message carries the saved map: at least the tiles the map held before
-        assert len(later[0].tiles) >= 1 or later[0].parts > 1
+        # (a late message of the killed process may still lead the list, so: a full map of the saved revision or later comes at once)
+        fulls = [m for m in later[:8] if m.full]
+        assert fulls, "after restart %d no full map came at once" % n
+        # it carries the saved map: at least the tiles the map held before
+        assert len(fulls[0].tiles) >= 1 or fulls[0].parts > 1
         st_later = [m for _, m in tap.stations[s_i:]]
         assert st_later, "no station graph after restart %d" % n
         assert len(st_later[0].stations) >= seen[n - 1]["announced"].__len__(), "the graph after restart %d lost stations" % n
