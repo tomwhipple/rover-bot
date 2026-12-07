@@ -202,6 +202,10 @@ class Chain:
         self.wait(lambda: c.status.activity == pb.ACTIVITY_DRIVING and c.driving_now(), timeout, what + ": driving")
         p = c.last_pose()
         self.wait(lambda: c.driving_now() and np.hypot(c.last_pose()[1] - p[1], c.last_pose()[2] - p[2]) > 0.12, 60, what + ": the body has moved")
+        # the Stop or TAKE that follows goes at once: when the twin's own truth shows the wheels driving a leg right now (the
+        # status and the Intents also say drive at a breakaway ramp and in a sweep, with the body at rest)
+        truth_path = self.out / "truth.csv"
+        self.wait(lambda: explore_run.driving_in_leg(explore_run.read_truth_tail(truth_path)), timeout, what + ": the truth log shows a leg being driven")
 
     def close(self):
         if self.client is not None:
@@ -224,11 +228,10 @@ def limits_for(pb, start, time_limit_s=600.0, speed_cap=0.0):
 
 
 def stop_time(truth, boot_ns):
-    """Twin seconds from boot_ns to the first row with both wheels at 0, and whether the wheels were driving just before."""
+    """Twin seconds from boot_ns to the first row with both wheels at 0, and whether the wheels were driving a leg in the last rows before (explore_run.driving_in_leg)."""
     sim_of = lambda boot: float(np.interp(boot, truth["boot"], truth["sim"]))  # noqa: E731
     after = truth["boot"] >= boot_ns
-    before = (truth["boot"] < boot_ns) & (truth["boot"] >= boot_ns - 3e8)
-    moving = bool(before.any() and ((truth["lpwm"][before] != 0) | (truth["rpwm"][before] != 0)).any())
+    moving = explore_run.moving_before(truth, boot_ns)
     still = after & (truth["lpwm"] == 0) & (truth["rpwm"] == 0)
     t = float(truth["sim"][np.argmax(still)] - sim_of(boot_ns)) if still.any() else None
     return dict(sim_s_to_zero_pwm=t, moving_before=moving)

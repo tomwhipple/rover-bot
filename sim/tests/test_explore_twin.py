@@ -12,7 +12,9 @@ run goes on and no second holder appears. That is in the opt-in runs (`make expl
 take minutes (coverage of two worlds from three starts, the 8 % wheel mismatch, the kerb): docs/2026-12-06-explorer-twin.md.
 
 The limits are in the twin's simulated seconds, so a loaded machine slows the run and does not change what it is held to
-(the wall-clock timeouts are generous: rover-bot#77). Real time, rendered on the CPU: about a minute each. Skipped,
+(the wall-clock timeouts are generous: rover-bot#77). The request is sent at the first moment the twin's truth log shows the
+body driving a leg (explore_run.driving_in_leg), so "the body was moving at the request" is true by construction, not by
+the luck of a clock: the explorer also stands in sweeps and at a breakaway ramp. Real time, rendered on the CPU: about a minute each. Skipped,
 saying why, when roverslam was built without OpenCV.
 """
 import os
@@ -68,7 +70,7 @@ def run(tools, tmp_path, kind):
 
 
 def check_stopped(res, kind):
-    assert res["request"] is not None, "the %s was never sent (the explorer never moved?)" % kind
+    assert res["request"] is not None, "the %s was never sent (the run ended: %s)" % (kind, res["ended"])
     assert res["moving_at_request"], "the body was not moving when the %s came: it proves nothing" % kind
     stop = res["stop_after_request"]
     assert stop["sim_s_to_zero_pwm"] is not None, "the body never came to rest"

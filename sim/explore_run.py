@@ -201,6 +201,50 @@ def read_truth(path):
     return dict(boot=t, sim=sim, x=x, y=y, yaw=yaw, lpwm=lp, rpwm=rp)
 
 
+LEG_ROWS = 4          # truth rows (the twin writes one per rendered frame, 15 per simulated second) that must all be driving
+LEG_MIN_SPEED = 0.08  # m/s over those rows
+
+
+def driving_in_leg(truth, n=LEG_ROWS, min_speed=LEG_MIN_SPEED):
+    """True when the last `n` rows of a truth log (read_truth's dict, in time order) show the body driving a leg: both wheels
+    driven the same way in every row (a pivot drives them opposite ways) and the body really moving, `min_speed` m/s over
+    the rows (not the breakaway ramp's first frames, with the wheels driven and the body standing, nor a sweep or a pause)."""
+    if len(truth["sim"]) < n:
+        return False
+    lp, rp = truth["lpwm"][-n:], truth["rpwm"][-n:]
+    if not np.all(lp * rp > 0):
+        return False
+    dt = float(truth["sim"][-1] - truth["sim"][-n])
+    return dt > 0 and float(np.hypot(truth["x"][-1] - truth["x"][-n], truth["y"][-1] - truth["y"][-n])) / dt >= min_speed
+
+
+def read_truth_tail(path, n=LEG_ROWS, window=4096):
+    """read_truth for the last `n` complete rows of a log the twin is still writing ({} keys empty when there are none yet)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - window))
+            raw = f.read().decode(errors="replace")
+    except FileNotFoundError:
+        raw, size = "", 0
+    lines = raw.split("\n")[:-1]    # the last piece has no newline yet: a row being written
+    if size > window:
+        lines = lines[1:]           # the first is cut off
+    rows = [r.split(",") for r in lines if r and not r.startswith("boot_ns")][-n:]
+    rows = [r for r in rows if len(r) == 8]
+    return dict(boot=np.array([int(r[0]) for r in rows], dtype=np.int64), sim=np.array([float(r[1]) for r in rows]),
+                x=np.array([float(r[2]) for r in rows]), y=np.array([float(r[3]) for r in rows]),
+                yaw=np.array([float(r[4]) for r in rows]), lpwm=np.array([int(r[6]) for r in rows]), rpwm=np.array([int(r[7]) for r in rows]))
+
+
+def moving_before(truth, boot_ns):
+    """Whether the body was driving a leg (driving_in_leg) in the last rows the twin logged before boot_ns: the precondition
+    of a stop test, true because the request waited for it (run_explore's intervene), not by luck of the time."""
+    k = int(np.searchsorted(truth["boot"], boot_ns))
+    return driving_in_leg({key: v[:k] for key, v in truth.items()})
+
+
 def contacts(truth, shapes):
     """Episodes where the body touched a shape: [(sim_t, x, y, speed)] one per episode (the worst row of it)."""
     d = sdf_shapes(shapes, truth["x"], truth["y"]) - BODY_R
@@ -393,6 +437,7 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
         procs.append(slam)
         wall0 = time.monotonic()
         request = None
+        armed_sim = None
         sim_end = None
         ended = "wall limit"
         while time.monotonic() - wall0 < wall_limit_s:
@@ -411,10 +456,16 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
                     with mon.lock:
                         moving = [t for t, cid, lin, ang, pan in mon.intents if abs(lin) > 0.05]
                     hit = bool(moving) and mon.now() - moving[0] >= at[1] * 1e9 if moving else False
-                    if hit:  # and only while the last Intent says drive: a stop that finds it at a station proves nothing
-                        with mon.lock:
-                            last = mon.intents[-1] if mon.intents else None
-                        hit = last is not None and (abs(last[2]) > 0.2 or abs(last[3]) > 0.3) and mon.now() - last[0] < 2e8
+                    if hit:
+                        # armed. The request goes at the first moment the twin's own truth shows the body driving a leg
+                        # (not the Intents: they say drive at a breakaway ramp and in a sweep, with the wheels still), so the
+                        # body is moving at the request by construction, however slowly a loaded machine runs the twin
+                        if armed_sim is None:
+                            armed_sim = sim_t
+                        hit = driving_in_leg(read_truth_tail(out / "truth.csv"))
+                        if not hit and sim_t - armed_sim > intervene.get("wait_s", 60.0):
+                            ended = "the body never drove a leg in the %.0f simulated seconds after the request was due" % intervene.get("wait_s", 60.0)
+                            break
                 if hit:
                     kind = intervene["kind"]
                     if kind == "stop":
@@ -514,8 +565,7 @@ def score_run(out, result, world, start, tiles, intents, quiet=False):
     req = result.get("request")
     if req:
         after = truth["boot"] >= req["boot"]
-        before = (truth["boot"] < req["boot"]) & (truth["boot"] >= req["boot"] - 3e8)
-        result["moving_at_request"] = bool(before.any() and ((truth["lpwm"][before] != 0) | (truth["rpwm"][before] != 0)).any())
+        result["moving_at_request"] = moving_before(truth, req["boot"])
         still = after & (truth["lpwm"] == 0) & (truth["rpwm"] == 0)
         t_stop = float(truth["sim"][np.argmax(still)] - sim_of(req["boot"])) if still.any() else None
         # the last Intent of the explorer after the request, and the holder afterwards
