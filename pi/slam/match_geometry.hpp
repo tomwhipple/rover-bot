@@ -59,14 +59,18 @@ struct Ray {
 
 struct CameraIntrinsics {
   double f = 632.0, cx = 324.0, cy = 243.0;  // pixels of the keyframe's image
-  double tilt_rad = 0;                        // positive: pitched down (camera_model.hpp)
+  double tilt_rad = 0;                        // the mount's pitch, positive: pitched down (camera_model.hpp)
+  double roll_rad = 0;                        // the mount's roll about the optical axis, positive: the image's right side down
 };
 
 // The ray of pixel (u, v) of a keyframe taken with the head turned `pan_rad` to the left, in the station's frame.
 inline Ray ray_from_pixel(const CameraIntrinsics& k, double u, double v, double pan_rad) {
   const double xn = (u - k.cx) / k.f, yn = (v - k.cy) / k.f;
   const double ct = std::cos(k.tilt_rad), st = std::sin(k.tilt_rad);
-  const double fwd = ct - yn * st, down = yn * ct + st, left = -xn;
+  // the roll turns the image about the optical axis before the pitch: a pixel (xn, yn) is where the camera's (xr, yr) is
+  const double cr = std::cos(k.roll_rad), sr = std::sin(k.roll_rad);
+  const double xr = xn * cr - yn * sr, yr = xn * sr + yn * cr;
+  const double fwd = ct - yr * st, down = yr * ct + st, left = -xr;
   const double n = std::sqrt(fwd * fwd + down * down + left * left);
   const double cp = std::cos(pan_rad), sp = std::sin(pan_rad);
   Ray r;
@@ -176,11 +180,23 @@ inline bool is_inlier(const RayMatch& m, double delta, double alpha, double thr)
   return std::fabs(e.d) < thr && e.depth_a > 0 && e.depth_b > 0;
 }
 
+// The count RANSAC runs a few hundred thousand times: the trigonometry once, the distance first (almost every wrong match
+// fails it), the depths only for the ones that pass.
 inline int count_inliers(const std::vector<RayMatch>& ms, const std::vector<char>* skip, double delta, double alpha, double thr) {
+  const double c = std::cos(delta), s = std::sin(delta);
+  const double tx = std::cos(alpha), ty = std::sin(alpha);
   int n = 0;
   for (std::size_t i = 0; i < ms.size(); ++i) {
     if (skip != nullptr && (*skip)[i]) continue;
-    if (is_inlier(ms[i], delta, alpha, thr)) ++n;
+    const RayMatch& m = ms[i];
+    const double bx = c * m.b.x - s * m.b.y, by = s * m.b.x + c * m.b.y, bz = m.b.z;
+    const double n1x = ty * bz, n1y = -tx * bz, n1z = tx * by - ty * bx;
+    const double r = m.a.x * n1x + m.a.y * n1y + m.a.z * n1z;
+    const double ax = -m.a.z * ty, ay = m.a.z * tx, az = m.a.x * ty - m.a.y * tx;
+    const double den2 = n1x * n1x + n1y * n1y + n1z * n1z + ax * ax + ay * ay + az * az;
+    if (den2 < 1e-24) continue;
+    if (r * r >= thr * thr * den2) continue;  // |d| = |r| / sqrt(den2) over the threshold
+    if (is_inlier(m, delta, alpha, thr)) ++n;
   }
   return n;
 }
@@ -403,6 +419,19 @@ inline double az_span_deg(const std::vector<RayMatch>& ms, const std::vector<cha
 }
 
 }  // namespace detail
+
+// How many matches the best planar motion explains (RANSAC only, no checks): the score the mount calibration scans. A
+// pair with no parallax counts its rotation-only inliers if those are more.
+inline int best_inliers(const std::vector<RayMatch>& ms, const TwoViewParams& p) {
+  using namespace detail;
+  Rng rng(p.seed);
+  Hyp h;
+  int best = 0;
+  if (ransac(ms, nullptr, p, &rng, &h)) best = std::max(0, h.inliers);
+  double rd = 0;
+  best = std::max(best, rotation_inliers(ms, p.inlier_rad * 1.5, &rd));
+  return best;
+}
 
 // Estimate (delta, alpha) from matched rays. Refuses as TwoViewParams says.
 inline TwoView estimate_two_view(const std::vector<RayMatch>& ms, const TwoViewParams& p = TwoViewParams()) {

@@ -192,11 +192,20 @@ inline int screen_score(const StationRec& a, const StationRec& b, const StationM
   return total;
 }
 
+// A pooled descriptor match as pixels and pans, before the mount's tilt is applied: what the mount calibration re-aims.
+struct PixelMatch {
+  float ua = 0, va = 0, ub = 0, vb = 0;
+  double pan_a = 0, pan_b = 0;
+  int wa = 648, ha = 486, wb = 648, hb = 486;
+};
+
 struct PairMatch {
+  std::vector<PixelMatch> pix;    // the pooled matches (in the order of `origin`)
   bool ok = false;
   const char* why = "";
   geom::TwoView tv;
   int raw_matches = 0;            // descriptor matches pooled over the keyframe pairs
+  int unique_matches = 0;         // ... after clusters of matches at one place count once
   SweepVerdict sweep;
   // for pictures and reports: which keyframe pairs the inliers came from
   struct Used {
@@ -233,12 +242,59 @@ inline PairMatch match_pair(const StationRec& a, const StationRec& b, const Stat
         rm.a = geom::ray_from_pixel(cka, static_cast<double>(pa.x), static_cast<double>(pa.y), ka.pan_rad);
         rm.b = geom::ray_from_pixel(ckb, static_cast<double>(pb.x), static_cast<double>(pb.y), kb.pan_rad);
         rays.push_back(rm);
+        PixelMatch px;
+        px.ua = pa.x;
+        px.va = pa.y;
+        px.ub = pb.x;
+        px.vb = pb.y;
+        px.pan_a = ka.pan_rad;
+        px.pan_b = kb.pan_rad;
+        px.wa = ka.width;
+        px.ha = ka.height;
+        px.wb = kb.width;
+        px.hb = kb.height;
+        pm.pix.push_back(px);
         pm.origin.push_back({static_cast<int>(ia), static_cast<int>(ib), m.q, m.t});
         dists.push_back(m.dist);
       }
     }
   }
   pm.raw_matches = static_cast<int>(rays.size());
+  {  // ORB gives several keypoints (scales, orientations) at one place; their matches are one piece of evidence: keep the best of
+     // each cluster of matches whose two ends are both within 3 px of one already kept (from the same keyframe pair)
+    std::vector<std::size_t> ord(rays.size());
+    for (std::size_t i = 0; i < ord.size(); ++i) ord[i] = i;
+    std::stable_sort(ord.begin(), ord.end(), [&](std::size_t x, std::size_t y) { return dists[x] < dists[y]; });
+    std::vector<std::size_t> keep;
+    for (std::size_t i : ord) {
+      bool dup = false;
+      for (std::size_t k : keep) {
+        if (pm.origin[k].ka != pm.origin[i].ka || pm.origin[k].kb != pm.origin[i].kb) continue;
+        if (std::fabs(pm.pix[k].ua - pm.pix[i].ua) < 3.0f && std::fabs(pm.pix[k].va - pm.pix[i].va) < 3.0f && std::fabs(pm.pix[k].ub - pm.pix[i].ub) < 3.0f &&
+            std::fabs(pm.pix[k].vb - pm.pix[i].vb) < 3.0f) {
+          dup = true;
+          break;
+        }
+      }
+      if (!dup) keep.push_back(i);
+    }
+    std::sort(keep.begin(), keep.end());
+    std::vector<geom::RayMatch> r2;
+    std::vector<PairMatch::Origin> o2;
+    std::vector<PixelMatch> x2;
+    std::vector<int> d2;
+    for (std::size_t i : keep) {
+      r2.push_back(rays[i]);
+      o2.push_back(pm.origin[i]);
+      x2.push_back(pm.pix[i]);
+      d2.push_back(dists[i]);
+    }
+    rays.swap(r2);
+    pm.origin.swap(o2);
+    pm.pix.swap(x2);
+    dists.swap(d2);
+  }
+  pm.unique_matches = static_cast<int>(rays.size());
   if (rays.size() > static_cast<std::size_t>(p.max_pool)) {  // the strongest by Hamming distance: a same-place pair has a thousand
     std::vector<std::size_t> ord(rays.size());
     for (std::size_t i = 0; i < ord.size(); ++i) ord[i] = i;
@@ -247,12 +303,15 @@ inline PairMatch match_pair(const StationRec& a, const StationRec& b, const Stat
     std::sort(ord.begin(), ord.end());
     std::vector<geom::RayMatch> r2;
     std::vector<PairMatch::Origin> o2;
+    std::vector<PixelMatch> x2;
     for (std::size_t i : ord) {
       r2.push_back(rays[i]);
       o2.push_back(pm.origin[i]);
+      x2.push_back(pm.pix[i]);
     }
     rays.swap(r2);
     pm.origin.swap(o2);
+    pm.pix.swap(x2);
   }
   for (const PairMatch::Origin& o : pm.origin) {  // the keyframe pairs the pooled matches came from, in order
     if (pm.used.empty() || pm.used.back().ka != o.ka || pm.used.back().kb != o.kb) {
