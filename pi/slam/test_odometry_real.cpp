@@ -54,11 +54,15 @@ const std::string& data_dir() {
   return d;
 }
 
+bool g_mounted = false;  // the clips again with the camera on its head's tilted axis (slam_cam_mount = pan)
+
 bool run_clip(GreyDecoder* dec, const char* name, std::vector<FrameResult>* res) {
   ReplayOptions opt;
   opt.decoder = dec;
   opt.threads = 2;
-  opt.core = core_config_from(rover_conf::defaults());
+  rover_conf::Conf conf = rover_conf::defaults();
+  if (g_mounted) conf["slam_cam_mount"] = "pan";
+  opt.core = core_config_from(conf);
   VectorSink keep;
   const ReplayResult r = replay_recording(data_dir() + "/" + name, opt, &keep);
   if (!r.ok) {
@@ -100,18 +104,7 @@ Pivot pivot(const std::vector<FrameResult>& res, int sign) {
   return p;
 }
 
-}  // namespace
-
-int main() {
-#if defined(ROVERSLAM_HAVE_TURBOJPEG)
-  TjDecoder dec;
-  if (!dec.ok()) {
-    std::fputs("test_odometry_real: turbojpeg unusable\n", stderr);
-    return 1;
-  }
-#else
-  LibjpegDecoder dec;
-#endif
+void run_clips(GreyDecoder& dec) {
   std::vector<FrameResult> res;
 
   if (run_clip(&dec, "real-stall", &res)) {
@@ -158,6 +151,25 @@ int main() {
     check(last.odom.gain_l > last.odom.gain_r, "gains end with the left above the right", last.odom.gain_l, last.odom.gain_r);
   }
 
+}
+
+}  // namespace
+
+int main() {
+#if defined(ROVERSLAM_HAVE_TURBOJPEG)
+  TjDecoder dec;
+  if (!dec.ok()) {
+    std::fputs("test_odometry_real: turbojpeg unusable\n", stderr);
+    return 1;
+  }
+#else
+  LibjpegDecoder dec;
+#endif
+  std::puts("the shipped defaults (slam_cam_mount = level):");
+  run_clips(dec);
+  std::puts("the camera on its tilted pan axis (slam_cam_mount = pan):");
+  g_mounted = true;
+  run_clips(dec);
   if (failures != 0) {
     std::fprintf(stderr, "test_odometry_real: %d failures\n", failures);
     return 1;

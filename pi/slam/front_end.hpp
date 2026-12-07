@@ -51,10 +51,13 @@ struct FrontEndParams {
   int far_top = 8;
   int far_gap_px = 12;
   int floor_gap_px = 44;
-  // The same for the mounted camera (CameraConfig::mounted), whose horizon is 26 rows lower (it looks up 4.7 degrees): the floor band then
-  // starts 32 rows under the horizon (about 1.6 m away) where the level model's 44 rows were 1.2 m: with 44 the band is 42 rows tall and
-  // too short of corners (6 points in it a frame against 30), docs/2026-12-07-measured-camera.md.
-  int floor_gap_mounted_px = 32;
+  // The mounted camera (CameraConfig::mounted) looks up 4.7 degrees, so its horizon is 26 rows lower and the same 44 rows under it leave a
+  // floor band of 42 rows (the floor from 0.6 to 1.2 m) where the level model's had 68, and the carpet there has few corners above the
+  // level model's threshold (6 points in the band a frame against 30: the fit then has fewer than its 8 pairs on two thirds of the driven frames).
+  // The band is kept at the floor (not moved up the image, where it is objects' faces: docs/2026-12-07-measured-camera.md) and the floor
+  // band's corners may be weaker (min-eigenvalue 0.3 against 5; the forward-backward check still has to pass).
+  int floor_gap_mounted_px = 44;
+  double floor_corner_min_eig_mounted = 0.3;
   int bottom_margin_px = 10;
   int side_margin_px = 10;
   // The grid: one point a cell.
@@ -357,11 +360,12 @@ class CvTracker : public ImageTracker {
     }
     const cv::Mat& d = cur[1];  // CV_16SC2: Scharr dx, dy of the image (a region of the padded buffer)
     if (d.empty() || d.type() != CV_16SC2 || d.rows < h_ || d.cols < w_) return;
-    const float thresh = static_cast<float>(prm_.corner_min_eig) * 9.0f * 1024.0f;  // 3 x 3 sums, derivative scaled by 32
+    const float thresh_far = static_cast<float>(prm_.corner_min_eig) * 9.0f * 1024.0f;  // 3 x 3 sums, derivative scaled by 32
+    const float thresh_floor = model_.mounted() ? static_cast<float>(prm_.floor_corner_min_eig_mounted) * 9.0f * 1024.0f : thresh_far;
     for (std::size_t ci = 0; ci < cells_.size(); ++ci) {
       if (occupied_[ci] != 0) continue;
       const Cell& c = cells_[ci];
-      float best = thresh;
+      float best = c.band == 1 ? thresh_floor : thresh_far;
       int bx = -1, by = -1;
       const int xa = std::max(c.x0 + 2, 1), xb = std::min(c.x1 - 2, w_ - 1);
       const int ya = std::max(c.y0 + 2, 1), yb = std::min(c.y1 - 2, h_ - 1);

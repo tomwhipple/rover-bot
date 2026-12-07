@@ -46,7 +46,12 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
     c.odom.cam_ahead_of_head_m = m.lens_ahead_m;
     c.odom.pan_turn_gain = 0.985;
     c.odom.pan_lever_fwd_m = 0.07;
-    c.odom.pan_lever_left_m = 0.0;  }
+    c.odom.pan_lever_left_m = 0.0;
+    // The mounted camera's floor fit reads 1.6 times the level model's distances (the median and the 75th percentile of the stall's quiet
+    // frames: 8.7 -> 14.0 and 26 -> 42.5 mm/s), so the speed under which a fit counts as "not moving" for STUCK (tuned in the level
+    // model's metres) grows with it.
+    c.odom.stuck_floor_speed *= 1.6;
+  }
   c.odom.head_ahead_m = std::stod(conf.at("slam_cam_ahead_mm")) / 1000.0 - c.odom.cam_ahead_of_head_m;
   return c;
 }
