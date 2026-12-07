@@ -10,6 +10,7 @@
 #include <memory>
 #include <vector>
 
+#include "match_truth.hpp"
 #include "station.hpp"
 #include "station_match.hpp"
 #include "sweep_check.hpp"
@@ -194,9 +195,40 @@ void test_repeated_structure() {
   check(!off.conclusive || off.violation > truth.violation, "a placement 1 m off fits worse than the truth in a symmetric room");
 }
 
+// The truth table's own arithmetic (match_truth.hpp): the twin's truth log read, interpolated, and the true relative pose of two
+// stations with the camera's move (the head's pan axis 8 cm ahead of the origin).
+void test_truth_pair() {
+  std::FILE* f = std::tmpfile();
+  check(f != nullptr, "a temporary file");
+  if (f == nullptr) return;
+  std::fputs("boot_ns,sim_t,x,y,yaw,pan_deg,left_pwm,right_pwm\n1000000000,1.0,0.0,0.0,0.0,0.0,0,0\n3000000000,3.0,2.0,0.0,0.0,20.0,0,0\n", f);
+  std::rewind(f);
+  twin::TruthLog log;
+  check(log.load_file(f) && !log.empty(), "the truth log loads");
+  std::fclose(f);
+  const twin::TruthRow mid = log.at(2000000000LL);
+  check(std::fabs(mid.x - 1.0) < 1e-9 && std::fabs(mid.pan_deg - 10.0) < 1e-9, "the pose and the pan are interpolated", mid.x, 1.0);
+  // B is 1 m ahead of A and turned 90 degrees to the left: the camera moved by 1 m + (R - I) h = (1 - 0.08, 0.08)
+  twin::TruthRow a, b;
+  b.x = 1.0;
+  b.yaw = 3.14159265358979323846 / 2;
+  const twin::TruePair tp = twin::true_pair(a, b, 0.08);
+  check(std::fabs(tp.delta - 3.14159265358979323846 / 2) < 1e-9, "the true heading change", tp.delta, 1.5708);
+  check(std::fabs(tp.cam_len - std::hypot(0.92, 0.08)) < 1e-9 && std::fabs(tp.cam_alpha - std::atan2(0.08, 0.92)) < 1e-9, "the camera's move is the origin's plus (R - I) h",
+        tp.cam_len, std::hypot(0.92, 0.08));
+  // A turned 90 degrees too: the same placement seen from A's own frame
+  a.yaw = 3.14159265358979323846 / 2;
+  b.x = 0.0;
+  b.y = 1.0;
+  b.yaw = 3.14159265358979323846;
+  const twin::TruePair tq = twin::true_pair(a, b, 0.08);
+  check(std::fabs(tq.dx - 1.0) < 1e-9 && std::fabs(tq.dy) < 1e-9 && std::fabs(tq.delta - 3.14159265358979323846 / 2) < 1e-9, "the placement is in A's frame", tq.dx, 1.0);
+}
+
 }  // namespace
 
 int main() {
+  test_truth_pair();
   test_hamming();
   test_descriptor_matching();
   test_sweep_check();

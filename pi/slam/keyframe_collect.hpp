@@ -24,6 +24,7 @@ struct CollectedStation {
   Station station;                           // as the detector made it (the sweep and the times)
   std::vector<std::vector<unsigned char>> jpeg;  // per keyframe
   std::vector<double> pan_deg;
+  std::vector<std::int64_t> t_ns;            // per keyframe: the frame's exposure start (for the truth comparison of its pan)
   double orb_ms_total = 0;
 };
 
@@ -81,6 +82,7 @@ class KeyframeCollector : public FrameTap, public StationListener {
       cs.rec.kf.push_back(std::move(kf));
       cs.jpeg.push_back(f.jpeg);
       cs.pan_deg.push_back(picks[p].pan_deg);
+      cs.t_ns.push_back(f.t_ns);
       cs.orb_ms_total += static_cast<double>(fs.ns) * 1e-6;
     }
     cs.rec.sweep.build(st, mp_.sweep);
