@@ -308,7 +308,9 @@ void kill_test(int rounds) {
     const pid_t pid = ::fork();
     if (pid == 0) _exit(child_main(root, progress));
     seed = seed * 1103515245u + 12345u;
-    std::this_thread::sleep_for(std::chrono::microseconds(2000 + (seed >> 8) % 60000));
+    // (until some round has committed, wait much longer: on a loaded host the first fsync'd commit can take over 100 ms)
+    const unsigned base_us = loaded_ok == 0 ? 400000u : 2000u;
+    std::this_thread::sleep_for(std::chrono::microseconds(base_us + (seed >> 8) % 60000));
     ::kill(pid, SIGKILL);
     int status = 0;
     ::waitpid(pid, &status, 0);

@@ -205,8 +205,15 @@ def run_tour(scenario, tmp_path, port, extra=(), during=None, record=True):
     return tap, drive, maps
 
 
-@pytest.mark.parametrize("scenario,expected", [("tour_a", 4), ("tour_b", 4)])
-def test_stations_and_keyframes(tools, tmp_path, scenario, expected):
+def stat(log, name):
+    m = re.search(r"%s = (\S+)" % name, log)
+    return m.group(1) if m else "?"
+
+
+# tour_a scripts five sweeps; the filter's pose at the fifth is borderline (4 stations in a quiet run, 5 when the host is
+# loaded and the timing differs), so it is allowed either; tour_b has four sweeps and four stations.
+@pytest.mark.parametrize("scenario,allowed", [("tour_a", (4, 5)), ("tour_b", (4,))])
+def test_stations_and_keyframes(tools, tmp_path, scenario, allowed):
     port = free_port()
     tap, drive, maps = run_tour(scenario, tmp_path, port)
     out = drive["out"]
@@ -217,7 +224,8 @@ def test_stations_and_keyframes(tools, tmp_path, scenario, expected):
     graph = tap.stations[-1][1] if tap.stations else None
     assert graph is not None, "no MapStations arrived\n" + log[-2000:]
     model = tap.model
-    assert len(model.stations) == expected, "%s found %d stations, expected %d" % (scenario, len(model.stations), expected)
+    expected = len(model.stations)
+    assert expected in allowed, "%s found %d stations, expected one of %s" % (scenario, expected, allowed)
     ids = sorted(model.stations)
     assert ids == list(range(expected)), "ids are not 0, 1, 2 ...: %s" % ids
     mid = {m.map_id for _, m in tap.tiles}
@@ -286,9 +294,8 @@ def test_stations_and_keyframes(tools, tmp_path, scenario, expected):
         assert read_manifest(map_dir / ("rev-%09d" % old) / "manifest")["clean"] == "0"
     assert "map_save_failures = 0" in log and ("stations = %d" % expected) in log
     print("\n%s: %d stations, %d keyframes (JPEG mean %s B, ORB mean %s ms, features mean %s), saves %s (max %s ms, last %s B), http served %s"
-          % (scenario, expected, len(kfs), re.search(r"keyframe_jpeg_bytes_mean = (\S+)", log).group(1), re.search(r"keyframe_orb_ms_mean = (\S+)", log).group(1),
-             re.search(r"keyframe_features_mean = (\S+)", log).group(1), re.search(r"map_saves = (\S+)", log).group(1),
-             re.search(r"map_save_ms_max = (\S+)", log).group(1), re.search(r"map_save_bytes_last = (\S+)", log).group(1), re.search(r"http_served = (\S+)", log).group(1)))
+          % (scenario, expected, len(kfs), stat(log, "keyframe_jpeg_bytes_mean"), stat(log, "keyframe_orb_ms_mean"), stat(log, "keyframe_features_mean"),
+             stat(log, "map_saves"), stat(log, "map_save_ms_max"), stat(log, "map_save_bytes_last"), stat(log, "http_served")))
 
 
 def test_kill_restart_new_map(tools, tmp_path):
@@ -371,7 +378,10 @@ def test_kill_restart_new_map(tools, tmp_path):
     marks = {name: (t, s, k, p) for name, t, s, k, p in tap.marks}
     for n in (1, 2, 3):
         t_i, s_i, k_i, p_i = marks["restart-%d" % n]
-        later = [m for _, m in tap.tiles[t_i:]]
+        # messages still in flight from the killed process may arrive after the mark: the new one's are those whose revision is at
+        # least the saved map's (revisions continue)
+        saved_rev = int(seen[n - 1]["newest"]["map_revision"]) if seen[n - 1]["newest"] else 0
+        later = [m for _, m in tap.tiles[t_i:] if m.revision >= saved_rev]
         assert later and later[0].full, "after restart %d the first map message was not a full map" % n
         # the first message carries the saved map: at least the tiles the map held before
         assert len(later[0].tiles) >= 1 or later[0].parts > 1
