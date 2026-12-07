@@ -27,13 +27,43 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
   c.pan_lag_ns = static_cast<std::int64_t>(std::stoi(conf.at("slam_pan_lag_ms"))) * 1000000;
   c.odom.wheel_lag_ns = static_cast<double>(std::stoi(conf.at("slam_wheel_lag_ms"))) * 1e6;
   c.odom.track_m = std::stod(conf.at("slam_track_mm")) / 1000.0;
+  if (conf.at("slam_cam_mount") == "pan") {
+    PanMount& m = c.camera.mount;
+    c.camera.mounted = true;
+    m.axis_pitch = deg_to_rad(std::stod(conf.at("slam_mount_axis_pitch_decideg")) / 10.0);
+    m.axis_roll = deg_to_rad(std::stod(conf.at("slam_mount_axis_roll_decideg")) / 10.0);
+    m.mount_pitch = deg_to_rad(std::stod(conf.at("slam_mount_pitch_decideg")) / 10.0);
+    m.mount_roll = deg_to_rad(std::stod(conf.at("slam_mount_roll_decideg")) / 10.0);
+    m.gain = std::stod(conf.at("slam_mount_gain_permille")) / 1000.0;
+    m.lens_ahead_m = std::stod(conf.at("slam_mount_lens_ahead_mm")) / 1000.0;
+    m.pivot_height_m = std::stod(conf.at("slam_mount_height_mm")) / 1000.0;
+    c.camera.height_m = m.pivot_height_m;  // what the outputs that name a height say
+    // The floor fit and the far field are then in the head's frame about the lens, with the head's turn (gain x pan) in it: Core
+    // scales the pan by the gain, and what is left of the level model's empirical response to the head (turn gain 0.87, forward
+    // -0.15 m and sideways +0.13 m per radian) is what the sweeps of floor-02 with the wheels off still show with the mounted camera
+    // (docs/2026-12-07-measured-camera.md): 0.985 of the head's turn, +0.07 m forward and 0.00 m sideways per radian. Checked on
+    // floor-03 and floor-06's sweeps: 0.958, +0.074, +0.026.
+    c.odom.cam_ahead_of_head_m = m.lens_ahead_m;
+    c.odom.pan_turn_gain = 0.985;
+    c.odom.pan_lever_fwd_m = 0.07;
+    c.odom.pan_lever_left_m = 0.0;  }
   c.odom.head_ahead_m = std::stod(conf.at("slam_cam_ahead_mm")) / 1000.0 - c.odom.cam_ahead_of_head_m;
   return c;
 }
 
 // One line saying what the geometry is, for outputs: the floor numbers depend on it.
 inline std::string geometry_text(const CameraConfig& c) {
-  char buf[200];
+  char buf[320];
+  if (c.mounted) {
+    const PanMount& m = c.mount;
+    const CameraAttitude a = camera_attitude(m, 0.0);
+    std::snprintf(buf, sizeof buf,
+                  "focal %.1f px at %d wide, pan-mounted: pivot height %.3f m, pitch down %.1f and roll %.1f deg at pan 0 (axis %.1f/%.1f, mount %.1f/%.1f, gain %.3f, lens %.0f mm ahead), %s",
+                  c.focal_px_full, c.full_width, m.pivot_height_m, rad_to_deg(a.pitch_down), rad_to_deg(a.roll), rad_to_deg(m.axis_pitch),
+                  rad_to_deg(m.axis_roll), rad_to_deg(m.mount_pitch), rad_to_deg(m.mount_roll), m.gain, 1000.0 * m.lens_ahead_m,
+                  c.calibrated ? "calibrated" : "measured from the board and the floor tag in recordings, not calibrated (rover-bot#39)");
+    return buf;
+  }
   std::snprintf(buf, sizeof buf, "focal %.1f px at %d wide, height %.3f m, tilt %.1f deg down, %s", c.focal_px_full, c.full_width,
                 c.height_m, c.tilt_deg,
                 c.calibrated ? "calibrated" : "measured by hand, not calibrated (height and tilt: ruler, to about a cm; rover-bot#39)");

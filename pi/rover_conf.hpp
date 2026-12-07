@@ -40,6 +40,19 @@ inline Conf defaults() {
           {"slam_cam_roll_decideg", "0"},    // its roll about the optical axis, tenths of a degree, positive: image's right side down
                                              // (station matching's estimate, docs/2026-12-06-station-matching.md; not used by the floor fit)
           {"slam_cam_calibrated", "0"},      // 1 when the two above are measured
+          // The camera on a head with a tilted pan axis (pi/slam/pan_mount.hpp, docs/2026-12-07-measured-camera.md). "level": the model of
+          // the three keys above (the twin's, and what the real rover used until the mount was measured); "pan": the camera's pitch and
+          // roll are those of the mount below at the head's pan angle, in the floor fit, the far field's turn and the floor follower
+          // (the three keys above, slam_cam_height_mm included, are then not used by them). The numbers are the fit to the 2026-12-06
+          // recordings (about 0.4 to 0.5 degree uncertain in truth). Angles in tenths of a degree, pitch positive down.
+          {"slam_cam_mount", "level"},
+          {"slam_mount_axis_pitch_decideg", "-20"},   // the head's pan axis against the body, pitch down
+          {"slam_mount_axis_roll_decideg", "-2"},     // roll, positive: the right side down
+          {"slam_mount_pitch_decideg", "-27"},        // the camera against the head, pitch down (negative: up)
+          {"slam_mount_roll_decideg", "23"},          // its roll
+          {"slam_mount_gain_permille", "1016"},       // degrees the camera turns per 1000 degrees of State's pan
+          {"slam_mount_lens_ahead_mm", "50"},         // the lens ahead of the pan axis, along the pan direction (not measured)
+          {"slam_mount_height_mm", "165"},            // the pan axis's pivot above the floor
           {"slam_gyro_sign", "1"},           // 1 or -1: the gyro's z rate times this is a turn to the left
           {"slam_pan_sign", "1"},            // 1 or -1: a rising pan angle times this is a turn of the head to the left
           {"slam_gyro_gap_ms", "50"},        // no gyro integration across a gap between samples longer than this
@@ -60,13 +73,14 @@ inline Conf defaults() {
 // Settings that may be negative.
 inline bool is_signed_key(const std::string& key) {
   return key == "drive_trim" || key == "slam_cam_tilt_decideg" || key == "slam_cam_roll_decideg" || key == "slam_gyro_sign" || key == "slam_pan_sign" ||
-         key == "slam_pan_lag_ms";
+         key == "slam_pan_lag_ms" || key == "slam_mount_axis_pitch_decideg" || key == "slam_mount_axis_roll_decideg" ||
+         key == "slam_mount_pitch_decideg" || key == "slam_mount_roll_decideg";
 }
 
 // Settings whose value is text (no whole-number check, no '#', not empty unless the default is).
 inline bool is_text_key(const std::string& key) {
   return key == "slam_stream_url" || key == "slam_imu_dev" || key == "slam_record_dir" || key == "slam_odom_profile" || key == "slam_maps_dir" ||
-         key == "slam_keyframe_host" || key == "slam_map_start";
+         key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount";
 }
 
 inline std::string trim(const std::string& s) {
@@ -111,6 +125,13 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_cam_tilt_decideg") ok = std::abs(std::stoi(val)) <= 600;
     if (ok && key == "slam_cam_roll_decideg") ok = std::abs(std::stoi(val)) <= 300;
     if (ok && key == "slam_cam_calibrated") ok = val == "0" || val == "1";
+    if (ok && key == "slam_cam_mount") ok = val == "level" || val == "pan";
+    if (ok && (key == "slam_mount_axis_pitch_decideg" || key == "slam_mount_axis_roll_decideg" || key == "slam_mount_pitch_decideg" ||
+               key == "slam_mount_roll_decideg"))
+      ok = std::abs(std::stoi(val)) <= 300;
+    if (ok && key == "slam_mount_gain_permille") ok = std::stoi(val) >= 800 && std::stoi(val) <= 1200;
+    if (ok && key == "slam_mount_lens_ahead_mm") ok = std::stoi(val) <= 300;
+    if (ok && key == "slam_mount_height_mm") ok = std::stoi(val) >= 50 && std::stoi(val) <= 2000;
     if (ok && (key == "slam_gyro_sign" || key == "slam_pan_sign")) ok = val == "1" || val == "-1";
     if (ok && key == "slam_gyro_gap_ms") ok = std::stoi(val) >= 10 && std::stoi(val) <= 1000;
     if (ok && key == "slam_pan_lag_ms") ok = std::abs(std::stoi(val)) <= 500;

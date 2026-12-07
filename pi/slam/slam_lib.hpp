@@ -42,6 +42,13 @@ struct FrameIn {
   const unsigned char* grey = nullptr;  // width x height, one byte a pixel, rows packed
   int width = 0;
   int height = 0;
+  // The head's pan at the frame, for a tracker that uses the camera's attitude as a function of the pan (CameraConfig::mounted):
+  // radians, positive to the left, after the pan sign and the pan lag, interpolated from the State messages that had arrived when
+  // the frame did (Core::on_frame fills it; the tracker runs at the frame's arrival, before the State after it, so the last State
+  // is held, for at most 150 ms, when there is none). Only the attitude's small dependence on the pan is taken from it: the
+  // odometry takes the pan itself from the finished result, with the State after.
+  bool pan_valid = false;
+  double pan_rad = 0;
 };
 
 struct ImuIn {
@@ -216,7 +223,13 @@ class Core {
     p.r.t_ns = f.t_ns;
     p.r.index = f.index;
     p.r.prev_t_ns = have_prev_frame_ ? prev_frame_ns_ : 0;
-    tracker_->track(f, &p.r.cam);
+    FrameIn fi = f;
+    double pan_deg = 0;
+    if (cfg_.camera.mounted && bus_.pan_at(f.t_ns - cfg_.pan_lag_ns, &pan_deg)) {
+      fi.pan_valid = true;
+      fi.pan_rad = cfg_.pan_sign * deg_to_rad(pan_deg);
+    }
+    tracker_->track(fi, &p.r.cam);
     ++pending_n_;
     prev_frame_ns_ = f.t_ns;
     have_prev_frame_ = true;
@@ -344,7 +357,7 @@ class Core {
         ++fe.pan_valid_frames;
         if (c.far_valid) {
           r.body_turn_valid = true;
-          r.cam_minus_head_rad = c.far_turn_rad - r.pan_change_rad;
+          r.cam_minus_head_rad = c.far_turn_rad - (cfg_.camera.mounted ? cfg_.camera.mount.gain : 1.0) * r.pan_change_rad;
           if (std::fabs(r.pan_change_rad) > deg_to_rad(0.5)) r_.pan_vs_camera.add(r.pan_change_rad, c.far_turn_rad);
           if (r.gyro_valid) r_.gyro_vs_camera.add(r.gyro_turn_rad, r.cam_minus_head_rad);
         }
@@ -403,6 +416,10 @@ class Core {
     in.pan_valid = r.pan_valid;
     in.pan_change_rad = r.pan_change_rad;
     in.pan_rad = r.pan_valid ? cfg_.pan_sign * deg_to_rad(r.pan_deg) - 0.5 * r.pan_change_rad : 0.0;
+    if (cfg_.camera.mounted) {  // the head's own turn is the pan times the mount's gain (the camera turns 1.016 degrees per degree of State's pan)
+      in.pan_change_rad *= cfg_.camera.mount.gain;
+      in.pan_rad *= cfg_.camera.mount.gain;
+    }
     in.gyro_valid = r.gyro_valid;
     in.gyro_turn_rad = r.gyro_turn_rad;
     in.range_valid = r.range_valid && prev_range_valid_;

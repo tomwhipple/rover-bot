@@ -31,6 +31,11 @@ struct BandCounts {
 // What the image alone says about one frame, compared with the frame before.
 struct TrackerOut {
   bool have_prev = false;  // there was a frame before to track from (false for the first, and after a size change)
+  // The camera was taken as mounted (CameraConfig::mounted): the floor fit and the far turn are in the head's frame, from the pan the
+  // frame came with (FrameIn::pan_rad; 0 when it had none, pan_known false).
+  bool mounted = false;
+  bool pan_known = false;
+  double pan_used_rad = 0;
   BandCounts far, floor;
 
   // The far field: the image's turn, from the horizontal shift of points above the horizon.

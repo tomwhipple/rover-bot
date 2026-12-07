@@ -172,6 +172,7 @@ class FloorLayer {
       last_status_ = "geometry";
       return false;
     }
+    geom_.set_pan(ctx.pan_rad);  // a mounted camera's distances at this pan (nothing for the level model)
     // Learn: a sonar-certified patch refreshes (and, from nothing, makes) prototypes; drives certified earlier add to them.
     if (ctx.sonar_clear) {
       if (model_.learn(f, cfg_.follower, nullptr, 0, cfg_.follower.patch_rows, model_.empty()) > 0) ++stats_.learned_sonar;
@@ -257,7 +258,7 @@ class FloorLayer {
     s->order = ++snap_order_;
     s->x = c.x;
     s->y = c.y;
-    s->h = c.heading + c.pan_rad;  // the camera's direction: the patch lies along it
+    s->h = head_dir(c);  // the camera's direction: the patch lies along it
     const int pr = std::min(cfg_.follower.patch_rows, kPatchMax);
     for (int r = 0; r < pr; ++r)
       for (int b = 0; b < f.bands; ++b) {
@@ -283,7 +284,7 @@ class FloorLayer {
       const double ch = std::cos(s.h), sh = std::sin(s.h);
       const double dx = c.x - s.x, dy = c.y - s.y;
       const double along = dx * ch + dy * sh, lat = -dx * sh + dy * ch;
-      double dh = c.heading + c.pan_rad - s.h;
+      double dh = head_dir(c) - s.h;
       while (dh > kPi) dh -= 2 * kPi;
       while (dh <= -kPi) dh += 2 * kPi;
       if (along < cfg_.drive_along_m + lens_ahead * 0.0 || along > 3.0) {
@@ -329,7 +330,9 @@ class FloorLayer {
   template <class Note>
   bool apply(const FloorContext& ctx, TileGrid* sonar, TileGrid* fused, Note&& note) {
     const double cell = cfg_.cell_m;
-    const double ph = ctx.heading + ctx.pan_rad;
+    const double ph = head_dir(ctx);
+    double df_band[kFloorBands];  // the foot's distance in each band that has one (a mounted camera's differs by column)
+    for (int b = 0; b < geom_.bands; ++b) df_band[b] = cols_.state[b] == kFloorFoot ? geom_.band_near(b, cols_.foot[b]) : 0.0;
     const double cph = std::cos(ph), sph = std::sin(ph);
     const double lens_ahead = ctx.head_ahead_m;
     const double cx0 = ctx.x + lens_ahead * std::cos(ctx.heading) + cfg_.camera_ahead_m * cph;
@@ -376,7 +379,7 @@ class FloorLayer {
         if (st == kFloorUnknown) continue;
         int delta = 0;
         if (st == kFloorFoot) {
-          const double df = geom_.d_near[cols_.foot[band]];
+          const double df = df_band[band];
           if (xa >= df && xa < df + cell) {
             delta = static_cast<int>(std::lround(e_foot_nf * weight_at(df)));
           } else if (row < cols_.foot[band] && xa <= df - sigma(df)) {
@@ -419,6 +422,11 @@ class FloorLayer {
 
   FloorConfig cfg_;
   FloorGeometry geom_;
+  // The camera's direction in the map: the body's heading and the head's turn (the mount's gain times State's pan for a mounted camera).
+  double head_dir(const FloorContext& c) const {
+    return c.heading + (geom_.cam.mounted() ? geom_.cam.config().mount.gain : 1.0) * c.pan_rad;
+  }
+
   FloorModel model_;
   FloorColumns cols_ = {};
   TileGrid cam_;

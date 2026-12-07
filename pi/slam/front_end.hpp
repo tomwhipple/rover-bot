@@ -51,6 +51,10 @@ struct FrontEndParams {
   int far_top = 8;
   int far_gap_px = 12;
   int floor_gap_px = 44;
+  // The same for the mounted camera (CameraConfig::mounted), whose horizon is 26 rows lower (it looks up 4.7 degrees): the floor band then
+  // starts 32 rows under the horizon (about 1.6 m away) where the level model's 44 rows were 1.2 m: with 44 the band is 42 rows tall and
+  // too short of corners (6 points in it a frame against 30), docs/2026-12-07-measured-camera.md.
+  int floor_gap_mounted_px = 32;
   int bottom_margin_px = 10;
   int side_margin_px = 10;
   // The grid: one point a cell.
@@ -98,6 +102,16 @@ class CvTracker : public ImageTracker {
       ++reinits_;
     }
     const std::int64_t t0 = now();
+    if (model_.mounted()) {  // the camera's attitude at this frame's pan (once; the per-pixel work below has no trigonometry)
+      pose_prev_ = pose_cur_;
+      if (f.pan_valid) pan_last_ = f.pan_rad;  // none: the last one held
+      pose_cur_ = model_.pose_at(pan_last_);
+      if (!pose_cur_.ok) pose_cur_ = model_.pose_at(0.0);
+      if (!have_prev_) pose_prev_ = pose_cur_;
+      out->mounted = true;
+      out->pan_known = f.pan_valid;
+      out->pan_used_rad = pan_last_;
+    }
     const cv::Mat img(h_, w_, CV_8UC1, const_cast<unsigned char*>(f.grey));
     std::vector<cv::Mat>& cur = pyr_[cur_];
     std::vector<cv::Mat>& prev = pyr_[1 - cur_];
@@ -138,6 +152,8 @@ class CvTracker : public ImageTracker {
     win_ = cv::Size(prm_.lk_window, prm_.lk_window);
     have_prev_ = false;
     cur_ = 0;
+    pan_last_ = 0;
+    pose_cur_ = pose_prev_ = model_.mounted() ? model_.pose_at(0.0) : CameraModel::Pose();
     build_cells();
     const std::size_t cap = cells_.size();
     pts_.clear();
@@ -176,7 +192,7 @@ class CvTracker : public ImageTracker {
     const double hr = model_.horizon_row();
     const int far_y0 = prm_.far_top;
     const int far_y1 = static_cast<int>(std::floor(hr)) - prm_.far_gap_px;
-    const int fl_y0 = static_cast<int>(std::ceil(hr)) + prm_.floor_gap_px;
+    const int fl_y0 = static_cast<int>(std::ceil(hr)) + (model_.mounted() ? prm_.floor_gap_mounted_px : prm_.floor_gap_px);
     const int fl_y1 = h_ - prm_.bottom_margin_px;
     far_y0_ = far_y0;
     far_y1_ = far_y1;
@@ -242,6 +258,7 @@ class CvTracker : public ImageTracker {
     out->ns_lk_back = now() - t;
 
     t = now();
+    const bool mounted = model_.mounted();
     std::fill(occupied_.begin(), occupied_.end(), std::uint8_t{0});
     int n_far = 0, n_pairs = 0, n_shift_far = 0, n_shift_floor = 0;
     std::size_t keep = 0;
@@ -270,17 +287,21 @@ class CvTracker : public ImageTracker {
       if (band_prev == 0) shift_far_[static_cast<std::size_t>(n_shift_far++)] = shift;
       else shift_floor_[static_cast<std::size_t>(n_shift_floor++)] = shift;
       if (band_prev == 0) {
-        far_d_[static_cast<std::size_t>(n_far++)] = static_cast<float>(model_.turn_from_shift(p.x, q.x));
+        far_d_[static_cast<std::size_t>(n_far++)] = static_cast<float>(
+            mounted ? model_.turn_from_shift(pose_cur_, p.x, p.y, q.x, q.y) : model_.turn_from_shift(p.x, q.x));
       } else {
         double ax, ay, bx, by;  // now (q), before (p)
-        if (model_.pixel_to_floor(q.x, q.y, &ax, &ay, prm_.floor_max_range_m) &&
-            model_.pixel_to_floor(p.x, p.y, &bx, &by, prm_.floor_max_range_m)) {
+        const bool ok = mounted ? (model_.pixel_to_floor(pose_cur_, q.x, q.y, &ax, &ay, prm_.floor_max_range_m) &&
+                                   model_.pixel_to_floor(pose_prev_, p.x, p.y, &bx, &by, prm_.floor_max_range_m))
+                                : (model_.pixel_to_floor(q.x, q.y, &ax, &ay, prm_.floor_max_range_m) &&
+                                   model_.pixel_to_floor(p.x, p.y, &bx, &by, prm_.floor_max_range_m));
+        if (ok) {
           FloorPair& fp = pairs_[static_cast<std::size_t>(n_pairs++)];
           fp.ax = static_cast<float>(ax);
           fp.ay = static_cast<float>(ay);
           fp.bx = static_cast<float>(bx);
           fp.by = static_cast<float>(by);
-          fp.tol = static_cast<float>(prm_.ransac_tol_px * model_.metres_per_pixel(bx));
+          fp.tol = static_cast<float>(prm_.ransac_tol_px * (mounted ? model_.metres_per_pixel(pose_prev_, bx, by) : model_.metres_per_pixel(bx)));
         }
       }
       pts_[keep++] = q;
@@ -376,6 +397,8 @@ class CvTracker : public ImageTracker {
   CameraConfig cam_;
   FrontEndParams prm_;
   CameraModel model_;
+  CameraModel::Pose pose_cur_, pose_prev_;  // mounted camera only: the attitude at this frame's pan and the frame before's
+  double pan_last_ = 0;
   ClockFn clock_ = nullptr;
   int w_ = 0, h_ = 0;
   cv::Size win_;
