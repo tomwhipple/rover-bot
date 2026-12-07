@@ -256,10 +256,11 @@ def test_layers_on_the_bus(tools, tmp_path):
     assert all(np.array_equal(stuck[k], (live["stuck"][k][1] > 0).astype(np.uint8)) for k in stuck), "stuck: the console's marks are not the mapper's"
     known = sum(int((c > 0).sum()) for c in surf.values())
     marks = sum(int((c > 0).sum()) for c in stuck.values())
-    values = np.concatenate([c[c > 0] for c in surf.values()]) if known else np.zeros(0)
+    values = np.concatenate([c[c > 0] for c in surf.values()]) if known else np.zeros(0, dtype=np.uint8)
+    lo, hi = (int(values.min()), int(values.max())) if known else (0, 0)
     print("the console's model: %d occupancy tiles, %d surface tiles (%d known cells, gain %.2f to %.2f m/s/V), %d stuck tiles (%d cells marked); revision %d"
-          % (len(occ), len(surf), known, values.min() * 0.01 if known else 0, values.max() * 0.01 if known else 0, len(stuck), marks, model.revision))
-    assert known > 40,"the surface layer has %d known cells along the driven path" % known
+          % (len(occ), len(surf), known, lo * 0.01, hi * 0.01, len(stuck), marks, model.revision))
+    assert known > 40, "the surface layer has %d known cells along the driven path" % known
     assert marks > 0, "no stuck mark reached the console (the run saw no stuck leg: %s)" % log[-1500:]
     assert model.revision == sets[-1][0]
 
