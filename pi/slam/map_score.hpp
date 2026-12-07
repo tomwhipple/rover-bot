@@ -312,7 +312,7 @@ inline MapScore score_map(const TileGrid& g, const World& w, const std::vector<T
   g.for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
     for (int j = 0; j < TileGrid::kTileSide; ++j)
       for (int i = 0; i < TileGrid::kTileSide; ++i) {
-        const int v = cells[j * TileGrid::kTileSide + i];
+        const int v = cells[j * TileGrid::kTileSide + i] + 0;  // (promotes: a plain int = int8_t trips bugprone-signed-char-misuse)
         const double mx = (tx * TileGrid::kTileSide + i + 0.5) * cell, my = (ty * TileGrid::kTileSide + j + 0.5) * cell;
         const double wx = origin.x + cw * mx - sw * my, wy = origin.y + sw * mx + cw * my;
         if (w.sdf(wx, wy) > 0.5 * cell) continue;
