@@ -34,6 +34,7 @@
 #include "../imu/bno08x.hpp"
 #include "boot_clock.hpp"
 #include "explore_service.hpp"
+#include "floor_feed.hpp"
 #include "frame_source.hpp"
 #include "messages.hpp"
 #include "map_publisher.hpp"
@@ -217,6 +218,10 @@ struct MapParts {
   bool publish = false;  // batches are handed to the bus thread (it must take them: Slam::map_tiles())
   MapConfig config;
   std::int64_t publish_period_ns = 1000000000;  // the schema: at most one revision a second
+  // The camera's floor (floor_layer.hpp, config.floor.enabled): rs-map's own decoder instance (a colour half-size decode, nothing else
+  // shares it). Null: no camera floor, whatever config.floor says.
+  GreyDecoder* floor_decoder = nullptr;
+  std::size_t floor_ring = 4;  // frames waiting for rs-map
 };
 
 // The stations, their keyframes and the saved map (station.hpp, station_keeper.hpp). Needs the map.
@@ -267,7 +272,15 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         explore_(parts.explore.enabled && parts.map.enabled ? new ExploreService(parts.explore) : nullptr),
         ingest_(writer != nullptr ? &rec_bus_ : nullptr, &core_bus_, explore_ ? &explore_->bus_in() : nullptr),
         source_(parts.url, stop_, parts.source) {
-    if (parts.map.enabled) map_.reset(new MapWorker(parts.map.config, parts.cap.map_events, parts.map.publish_period_ns));
+    if (parts.map.enabled) {
+      MapConfig mc = parts.map.config;
+      if (parts.map.floor_decoder == nullptr || parts.decoder == nullptr) mc.floor.enabled = false;
+      map_.reset(new MapWorker(mc, parts.cap.map_events, parts.map.publish_period_ns));
+      if (mc.floor.enabled) {
+        floor_ring_.reset(new SpscRing<FloorJpegSlot>(parts.map.floor_ring));
+        floor_feed_.reset(new FloorFeed(map_->mapper_for_feed(), parts.map.floor_decoder, mc.floor.period_s));
+      }
+    }
     if (map_ && parts.keep.enabled) {
       keep_frames_.reset(new SpscRing<KeyFrameSlot>(parts.keep.frame_ring));
       keep_msgs_.reset(new SpscRing<KeepMsg>(256));
@@ -339,6 +352,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   SpscRing<MapTileMsg>* map_tiles() { return map_ ? &map_->tiles() : nullptr; }
   // The mapper, to read once stop() has returned (its thread has ended).
   const MapWorker* map_worker() const { return map_.get(); }
+  const FloorFeed* floor_feed() const { return floor_feed_.get(); }  // after stop()
+  std::uint64_t floor_frames_dropped() const { return floor_ring_ ? floor_ring_->dropped() : 0; }
   // The explorer, or null when it is off. Its out() queue is the bus thread's to take; it is read once stop() has returned.
   ExploreService* explore() { return explore_.get(); }
   const std::atomic<bool>& stop_flag() const { return stop_; }
@@ -492,6 +507,18 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
                 core_frames_.publish();
               } else {
                 decode_failures_.fetch_add(1, std::memory_order_relaxed);
+              }
+            }
+            // The camera's floor: one frame in a quarter second, the JPEG copied into a slot made at construction (nothing allocated,
+            // no lock, a full ring drops and counts); rs-map decodes and follows it.
+            if (floor_ring_ && floor_feed_->due(t)) {
+              if (f.size > kMaxKeyJpeg) {
+                floor_ring_->count_drop();
+              } else if (FloorJpegSlot* fs = floor_ring_->claim()) {
+                fs->t_ns = t;
+                fs->size = static_cast<std::uint32_t>(f.size);
+                std::memcpy(fs->data, f.jpeg, f.size);
+                floor_ring_->publish();
               }
             }
           }
@@ -721,10 +748,13 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     map_->set_clock(&boot_ns);  // the cost of a reading and of a batch
     const bool publish = parts_.map.publish;
     if (explore_) explore_->set_clock(&boot_ns);  // the cost of a plan
+    if (floor_feed_) floor_feed_->set_clock(&boot_ns);
     for (;;) {
       const bool done = core_done_.load(std::memory_order_acquire);
       if (keeper_) keeper_->drain_frames();
-      bool any = map_->step(boot_ns(), publish);
+      // The camera's frames first: the mapper keeps their cells until the frame's pose has come (the events below).
+      bool any = floor_feed_ && floor_feed_->drain(floor_ring_.get());
+      any = map_->step(boot_ns(), publish) || any;
       // The explorer, if it is on, looks at the map this thread has just brought up to date.
       if (explore_ && !done) any = explore_->step(boot_ns(), map_->mapper().grid()) || any;
       if (done && !any) break;
@@ -765,6 +795,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::atomic<bool> producers_done_{false};
   std::atomic<bool> core_done_{false};
   std::unique_ptr<MapWorker> map_;
+  std::unique_ptr<SpscRing<FloorJpegSlot>> floor_ring_;  // frame thread -> rs-map (null: no camera floor)
+  std::unique_ptr<FloorFeed> floor_feed_;                // due() on the frame thread, the rest on rs-map
   std::unique_ptr<SpscRing<KeyFrameSlot>> keep_frames_;
   std::unique_ptr<SpscRing<KeepMsg>> keep_msgs_;
   std::unique_ptr<Keeper> keeper_;

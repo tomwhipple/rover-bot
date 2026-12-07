@@ -30,10 +30,14 @@ class LibjpegDecoder : public GreyDecoder {
                         int* height) override {
     return decode(1, jpeg, n, out, cap, width, height);
   }
+  bool decode_half_rgb(const unsigned char* jpeg, std::size_t n, unsigned char* out, std::size_t cap, int* width,
+                       int* height) override {
+    return decode(2, jpeg, n, out, cap, width, height, true);
+  }
 
  private:
   bool decode(int denom, const unsigned char* jpeg, std::size_t n, unsigned char* out, std::size_t cap, int* width,
-              int* height) {
+              int* height, bool rgb = false) {
     if (n == 0) return false;
     jpeg_decompress_struct cinfo;
     ErrorMgr err;
@@ -50,19 +54,21 @@ class LibjpegDecoder : public GreyDecoder {
       jpeg_destroy_decompress(&cinfo);
       return false;
     }
-    cinfo.out_color_space = JCS_GRAYSCALE;
+    cinfo.out_color_space = rgb ? JCS_RGB : JCS_GRAYSCALE;
     cinfo.scale_num = 1;
     cinfo.scale_denom = static_cast<unsigned int>(denom);
     cinfo.dct_method = JDCT_IFAST;  // TJFLAG_FASTDCT
+    if (rgb) cinfo.do_fancy_upsampling = FALSE;  // TJFLAG_FASTUPSAMPLE
     jpeg_start_decompress(&cinfo);
     const std::size_t w = cinfo.output_width, h = cinfo.output_height;
-    if (cinfo.output_components != 1 || w * h > cap || w == 0 || h == 0) {
+    const std::size_t comps = rgb ? 3 : 1;
+    if (cinfo.output_components != static_cast<int>(comps) || w * h * comps > cap || w == 0 || h == 0) {
       jpeg_abort_decompress(&cinfo);
       jpeg_destroy_decompress(&cinfo);
       return false;
     }
     while (cinfo.output_scanline < cinfo.output_height) {
-      unsigned char* row = out + static_cast<std::size_t>(cinfo.output_scanline) * w;
+      unsigned char* row = out + static_cast<std::size_t>(cinfo.output_scanline) * w * comps;
       JSAMPROW rows[1] = {row};
       jpeg_read_scanlines(&cinfo, rows, 1);
     }

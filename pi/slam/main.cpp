@@ -88,6 +88,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   bool bus = true;
   bool pose = true;         // publish the pose on the bus (needs the bus)
   bool map = true;          // run the sonar mapper and publish its tiles on the bus (needs the bus)
+  bool floor = false;       // the camera's floor in the map as well (needs the map)
   std::string map_id;       // the map's id on the bus (default map-YYYYMMDD-HHMMSS, UTC, at start)
   double map_full_s = 60;   // a full map on the bus this often
   std::string map_dump;     // at the end, write the map's tiles to this directory (slam-replay --map's files)
@@ -145,6 +146,8 @@ const char* const kUsage =
     "  --no-bus            no State or commands from the bus (and so no pose published)\n"
     "  --no-pose           do not publish the pose\n"
     "  --no-map            do not run the sonar mapper (no map/tiles, and the pose's map_id stays empty)\n"
+    "  --floor             the camera's floor in the map too (floor_layer.hpp): four frames a second, followed up the image, put in the map\n"
+    "                      beside the sonar's (default: off; --no-floor says so)\n"
     "  --map-id ID         the map's id on the bus (default map-<UTC date>-<time> at start); with --continue-map, the saved map to go on with\n"
     "  --new-map           start a new map (the default, slam_map_start = new); the saved maps stay as they are on disk\n"
     "  --continue-map      go on with the newest saved map (same id, revisions continue, the old map is published at once). It takes the\n"
@@ -238,6 +241,10 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       o->pose = false;
     } else if (a == "--no-map") {
       o->map = false;
+    } else if (a == "--floor") {
+      o->floor = true;
+    } else if (a == "--no-floor") {
+      o->floor = false;
     } else if (a == "--new-map") {
       o->continue_map = false;
     } else if (a == "--continue-map") {
@@ -662,6 +669,18 @@ int main(int argc, char** argv) {
   }
   parts.keep.describer = describer.get();
   parts.keep.decoder = keep_decoder;
+  // The camera's floor (--floor): rs-map's own colour decoder; off unless asked (docs/2026-12-06-floor-follower.md says why).
+  GreyDecoder* floor_decoder = nullptr;
+#if defined(ROVERSLAM_HAVE_TURBOJPEG)
+  TjDecoder tj_floor;
+  if (decoder != nullptr && o.floor && tj_floor.ok()) floor_decoder = &tj_floor;
+#elif defined(ROVERSLAM_HAVE_LIBJPEG)
+  LibjpegDecoder lj_floor;
+  if (decoder != nullptr && o.floor) floor_decoder = &lj_floor;
+#endif
+  if (o.floor && (floor_decoder == nullptr || !map_on)) std::fputs("roverslam: warning: no camera floor: it needs the map and a JPEG decoder\n", stderr);
+  parts.map.floor_decoder = floor_decoder;
+  parts.map.config.floor.enabled = o.floor && floor_decoder != nullptr && map_on;
   std::string keyframe_host = o.keyframe_host.empty() ? hostname() + ".local" : o.keyframe_host;
   const std::string url_base = "http://" + keyframe_host + ":" + std::to_string(http ? http->port() : o.http_port);
   parts.imu.game_rotation_us = o.grv_us;
@@ -932,6 +951,17 @@ int main(int argc, char** argv) {
                  static_cast<unsigned long long>(es.pivot_stalls), static_cast<unsigned long long>(es.no_progress),
                  static_cast<unsigned long long>(es.creep_ticks), static_cast<unsigned long long>(es.intents),
                  static_cast<unsigned long long>(slam.explore()->out_dropped()));
+  }
+  if (slam.floor_feed() != nullptr && slam.map_worker() != nullptr && slam.map_worker()->mapper().floor() != nullptr && !o.quiet) {
+    const FloorStats& fs = slam.map_worker()->mapper().floor()->stats();
+    const FloorFeedStats& ff = slam.floor_feed()->stats();
+    std::fprintf(stderr,
+                 "roverslam: camera floor: %llu frames taken, %llu followed and put on the map, skipped: no pose %llu, lost %llu, blur %llu, no model %llu, model "
+                 "mismatch %llu; %llu dropped by the ring, %llu decode failures\n",
+                 static_cast<unsigned long long>(ff.taken), static_cast<unsigned long long>(fs.used), static_cast<unsigned long long>(fs.skip_no_pose),
+                 static_cast<unsigned long long>(fs.skip_lost), static_cast<unsigned long long>(fs.skip_blur), static_cast<unsigned long long>(fs.skip_no_model),
+                 static_cast<unsigned long long>(fs.skip_mismatch), static_cast<unsigned long long>(slam.floor_frames_dropped()),
+                 static_cast<unsigned long long>(ff.decode_failures));
   }
   if (!o.map_dump.empty() && slam.map_worker() != nullptr) {
     const Mapper& mp = slam.map_worker()->mapper();

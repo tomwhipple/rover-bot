@@ -1,0 +1,102 @@
+// pi/slam/floor_replay.hpp: the camera's floor for slam-replay and the tests: a FrameTap (replay.hpp) that offers each frame's JPEG to a
+// FloorFeed, and passes it on to another tap (the keyframe probe) when there is one.
+#ifndef ROVER_SLAM_FLOOR_REPLAY_HPP
+#define ROVER_SLAM_FLOOR_REPLAY_HPP
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+#include "floor_draw.hpp"
+#include "floor_feed.hpp"
+#include "replay.hpp"
+
+namespace rover {
+namespace slam {
+
+class FloorReplayTap : public FrameTap {
+ public:
+  explicit FloorReplayTap(FloorFeed* feed, FrameTap* next = nullptr, FloorOverlayWriter* pictures = nullptr)
+      : feed_(feed), next_(next), pictures_(pictures) {}
+  void on_frame(std::int64_t t_ns, const unsigned char* jpeg, std::size_t n, const unsigned char* grey, int w, int h) override {
+    if (next_ != nullptr) next_->on_frame(t_ns, jpeg, n, grey, w, h);
+    if (pictures_ != nullptr) pictures_->remember(t_ns, jpeg, n);
+    feed_->offer(t_ns, jpeg, n);
+  }
+
+ private:
+  FloorFeed* feed_;
+  FrameTap* next_;
+  FloorOverlayWriter* pictures_;
+};
+
+// "name=value" for one of the camera layer's settings (FloorConfig and FloorParams); false when the name or value is not one.
+inline bool set_floor_param(FloorConfig* c, const std::string& kv) {
+  const std::size_t eq = kv.find('=');
+  if (eq == std::string::npos) return false;
+  const std::string k = kv.substr(0, eq);
+  char* end = nullptr;
+  const double d = std::strtod(kv.c_str() + eq + 1, &end);
+  if (end == kv.c_str() + eq + 1 || *end != '\0') return false;
+  const int i = static_cast<int>(d);
+  FloorParams& p = c->follower;
+  if (k == "in_y") p.in_y = i;
+  else if (k == "in_y_dark") p.in_y_dark = i;
+  else if (k == "in_c") p.in_c = i;
+  else if (k == "in_t") p.in_t = i;
+  else if (k == "step_y") p.step_y = i;
+  else if (k == "step_c") p.step_c = i;
+  else if (k == "step_t") p.step_t = i;
+  else if (k == "drift_y") p.drift_y = i;
+  else if (k == "drift_c") p.drift_c = i;
+  else if (k == "persist_win") p.persist_win = i;
+  else if (k == "persist_need") p.persist_need = i;
+  else if (k == "patch_rows") p.patch_rows = i;
+  else if (k == "max_range_m") p.max_range_m = d;
+  else if (k == "period_s") c->period_s = d;
+  else if (k == "tilt_sigma_deg") c->tilt_sigma_deg = d;
+  else if (k == "tilt_deg") c->camera.tilt_deg = d;
+  else if (k == "height_m") c->camera.height_m = d;
+  else if (k == "free_w0") c->free_w0 = i;
+  else if (k == "foot_w0") c->foot_w0 = i;
+  else if (k == "cam_lo") c->cam_lo = i;
+  else if (k == "cam_hi") c->cam_hi = i;
+  else if (k == "hold_at") c->hold_at = i;
+  else if (k == "blur_dps") c->blur_dps = d;
+  else if (k == "mismatch_min") c->mismatch_min = d;
+  else if (k == "cert_clear_m") c->cert_clear_m = d;
+  else if (k == "drive_along_m") c->drive_along_m = d;
+  else if (k == "camera_ahead_m") c->camera_ahead_m = d;
+  else return false;
+  return true;
+}
+
+inline void print_floor_summary(std::FILE* f, const Mapper& m, const FloorFeed& feed, bool timing) {
+  const FloorLayer* l = m.floor();
+  if (l == nullptr) return;
+  const FloorStats& s = l->stats();
+  const FloorFeedStats& fs = feed.stats();
+  std::fprintf(f, "floor            %llu frames offered, %llu taken, %llu decode failures; %llu followed and put on the map; model %d prototypes\n",
+               static_cast<unsigned long long>(fs.seen), static_cast<unsigned long long>(fs.taken), static_cast<unsigned long long>(fs.decode_failures),
+               static_cast<unsigned long long>(s.used), l->model().size());
+  std::fprintf(f, "floor skipped    no pose %llu, LOST %llu, blur %llu, no model %llu, model does not describe the floor %llu, geometry %llu, pending overflow %llu\n",
+               static_cast<unsigned long long>(s.skip_no_pose), static_cast<unsigned long long>(s.skip_lost), static_cast<unsigned long long>(s.skip_blur),
+               static_cast<unsigned long long>(s.skip_no_model), static_cast<unsigned long long>(s.skip_mismatch),
+               static_cast<unsigned long long>(s.skip_geometry), static_cast<unsigned long long>(s.dropped_pending));
+  std::fprintf(f, "floor learned    %llu patches by sonar certificate, %llu by driving over them\n", static_cast<unsigned long long>(s.learned_sonar),
+               static_cast<unsigned long long>(s.learned_drive));
+  std::fprintf(f, "floor bands      %llu with a foot, %llu followed to the limit, %llu unknown; cells: %llu free, %llu foot marks, %llu free over a held sonar cell (not lowered), %llu fused cells changed\n",
+               static_cast<unsigned long long>(s.bands_foot), static_cast<unsigned long long>(s.bands_clear), static_cast<unsigned long long>(s.bands_unknown),
+               static_cast<unsigned long long>(s.cells_free), static_cast<unsigned long long>(s.cells_foot), static_cast<unsigned long long>(s.cells_contested),
+               static_cast<unsigned long long>(s.cells_changed));
+  if (timing && s.timed > 0 && fs.timed > 0)
+    std::fprintf(f, "floor cost       decode %.1f us, cells %.1f us, follow+marks %.1f us (follow alone %.1f us) per frame taken (mean); decode max %.1f us\n",
+                 static_cast<double>(fs.decode_ns_sum) / static_cast<double>(fs.timed) / 1e3, static_cast<double>(fs.features_ns_sum) / static_cast<double>(fs.timed) / 1e3,
+                 static_cast<double>(s.ns_sum) / static_cast<double>(s.timed) / 1e3, static_cast<double>(s.ns_follow_sum) / static_cast<double>(s.timed) / 1e3,
+                 static_cast<double>(fs.decode_ns_max) / 1e3);
+}
+
+}  // namespace slam
+}  // namespace rover
+
+#endif  // ROVER_SLAM_FLOOR_REPLAY_HPP

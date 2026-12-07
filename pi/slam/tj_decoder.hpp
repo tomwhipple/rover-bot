@@ -30,12 +30,16 @@ class TjDecoder : public GreyDecoder {
   bool decode_full_grey(const unsigned char* jpeg, std::size_t n, unsigned char* out, std::size_t cap,
                         int* width, int* height) override;
 
+  // Half size, RGB (the camera's floor, a few frames a second).
+  bool decode_half_rgb(const unsigned char* jpeg, std::size_t n, unsigned char* out, std::size_t cap, int* width,
+                       int* height) override;
+
   // libjpeg-turbo's message for the last failure.
   const char* last_error() const;
 
  private:
   bool decode(int denom, const unsigned char* jpeg, std::size_t n, unsigned char* out, std::size_t cap, int* width,
-              int* height);
+              int* height, bool rgb = false);
   void* handle_ = nullptr;
 };
 

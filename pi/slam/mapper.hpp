@@ -68,6 +68,9 @@
 
 #include "../vision/grid.hpp"
 #include "body_inputs.hpp"
+#include <memory>
+
+#include "floor_layer.hpp"
 #include "odometry.hpp"
 
 namespace rover {
@@ -134,6 +137,9 @@ struct MapConfig {
   double jump_m = 0.15;
   std::int64_t jump_dt_ns = 250000000;
   double jump_pan_deg = 8.0;
+
+  // The camera's floor (floor_layer.hpp). Off unless asked: with it off the mapper is the sonar mapper, cell for cell.
+  FloorConfig floor;
 };
 
 // The filter's pose at one frame, the part the mapper needs.
@@ -211,6 +217,13 @@ class Mapper {
  public:
   explicit Mapper(const MapConfig& cfg = MapConfig())
       : cfg_(cfg), grid_(cfg.cell_m, cfg.max_tiles), poses_(128), states_(256) {
+    if (cfg_.floor.enabled) {
+      cfg_.floor.cell_m = static_cast<double>(cfg_.cell_m);
+      cfg_.floor.lens_height_m = cfg_.floor.camera.height_m;
+      sonar_.reset(new TileGrid(cfg_.cell_m, cfg_.max_tiles));
+      floor_.reset(new FloorLayer(cfg_.floor));
+      fp_.reset(new FloorPend[kFloorPending]);
+    }
     // Nested layers need to be widest first: sort by width (insertion, at most four).
     for (int i = 1; i < cfg_.n_layers; ++i)
       for (int j = i; j > 0 && cfg_.layers[j].half_deg > cfg_.layers[j - 1].half_deg; --j) std::swap(cfg_.layers[j], cfg_.layers[j - 1]);
@@ -245,6 +258,34 @@ class Mapper {
   void finish() {
     drain(true);
     run_close(false);
+    drain_floor(true);
+  }
+
+  // ---- the camera's floor ----
+  // True when the camera layer is on (MapConfig::floor.enabled).
+  bool floor_on() const { return floor_ != nullptr; }
+  // The image's size, before the first frame; false when it does not fit (or the layer is off).
+  bool floor_set_image(int w, int h) { return floor_ && floor_->set_image(w, h); }
+  const FloorGeometry* floor_geometry() const { return floor_ ? &floor_->geometry() : nullptr; }
+  const FloorLayer* floor() const { return floor_.get(); }
+  // The sonar's own grid (the published one is the fusion of it with the camera's): the same grid when the camera is off.
+  const TileGrid& sonar_grid() const { return sonar_ ? *sonar_ : grid_; }
+  void set_floor_observer(FloorObserver* o) { floor_observer_ = o; }
+
+  // A frame's cells (floor_features), taken at the frame's time. It is dealt with when its pose and the States around it have
+  // arrived. At most kFloorPending wait; a newer frame pushes the oldest out (counted).
+  void on_floor_frame(std::int64_t t_ns, const FloorFeatures& f) {
+    if (!floor_) return;
+    if (fp_n_ >= kFloorPending) {
+      fp_head_ = (fp_head_ + 1) % kFloorPending;
+      --fp_n_;
+      floor_->count_dropped();
+    }
+    FloorPend& s = fp_[(fp_head_ + fp_n_) % kFloorPending];
+    s.t = t_ns;
+    s.f = f;
+    ++fp_n_;
+    drain_floor(false);
   }
 
   // The tiles changed since the last publish go to the sink, then the revision and bounds.
@@ -271,6 +312,7 @@ class Mapper {
     bool ok = true;
     src.for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
       ok = grid_.load_tile(tx, ty, cells, src.tile_revision(tx, ty)) && ok;
+      if (sonar_) ok = sonar_->load_tile(tx, ty, cells, src.tile_revision(tx, ty)) && ok;  // a saved map is the sonar's to start from
       note_tile(tx, ty);
     });
     grid_.restore_revision(src.revision());
@@ -551,7 +593,9 @@ class Mapper {
     const int iy0 = TileGrid::cell_of(static_cast<float>(miny), cfg_.cell_m) - 1, iy1 = TileGrid::cell_of(static_cast<float>(maxy), cfg_.cell_m) + 1;
 
     grid_.begin_revision();
+    TileGrid& son = sonar_ ? *sonar_ : grid_;  // where the sonar's evidence is kept: the published grid, or (camera on) the sonar's own
     std::int8_t* tile = nullptr;
+    std::int8_t* ftile = nullptr;
     int tcx0 = 1, tcx1 = 0, tty = 0;  // the cells the current tile covers in x, its tile row: an empty range at first
     int cur_tx = 0;
     bool changed = false;
@@ -587,17 +631,31 @@ class Mapper {
           tty = TileGrid::tile_of(cy);
           tcx0 = cur_tx * TileGrid::kTileSide;
           tcx1 = tcx0 + TileGrid::kTileSide - 1;
-          tile = grid_.tile_cells(cur_tx, tty);
-          if (tile == nullptr) ++stats_.tiles_refused;
+          tile = son.tile_cells(cur_tx, tty);
+          ftile = floor_ ? grid_.tile_cells(cur_tx, tty) : nullptr;  // with the camera the published grid is the fused one
+          if (tile == nullptr || (floor_ && ftile == nullptr)) {
+            tile = nullptr;
+            ++stats_.tiles_refused;
+          }
         }
         if (tile == nullptr) continue;
-        std::int8_t& c = tile[TileGrid::in_tile(cy) * TileGrid::kTileSide + TileGrid::in_tile(cx)];
+        const int k = TileGrid::in_tile(cy) * TileGrid::kTileSide + TileGrid::in_tile(cx);
+        std::int8_t& c = tile[k];
         int v = static_cast<int>(c) + delta;
         v = std::min(cfg_.clamp_hi, std::max(cfg_.clamp_lo, v));
         if (v != static_cast<int>(c)) {
           c = static_cast<std::int8_t>(v);
-          changed = true;
-          ++stats_.cells_changed;
+          if (floor_) {
+            const int fv = floor_->fused_of(cx, cy, v);
+            if (fv != static_cast<int>(ftile[k])) {
+              ftile[k] = static_cast<std::int8_t>(fv);
+              changed = true;
+              ++stats_.cells_changed;
+            }
+          } else {
+            changed = true;
+            ++stats_.cells_changed;
+          }
         }
       }
     }
@@ -730,7 +788,90 @@ class Mapper {
     bounds_.ty1 = std::max(bounds_.ty1, ty);
   }
 
+  // The camera's frames waiting for their pose, the layer, and the sonar's own grid (only with the camera: then grid_ is the fused one).
+  static constexpr std::size_t kFloorPending = 3;
+  struct FloorPend {
+    std::int64_t t = 0;
+    FloorFeatures f;
+  };
+
+  // Deals with the waiting frames whose pose is in and whose neighbouring States (for the pan's rate) have come.
+  void drain_floor(bool final) {
+    while (fp_n_ > 0) {
+      FloorPend& s = fp_[fp_head_];
+      const bool pose_in = poses_.size() > 0 && poses_.last_time() >= s.t;
+      const bool states_in = states_.size() > 0 && states_.last_time() >= s.t + 100000000;
+      if (!final && !(pose_in && states_in)) return;
+      FloorContext c;
+      if (pose_in) fill_floor_context(s.t, &c);
+      floor_->process(s.f, c, sonar_.get(), &grid_, [&](int tx, int ty) { note_tile(tx, ty); }, clock_);
+      if (floor_observer_ != nullptr)
+        floor_observer_->on_floor_frame(s.t, floor_->last_status(), floor_->last_has_columns() ? &floor_->last_columns() : nullptr, floor_->geometry());
+      fp_head_ = (fp_head_ + 1) % kFloorPending;
+      --fp_n_;
+    }
+  }
+
+  // The pose, the head and the sonar around a frame's time.
+  void fill_floor_context(std::int64_t t, FloorContext* c) {
+    const long ia = poses_.at_or_before(t);
+    if (ia < 0) return;
+    const PoseIn& a = poses_.value(static_cast<std::size_t>(ia));
+    PoseIn p = a;
+    if (poses_.time(static_cast<std::size_t>(ia)) != t) {
+      if (static_cast<std::size_t>(ia) + 1 >= poses_.size()) return;
+      const PoseIn& b = poses_.value(static_cast<std::size_t>(ia) + 1);
+      const std::int64_t ta = poses_.time(static_cast<std::size_t>(ia)), tb = poses_.time(static_cast<std::size_t>(ia) + 1);
+      if (tb - ta > cfg_.max_pose_gap_ns) return;
+      const double f = static_cast<double>(t - ta) / static_cast<double>(tb - ta);
+      p.x = a.x + (b.x - a.x) * f;
+      p.y = a.y + (b.y - a.y) * f;
+      p.heading = wrap(a.heading + wrap(b.heading - a.heading) * f);
+      p.w = a.w + (b.w - a.w) * f;
+      p.flags |= b.flags;
+    }
+    c->have_pose = true;
+    c->lost = !a.valid || (p.flags & kFlagLost) != 0;
+    c->stuck = (p.flags & kFlagStuck) != 0;
+    c->x = p.x;
+    c->y = p.y;
+    c->heading = p.heading;
+    c->head_ahead_m = cfg_.head_ahead_m;
+    const std::int64_t tp = t - cfg_.pan_lag_ns;
+    double pan = 0, pa = 0, pb = 0;
+    double rate = 0;
+    if (pan_at(tp, &pan)) {
+      c->pan_rad = cfg_.pan_sign * pan * kPi / 180.0;
+      const std::int64_t half = 50000000;
+      const bool oa = pan_at(tp - half, &pa), ob = pan_at(tp + half, &pb);
+      if (oa && ob) rate = (pb - pa) / 0.1;
+      else if (oa) rate = (pan - pa) / 0.05;
+      else if (ob) rate = (pb - pan) / 0.05;
+    } else {
+      c->have_pose = false;  // no pan angle: the camera's direction is unknown
+      return;
+    }
+    c->turn_dps = std::fabs(p.w * 180.0 / kPi) + std::fabs(rate);
+    // The sonar around the frame: at least two readings within 250 ms, all at or beyond the certifying range.
+    int n = 0;
+    bool clear = true;
+    for (std::size_t k = 0; k < states_.size(); ++k) {
+      const std::int64_t d = states_.time(k) - t;
+      if (d < -250000000 || d > 250000000) continue;
+      const Sample& s = states_.value(k);
+      if (!s.have_range) continue;
+      ++n;
+      if (s.range_cm * 0.01 < cfg_.floor.cert_clear_m) clear = false;
+    }
+    c->sonar_clear = clear && n >= 2;
+  }
+
   MapConfig cfg_;
+  std::unique_ptr<TileGrid> sonar_;
+  std::unique_ptr<FloorLayer> floor_;
+  std::unique_ptr<FloorPend[]> fp_;
+  FloorObserver* floor_observer_ = nullptr;
+  std::size_t fp_head_ = 0, fp_n_ = 0;
   TileGrid grid_;
   TimeRing<PoseIn> poses_;
   TimeRing<Sample> states_;

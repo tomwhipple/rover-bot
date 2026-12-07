@@ -145,6 +145,12 @@ narrow beam the sonar lacks, so it finds the true width of a gap or doorway. It 
 strongly and obstacle feet weakly, since a change of floor colour is not an obstacle; the surface
 layer and a careful approach settle those.
 
+*Status (2026-12-06, #44):* built, in `roverslam --floor` (**off by default**) and `slam-replay --map --floor`
+([docs/2026-12-06-floor-follower.md](2026-12-06-floor-follower.md)). The camera keeps its own layer, fused with the sonar's so that it never
+lowers a sonar cell held at 24 or more; weights are full to 0.7 m and fall with the tilt error beyond. On the real floor: about 85 %
+of columns right by eye, 13 % stopped early, 1.7 % run on (pale objects on pale carpet); on the twin it made 3 to 12 solid cells free,
+which is why it is off. About 0.4 ms a frame on mira, 3 to 5 ms expected on the Pi, four frames a second. Not run on the Pi.
+
 ## Rhythm: drive, stop, sweep
 
 The head cannot sweep fast enough to map while moving, and the camera measures motion best with
