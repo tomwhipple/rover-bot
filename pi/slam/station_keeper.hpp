@@ -298,7 +298,7 @@ class Keeper : public StationHandler {
   void on_finish(const Mapper& mapper, const PoseIn& last_pose, bool have_last) override {
     if (!open_) return;
     drain_frames();
-    if (saved_once_ && mapper.grid().revision() == saved_revision_ && info_.clean) return;
+    if (saved_once_ && mapper.grid().revision() == saved_revision_ && mapper.map_revision() == saved_map_revision_ && info_.clean) return;
     if (!saved_once_ && mapper.grid().tiles() == 0 && info_.stations.empty()) return;  // nothing to keep
     commit(mapper, last_pose, have_last, true);
   }
@@ -476,6 +476,7 @@ class Keeper : public StationHandler {
       ++stats_.saves;
       saved_once_ = true;
       saved_revision_ = info_.map_revision;
+      saved_map_revision_ = mapper.map_revision();
       stats_.save_bytes_last = revision_bytes();
     } else {
       ++stats_.save_failures;
@@ -517,7 +518,7 @@ class Keeper : public StationHandler {
   bool open_ = false, saved_once_ = false;
   bool have_floors_ = false;
   float floors_[4] = {0, 0, 0, 0};
-  std::uint64_t next_seq_ = 1, saved_revision_ = 0;
+  std::uint64_t next_seq_ = 1, saved_revision_ = 0, saved_map_revision_ = 0;  // the last: the layers' changes count too
   std::uint32_t next_station_ = 0, next_kf_ = 0;
   std::string last_error_;
   KeeperStats stats_;

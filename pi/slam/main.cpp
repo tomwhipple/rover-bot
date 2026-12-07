@@ -803,6 +803,8 @@ int main(int argc, char** argv) {
       if (map_on) {
         map_pub.reset(new MapPublisher(o.map_id, parts.map.config.max_tiles, static_cast<std::int64_t>(o.map_full_s * 1e9),
                                        parts.map.config.cell_m));
+        // the surface and stuck layers go out beside occupancy (docs/2026-12-07-layers-on-the-bus.md)
+        if (parts.map.config.surface_layers) map_pub->set_layers(kAllLayers, parts.map.config.gain_lo, parts.map.config.gain_hi);
       }
       pose.set_origin(origin, have_loaded);
       if (map_on) pose.set_shared_frame(slam.shared_frame());  // the same origin to begin with; a correction changes it

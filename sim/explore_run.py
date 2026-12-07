@@ -317,11 +317,14 @@ def replay_map(tiles_msgs, upto_boot_ns=None):
 
 def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit_s=420.0, wall_limit_s=2400.0,
                 mismatch=0.0, intervene=None, speed=None, leg=None, box=None, slam_extra=(), quiet=False, sensors="none",
-                twin_extra=()):
+                twin_extra=(), maps_dir=None, tap=None):
     """One exploring run. `sensors`: "none" (the filter without a gyro, as before), "gyro" (the twin's simulated gyro through
     roverslam's --sim-sensors), "truth" (the gyro and the twin's true pose in place of the filter's: a bound on the explorer
     itself). `twin_extra`: more arguments for rover_twin.py (a textured world, the gyro's dropouts). `intervene` = dict(kind="human"|"agent"|"stop", at="sim seconds" or ("legs", n)) plays a second
-    controller. Returns a dict of what happened (also written to OUTDIR/NAME/result.json)."""
+    controller. `maps_dir`: the run SAVES its map there (roverslam --maps-dir; without it the run saves nothing, --no-save), and
+    `slam_extra` may then carry --continue-map (docs/2026-12-07-layers-on-the-bus.md). `tap`: an object with start(ns, endpoints)
+    (called once roverd is up and before roverslam starts, so that it has joined before the first map message) and close();
+    a console-side client for the run. Returns a dict of what happened (also written to OUTDIR/NAME/result.json)."""
     out = pathlib.Path(outdir) / name
     out.mkdir(parents=True, exist_ok=False)
     ns = "explore" + uuid.uuid4().hex[:8]
@@ -366,12 +369,14 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
             s2.bind(("127.0.0.1", 0))
             sport = s2.getsockname()[1]
         mon = Monitor(ns, ["tcp/127.0.0.1:%d" % zport])
+        if tap is not None:
+            tap.start(ns, ["tcp/127.0.0.1:%d" % zport])
         slam_env = dict(env, ROBO_ZENOH_LISTEN="tcp/127.0.0.1:%d" % sport)
         conf_path = out / "slam.conf"
         conf_path.write_text("".join("%s = %s\n" % kv for kv in dict(slam_drive.TWIN_CAMERA, **slam_drive.FAST_HEAD).items()))
         slam_env["ROVER_CONF"] = str(conf_path)
         bx = box if box is not None else box_in_start_frame(start)
-        args = [roverslam, "--no-record", "--no-save", "--require-bus", "--no-imu", "--url", "http://127.0.0.1:%d/mast.mjpg" % http,
+        args = [roverslam, "--no-record", *(["--maps-dir", str(maps_dir)] if maps_dir else ["--no-save"]), "--require-bus", "--no-imu", "--url", "http://127.0.0.1:%d/mast.mjpg" % http,
                 "--bus-connect", "tcp/127.0.0.1:%d" % zport, "--status", "0", "--map-full", "8",
                 "--explore", "--explore-exit", "--explore-box", ",".join("%.3f" % v for v in bx),
                 "--explore-time", "100000", "--explore-trace", str(out / "trace.csv"), "--map-dump", str(out / "map")]
@@ -441,6 +446,8 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
         result["intents"] = dict(n=len(intents), controllers=sorted({c for _, c, *_ in intents}))
         mon_intents = intents
     finally:
+        if tap is not None:
+            tap.close()
         if mon is not None:
             mon.close()
         for p in reversed(procs):

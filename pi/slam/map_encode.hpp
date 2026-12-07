@@ -55,6 +55,21 @@ constexpr std::size_t kMaxMapMessageBytes = std::size_t{32} * 1024; // docs/inte
 constexpr std::size_t kTilesPerPart = 7;
 constexpr const char* kOccupancyLayer = "occupancy";
 
+// THE LAYERS (docs/2026-12-07-layers-on-the-bus.md). Index 0..2; robo-control's slam.layer_spec has the same three, byte for byte:
+//   occupancy     int8,  scale 0.1,  "log-odds", the mapper's byte as it is
+//   surface_gain  uint8, scale 0.01, "m/s/V",    the saved byte (1..127 from gain_lo to gain_hi) as gain / 0.01, rounded; 0 unknown
+//   stuck         uint8, scale 1,    "",         1 where the saved byte is above 0 (a mark the planner pays for), else 0
+constexpr std::size_t kMapLayers = 3;
+constexpr std::uint32_t kLayerOccupancy = 1, kLayerSurface = 2, kLayerStuck = 4;  // bits of a layer mask
+constexpr std::uint32_t kAllLayers = kLayerOccupancy | kLayerSurface | kLayerStuck;
+struct LayerInfo {
+  const char* name;
+  std::uint32_t cell_type;  // CellType: INT8 1, UINT8 2
+  float scale;
+  const char* unit;
+};
+constexpr LayerInfo kLayerInfo[kMapLayers] = {{"occupancy", 1, 0.1f, "log-odds"}, {"surface_gain", 2, 0.01f, "m/s/V"}, {"stuck", 2, 1.0f, ""}};
+
 // The fields of one MapTiles that are not tiles.
 struct MapStamp {
   std::uint64_t source_time_ns = 0;  // UTC now
@@ -68,11 +83,13 @@ struct MapStamp {
   float cell_m = 0.05f;
   std::uint32_t tile_cells = 64;
   std::uint32_t part = 1, parts = 1;
+  std::uint32_t layer_mask = kLayerOccupancy;  // the layers there are: a full message describes each of them, an incremental one those its tiles use
 };
 
 struct TileView {
   int tx = 0, ty = 0;
-  const std::int8_t* cells = nullptr;  // kMapTileCells bytes
+  const std::int8_t* cells = nullptr;  // kMapTileCells bytes, as the layer's wire type has them (the caller has converted)
+  int layer = 0;                       // 0 occupancy, 1 surface_gain, 2 stuck
 };
 
 // The largest message encode_map_tiles makes: kTilesPerPart tiles, a 64-byte map id.
@@ -101,17 +118,22 @@ inline std::size_t encode_map_tiles(const MapStamp& st, const TileView* tiles, s
   w.varint_field(kTileCells, st.tile_cells);
   w.varint_field(kCompression, kTileNone);
 
-  if (st.full || n > 0) {
+  std::uint32_t used = 0;
+  for (std::size_t i = 0; i < n; ++i) used |= std::uint32_t{1} << (tiles[i].layer < 0 || tiles[i].layer >= static_cast<int>(kMapLayers) ? 0 : tiles[i].layer);
+  const std::uint32_t described = (st.full ? st.layer_mask : 0u) | used;
+  for (std::size_t k = 0; k < kMapLayers; ++k) {
+    if ((described & (std::uint32_t{1} << k)) == 0) continue;
     m = w.begin(kLayers);
-    w.string_field(kSpecName, kOccupancyLayer, std::strlen(kOccupancyLayer));
-    w.varint_field(kSpecType, kCellInt8);
-    w.float_field(kSpecScale, 0.1f);
-    w.string_field(kSpecUnit, "log-odds", 8);
+    w.string_field(kSpecName, kLayerInfo[k].name, std::strlen(kLayerInfo[k].name));
+    w.varint_field(kSpecType, kLayerInfo[k].cell_type);
+    w.float_field(kSpecScale, kLayerInfo[k].scale);
+    w.string_field(kSpecUnit, kLayerInfo[k].unit, std::strlen(kLayerInfo[k].unit));
     w.end(m);
   }
 
-  const std::size_t layer_len = std::strlen(kOccupancyLayer);
   for (std::size_t i = 0; i < n; ++i) {
+    const char* const layer_name = kLayerInfo[tiles[i].layer < 0 || tiles[i].layer >= static_cast<int>(kMapLayers) ? 0 : tiles[i].layer].name;
+    const std::size_t layer_len = std::strlen(layer_name);
     const std::int32_t tx = static_cast<std::int32_t>(tiles[i].tx), ty = static_cast<std::int32_t>(tiles[i].ty);
     const auto zz = [](std::int32_t v) { return static_cast<std::uint32_t>((static_cast<std::uint32_t>(v) << 1) ^ (v < 0 ? 0xFFFFFFFFu : 0u)); };
     // the body's size is known, so its length goes first and nothing is moved afterwards
@@ -123,7 +145,7 @@ inline std::size_t encode_map_tiles(const MapStamp& st, const TileView* tiles, s
     w.message_header(kTiles, body);
     w.sint32_field(kTileX, tx);
     w.sint32_field(kTileY, ty);
-    w.string_field(kTileLayer, kOccupancyLayer, layer_len);
+    w.string_field(kTileLayer, layer_name, layer_len);
     w.bytes_field(kTileData, reinterpret_cast<const unsigned char*>(tiles[i].cells), kMapTileCells);
   }
 
@@ -141,6 +163,7 @@ struct MapRequest {
   bool map_id_too_long = false;          // longer than any id this robot makes: it names another map
   bool layers_listed = false;            // the request names layers
   bool wants_occupancy = false;          // and one of them is "occupancy" (true when none is named)
+  std::uint32_t layer_mask = 0;          // the layers named that this robot has (kLayer* bits); every layer when none is named
 };
 
 // False when the bytes are not a MapRequest (the query is then not answered, as robo-control's `serve` does).
@@ -169,6 +192,8 @@ inline bool decode_map_request(const unsigned char* data, std::size_t len, MapRe
       std::size_t n = 0;
       if (!top.bytes(&d, &n)) return false;
       r.layers_listed = true;
+      for (std::size_t k = 0; k < kMapLayers; ++k)
+        if (name_is(d, n, kLayerInfo[k].name)) r.layer_mask |= std::uint32_t{1} << k;
       if (name_is(d, n, kOccupancyLayer)) r.wants_occupancy = true;
     } else if (f == kReqHeader && w == 2) {
       const unsigned char* d = nullptr;
@@ -178,7 +203,10 @@ inline bool decode_map_request(const unsigned char* data, std::size_t len, MapRe
       return false;
     }
   }
-  if (!r.layers_listed) r.wants_occupancy = true;
+  if (!r.layers_listed) {
+    r.wants_occupancy = true;
+    r.layer_mask = kAllLayers;
+  }
   *out = r;
   return true;
 }

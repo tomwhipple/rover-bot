@@ -137,7 +137,8 @@ inline bool decode_map_tiles(const unsigned char* data, std::size_t len, Decoded
 // here. A revision is taken once all its parts are in; a delta whose base is not the revision held means a message was
 // missed (needs_full); a full message replaces the map. Anything wrong with a message is written to `problems`.
 struct MapConsumer {
-  std::map<std::pair<int, int>, std::vector<std::int8_t>> tiles;
+  std::map<std::pair<int, int>, std::vector<std::int8_t>> tiles;  // the occupancy layer
+  std::map<std::pair<std::string, std::pair<int, int>>, std::vector<std::int8_t>> layer_tiles;  // every other layer: (name, (tx, ty))
   std::uint64_t revision = 0;
   std::string map_id;
   bool needs_full = false;
@@ -160,11 +161,15 @@ struct MapConsumer {
       if (p.revision != m.revision || p.base_revision != m.base_revision || p.full != m.full) problems.push_back("the parts of a revision disagree");
     if (m.full) {
       tiles.clear();
+      layer_tiles.clear();
     } else if (m.base_revision != revision) {
       needs_full = true;
     }
     for (const DecodedMap& p : pending_)
-      for (const DecodedTile& t : p.tiles) tiles[{t.tx, t.ty}] = t.cells;
+      for (const DecodedTile& t : p.tiles) {
+        if (t.layer == "occupancy") tiles[{t.tx, t.ty}] = t.cells;
+        else layer_tiles[{t.layer, {t.tx, t.ty}}] = t.cells;
+      }
     revision = m.revision;
     map_id = m.map_id;
     if (m.full) needs_full = false;

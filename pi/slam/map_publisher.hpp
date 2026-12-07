@@ -59,9 +59,26 @@ class MapPublisher {
  public:
   explicit MapPublisher(std::string map_id, std::size_t max_tiles = 256, std::int64_t full_period_ns = 60000000000LL,
                         float cell_m = 0.05f)
-      : map_id_(std::move(map_id)), cap_(max_tiles), full_period_ns_(full_period_ns), cell_m_(cell_m),
-        tiles_(new Tile[max_tiles]), order_(new std::uint16_t[max_tiles]), buf_(new unsigned char[kMaxMapMessageBytes]) {
+      : map_id_(std::move(map_id)), max_tiles_(max_tiles), cap_(max_tiles), full_period_ns_(full_period_ns), cell_m_(cell_m),
+        tiles_(new Tile[max_tiles * kMapLayers]), order_(new std::uint16_t[max_tiles * kMapLayers]),
+        buf_(new unsigned char[kMaxMapMessageBytes]) {
     if (map_id_.size() > kMaxMapIdBytes) map_id_.resize(kMaxMapIdBytes);
+    set_layers(kLayerOccupancy, 0.02f, 0.20f);
+  }
+
+  // Which layers this map has (kLayer* bits; occupancy is always one) and the mapper's gain range, with which the surface layer's saved
+  // byte (1..127 from gain_lo to gain_hi, quantise_gain) becomes the wire's byte (gain / 0.01, rounded). Before the first batch.
+  void set_layers(std::uint32_t mask, float gain_lo, float gain_hi) {
+    avail_ = send_mask_ = (mask | kLayerOccupancy) & kAllLayers;
+    cap_ = max_tiles_ * static_cast<std::size_t>(__builtin_popcount(avail_));
+    surface_wire_[0] = 0;
+    for (int q = 1; q < 128; ++q) {
+      const double gain = static_cast<double>(gain_lo) + (q - 1) / 126.0 * (static_cast<double>(gain_hi) - static_cast<double>(gain_lo));
+      long raw = std::lround(gain / 0.01);
+      if (raw < 0) raw = 0;
+      if (raw > 255) raw = 255;
+      surface_wire_[q] = static_cast<std::uint8_t>(raw);
+    }
   }
 
   const std::string& map_id() const { return map_id_; }
@@ -126,7 +143,8 @@ class MapPublisher {
       ++stats_.refused_map;
       return MapAnswer::kOtherMap;
     }
-    if (!r.wants_occupancy) {
+    const std::uint32_t want = r.layer_mask & avail_;  // the layers asked for that there are
+    if (want == 0) {
       ++stats_.refused_layers;
       return MapAnswer::kNoSuchLayer;
     }
@@ -137,36 +155,46 @@ class MapPublisher {
     answered_ = true;
     last_answer_ns_ = boot_now;
     ++stats_.answers;
-    return send_set(true, sent_rev_, sent_rev_ != 0 ? last_change_boot_ : boot_now, boot_now, wall_now, synced, reply)
-               ? MapAnswer::kAnswered
-               : MapAnswer::kFailed;
+    send_mask_ = want;  // an answer holds just the layers asked for (the schema: "tiles only: just these layers")
+    const bool ok = send_set(true, sent_rev_, sent_rev_ != 0 ? last_change_boot_ : boot_now, boot_now, wall_now, synced, reply);
+    send_mask_ = avail_;
+    return ok ? MapAnswer::kAnswered : MapAnswer::kFailed;
   }
 
  private:
   struct Tile {
     std::int32_t tx = 0, ty = 0;
+    std::uint8_t layer = 0;
     std::uint64_t rev = 0;
-    std::int8_t cells[kMapTileCells];  // not initialised until a tile is first written
+    std::int8_t cells[kMapTileCells];  // not initialised until a tile is first written; the WIRE's bytes (converted when applied)
   };
 
-  Tile* find_or_add(int tx, int ty) {
+  Tile* find_or_add(int layer, int tx, int ty) {
     for (std::size_t i = 0; i < used_; ++i)
-      if (tiles_[i].tx == tx && tiles_[i].ty == ty) return &tiles_[i];
+      if (tiles_[i].layer == layer && tiles_[i].tx == tx && tiles_[i].ty == ty) return &tiles_[i];
     if (used_ >= cap_) return nullptr;
     Tile* t = &tiles_[used_++];
+    t->layer = static_cast<std::uint8_t>(layer);
     t->tx = tx;
     t->ty = ty;
     return t;
   }
 
   void apply_tile(const MapTileMsg& m) {
-    Tile* t = find_or_add(m.tx, m.ty);
+    const int layer = m.layer < kMapLayers ? m.layer : 0;
+    Tile* t = find_or_add(layer, m.tx, m.ty);
     if (t == nullptr) {
       ++stats_.tiles_refused;
       return;
     }
     t->rev = m.revision;
-    std::memcpy(t->cells, m.cells, sizeof t->cells);
+    if (layer == 1) {  // the surface: the saved byte (0 unknown, 1..127) as gain / 0.01
+      for (std::size_t i = 0; i < kMapTileCells; ++i) t->cells[i] = static_cast<std::int8_t>(m.cells[i] > 0 ? surface_wire_[m.cells[i]] : 0);
+    } else if (layer == 2) {  // stuck: a mark is 1
+      for (std::size_t i = 0; i < kMapTileCells; ++i) t->cells[i] = m.cells[i] > 0 ? 1 : 0;
+    } else {
+      std::memcpy(t->cells, m.cells, sizeof t->cells);
+    }
   }
 
   struct End {
@@ -208,10 +236,12 @@ class MapPublisher {
                 bool synced, Put&& put) {
     const std::uint64_t base = sent_rev_;
     std::size_t n = 0;
+    const std::uint32_t mask = full ? send_mask_ : avail_;
     for (std::size_t i = 0; i < used_; ++i)
-      if (full || tiles_[i].rev > base) order_[n++] = static_cast<std::uint16_t>(i);
+      if ((mask & (std::uint32_t{1} << tiles_[i].layer)) != 0 && (full || tiles_[i].rev > base)) order_[n++] = static_cast<std::uint16_t>(i);
     std::uint16_t* const ord = order_.get();
     std::sort(ord, ord + n, [&](std::uint16_t a, std::uint16_t b) {
+      if (tiles_[a].layer != tiles_[b].layer) return tiles_[a].layer < tiles_[b].layer;
       return tiles_[a].ty != tiles_[b].ty ? tiles_[a].ty < tiles_[b].ty : tiles_[a].tx < tiles_[b].tx;
     });
     const std::size_t parts = n == 0 ? 1 : (n + kTilesPerPart - 1) / kTilesPerPart;
@@ -223,9 +253,11 @@ class MapPublisher {
         const Tile& t = tiles_[order_[i]];
         views[m].tx = t.tx;
         views[m].ty = t.ty;
+        views[m].layer = t.layer;
         views[m].cells = t.cells;
       }
       MapStamp st;
+      st.layer_mask = mask;
       st.source_time_ns = static_cast<std::uint64_t>(wall_now);
       st.synced = synced;
       st.seq = ++seq_;
@@ -264,13 +296,15 @@ class MapPublisher {
   }
 
   std::string map_id_;
-  std::size_t cap_;
+  std::size_t max_tiles_, cap_;  // cap_: the tiles the mirror takes in all (max_tiles_ for each layer there is)
   std::int64_t full_period_ns_;
   float cell_m_;
   std::unique_ptr<Tile[]> tiles_;
   std::unique_ptr<std::uint16_t[]> order_;
   std::unique_ptr<unsigned char[]> buf_;
   std::size_t used_ = 0;
+  std::uint32_t avail_ = kLayerOccupancy, send_mask_ = kLayerOccupancy;  // the layers there are; the layers of the full set being sent
+  std::uint8_t surface_wire_[128] = {};
   std::uint64_t sent_rev_ = 0;
   std::uint64_t seq_ = 0;
   std::int64_t last_full_ns_ = 0;
