@@ -55,6 +55,7 @@ const std::string& data_dir() {
 }
 
 bool g_mounted = false;  // the clips again with the camera on its head's tilted axis (slam_cam_mount = pan)
+bool g_legacy = false;   // the filter as it was before docs/2026-12-07-false-stuck.md: the gains learn anywhere, the noisy fit is believed, STUCK on a single frame
 
 bool run_clip(GreyDecoder* dec, const char* name, std::vector<FrameResult>* res) {
   ReplayOptions opt;
@@ -63,6 +64,15 @@ bool run_clip(GreyDecoder* dec, const char* name, std::vector<FrameResult>* res)
   rover_conf::Conf conf = rover_conf::defaults();
   if (g_mounted) conf["slam_cam_mount"] = "pan";
   opt.core = core_config_from(conf);
+  if (g_legacy) {
+    OdomConfig& o = opt.core.odom;
+    o.gain_rules = false;
+    o.fwd_min_inliers = 0;
+    o.slip_min_inliers = 0;
+    o.stuck_min_inliers = 0;
+    o.gain0 = 0.07;
+    o.gain_right_ratio = 1.0;
+  }
   VectorSink keep;
   const ReplayResult r = replay_recording(data_dir() + "/" + name, opt, &keep);
   if (!r.ok) {
@@ -136,8 +146,64 @@ void run_tape(GreyDecoder* dec) {
     std::printf("%-15s tape %.0f mm: shipped scale %.0f mm (%+.0f), scale 1 %.0f mm (%+.0f)\n", leg.name, leg.tape_mm, end_mm[0],
                 end_mm[0] - leg.tape_mm, end_mm[1], end_mm[1] - leg.tape_mm);
     check(std::fabs(end_mm[0] - leg.tape_mm) <= 50.0, "the shipped configuration is within the reading error of the tape", end_mm[0], leg.tape_mm);
-    check(std::fabs(end_mm[1] - leg.tape_mm) > 50.0, "the old configuration (scale 1) was not", end_mm[1], leg.tape_mm);
+    // (the wheels' gain prior of docs/2026-12-07-false-stuck.md took up part of what the scale was fitted for: scale 1 is no longer 50 mm out on the
+    // short leg, but it is still short, and further from the tape than the shipped value)
+    check(std::fabs(end_mm[1] - leg.tape_mm) > std::fabs(end_mm[0] - leg.tape_mm) && end_mm[1] < leg.tape_mm,
+          "the old configuration (scale 1) is shorter and further from the tape", end_mm[1], leg.tape_mm);
   }
+}
+
+// Two cuts of the real rover's second explorer run (x-a, 2026-12-07, docs/2026-12-07-false-stuck.md), where the filter went wrong and the
+// explorer acted on it:
+//   * real-x-a-pivot (6.9 to 12.7 s): a 90 degree right pivot (1.8 s), a stop, then a straight leg at level 0.55 to 0.73 that the lab camera
+//     shows moving 0.2 to 0.3 m. The legacy filter's gains went 0.07 to 0.03 in the pivot's last frame (a gyro innovation of one degree,
+//     the model's lag against a quicker stop, read as the gains' fault) and to the floor 0.005 within half a second of the leg (a floor fit
+//     that read -0.07 .. -0.59 m/s and +0.5 on a rover going forward at carpet speed); the filter's speed was then under the explorer's
+//     "moving" limit (0.03 m/s) and the pose stood within 5 cm, so the explorer called it stuck.
+//   * real-x-a-creep (24.7 to 28.9 s): the rover creeping at 3 to 5 cm/s (the lab camera: slower than before, not stalled) through the
+//     long leg, the model's speed 0.1 and good fits reading 0 to 6 mm a frame: the legacy STUCK rule took 24 of its frames for rest.
+void run_x_a(GreyDecoder& dec) {
+  struct Out {
+    double min_gain = 1, peak = 0, moving_share = 0;
+    int stuck_frames = 0;
+  };
+  for (int legacy = 0; legacy < 2; ++legacy) {
+    g_legacy = legacy == 1;
+    Out piv, creep;
+    std::vector<FrameResult> res;
+    if (run_clip(&dec, "real-x-a-pivot", &res)) {
+      int leg = 0, moving = 0;
+      for (const FrameResult& f : res) {
+        piv.min_gain = std::min(piv.min_gain, std::min(f.odom.gain_l, f.odom.gain_r));
+        piv.peak = std::max(piv.peak, std::hypot(f.odom.x, f.odom.y));
+        if (f.odom.flags & kFlagStuck) ++piv.stuck_frames;
+        if (f.command_valid && f.cmd_linear > 0.3 && f.odom.driven) {  // the explorer's forward leg
+          ++leg;
+          if (f.odom.v > 0.03) ++moving;  // ExploreConfig::move_v_mps
+        }
+      }
+      piv.moving_share = leg > 0 ? static_cast<double>(moving) / leg : 0.0;
+    }
+    if (run_clip(&dec, "real-x-a-creep", &res)) {
+      for (const FrameResult& f : res) {
+        creep.min_gain = std::min(creep.min_gain, std::min(f.odom.gain_l, f.odom.gain_r));
+        if (f.odom.flags & kFlagStuck) ++creep.stuck_frames;
+      }
+    }
+    std::printf("x-a %-8s pivot clip: gains never under %.3f, the leg reached %.0f mm, speed over 0.03 on %.0f %% of its frames, STUCK %d frames; creep clip: STUCK %d frames\n",
+                legacy ? "legacy" : "shipped", piv.min_gain, 1000 * piv.peak, 100 * piv.moving_share, piv.stuck_frames, creep.stuck_frames);
+    if (legacy == 0) {
+      check(piv.min_gain > 0.065, "x-a: the gains stay near their prior through the pivot and the leg", piv.min_gain, 0.065);
+      check(piv.peak > 0.2, "x-a: the leg is seen to move (the lab camera: 0.2 to 0.3 m)", piv.peak, 0.2);
+      check(piv.moving_share > 0.7, "x-a: the filter's speed is over the explorer's moving limit on the leg", piv.moving_share, 0.7);
+      check(piv.stuck_frames == 0 && creep.stuck_frames == 0, "x-a: no STUCK on the leg or the creep", piv.stuck_frames + creep.stuck_frames, 0);
+    } else {
+      check(piv.min_gain < 0.02, "(x-a legacy: the gains collapsed to the floor)", piv.min_gain, 0.02);
+      check(piv.peak < 0.12, "(x-a legacy: and the leg was not seen to move)", piv.peak, 0.12);
+      check(creep.stuck_frames >= 10, "(x-a legacy: the creep was STUCK)", creep.stuck_frames, 10);
+    }
+  }
+  g_legacy = false;
 }
 
 void run_clips(GreyDecoder& dec) {
@@ -227,6 +293,7 @@ int main() {
           "the start-up line says where the scale comes from");
   }
   run_tape(&dec);
+  run_x_a(dec);
   std::puts("the shipped defaults (slam_cam_mount = level):");
   run_clips(dec);
   std::puts("the camera on its tilted pan axis (slam_cam_mount = pan):");

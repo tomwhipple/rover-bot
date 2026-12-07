@@ -169,8 +169,12 @@ void run_all(GreyDecoder& dec) {
         }
         // The false run (the filter's v over 0.03 m/s for 11 frames while the head sweeps and the rover sits) teaches a floor too low at 2, 4 and
         // 8 frames, and nothing at 12; the unsigned what-if of rover-bot#46 read 0.45 at 2 because it counted a reverse blip.
-        check(fl[0] > 0.44f && fl[0] < 0.56f, "streak 2 teaches a false floor on the stall", static_cast<double>(fl[0]), 0.5);
-        check(fl[1] > 0.5f && fl[1] < 0.62f, "streak 4 teaches a false floor on the stall", static_cast<double>(fl[1]), 0.55);
+        // With the filter of docs/2026-12-07-false-stuck.md (the model's speed is believed until a good still fit says otherwise, the noisy
+        // floor fit no longer pulls it down) the speed is over 0.03 at once (0.33 s): streak 2 hears "moving" inside the controller's wait and
+        // teaches nothing (0.00 against the 0.50 it taught from the old filter's reading), streak 4 less (0.40 against 0.55); STUCK follows at
+        // 1.67 s and the controller is told then. Pinned as "no more than the old filter taught".
+        check(fl[0] <= 0.56f, "streak 2 teaches no more false floor than before on the stall", static_cast<double>(fl[0]), 0.5);
+        check(fl[1] <= 0.62f, "streak 4 teaches no more false floor than before on the stall", static_cast<double>(fl[1]), 0.55);
         check(fl[3] == 0.0f, "streak 12 teaches nothing on the stall", static_cast<double>(fl[3]), 0);
       }
     }
