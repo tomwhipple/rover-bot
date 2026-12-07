@@ -296,6 +296,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   const char* reason() const { return reason_; }
   bool explored() const { return explored_; }  // ended because nothing reachable was left to see
   const ExploreStats& stats() const { return stats_; }
+  // The frontiers the last plan found (0 before the first plan: stats().plans says whether there was one).
+  int frontiers() const { return planner_ ? planner_->frontiers() : 0; }
   double elapsed_s(std::int64_t now) const { return started_ ? static_cast<double>(now - t_start_) / 1e9 : 0; }
   std::size_t nogo_count() const { return n_nogo_; }
   const NoGo& nogo(std::size_t k) const { return nogo_[k]; }

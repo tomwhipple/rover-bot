@@ -1,33 +1,43 @@
-// pi/slam/explore_service.hpp: the explorer (explorer.hpp) as a stage of roverslam, and its way to the bus.
-// Like the sonar mapper's (map_service.hpp) it has no zenoh and no clock of its own in here: the tests drive it
-// with their own.
+// pi/slam/explore_service.hpp: the explorer (explorer.hpp) as a stage of roverslam, and its way to the bus. The service is always
+// there and idle; a run begins when the console asks (MapCommand on map/command, docs/interfaces.md section 10 of robo-control) or at
+// once when roverslam was started with --explore. Like the sonar mapper's (map_service.hpp) it has no zenoh and no clock of its own in
+// here: the tests drive it with their own.
 //
 //   rs-core   puts each frame's pose (ExplorePoseMsg) into `pose_in()`: one small copy, no allocation, no wait
-//   bus       BusIngest puts State, ControlState and Event messages into `bus_in()` (the same bytes the recorder gets)
-//   rs-map    step(): takes both, feeds the Explorer, ticks it on the mapper's grid (the thread that writes the grid is
-//             the one that reads it, so the planner needs no lock), and the Explorer's wishes are encoded here into
-//             `out()` (ExploreOut: which topic and the bytes)
-//   rs-bus    takes out() and puts each message on the bus (bus_source.hpp put_cmd), 5 ms at most behind
+//   bus       BusIngest puts State, ControlState and Event messages, and the console's MapCommands, into `bus_in()`
+//   rs-map    step(): takes both, caches the newest of each, answers the requests, feeds the Explorer of the run that is on, ticks it
+//             on the mapper's grid (the thread that writes the grid is the one that reads it, so the planner needs no lock), and
+//             what it wants sent is encoded here into `out()` (ExploreOut: which topic and the bytes), the MapStatus with it
+//   rs-bus    takes out() and puts each message on the bus (bus_source.hpp), 5 ms at most behind
 //
-// The explorer is on the map thread because the map is there. Planning (a Dijkstra over at most a 200 x 200 cell
-// box) takes some milliseconds, at stations and not per frame; the map thread's events wait for it in their ring
-// (55 s deep), and rs-core, which makes the pose, never waits for it.
+// A RUN is one Explorer, made at the start and kept after the end (its numbers are the shutdown summary's): the Explorer is one-shot
+// and an ended run is never taken up again, so a person's TAKE or a Stop that ended it is final until the console asks again.
+// What decides who may drive is the Explorer's own control rules (explorer.hpp CONTROL): it asks for control as an agent, never takes
+// it from a holder and never when a Stop is latched. A start request is refused before the Explorer is made when the answer is
+// already known from what the bus said last (a holder, a latched Stop, no fit robot, a LOST pose, an unverified map).
 //
-// The trace (`--explore-trace FILE`) is one CSV row each 100 ms while the run is on: for the tests and for looking
-// at a run afterwards.
+// The map thread's tick allocates nothing: a run's Explorer (and its planner's arrays) are made at the start, and the status is
+// encoded into fixed buffers. Saving the map and starting a new one go through MapActions, which the app implements (the keeper
+// and the maps' directory: the same code as the command-line options).
+//
+// The trace (`--explore-trace FILE`) is one CSV row each 100 ms while a run is on: for the tests and for looking at a run afterwards.
 #ifndef ROVER_SLAM_EXPLORE_SERVICE_HPP
 #define ROVER_SLAM_EXPLORE_SERVICE_HPP
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 
 #include "boot_clock.hpp"
 #include "explore_wire.hpp"
 #include "explorer.hpp"
 #include "frame_origin.hpp"
+#include "map_command_wire.hpp"
 #include "messages.hpp"
 #include "spsc_ring.hpp"
 
@@ -40,30 +50,49 @@ struct ExplorePoseMsg {
   std::int64_t rx_ns = 0;
 };
 
-enum ExploreOutKind : std::uint8_t { kOutTake = 1, kOutRelease = 2, kOutIntent = 3, kOutHome = 4 };
+enum ExploreOutKind : std::uint8_t { kOutTake = 1, kOutRelease = 2, kOutIntent = 3, kOutHome = 4, kOutStatus = 5 };
 
 struct ExploreOut {
   std::uint8_t kind = 0;
   std::uint16_t len = 0;
-  unsigned char data[explore_wire::kMaxOutBytes];
+  unsigned char data[map_wire::kMaxStatusBytes];
 };
 
 struct ExploreParts {
-  bool enabled = false;
-  bool exit_when_done = false;  // roverslam ends when the run does (a run for a test or a one-shot)
-  ExploreConfig config;
+  bool enabled = false;         // the service exists (the bus and the map are on)
+  bool start_now = false;       // --explore: the first run begins with the service
+  bool exit_when_done = false;  // roverslam ends when a run does (a run for a test or a one-shot)
+  bool map_unverified = false;  // the map was continued without a check of where the robot is: a start from the console is refused
+  bool have_store = false;      // there is a maps' directory: save and new map can work
+  std::string map_id;           // what MapStatus says the map is
+  ExploreConfig config;         // the defaults of a run (the command line's options)
   std::string trace_path;
   bool have_floors = false;  // the breakaway floors the run starts from (restored from the map, or the last saved ones): forward, reverse, pivot left, pivot right
   float floors[4] = {0, 0, 0, 0};
 };
 
+// What the service asks of the map's keeping (rs-map's thread: the app implements it on the keeper and the maps' directory).
+class MapActions {
+ public:
+  virtual ~MapActions() = default;
+  // Saves a revision now and names the map; false with the reason in *why.
+  virtual bool save(const char* name, std::string* why) = 0;
+  // Makes the next start a new map (a marker the next start reads; roverslam then ends and the service manager starts it again).
+  virtual bool new_map(std::string* why) = 0;
+  virtual std::uint64_t saved_revision() const = 0;
+  virtual const char* map_name() const = 0;
+};
+
 class ExploreService : private ExploreSink {
  public:
   explicit ExploreService(const ExploreParts& parts, std::size_t bus_cap = 256, std::size_t pose_cap = 64, std::size_t out_cap = 256)
-      : explorer_(parts.config, this), bus_(bus_cap), pose_(pose_cap), out_(out_cap) {
-    if (parts.have_floors) explorer_.set_floors(parts.floors);
+      : parts_(parts), start_pending_(parts.start_now), bus_(bus_cap), pose_(pose_cap), out_(out_cap) {
+    have_floors_ = parts.have_floors;
+    for (int k = 0; k < 4; ++k) floors_[k] = parts.floors[k];
     std::snprintf(id_, sizeof id_, "%s", parts.config.controller_id);
     std::snprintf(label_, sizeof label_, "%s", parts.config.label);
+    map_wire::set_text(status_.map_id, map_wire::kMaxMapId, parts.map_id.c_str());
+    describe_limits(parts.config);
     if (!parts.trace_path.empty()) {
       trace_ = std::fopen(parts.trace_path.c_str(), "w");
       if (trace_ != nullptr) {
@@ -83,13 +112,23 @@ class ExploreService : private ExploreSink {
   SpscRing<ExplorePoseMsg>& pose_in() { return pose_; }  // producer: rs-core
   SpscRing<ExploreOut>& out() { return out_; }           // consumer: the bus thread
 
-  void set_clock(ClockFn c) { explorer_.set_clock(c); }
+  void set_clock(ClockFn c) { clock_ = c; }
+  void set_actions(MapActions* a) { actions_ = a; }
   // The map's layers (read by the planner as a soft cost) and where a STUCK or blocked leg is marked (the mapper's stuck layer). Before
-  // the thread starts; all of it is rs-map's.
-  void set_layers(const TileGrid* surface, const TileGrid* stuck) { explorer_.set_layers(surface, stuck); }
+  // the thread starts; all of it is rs-map's. Each run's Explorer is given them as it is made.
+  void set_layers(const TileGrid* surface, const TileGrid* stuck) {
+    surface_ = surface;
+    stuck_layer_ = stuck;
+  }
   void set_stuck_sink(void (*mark)(void*, double, double, double), void* ctx) {
     stuck_mark_ = mark;
     stuck_ctx_ = ctx;
+  }
+  // The breakaway floors (breakaway.hpp) a run starts from and the newest learned ones (rs-map's thread): false until there are any.
+  // They outlive each run's Explorer, so a second run from the console starts from what the first learned.
+  bool floors(float out[4]) const {
+    for (int k = 0; k < 4; ++k) out[k] = floors_[k];
+    return have_floors_;
   }
   // The filter's frame in the map's (rs-map's thread, the one that steps this): the saved map's origin, and after each correction C o O.
   void set_frame(const FrameOrigin& f, bool changed) {
@@ -100,15 +139,23 @@ class ExploreService : private ExploreSink {
   void set_synced(bool s) { synced_.store(s, std::memory_order_relaxed); }
   // Asks the run to end as a limit does (zero, HOME, RELEASE): the shutdown. Safe from any thread.
   void request_end() { end_requested_.store(true, std::memory_order_release); }
-  // Whether the run is over (read from any thread).
+  // Whether a run has ended (read from any thread): what --explore-exit waits for.
   bool ended() const { return ended_flag_.load(std::memory_order_acquire); }
+  // Whether no run is on (any thread): true when there never was one, and once the run that was has sent its RELEASE.
+  bool quiescent() const { return !running_flag_.load(std::memory_order_acquire); }
   // Whether it holds control now (any thread).
   bool holding() const { return holding_flag_.load(std::memory_order_acquire); }
+  // Whether a new map was asked for: roverslam ends (exit code 75) for the service manager to start it again (any thread).
+  bool restart_requested() const { return restart_flag_.load(std::memory_order_acquire); }
 
-  const Explorer& explorer() const { return explorer_; }  // after the map thread has ended
+  // The last run's Explorer (null when there was none), once the map thread has ended.
+  const Explorer* explorer() const { return ex_.get(); }
   std::uint64_t out_dropped() const { return out_.dropped(); }
+  // The status as it stands (the map thread, or after it has ended): for the tests.
+  const map_wire::StatusOut& status() const { return status_; }
 
-  // One pass: the inputs go to the Explorer and it is ticked on `grid`. True when it did something.
+  // One pass: the inputs go to the Explorer of the run that is on, the requests are answered, and it is ticked on `grid`. True
+  // when it did something.
   bool step(std::int64_t now, const TileGrid& grid) {
     bool any = false;
     while (BusMsg* m = bus_.front()) {
@@ -118,18 +165,32 @@ class ExploreService : private ExploreSink {
           BusState s;
           explore_wire::StateStatusIn st;
           if (decode_state(m->data, m->len, &s) && explore_wire::decode_state_status(m->data, m->len, &st)) {
-            explorer_.on_state(m->t_ns, s, st);
+            have_state_ = true;
+            state_ = s;
+            state_status_ = st;
+            state_rx_ = m->t_ns;
+            if (running_) ex_->on_state(m->t_ns, s, st);
           }
           break;
         }
         case kEvControl: {
           explore_wire::ControlStateIn cs;
-          if (explore_wire::decode_control_state(m->data, m->len, &cs)) explorer_.on_control_state(m->t_ns, cs);
+          if (explore_wire::decode_control_state(m->data, m->len, &cs)) {
+            have_cs_ = true;
+            cs_ = cs;
+            cs_rx_ = m->t_ns;
+            if (running_) ex_->on_control_state(m->t_ns, cs);
+          }
           break;
         }
         case kEvBusEvent: {
           explore_wire::EventIn e;
-          if (explore_wire::decode_event(m->data, m->len, &e)) explorer_.on_event(m->t_ns, e);
+          if (explore_wire::decode_event(m->data, m->len, &e) && running_) ex_->on_event(m->t_ns, e);
+          break;
+        }
+        case kEvMapCommand: {
+          map_wire::CommandIn c;
+          if (map_wire::decode_map_command(m->data, m->len, &c)) handle_command(now, c);
           break;
         }
         default: break;
@@ -138,25 +199,271 @@ class ExploreService : private ExploreSink {
     }
     if (frame_dirty_) {  // the map's frame changed (a correction): later poses are in the new one
       frame_dirty_ = false;
-      explorer_.on_frame_change(now);
+      if (running_) ex_->on_frame_change(now);
     }
     while (ExplorePoseMsg* p = pose_.front()) {
       any = true;
       ExplorePose ep = p->pose;  // the filter's own frame; the explorer plans on the map's
       if (frame_.on) frame_.apply(&ep.x, &ep.y, &ep.heading, nullptr);
-      explorer_.on_pose(p->rx_ns, ep);
+      have_pose_ = true;
+      pose_in_map_ = ep;
+      pose_rx_ = p->rx_ns;
+      if (running_) ex_->on_pose(p->rx_ns, ep);
       pose_.pop();
     }
-    if (end_requested_.load(std::memory_order_acquire)) explorer_.request_end(now, "roverslam is shutting down");
-    explorer_.tick(now, grid);
-    holding_flag_.store(explorer_.holding(), std::memory_order_release);
-    if (explorer_.ended()) ended_flag_.store(true, std::memory_order_release);
-    write_trace(now);
+    if (start_pending_) {  // --explore: the run begins with the service (it waits for what it needs itself: ExploreConfig::ready_wait_s)
+      start_pending_ = false;
+      begin_run(now, parts_.config, nullptr);
+    }
+    if (running_) {
+      if (end_requested_.load(std::memory_order_acquire) && !shutdown_) {
+        shutdown_ = true;
+        ex_->request_end(now, "roverslam is shutting down");
+      }
+      ex_->tick(now, grid);
+      ex_->floors(floors_);  // kept for the next run and the saved revisions (also after this run ends)
+      have_floors_ = true;
+      holding_flag_.store(ex_->holding(), std::memory_order_release);
+      if (ex_->holding()) granted_ = true;
+      if (ex_->ended()) end_run(now);
+      write_trace(now);
+    }
+    publish_status(now);
     return any;
   }
 
  private:
-  // ---- the Explorer's wishes, encoded for the bus thread ----
+  // ---- the requests ----
+  static bool in_ring(const std::uint64_t* ids, std::size_t n, std::uint64_t id) {
+    for (std::size_t i = 0; i < n; ++i) {
+      if (ids[i] == id) return true;
+    }
+    return false;
+  }
+
+  void answer(const map_wire::CommandIn& c, bool accepted, std::uint32_t refusal, const char* text) {
+    status_.reply_to = c.request_id;
+    status_.reply_kind = c.kind;
+    status_.reply_accepted = accepted;
+    status_.reply_refusal = refusal;
+    map_wire::set_text(status_.reply_text, map_wire::kMaxText, text);
+  }
+
+  void handle_command(std::int64_t now, const map_wire::CommandIn& c) {
+    if (c.request_id != 0) {  // a request is acted on once (the console may send it again)
+      if (in_ring(seen_, kSeen, c.request_id)) return;
+      seen_[seen_next_++ % kSeen] = c.request_id;
+    }
+    switch (c.kind) {
+      case map_wire::kCmdExplore: return explore_request(now, c);
+      case map_wire::kCmdStopExploring:
+        if (!running_) return answer(c, false, map_wire::kRefNone, "not exploring");
+        if (!stopping_) {
+          stopping_ = true;
+          ex_->request_end(now, "stopped by request");
+        }
+        return answer(c, true, map_wire::kRefNone, "stopping");
+      case map_wire::kCmdNewMap: {
+        if (running_) return answer(c, false, map_wire::kRefBusy, "stop exploring first");
+        if (actions_ == nullptr || !parts_.have_store) return answer(c, false, map_wire::kRefNoMapStore, "the robot keeps no saved maps");
+        std::string why;
+        if (!actions_->new_map(&why)) return answer(c, false, map_wire::kRefNone, why.c_str());
+        restart_flag_.store(true, std::memory_order_release);
+        return answer(c, true, map_wire::kRefNone, "saving this map and starting a new one: roverslam restarts");
+      }
+      case map_wire::kCmdSaveMap: return save_request(c);
+      default: return answer(c, false, map_wire::kRefNotSupported, "unknown command");
+    }
+  }
+
+  static const char* name_problem(const map_wire::CommandIn& c) {
+    if (c.name_cut) return "the name is too long";
+    std::size_t chars = 0, nonblank = 0;
+    for (const char* p = c.name; *p != '\0'; ++p) {
+      const unsigned char b = static_cast<unsigned char>(*p);
+      if (b < 32 || b == 127) return "the name has a control character";
+      if ((b & 0xc0) != 0x80) ++chars;
+      if (b != ' ') ++nonblank;
+    }
+    if (nonblank == 0) return "the name is empty";
+    if (chars > map_wire::kMaxNameChars) return "the name is longer than 64 characters";
+    return nullptr;
+  }
+
+  void save_request(const map_wire::CommandIn& c) {
+    if (const char* bad = name_problem(c)) return answer(c, false, map_wire::kRefBadName, bad);
+    if (actions_ == nullptr || !parts_.have_store) return answer(c, false, map_wire::kRefNoMapStore, "the robot keeps no saved maps");
+    std::string why;
+    if (!actions_->save(c.name, &why)) return answer(c, false, map_wire::kRefNone, why.c_str());
+    char b[map_wire::kMaxText + 1];
+    std::snprintf(b, sizeof b, "saved revision %llu as '%.60s'", static_cast<unsigned long long>(actions_->saved_revision()), c.name);
+    answer(c, true, map_wire::kRefNone, b);
+  }
+
+  // The limits a start asks for, or why not.
+  const char* limits_problem(const map_wire::LimitsIn& l) const {
+    const auto bad = [](float v) { return !std::isfinite(v); };
+    if (bad(l.box_min_x) || bad(l.box_min_y) || bad(l.box_max_x) || bad(l.box_max_y) || bad(l.time_limit_s) || bad(l.speed_cap_mps))
+      return "a limit is not a number";
+    if (l.has_box && !(l.box_max_x - l.box_min_x >= 0.5f && l.box_max_y - l.box_min_y >= 0.5f))
+      return "the box must be at least 0.5 m on each side";
+    if (l.has_box && (l.box_max_x - l.box_min_x > 40.0f || l.box_max_y - l.box_min_y > 40.0f)) return "the box is larger than 40 m";
+    if (l.time_limit_s < 0 || l.time_limit_s > 3600) return "the time limit must be between 0 (the default) and 3600 s";
+    if (l.speed_cap_mps < 0 || (l.speed_cap_mps != 0 && (l.speed_cap_mps < 0.03f || l.speed_cap_mps > 0.5f)))
+      return "the speed cap must be 0 (the default) or 0.03 to 0.5 m/s";
+    return nullptr;
+  }
+
+  void refuse_start(const map_wire::CommandIn& c, std::uint32_t refusal, const char* text) {
+    answer(c, false, refusal, text);
+    // The status says it as well (the console that was not watching the answer): an ended "run" that never began.
+    status_.state = map_wire::kStateEnded;
+    status_.activity = map_wire::kActNone;
+    status_.end_reason = map_wire::kEndRefused;
+    status_.refusal = refusal;
+    map_wire::set_text(status_.end_text, map_wire::kMaxText, text);
+    status_.frontiers_known = false;
+    status_.frontiers_left = 0;
+    status_.explore_time_s = 0;
+    status_.path_m = 0;
+  }
+
+  void explore_request(std::int64_t now, const map_wire::CommandIn& c) {
+    if (running_) return answer(c, false, map_wire::kRefAlreadyExploring, "already exploring");
+    if (end_requested_.load(std::memory_order_acquire)) return refuse_start(c, map_wire::kRefBusy, "roverslam is shutting down");
+    if (restart_flag_.load(std::memory_order_acquire)) return refuse_start(c, map_wire::kRefBusy, "roverslam is restarting for a new map");
+    if (const char* bad = limits_problem(c.limits)) return refuse_start(c, map_wire::kRefBadLimits, bad);
+    char b[map_wire::kMaxText + 1];
+    if (!have_cs_) return refuse_start(c, map_wire::kRefRobotUnfit, "no ControlState from the robot yet");
+    if (cs_.holder_id[0] != '\0') {
+      std::snprintf(b, sizeof b, "control is held by %s: it is never taken from a holder", cs_.holder_id);
+      return refuse_start(c, map_wire::kRefControlHeld, b);
+    }
+    if (cs_.stopped) return refuse_start(c, map_wire::kRefStopLatched, "a Stop is latched: a person clears it by taking control");
+    if (!have_state_ || static_cast<double>(now - state_rx_) / 1e9 > parts_.config.state_stale_s)
+      return refuse_start(c, map_wire::kRefRobotUnfit, "no State from the robot");
+    if (state_status_.no_link || state_status_.low_pack || !state_status_.mode_drivable())
+      return refuse_start(c, map_wire::kRefRobotUnfit, "the robot is not fit to drive");
+    if (!have_pose_ || !pose_in_map_.valid || static_cast<double>(now - pose_rx_) / 1e9 > parts_.config.pose_stale_s)
+      return refuse_start(c, map_wire::kRefRobotUnfit, "no pose from the filter");
+    if (pose_in_map_.flags & kFlagLost) return refuse_start(c, map_wire::kRefPoseLost, "the pose is lost");
+    if (parts_.map_unverified)
+      return refuse_start(c, map_wire::kRefMapUnverified, "the map was continued without a check of where the robot is");
+    ExploreConfig cfg = parts_.config;
+    if (c.limits.has_box) {
+      cfg.box_x0 = c.limits.box_min_x;
+      cfg.box_y0 = c.limits.box_min_y;
+      cfg.box_x1 = c.limits.box_max_x;
+      cfg.box_y1 = c.limits.box_max_y;
+    }
+    if (pose_in_map_.x < cfg.box_x0 || pose_in_map_.x > cfg.box_x1 || pose_in_map_.y < cfg.box_y0 || pose_in_map_.y > cfg.box_y1)
+      return refuse_start(c, map_wire::kRefBadLimits, "the robot is outside the box");
+    if (c.limits.time_limit_s > 0) cfg.max_run_s = static_cast<double>(c.limits.time_limit_s);
+    if (c.limits.speed_cap_mps > 0) {
+      cfg.cruise_mps = std::min(cfg.cruise_mps, static_cast<double>(c.limits.speed_cap_mps));
+      cfg.creep_mps = std::min(cfg.creep_mps, static_cast<double>(c.limits.speed_cap_mps));
+    }
+    begin_run(now, cfg, &c);
+  }
+
+  // ---- a run ----
+  void describe_limits(const ExploreConfig& cfg) {
+    status_.has_box = true;
+    status_.box_min_x = static_cast<float>(cfg.box_x0);
+    status_.box_min_y = static_cast<float>(cfg.box_y0);
+    status_.box_max_x = static_cast<float>(cfg.box_x1);
+    status_.box_max_y = static_cast<float>(cfg.box_y1);
+    status_.time_limit_s = static_cast<float>(cfg.max_run_s);
+    status_.speed_cap_mps = static_cast<float>(cfg.cruise_mps);
+  }
+
+  void begin_run(std::int64_t now, const ExploreConfig& cfg, const map_wire::CommandIn* by) {
+    ex_.reset(new Explorer(cfg, this));  // (allocates: the planner's arrays; once a run, not in the tick)
+    ex_->set_clock(clock_);
+    if (have_floors_) ex_->set_floors(floors_);  // the breakaway controller starts from what it knew (the map's, or the last run's)
+    ex_->set_layers(surface_, stuck_layer_);
+    // what the bus said last, as the new run's first inputs
+    if (have_state_) ex_->on_state(state_rx_, state_, state_status_);
+    if (have_cs_) ex_->on_control_state(cs_rx_, cs_);
+    if (have_pose_) ex_->on_pose(pose_rx_, pose_in_map_);
+    running_ = true;
+    stopping_ = shutdown_ = granted_ = false;
+    ended_flag_.store(false, std::memory_order_release);
+    running_flag_.store(true, std::memory_order_release);
+    t_run_ = now;
+    describe_limits(cfg);
+    status_.state = map_wire::kStateExploring;
+    status_.activity = map_wire::kActStarting;
+    status_.end_reason = map_wire::kEndNone;
+    status_.end_text[0] = '\0';
+    status_.refusal = map_wire::kRefNone;
+    status_.frontiers_known = false;
+    status_.frontiers_left = 0;
+    status_.explore_time_s = 0;
+    status_.path_m = 0;
+    if (by != nullptr) answer(*by, true, map_wire::kRefNone, "exploring");
+    last_trace_ = 0;
+  }
+
+  // What the Explorer's reason says, as the schema's words.
+  void end_run(std::int64_t now) {
+    const char* r = ex_->reason();
+    const auto starts = [r](const char* p) { return std::strncmp(r, p, std::strlen(p)) == 0; };
+    std::uint32_t end = map_wire::kEndOther, refusal = map_wire::kRefNone;
+    if (shutdown_) end = map_wire::kEndShutdown;
+    else if (ex_->explored()) end = map_wire::kEndDone;
+    else if (stopping_) end = map_wire::kEndStoppedByRequest;
+    else if (starts("stopped:") || starts("control lost")) end = map_wire::kEndStoppedByPerson;
+    else if (starts("time limit")) end = map_wire::kEndTimeLimit;
+    else if (starts("distance limit")) end = map_wire::kEndDistanceLimit;
+    else if (starts("stuck too often") || starts("no leg could be driven")) end = map_wire::kEndBlocked;
+    else if (starts("the pose is lost")) end = map_wire::kEndPoseLost;
+    else if (!granted_ && (starts("control is held by") || starts("a Stop is latched") || starts("control not granted") ||
+                           starts("no ControlState") || starts("no State") || starts("the robot is not fit") || starts("no pose"))) {
+      end = map_wire::kEndRefused;  // the run never began: control was not (or could not be) taken
+      refusal = starts("control is held by") ? map_wire::kRefControlHeld
+                : starts("a Stop is latched") ? map_wire::kRefStopLatched
+                : starts("control not granted:") ? map_wire::kRefControlHeld
+                : starts("control not granted") ? map_wire::kRefControlNotGranted
+                                                : map_wire::kRefRobotUnfit;
+    } else if (starts("no pose")) end = map_wire::kEndPoseLost;
+    else if (starts("the robot is not fit") || starts("no State")) end = map_wire::kEndRobotUnfit;
+    status_.state = map_wire::kStateEnded;
+    status_.activity = map_wire::kActNone;
+    status_.end_reason = end;
+    status_.refusal = refusal;
+    map_wire::set_text(status_.end_text, map_wire::kMaxText, r);
+    fill_progress(now);
+    running_ = false;
+    holding_flag_.store(false, std::memory_order_release);
+    ended_flag_.store(true, std::memory_order_release);
+    running_flag_.store(false, std::memory_order_release);
+  }
+
+  static std::uint32_t activity_of(Explorer::Phase p) {
+    switch (p) {
+      case Explorer::Phase::kWaiting:
+      case Explorer::Phase::kTaking: return map_wire::kActStarting;
+      case Explorer::Phase::kSettle:
+      case Explorer::Phase::kSweep:
+      case Explorer::Phase::kPost: return map_wire::kActSweeping;
+      case Explorer::Phase::kPlan: return map_wire::kActPlanning;
+      case Explorer::Phase::kTurn: return map_wire::kActTurning;
+      case Explorer::Phase::kDrive: return map_wire::kActDriving;
+      case Explorer::Phase::kBackoff: return map_wire::kActBackingOff;
+      case Explorer::Phase::kFinish: return map_wire::kActFinishing;
+      default: return map_wire::kActNone;
+    }
+  }
+
+  void fill_progress(std::int64_t now) {
+    status_.explore_time_s = static_cast<float>(ex_->elapsed_s(now));
+    status_.path_m = static_cast<float>(ex_->stats().path_m);
+    status_.frontiers_known = ex_->stats().plans > 0;
+    status_.frontiers_left = status_.frontiers_known ? static_cast<std::uint32_t>(std::max(0, ex_->frontiers())) : 0;
+  }
+
+  // ---- the status ----
   explore_wire::Stamp stamp(std::uint64_t* seq) {
     explore_wire::Stamp s;
     s.source_time_ns = static_cast<std::uint64_t>(wall_ns());
@@ -164,6 +471,41 @@ class ExploreService : private ExploreSink {
     s.seq = ++*seq;
     return s;
   }
+
+  // On change, each second while a run is on, each 2 s otherwise (so the console knows the mapper is there).
+  void publish_status(std::int64_t now) {
+    if (running_) {
+      status_.activity = activity_of(ex_->phase());
+      fill_progress(now);
+    }
+    if (actions_ != nullptr) {
+      status_.saved_revision = actions_->saved_revision();
+      map_wire::set_text(status_.map_name, map_wire::kMaxName, actions_->map_name());
+    }
+    const std::int64_t period = running_ ? 1000000000 : 2000000000;
+    if (published_ && !changed() && now - last_status_ < period) return;
+    ExploreOut* o = out_.claim();
+    if (o == nullptr) return;  // no room: the next pass tries again (a status stands alone)
+    const std::size_t n = map_wire::encode_map_status(status_, stamp(&seq_status_), o->data, sizeof o->data);
+    if (n == 0) return;
+    o->kind = kOutStatus;
+    o->len = static_cast<std::uint16_t>(n);
+    out_.publish();
+    last_status_ = now;
+    published_ = true;
+    pub_ = status_;
+  }
+  bool changed() const {
+    const map_wire::StatusOut& a = status_;
+    const map_wire::StatusOut& b = pub_;
+    return a.state != b.state || a.activity != b.activity || a.end_reason != b.end_reason || a.refusal != b.refusal ||
+           a.frontiers_known != b.frontiers_known || a.frontiers_left != b.frontiers_left || a.saved_revision != b.saved_revision ||
+           a.reply_to != b.reply_to || a.reply_accepted != b.reply_accepted || std::strcmp(a.map_name, b.map_name) != 0 ||
+           std::strcmp(a.end_text, b.end_text) != 0 || std::strcmp(a.reply_text, b.reply_text) != 0 || a.time_limit_s != b.time_limit_s ||
+           a.speed_cap_mps != b.speed_cap_mps || a.box_min_x != b.box_min_x || a.box_max_x != b.box_max_x;
+  }
+
+  // ---- the Explorer's wishes, encoded for the bus thread ----
   void push(ExploreOutKind kind, std::size_t n) {
     // (encoded into scratch_; a message that did not fit is not sent)
     if (n == 0) return;
@@ -191,31 +533,57 @@ class ExploreService : private ExploreSink {
   }
 
   void write_trace(std::int64_t now) {
-    if (trace_ == nullptr || !explorer_.active()) return;
+    if (trace_ == nullptr || !ex_->active()) return;
     if (last_trace_ != 0 && now - last_trace_ < 100000000) return;
     last_trace_ = now;
-    const ExplorePose& p = explorer_.last_pose();
-    const ExploreStats& st = explorer_.stats();
+    const ExplorePose& p = ex_->last_pose();
+    const ExploreStats& st = ex_->stats();
     std::fprintf(trace_, "%.3f,%s,%.4f,%.4f,%.4f,%.3f,%.3f,%u,%.0f,%.1f,%.3f,%.3f,%llu,%llu,%llu,%d\n", static_cast<double>(now) / 1e9,
-                 Explorer::phase_name(explorer_.phase()), p.x, p.y, p.heading, p.v, p.w, static_cast<unsigned>(p.flags),
-                 explorer_.range_cm(), explorer_.cmd_pan(), explorer_.cmd_linear(), explorer_.cmd_angular(),
+                 Explorer::phase_name(ex_->phase()), p.x, p.y, p.heading, p.v, p.w, static_cast<unsigned>(p.flags),
+                 ex_->range_cm(), ex_->cmd_pan(), ex_->cmd_linear(), ex_->cmd_angular(),
                  static_cast<unsigned long long>(st.legs), static_cast<unsigned long long>(st.stations),
-                 static_cast<unsigned long long>(st.stucks), explorer_.holding() ? 1 : 0);
+                 static_cast<unsigned long long>(st.stucks), ex_->holding() ? 1 : 0);
     std::fflush(trace_);
   }
 
-  Explorer explorer_;
   void (*stuck_mark_)(void*, double, double, double) = nullptr;
   void* stuck_ctx_ = nullptr;
+  const TileGrid* surface_ = nullptr;
+  const TileGrid* stuck_layer_ = nullptr;
+  bool have_floors_ = false;
+  float floors_[4] = {0, 0, 0, 0};
+  ExploreParts parts_;
+  std::unique_ptr<Explorer> ex_;
+  bool running_ = false, stopping_ = false, shutdown_ = false, granted_ = false;
+  bool start_pending_ = false;
+  ClockFn clock_ = nullptr;
+  MapActions* actions_ = nullptr;
+  std::int64_t t_run_ = 0;
   FrameOrigin frame_;
   bool frame_dirty_ = false;
   SpscRing<BusMsg> bus_;
   SpscRing<ExplorePoseMsg> pose_;
   SpscRing<ExploreOut> out_;
+  // what the bus said last (rs-map's thread)
+  bool have_cs_ = false, have_state_ = false, have_pose_ = false;
+  explore_wire::ControlStateIn cs_;
+  BusState state_;
+  explore_wire::StateStatusIn state_status_;
+  ExplorePose pose_in_map_;
+  std::int64_t cs_rx_ = 0, state_rx_ = 0, pose_rx_ = 0;
+  // requests acted on
+  static constexpr std::size_t kSeen = 16;
+  std::uint64_t seen_[kSeen] = {};
+  std::size_t seen_next_ = 0;
+  // the status
+  map_wire::StatusOut status_, pub_;
+  bool published_ = false;
+  std::int64_t last_status_ = 0;
+  std::uint64_t seq_status_ = 0;
   char id_[explore_wire::kMaxControllerId + 1] = {0}, label_[explore_wire::kMaxLabel + 1] = {0};
   unsigned char scratch_[explore_wire::kMaxOutBytes] = {};
   std::uint64_t seq_req_ = 0, seq_home_ = 0, seq_intent_ = 0;
-  std::atomic<bool> synced_{false}, end_requested_{false}, ended_flag_{false}, holding_flag_{false};
+  std::atomic<bool> synced_{false}, end_requested_{false}, ended_flag_{false}, holding_flag_{false}, running_flag_{false}, restart_flag_{false};
   std::FILE* trace_ = nullptr;
   std::int64_t last_trace_ = 0;
 };

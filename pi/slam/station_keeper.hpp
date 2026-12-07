@@ -88,6 +88,12 @@ class Keeper : public StationHandler {
       return false;
     }
     open_ = true;
+    if (std::FILE* nf = std::fopen((md_.path() + "/name").c_str(), "r")) {  // the name a console gave this map (on_save), if it did
+      char b[512] = {};
+      const std::size_t got = std::fread(b, 1, sizeof b - 1, nf);
+      std::fclose(nf);
+      name_.assign(b, got);
+    }
     if (live_ && loaded != nullptr && !loaded->info.stations.empty() && !live_->restore(*loaded, md_.path())) {
       live_.reset();
       std::fputs("roverslam: warning: the saved map's stations cannot be read back for matching: this run makes no corrections\n", stderr);
@@ -302,6 +308,33 @@ class Keeper : public StationHandler {
     if (!saved_once_ && mapper.grid().tiles() == 0 && info_.stations.empty()) return;  // nothing to keep
     commit(mapper, last_pose, have_last, true);
   }
+
+  // StationHandler: a save on request (the console's): a revision now, as the mapper stands, not flagged clean; the name goes in a
+  // file of its own beside the revisions (<map>/name), so that no revision's format changes.
+  bool on_save(const Mapper& mapper, const PoseIn& last_pose, bool have_last, const char* name, std::string* why) override {
+    if (!open_) {
+      *why = "this run keeps no saved map (no maps directory)";
+      return false;
+    }
+    drain_frames();
+    const std::uint64_t fails = stats_.save_failures;
+    commit(mapper, last_pose, have_last, false);
+    if (stats_.save_failures != fails) {
+      *why = "the save failed: " + last_error_;
+      return false;
+    }
+    std::string err;
+    const std::size_t n = std::strlen(name);
+    if (!map_dir_detail::atomic_write(md_.path() + "/name", name, n, &err)) {
+      *why = "the map was saved, but its name was not: " + err;
+      return false;
+    }
+    name_.assign(name, n);
+    return true;
+  }
+  // The name a save gave the map ("" until then), and the newest revision on disk (0: none).
+  const char* map_name() const { return name_.c_str(); }
+  std::uint64_t saved_revision() const { return saved_revision_; }
 
   const std::string& last_error() const { return last_error_; }
 
@@ -521,6 +554,7 @@ class Keeper : public StationHandler {
   std::uint64_t next_seq_ = 1, saved_revision_ = 0, saved_map_revision_ = 0;  // the last: the layers' changes count too
   std::uint32_t next_station_ = 0, next_kf_ = 0;
   std::string last_error_;
+  std::string name_;
   KeeperStats stats_;
 };
 

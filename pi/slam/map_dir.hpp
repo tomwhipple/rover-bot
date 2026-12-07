@@ -60,6 +60,10 @@ namespace slam {
 constexpr int kKeepRevisions = 5;
 
 // A map id is a directory name: letters, digits, '.', '_' and '-', 1 to 64 of them, not starting with '.'.
+// A file in the maps' directory (not a map: list_maps only looks at directories): the console asked for a new map. The next start of
+// roverslam begins one even when it was told to continue the newest, and removes the file.
+constexpr const char* kStartNewMarker = ".start-new";
+
 inline bool valid_map_id(const std::string& id) {
   if (id.empty() || id.size() > 64 || id[0] == '.') return false;
   for (const char c : id) {

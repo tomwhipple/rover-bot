@@ -38,6 +38,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <string>
 
 #include "frame_origin.hpp"
 #include "frame_result.hpp"
@@ -123,6 +124,15 @@ class StationHandler {
   // MAP frame. The mapper is the handler's to redraw (Mapper::adopt_redraw) when it corrects the stations.
   virtual void on_station(const Station& s, Mapper& m, const PoseIn& last_pose, bool have_last) = 0;
   virtual void on_finish(const Mapper& m, const PoseIn& last_pose, bool have_last) = 0;
+  // The console asked for the map to be saved now (and named): a revision as the mapper stands. False with the reason in *why.
+  virtual bool on_save(const Mapper& m, const PoseIn& last_pose, bool have_last, const char* name, std::string* why) {
+    (void)m;
+    (void)last_pose;
+    (void)have_last;
+    (void)name;
+    *why = "this run keeps no saved map";
+    return false;
+  }
   // After on_station: the correction (map frame = c o odometry frame) when it changed, and whether the grid was redrawn. Once per change.
   virtual bool take_correction(double* cx, double* cy, double* ch, bool* redrawn) {
     (void)cx;
@@ -221,6 +231,15 @@ class MapWorker : private MapSink {
     }
     if (publish_on && (!have_published_ || now_ns - last_publish_ns_ >= period_ns_)) any = publish_if_changed(now_ns) || any;
     return any;
+  }
+
+  // A save on request (the console's, through the explore service): on rs-map's thread, between two passes.
+  bool save_now(const char* name, std::string* why) {
+    if (handler_ == nullptr) {
+      *why = "this run keeps no saved map";
+      return false;
+    }
+    return handler_->on_save(mapper_, last_pose_, have_last_, name, why);
   }
 
   // The input has ended: the mapper puts on the map what the last pose allows, and the last batch goes out.
