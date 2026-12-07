@@ -116,8 +116,11 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   frame the filter ran on; docs/slam.md "On the bus"). It also builds the sonar map on a thread of its own
   (`rs-map`, #44) and publishes it as `robot/rover/map/tiles` (`MapTiles`: changed tiles at most once a
   second, the whole map every 60 s and to a query; the pose carries the map's id; `--no-map` turns it off;
-  [docs/2026-12-06-map-on-the-bus.md](docs/2026-12-06-map-on-the-bus.md)). `roverslam --explore` (#46, twin only so far; off
-  unless given, never from `rover.conf`) takes control as an agent and explores a room by itself; `make explore-twin` runs the
+  [docs/2026-12-06-map-on-the-bus.md](docs/2026-12-06-map-on-the-bus.md)). The explore service is in `roverslam` and idle: the
+  console's Map tab starts and stops exploring and saves or renews the map over the bus (`map/command`, `map/status`; #46, twin only so
+  far; [docs/2026-12-07-explore-control.md](docs/2026-12-07-explore-control.md); builds against robo-control's `MapCommand`/`MapStatus`:
+  `ROBO_CONTROL_DIR`; `make explore-console` runs a lived world from a console-side start). `roverslam --explore` (never from
+  `rover.conf`) starts a run at once; the run takes control as an agent and explores a room by itself; `make explore-twin` runs the
   twin's long exploration runs by hand ([docs/2026-12-06-explorer-twin.md](docs/2026-12-06-explorer-twin.md): the rules and their
   numbers, the runs, what the first real-floor run needs; [docs/2026-12-06-explorer-twin-fidelity.md](docs/2026-12-06-explorer-twin-fidelity.md):
   the twin's simulated gyro and true pose for `roverslam --sim-sensors` (twin only), the `*_lived` worlds, the three matrices).

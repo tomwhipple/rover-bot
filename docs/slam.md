@@ -223,7 +223,12 @@ cells marked by a person as off limits. A doorway is a gap the camera sees as fr
 two obstacle feet wide enough for the body, whatever the sonar's wide beam says about it.
 
 *Status (rover-bot#46, first slice):* the control client, the planner and the safety rules are built and tested, and the
-rover explores one room on the twin, **off unless `roverslam --explore` is given** (no console control yet). On the twin
+rover explores one room on the twin. **From the console (2026-12-07):** the explore service is always in `roverslam` (bus and
+map on), idle, and the console's Map tab starts and stops it over the bus (`robot/<id>/map/command`, status on
+`robot/<id>/map/status`; [2026-12-07-explore-control.md](2026-12-07-explore-control.md)); `roverslam --explore` stays and means "start
+at once". A start goes through the same control rules (it asks for control as an agent and is refused, with the reason in the status,
+when a person holds it, a Stop is latched, the pose is LOST or the map was continued without a check); a person's TAKE or a Stop
+ends the run and nothing resumes it. Not proved on the real console or rover. Numbers: on the twin
 without a gyro it reaches 27 to 76 % of the reachable floor and ends when the camera loses track; with the twin's gyro
 (simulated from the real recordings) and walls that carry skirting and posters it reaches 94 to 99 %, and with the twin's true
 pose 99 to 100 % ([2026-12-06-explorer-twin-fidelity.md](2026-12-06-explorer-twin-fidelity.md)). A person's TAKE and a Stop end
@@ -273,6 +278,12 @@ Additive messages in robo-control's schema, none of them specific to this rover:
   published beside occupancy as `surface_gain` (gain / 0.01) and `stuck` (1), one revision counter for the whole map, in the incremental
   tiles, the 60 s full map and the `MapRequest` answer; a twin test holds the console's model to the mapper's cells; a continued map on the twin
   restores floors and layers ([2026-12-07-layers-on-the-bus.md](2026-12-07-layers-on-the-bus.md)). The camera floor has no layer kind: it stays inside occupancy.
+- `robot/<id>/map/command` (in) and `robot/<id>/map/status` (out): the console's requests to the mapper (explore with limits, stop
+  exploring, new map, save under a name) and the mapper's answer: idle / exploring / ended and why, what it is doing, frontiers left,
+  time, the limits in force, and what became of the newest request. *Built (2026-12-07):* the explore service
+  (`pi/slam/explore_service.hpp`, codec `pi/slam/map_command_wire.hpp`); status on change, 1 Hz while exploring, every 2 s idle.
+  A save is a revision now with the name in `<map>/name`; a new map saves, ends roverslam with exit code 75 and the next start begins
+  a new map (marker `<maps dir>/.start-new`). [2026-12-07-explore-control.md](2026-12-07-explore-control.md).
 - `robot/<id>/map/stations`: the station graph, so the path redraws after a correction. *Built (2026-12-06):* the
   whole graph (stations, and the chain of `odometry` edges, since no correction exists yet) at each station and every
   30 s, in parts of 150 stations.
