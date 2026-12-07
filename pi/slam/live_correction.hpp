@@ -200,7 +200,7 @@ class LiveCorrector {
         for (int k = 0; k < 3; ++k) o[i][j] += t[i][k] * R[j][k];
       }
     for (int i = 0; i < 9; ++i) out[i] = 0;
-    for (int i = 0; i < 3; ++i) out[i * 4] = std::max(o[i][i], 0.0);
+    for (std::size_t i = 0; i < 3; ++i) out[i * 4] = std::max(o[i][i], 0.0);
   }
 
   LiveCorrectionConfig cfg_;
