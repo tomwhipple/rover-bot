@@ -89,7 +89,29 @@ class SimSensors:
     PERIOD_S = 0.010
     JITTER_S = 0.0024
 
-    def __init__(self, path, start, seed=0, noise=0.0026, bias0=0.0005, bias_rw=0.00005, dropout_rate=0.0):
+    # The hub's gaps as measured in the five real floor recordings of 2026-12-06 (docs/2026-12-07-explorer-gyro-dropouts.md; 52 gaps
+    # over 0.2 s in 15 minutes, 3 minutes of them driven above a PWM of 50 counts):
+    #   * none at rest (0 gaps in 360 s with the wheels at 0) and none at the lowest drive; they start while the wheels are driven, at
+    #     about 0.15 a second at PWM 52 and about one a second from PWM 70 up (no resolvable difference between a pivot and a straight);
+    #   * a gap is one of: 0.29 to 0.31 s (one hub restart; 36 of 52), 0.4 to 1.2 s (restarts back to back; 8), 1.2 to 4.7 s (3) or 6.0 to
+    #     6.5 s (the reader gave up and backed off; 5), and the five 6 s ones carry 56 % of the time the gyro is away (the three of 1 to 5 s another 16 %);
+    #   * they come in bursts: 73 % of the times from the end of one gap to the start of the next are under 1 s (about 0.3 s on average),
+    #     the others 2.2 to 4.4 s;
+    #   * the samples after the gap are good at once: the first one is the true rate, accuracy 0 as before, no bias step.
+    # "real": all of that; the gyro is away for about half of the driven time (floor-06's worst 16 s: 48 %, floor-04 and -05's: 62 %).
+    # "worst": the same bursts at any drive, a quarter of the gaps the long kind (about 62 % away).
+    GAP_MODELS = {
+        #          P(burst), burst mean, calm range,  gap kinds: (cumulative probability, low, high)
+        "real": (0.73, 0.30, (2.2, 4.4), ((0.69, 0.29, 0.31), (0.84, 0.4, 1.2), (0.90, 1.2, 4.7), (1.0, 6.0, 6.5)), True),
+        "worst": (0.73, 0.30, (2.2, 4.4), ((0.55, 0.29, 0.31), (0.70, 0.4, 1.2), (0.75, 1.2, 4.7), (1.0, 6.0, 6.5)), False),
+    }
+    RAMP_PWM = (40.0, 70.0)  # the hazard's power factor: 0 at 40 counts, ((pwm - 40) / 30)^2 up to 1 at 70 (0.16 at 52)
+
+    def __init__(self, path, start, seed=0, noise=0.0026, bias0=0.0005, bias_rw=0.00005, dropout_rate=0.0, gaps="off"):
+        if gaps != "off" and gaps not in self.GAP_MODELS:
+            raise ValueError("gyro gap model %r: off, real or worst" % (gaps,))
+        self.gaps = gaps
+        self.gap_wait = None  # driven seconds (power-weighted) until the next gap
         self.f = open(path, "wb", buffering=0)
         self.x0, self.y0, self.yaw0 = start[0], start[1], math.radians(start[2])
         self.rng = random.Random(seed * 7919 + 13)
@@ -109,7 +131,9 @@ class SimSensors:
         self.next_t = sim_t + max(self.PERIOD_S + self.rng.gauss(0.0, self.JITTER_S), 0.004)
         self.bias += self.rng.gauss(0.0, self.bias_rw * math.sqrt(dt))
         flags = 0
-        if self.dropout_rate > 0:
+        if self.gaps != "off":
+            flags = self._gap_flag(sim_t, dt, pwm)
+        elif self.dropout_rate > 0:
             if sim_t < self.dropout_until:
                 flags = 1
             elif self.rng.random() < self.dropout_rate * (min(abs(pwm), 150) / 150.0) ** 2 * dt:
@@ -126,6 +150,29 @@ class SimSensors:
         self.yaw_prev = True
         self.yaw_unwrapped = rel_yaw
         self.f.write(struct.pack("<qfIddd", boot_ns, g, flags, c * dx - s * dy, s * dx + c * dy, rel_yaw))
+
+    def _gap_flag(self, sim_t, dt, pwm):
+        """1 while the hub is away (a gap is on), else 0; a gap that has begun runs its length whatever the wheels do."""
+        p_burst, burst_mean, calm, kinds, ramp = self.GAP_MODELS[self.gaps]
+        if sim_t < self.dropout_until:
+            return 1
+        if self.gap_wait is None:
+            # at least 0.04 s of samples between two gaps (the recordings' smallest: 0.03 s, a few samples)
+            self.gap_wait = 0.04 + (self.rng.expovariate(1.0 / burst_mean) if self.rng.random() < p_burst else self.rng.uniform(*calm))
+        lo, hi = self.RAMP_PWM
+        a = abs(pwm)
+        f = 0.0 if a <= 0 else (1.0 if not ramp else min(max((a - lo) / (hi - lo), 0.0), 1.0) ** 2)
+        self.gap_wait -= f * dt
+        if self.gap_wait > 0:
+            return 0
+        u = self.rng.random()
+        for cum, a_lo, a_hi in kinds:
+            if u <= cum:
+                length = math.exp(self.rng.uniform(math.log(a_lo), math.log(a_hi))) if a_hi > 2 * a_lo else self.rng.uniform(a_lo, a_hi)
+                break
+        self.dropout_until = sim_t + length
+        self.gap_wait = None
+        return 1
 
     def close(self):
         self.f.close()
@@ -295,7 +342,11 @@ def main():
                     help="the gyro's white noise, rms (default: %(default)s, floor-02)")
     ap.add_argument("--gyro-dropouts", type=float, default=0.0, metavar="PER_S",
                     help="the hub's pauses under motor load (floor-04, floor-06): the rate per second at full power of a "
-                         "gyro dropout of 0.3 to 3 s; 0 = none (default)")
+                         "gyro dropout of 0.3 to 3 s; 0 = none (default). The first guess; --gyro-gaps is the measured one")
+    ap.add_argument("--gyro-gaps", choices=("off", "real", "worst"), default="off",
+                    help="the hub's gaps as measured in the real floor recordings (SimSensors.GAP_MODELS): real = bursts of 0.3 s restarts and "
+                         "now and then 6 s, from a PWM of about 50 up, the gyro away about half of the driven time; worst = at any drive, "
+                         "about 62 percent away (default: off)")
     args = ap.parse_args()
     if args.world:
         wp = HERE / "worlds" / (args.world + ".xml")
@@ -413,7 +464,7 @@ def main():
         truth_f.write("boot_ns,sim_t,x,y,yaw,pan_deg,left_pwm,right_pwm\n")
 
     sensors = SimSensors(args.sim_sensors, args.start, args.seed, noise=args.gyro_noise,
-                         dropout_rate=args.gyro_dropouts) if args.sim_sensors else None
+                         dropout_rate=args.gyro_dropouts, gaps=args.gyro_gaps) if args.sim_sensors else None
 
     print(f"READY pty={slave_path} http={port}", flush=True)
 
