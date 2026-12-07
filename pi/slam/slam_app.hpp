@@ -33,6 +33,7 @@
 
 #include "../imu/bno08x.hpp"
 #include "boot_clock.hpp"
+#include "explore_service.hpp"
 #include "frame_source.hpp"
 #include "messages.hpp"
 #include "map_publisher.hpp"
@@ -72,12 +73,20 @@ inline void name_thread(const char* name) { pthread_setname_np(pthread_self(), n
 class ResultRing : public ResultSink {
  public:
   // `map`, when given, is told each result too (one small copy into the mapper's event ring).
-  ResultRing(SpscRing<FrameResult>* rows, SpscRing<FrameResult>* pose, MapEventTap* map = nullptr)
-      : rows_(rows), pose_(pose), map_(map) {}
+  ResultRing(SpscRing<FrameResult>* rows, SpscRing<FrameResult>* pose, MapEventTap* map = nullptr,
+             SpscRing<ExplorePoseMsg>* explore = nullptr)
+      : rows_(rows), pose_(pose), map_(map), explore_(explore) {}
   void on_result(const FrameResult& r) override {
     push(rows_, r);
     push(pose_, r);
     if (map_ != nullptr) map_->on_result(r);
+    if (explore_ != nullptr) {
+      if (ExplorePoseMsg* m = explore_->claim()) {
+        m->pose = explore_pose_from(r);
+        m->rx_ns = boot_ns();
+        explore_->publish();
+      }
+    }
   }
 
  private:
@@ -90,6 +99,7 @@ class ResultRing : public ResultSink {
   SpscRing<FrameResult>* rows_;
   SpscRing<FrameResult>* pose_;
   MapEventTap* map_;
+  SpscRing<ExplorePoseMsg>* explore_;  // the explorer's pose (explore_service.hpp), or null
 };
 
 // The bus thread's way in: a message's kind (EventKind), its arrival time and bytes. The zenoh
@@ -97,7 +107,9 @@ class ResultRing : public ResultSink {
 // queues (held for no I/O), which keeps each queue single-producer.
 class BusIngest {
  public:
-  BusIngest(SpscRing<BusMsg>* rec, SpscRing<BusMsg>* core) : rec_(rec), core_(core) {}
+  // `explore`, when given, gets the messages the explorer reads (State, Event, ControlState: not the commands).
+  BusIngest(SpscRing<BusMsg>* rec, SpscRing<BusMsg>* core, SpscRing<BusMsg>* explore = nullptr)
+      : rec_(rec), core_(core), explore_(explore) {}
 
   void on_message(std::uint16_t kind, std::int64_t t_ns, const unsigned char* data, std::size_t len) {
     std::lock_guard<std::mutex> lock(mu_);
@@ -106,10 +118,12 @@ class BusIngest {
       ++oversize_;
       if (rec_ != nullptr) rec_->count_drop();
       if (core_ != nullptr) core_->count_drop();
+      if (explore_ != nullptr && kind != kEvIntent) explore_->count_drop();
       return;
     }
     push(rec_, kind, t_ns, data, len);
     push(core_, kind, t_ns, data, len);
+    if (kind != kEvIntent) push(explore_, kind, t_ns, data, len);
   }
 
   std::uint64_t received() const {
@@ -137,6 +151,7 @@ class BusIngest {
   mutable std::mutex mu_;
   SpscRing<BusMsg>* rec_;
   SpscRing<BusMsg>* core_;
+  SpscRing<BusMsg>* explore_;
   std::uint64_t received_ = 0;
   std::uint64_t oversize_ = 0;
 };
@@ -213,6 +228,7 @@ struct Parts {
   Capacities cap;
   CoreConfig core;                  // the library's settings (camera geometry, gyro and pan signs)
   ImageTracker* tracker = nullptr;  // the front end (front_end.hpp), or null: the library only checks its inputs
+  ExploreParts explore;             // the explorer (explore_service.hpp): off unless asked; needs the map
 };
 
 // Writer: RecordingWriter-like (recorder.hpp), or null (nothing is recorded). ImuBus: LinuxI2c-like
@@ -233,7 +249,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         rec_notes_(parts.cap.rec_notes),
         odom_rows_(parts.cap.odom_rows),
         pose_rows_(parts.cap.pose_rows),
-        ingest_(writer != nullptr ? &rec_bus_ : nullptr, &core_bus_),
+        explore_(parts.explore.enabled && parts.map.enabled ? new ExploreService(parts.explore) : nullptr),
+        ingest_(writer != nullptr ? &rec_bus_ : nullptr, &core_bus_, explore_ ? &explore_->bus_in() : nullptr),
         source_(parts.url, stop_, parts.source) {
     if (parts.map.enabled) map_.reset(new MapWorker(parts.map.config, parts.cap.map_events, parts.map.publish_period_ns));
   }
@@ -268,6 +285,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   SpscRing<MapTileMsg>* map_tiles() { return map_ ? &map_->tiles() : nullptr; }
   // The mapper, to read once stop() has returned (its thread has ended).
   const MapWorker* map_worker() const { return map_.get(); }
+  // The explorer, or null when it is off. Its out() queue is the bus thread's to take; it is read once stop() has returned.
+  ExploreService* explore() { return explore_.get(); }
   const std::atomic<bool>& stop_flag() const { return stop_; }
   const FrameSourceStats& source_stats() const { return source_.stats(); }
   const RecorderStats& recorder_stats() const { return rec_stats_; }
@@ -287,6 +306,13 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void stop() {
     if (!started_ || stopped_) return;
     stopped_ = true;
+    // An explorer that holds control ends its run the way a limit does (zero, HOME, RELEASE) while everything
+    // still runs: up to 8 s.
+    if (explore_) {
+      explore_->request_end();
+      const std::int64_t give_up = boot_ns() + 8000000000;
+      while (!explore_->ended() && boot_ns() < give_up) sleep_for_ns(20000000);
+    }
     stop_.store(true, std::memory_order_release);
     if (frame_thread_.joinable()) frame_thread_.join();
     if (imu_thread_.joinable()) imu_thread_.join();
@@ -483,7 +509,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void core_main() {
     name_thread("rs-core");
     MapEventTap map_tap(map_ ? &map_->events() : nullptr);
-    ResultRing results(&odom_rows_, &pose_rows_, map_ ? &map_tap : nullptr);
+    ResultRing results(&odom_rows_, &pose_rows_, map_ ? &map_tap : nullptr, explore_ ? &explore_->pose_in() : nullptr);
     Core core(parts_.core, parts_.tracker, &results);
     core.set_clock(&boot_ns);  // the filter's cost per frame
     if (map_) core.set_state_tap(&map_tap);
@@ -552,9 +578,12 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     name_thread("rs-map");
     map_->set_clock(&boot_ns);  // the cost of a reading and of a batch
     const bool publish = parts_.map.publish;
+    if (explore_) explore_->set_clock(&boot_ns);  // the cost of a plan
     for (;;) {
       const bool done = core_done_.load(std::memory_order_acquire);
-      const bool any = map_->step(boot_ns(), publish);
+      bool any = map_->step(boot_ns(), publish);
+      // The explorer, if it is on, looks at the map this thread has just brought up to date.
+      if (explore_ && !done) any = explore_->step(boot_ns(), map_->mapper().grid()) || any;
       if (done && !any) break;
       if (!any) sleep_for_ns(5000000);
     }
@@ -586,6 +615,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   SpscRing<NoteMsg> rec_notes_;
   SpscRing<FrameResult> odom_rows_;
   SpscRing<FrameResult> pose_rows_;
+  std::unique_ptr<ExploreService> explore_;  // before ingest_: BusIngest feeds it
   BusIngest ingest_;
 
   std::atomic<bool> stop_{false};

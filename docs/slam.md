@@ -183,6 +183,13 @@ free, approaches unknown floor at the creep, treats `STUCK` as an obstacle, and 
 cells marked by a person as off limits. A doorway is a gap the camera sees as free floor between
 two obstacle feet wide enough for the body, whatever the sonar's wide beam says about it.
 
+*Status (rover-bot#46, first slice):* the control client, the planner and the safety rules are built and tested, and the
+rover explores one room on the twin, **off unless `roverslam --explore` is given** (no console control yet). On the twin it
+reaches 27 to 76 % of the reachable floor and ends when the camera loses track; the filter's pose without a gyro is the limit. No
+contact with a wall in 11 runs; a person's TAKE and a Stop end it in about 0.05 s. Doorways, other rooms and the real rover
+are not done. Runs, rules with their numbers, and what the first real-floor run needs:
+[2026-12-06-explorer-twin.md](2026-12-06-explorer-twin.md).
+
 ## Keeping the map
 
 The map (station graph, tiles, layers, keyframes, labels) is saved on the Pi at each station and

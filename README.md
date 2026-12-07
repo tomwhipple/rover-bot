@@ -116,7 +116,10 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   frame the filter ran on; docs/slam.md "On the bus"). It also builds the sonar map on a thread of its own
   (`rs-map`, #44) and publishes it as `robot/rover/map/tiles` (`MapTiles`: changed tiles at most once a
   second, the whole map every 60 s and to a query; the pose carries the map's id; `--no-map` turns it off;
-  [docs/2026-12-06-map-on-the-bus.md](docs/2026-12-06-map-on-the-bus.md)). `make deployed` shows its state, restarts and last
+  [docs/2026-12-06-map-on-the-bus.md](docs/2026-12-06-map-on-the-bus.md)). `roverslam --explore` (#46, twin only so far; off
+  unless given, never from `rover.conf`) takes control as an agent and explores a room by itself; `make explore-twin` runs the
+  twin's long exploration runs by hand ([docs/2026-12-06-explorer-twin.md](docs/2026-12-06-explorer-twin.md): the rules and their
+  numbers, the runs, what the first real-floor run needs). `make deployed` shows its state, restarts and last
   journal lines; `journalctl -u roverslam` its status every minute. `robot` joins the `i2c` group (the deploy
   does it, once) for the IMU. Only one `roverslam` may use the IMU's I2C bus: a second one refuses to start,
   saying so. That is why a recording steps the service aside: `make slam-record` stops the service, records

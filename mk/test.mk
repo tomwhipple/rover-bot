@@ -26,9 +26,16 @@ host: $(CORE_BUILD)/.host.ok ## the firmware core's host test, under ASan/UBSan
 # a robo-control Python client on the pose topic; real time, rendered on the CPU) and checks the pose message's
 # bytes against robo-control's generated classes (test_pose_wire.py), so on Linux it builds roverd, roverslam and
 # the encoder's test binary first. roverslam needs OpenCV (`make opencv`) for the live test, which says so and skips without.
-_sim_pose_deps = $(if $(ON_LINUX),$(ROVERD_BIN) $(ROVERSLAM_BIN) $(ROVERSLAM_BUILD)/.replay.stamp build/test/test_pose_encode build/test/test_map_publish)
+_sim_pose_deps = $(if $(ON_LINUX),$(ROVERD_BIN) $(ROVERSLAM_BIN) $(ROVERSLAM_BUILD)/.replay.stamp build/test/test_pose_encode build/test/test_map_publish build/test/test_explore_wire)
 sim-test: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(_sim_pose_deps) ## the simulated twin's tests, in parallel workers (ROVER_CORE_LIB=path picks another firmware library; the generated robo_v1_pb2 is for the twin's pose on the bus); includes roverslam's pose on the bus against the twin's truth
 	$(call run_pytest,PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)),sim/tests)
+
+# Opt-in, by hand, not part of `make test`: the explorer's long runs on the twin (rover-bot#46), real time, 3 to 8 minutes
+# each, written under build/explore-runs/ with a path picture and a result.json per run (docs/2026-12-06-explorer-twin.md).
+# EXPLORE_RUNS="doorway_east kerb" picks some. Do not run it beside the gate: the twin runs in real time (rover-bot#77).
+.PHONY: explore-twin
+explore-twin: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(ROVERD_BIN) $(ROVERSLAM_BIN) ## the explorer's long exploration runs on the twin (opt-in, by hand; EXPLORE_RUNS="names" picks some; output in build/explore-runs/)
+	PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 PYTHON=$(PY) ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)) sim/explore_matrix.sh build/explore-runs $(EXPLORE_RUNS)
 
 roverd-test: _roverd_units $(_roverd_py)/robo_v1_pb2.py ## build roverd and run its unit tests, then its bus tests in parallel workers
 	$(ROVERD_BUILD)/roverd_units
@@ -84,6 +91,9 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	@build/test/test_inputs
 	@build/test/test_frontier
 	@build/test/test_frontier_accept
+	@build/test/test_explore_wire
+	@build/test/test_planner_accept
+	@build/test/test_explorer
 	@build/test/test_map_store
 	@build/test/test_map_store_accept
 	@./pi/rover >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: no args should exit 2"; exit 1; }

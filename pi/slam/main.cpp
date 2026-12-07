@@ -96,6 +96,12 @@ struct Options {
   std::uint32_t grv_us = 0, gyro_us = 0, accel_us = 0;
   double poll_ms = 4;
   bool keep_imu = false;
+  // The explorer (explore_service.hpp): off unless --explore is given, and never set by /etc/rover.conf, so the
+  // service on the Pi does not drive by itself.
+  bool explore = false;
+  bool explore_exit = false;
+  std::string explore_trace;
+  ExploreConfig explore_cfg;
 };
 
 const char* const kUsage =
@@ -130,6 +136,18 @@ const char* const kUsage =
     "  --robot-id ID       the robot's id on the bus (default rover)\n"
     "  --bus-connect EP    zenoh endpoint to connect to (default tcp/127.0.0.1:7447, roverd's; the\n"
     "                      environment's ROBO_ZENOH_CONNECT wins)\n"
+    "  --explore           EXPLORE: take control of the robot as an agent (only when it is free) and drive it round the room by\n"
+    "                      itself, stop-and-sweep, until nothing reachable is left to see or a limit is reached; then HOME and\n"
+    "                      RELEASE. Off by default and never switched on by a setting. A person taking control or pressing\n"
+    "                      Stop ends it at once. Needs the bus and the map. THE ROVER MOVES: a person must be there.\n"
+    "  --explore-box X0,Y0,X1,Y1   the area, metres in the map frame (origin where the rover started, x ahead, y left;\n"
+    "                      default -3,-3,3,3): nothing outside it is planned, and the rover keeps 0.1 m inside its edge\n"
+    "  --explore-time S    the run's time limit (default 600)\n"
+    "  --explore-path M    the run's distance limit, metres of path (default 40)\n"
+    "  --explore-speed V   the cruise speed, m/s (default 0.15; the creep is 0.06)\n"
+    "  --explore-leg M     the longest leg, metres (default 1.0)\n"
+    "  --explore-exit      roverslam ends when the exploring run does\n"
+    "  --explore-trace F   a CSV of the run, 10 rows a second, in F\n"
     "  --status S          print a status line every S seconds (default 10; 0 = never)\n"
     "  --quiet             print nothing but errors and the final summary\n"
     "Exit status: 0 ran; 1 could not start (the bus with --require-bus, the IMU taken by another process); 2 usage;\n"
@@ -190,6 +208,47 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       double d;
       if (v == nullptr || !to_double(v, &d) || d < 1) return false;
       o->map_full_s = d;
+    } else if (a == "--explore") {
+      o->explore = true;
+    } else if (a == "--explore-exit") {
+      o->explore_exit = true;
+    } else if (a == "--explore-trace") {
+      const char* v = val();
+      if (v == nullptr || *v == '\0') return false;
+      o->explore_trace = v;
+    } else if (a == "--explore-box") {
+      const char* v = val();
+      double b[4];
+      char* end = nullptr;
+      if (v == nullptr) return false;
+      const char* p = v;
+      for (int k = 0; k < 4; ++k) {
+        b[k] = std::strtod(p, &end);
+        if (end == p || (k < 3 && *end != ',') || (k == 3 && *end != '\0') || std::fabs(b[k]) > 50) return false;
+        p = end + 1;
+      }
+      if (!(b[2] - b[0] >= 1.0 && b[3] - b[1] >= 1.0 && b[2] - b[0] <= 10.0 && b[3] - b[1] <= 10.0)) return false;
+      o->explore_cfg.box_x0 = b[0];
+      o->explore_cfg.box_y0 = b[1];
+      o->explore_cfg.box_x1 = b[2];
+      o->explore_cfg.box_y1 = b[3];
+    } else if (a == "--explore-time" || a == "--explore-path" || a == "--explore-speed" || a == "--explore-leg") {
+      const char* v = val();
+      double d;
+      if (v == nullptr || !to_double(v, &d)) return false;
+      if (a == "--explore-time") {
+        if (d < 1) return false;
+        o->explore_cfg.max_run_s = d;
+      } else if (a == "--explore-path") {
+        if (d < 0.1) return false;
+        o->explore_cfg.max_path_m = d;
+      } else if (a == "--explore-speed") {
+        if (d < 0.03 || d > 0.4) return false;
+        o->explore_cfg.cruise_mps = d;
+      } else {
+        if (d < 0.1 || d > 3) return false;
+        o->explore_cfg.leg_max_m = d;
+      }
     } else if (a == "--require-bus") {
       o->require_bus = true;
     } else if (a == "--no-record") {
@@ -396,6 +455,19 @@ int main(int argc, char** argv) {
   parts.map.publish = map_on;
   parts.map.config = map_config_from(parts.core);
 
+  // The explorer: only when asked, and only with the bus (it is a controller) and the map (it plans on it).
+  if (o.explore) {
+    if (!map_on) {
+      std::fputs("roverslam: --explore needs the bus and the map (no --no-bus, no --no-map)\n", stderr);
+      return 2;
+    }
+    parts.explore.enabled = true;
+    parts.explore.exit_when_done = o.explore_exit;
+    parts.explore.config = o.explore_cfg;
+    parts.explore.config.track_m = parts.core.odom.track_m;
+    parts.explore.trace_path = o.explore_trace;
+  }
+
   // The camera front end: made here, before any thread runs, so that OpenCV's buffers exist (it
   // warms them up in its constructor) before the first frame.
 #if defined(ROVERSLAM_HAVE_OPENCV)
@@ -459,7 +531,7 @@ int main(int argc, char** argv) {
       name_thread("rs-bus");
       ZenohBus bus;
       std::string e;
-      if (!bus.open(o.robot_id, &slam.ingest(), o.connect, &e, pose_on, map_on)) {
+      if (!bus.open(o.robot_id, &slam.ingest(), o.connect, &e, pose_on, map_on, slam.explore() != nullptr)) {
         bus_error = e;
         bus_failed.store(true);
         return;
@@ -481,6 +553,15 @@ int main(int argc, char** argv) {
         if (now - synced_at >= 1000000000) {  // the kernel's flag, a system call: once a second
           synced = robo::bus::clock_synced();
           synced_at = now;
+          if (slam.explore() != nullptr) slam.explore()->set_synced(synced);
+        }
+        // The explorer's control messages (explore_service.hpp): each goes out as it was encoded.
+        if (slam.explore() != nullptr) {
+          SpscRing<ExploreOut>& q = slam.explore()->out();
+          while (ExploreOut* m = q.front()) {
+            bus.put_control(m->kind == kOutIntent ? 3 : m->kind == kOutHome ? 4 : 1, m->data, m->len);
+            q.pop();
+          }
         }
         if (map_pub) {
           // The map first: a pose carries the revision of the last map message.
@@ -557,6 +638,10 @@ int main(int argc, char** argv) {
       bus_required_and_failed = true;
       break;
     }
+    if (o.explore_exit && slam.explore() != nullptr && slam.explore()->ended()) {
+      sleep_for_ns(500000000);  // what the run sent last (RELEASE) is on its way out of the session
+      break;
+    }
     if (slam.recorder_stats().failed.load()) {
       std::fprintf(stderr, "roverslam: the recording failed: %s\n", writer.error().c_str());
       break;
@@ -597,6 +682,22 @@ int main(int argc, char** argv) {
   bus_stop.store(true);
   if (bus_thread.joinable()) bus_thread.join();
   drain_results();
+  if (slam.explore() != nullptr) {
+    const Explorer& ex = slam.explore()->explorer();
+    const ExploreStats& es = ex.stats();
+    std::fprintf(stderr,
+                 "roverslam: explore: %s (%s); path %.1f m, %llu plans (max %.1f ms), %llu legs (%llu done), %llu stations, %llu stucks, "
+                 "%llu range stops, %llu map abandons, %llu lost stops, %llu pivot stalls, %llu no progress, %llu creep ticks, %llu intents; "
+                 "control messages dropped %llu\n",
+                 ex.ended() ? "ended" : "did not end", ex.reason(), es.path_m, static_cast<unsigned long long>(es.plans),
+                 static_cast<double>(es.plan_ns_max) / 1e6, static_cast<unsigned long long>(es.legs),
+                 static_cast<unsigned long long>(es.legs_done), static_cast<unsigned long long>(es.stations),
+                 static_cast<unsigned long long>(es.stucks), static_cast<unsigned long long>(es.range_stops),
+                 static_cast<unsigned long long>(es.map_abandons), static_cast<unsigned long long>(es.lost_stops),
+                 static_cast<unsigned long long>(es.pivot_stalls), static_cast<unsigned long long>(es.no_progress),
+                 static_cast<unsigned long long>(es.creep_ticks), static_cast<unsigned long long>(es.intents),
+                 static_cast<unsigned long long>(slam.explore()->out_dropped()));
+  }
   if (!o.map_dump.empty() && slam.map_worker() != nullptr) {
     const Mapper& mp = slam.map_worker()->mapper();
     FileMapSink sink(o.map_dump, mp.config().cell_m);
