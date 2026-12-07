@@ -109,7 +109,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   std::string imu_dev;
   int imu_addr = 0x4B;
   std::uint32_t grv_us = 0, gyro_us = 0, accel_us = 0;
-  double poll_ms = 10;   // slam_imu_poll_ms
+  double poll_ms = 4;   // slam_imu_poll_ms
   bool keep_imu = false;
   // The explorer (explore_service.hpp): off unless --explore is given, and never set by /etc/rover.conf, so the
   // service on the Pi does not drive by itself.
@@ -143,7 +143,7 @@ const char* const kUsage =
     "  --imu-addr N        its address (default slam_imu_addr, 0x4B)\n"
     "  --imu-rate HZ       the three reports' rate (default slam_imu_hz, 100); 0 = no IMU\n"
     "  --imu-grv-rate HZ, --imu-gyro-rate HZ, --imu-accel-rate HZ   one report's rate (0 turns it off)\n"
-    "  --imu-poll-ms MS    the IMU poll period (default slam_imu_poll_ms, 10; never above the report interval)\n"
+    "  --imu-poll-ms MS    the IMU poll period (default slam_imu_poll_ms, 4; never above the report interval)\n"
     "  --imu-keep          leave the IMU's reports on at the end\n"
     "  --no-bus            no State or commands from the bus (and so no pose published)\n"
     "  --no-pose           do not publish the pose\n"

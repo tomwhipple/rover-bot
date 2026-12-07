@@ -230,4 +230,8 @@ run --check; expect_rc 0 "--check on the IMU's bus"
 [ ! -s "$SUDO_LOG" ] || fail "--check called sudo"
 grep -q "lacks exactly one dtoverlay=i2c-gpio" "$t/out" || fail "--check does not say the overlay line is missing"
 
+# The bus check must look where the rover's kernel actually has the bus: /sys/class/i2c-adapter/i2c-3
+# does not exist there even while the bus works (2026-12-07), so the name must never come back.
+! grep -q '/sys/class/i2c-adapter' "$script" || fail "the script looks at /sys/class/i2c-adapter, which is not the bus's directory on the rover"
+
 echo "pi/board-imu.sh: ok"

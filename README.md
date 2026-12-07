@@ -157,7 +157,7 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   format; its events are described in `pi/slam/messages.hpp`. `meta.txt` holds the counts (frames
   received, written and dropped, queue high water marks, IMU restarts and gaps, bytes a minute); a
   full disk drops and counts, it never stalls the camera. Its keys in `/etc/rover.conf`:
-  `slam_stream_url`, `slam_imu_dev`, `slam_imu_addr`, `slam_imu_hz`, `slam_imu_poll_ms` (the reader's poll period, 10 ms: the software bus costs CPU per bit), `slam_record_dir`, and for the
+  `slam_stream_url`, `slam_imu_dev`, `slam_imu_addr`, `slam_imu_hz`, `slam_imu_poll_ms` (the reader's poll period, 4 ms: the software bus costs CPU per bit, and 10 made the hub reset at motor starts), `slam_record_dir`, and for the
   camera front end (tracking, floor motion, gyro, head pan; built when OpenCV 5.1.0 is, `make opencv`)
   `slam_cam_focal_px`, `slam_cam_height_mm`, `slam_cam_tilt_decideg` (the last two are the owner's
   ruler measurement, 165 mm and level; a second calibration, rover-bot#39, is to come; outputs say "measured

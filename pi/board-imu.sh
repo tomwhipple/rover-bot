@@ -50,7 +50,7 @@
 # default "off": no line, the kernel's 100000). For the test (pi/test_board_imu.sh) only: BOARD_IMU_CONFIG
 # (default /boot/firmware/config.txt), BOARD_IMU_BUSFREQ (default bus 1's controller clock-frequency in
 # /proc/device-tree), BOARD_IMU_MODULES (default /etc/modules-load.d/rover-i2c.conf), BOARD_IMU_DEV (default
-# /dev/i2c-3), BOARD_IMU_ADAPTER (default /sys/class/i2c-adapter/i2c-3: it exists while the overlay's bus
+# /dev/i2c-3), BOARD_IMU_ADAPTER (default /sys/bus/i2c/devices/i2c-3: it exists while the overlay's bus
 # is registered), BOARD_IMU_OLD_DEV (default /dev/i2c-1), BOARD_IMU_PROBE (a command run with the device
 # path as $1 instead of the python probe; its exit status is the answer). With BOARD_IMU_DEV set the script
 # never calls modprobe.
@@ -63,7 +63,7 @@ DELAY_US=${BOARD_IMU_DELAY_US:-2}
 
 mods=${BOARD_IMU_MODULES:-/etc/modules-load.d/rover-i2c.conf}
 dev=${BOARD_IMU_DEV:-/dev/i2c-$BUS}
-adapter=${BOARD_IMU_ADAPTER:-/sys/class/i2c-adapter/i2c-$BUS}
+adapter=${BOARD_IMU_ADAPTER:-/sys/bus/i2c/devices/i2c-$BUS}
 olddev=${BOARD_IMU_OLD_DEV:-/dev/i2c-1}
 cfg=${BOARD_IMU_CONFIG:-/boot/firmware/config.txt}
 busfreq=${BOARD_IMU_BUSFREQ:-/proc/device-tree/soc/i2c@7e804000/clock-frequency}
