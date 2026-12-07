@@ -335,11 +335,12 @@ class ExploreService : private ExploreSink {
     if (const char* bad = limits_problem(c.limits)) return refuse_start(c, map_wire::kRefBadLimits, bad);
     char b[map_wire::kMaxText + 1];
     if (!have_cs_) return refuse_start(c, map_wire::kRefRobotUnfit, "no ControlState from the robot yet");
+    // (a latched Stop first: the controller that was driving when it came still holds its lease for a few seconds)
+    if (cs_.stopped) return refuse_start(c, map_wire::kRefStopLatched, "a Stop is latched: a person clears it by taking control");
     if (cs_.holder_id[0] != '\0') {
       std::snprintf(b, sizeof b, "control is held by %s: it is never taken from a holder", cs_.holder_id);
       return refuse_start(c, map_wire::kRefControlHeld, b);
     }
-    if (cs_.stopped) return refuse_start(c, map_wire::kRefStopLatched, "a Stop is latched: a person clears it by taking control");
     if (!have_state_ || static_cast<double>(now - state_rx_) / 1e9 > parts_.config.state_stale_s)
       return refuse_start(c, map_wire::kRefRobotUnfit, "no State from the robot");
     if (state_status_.no_link || state_status_.low_pack || !state_status_.mode_drivable())

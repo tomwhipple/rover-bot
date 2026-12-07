@@ -37,6 +37,17 @@ sim-test: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(_sim_pose_deps) ## the s
 explore-twin: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(ROVERD_BIN) $(ROVERSLAM_BIN) ## the explorer's long exploration runs on the twin (opt-in, by hand; EXPLORE_RUNS="names" picks some; output in build/explore-runs/)
 	PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 PYTHON=$(PY) ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)) sim/explore_matrix.sh build/explore-runs $(EXPLORE_RUNS)
 
+# Opt-in, by hand, not part of `make test`: one exploring run of a lived world started and watched from a console's side (the console's
+# MapControl and MapModel on the bus, no window; roverslam without --explore), to the status ENDED, the status sequence recorded
+# (rover-bot#46, robo-control#98, docs/2026-12-07-explore-control.md). Real time, 3 to 8 minutes, written under build/explore-console/.
+# CONSOLE_WORLD=doorway_lived (default) or patches_lived. Do not run it beside the gate (rover-bot#77).
+CONSOLE_WORLD ?= doorway_lived
+.PHONY: explore-console
+explore-console: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(ROVERD_BIN) $(ROVERSLAM_BIN) ## one exploring run of a lived world started from a console's side, the status sequence recorded (opt-in, by hand; CONSOLE_WORLD=doorway_lived|patches_lived; output in build/explore-console/)
+	PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
+	  $(PY) sim/console_run.py long build/explore-console/$(shell date +%Y%m%d-%H%M%S) --world $(CONSOLE_WORLD) \
+	  --roverd $(abspath $(ROVERD_BIN)) --roverslam $(abspath $(ROVERSLAM_BIN))
+
 # Opt-in, by hand, not part of `make test`: the station matcher against the twin's truth (rover-bot#45, docs/2026-12-07-match-truth.md).
 # Drives each tour on the twin MATCH_RUNS times (real time, about a minute each, MATCH_JOBS side by side) into MATCH_OUT, matches every
 # station pair of every recording with slam-match --truth, and prints the table's summary. A recording already in MATCH_OUT is not
