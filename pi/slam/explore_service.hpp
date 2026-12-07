@@ -86,7 +86,7 @@ class MapActions {
 class ExploreService : private ExploreSink {
  public:
   explicit ExploreService(const ExploreParts& parts, std::size_t bus_cap = 256, std::size_t pose_cap = 64, std::size_t out_cap = 256)
-      : parts_(parts), start_pending_(parts.start_now), bus_(bus_cap), pose_(pose_cap), out_(out_cap) {
+      : parts_(parts), start_pending_(parts.start_now), bus_(bus_cap), pose_(pose_cap), out_(out_cap), gyro_seen_(parts.config.gyro_window_s) {
     have_floors_ = parts.have_floors;
     for (int k = 0; k < 4; ++k) floors_[k] = parts.floors[k];
     std::snprintf(id_, sizeof id_, "%s", parts.config.controller_id);
