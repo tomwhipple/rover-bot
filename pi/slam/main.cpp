@@ -626,6 +626,23 @@ int main(int argc, char** argv) {
   parts.keep.keeper.rule.pan_lag_ns = parts.map.config.pan_lag_ns;
   parts.keep.keeper.rule.pan_tau_ns = static_cast<std::int64_t>(o.pan_tau_ms) * 1000000LL;
   parts.keep.keeper.cell_m = parts.map.config.cell_m;
+  // The breakaway floors (breakaway.hpp, the explorer's drive levels): a continued map restores its own; a NEW map starts from the floors of the
+  // newest saved map that has any (the rover's floor is the rover's, not one room's; an easy start sinks a floor by 0.02), so that the next run
+  // starts at the level that worked. They are saved with every revision, whether or not this run explores.
+  if (keep_on && !o.maps_dir.empty()) {
+    std::string from;
+    if (have_loaded && loaded.info.has_floors) {
+      for (int k = 0; k < 4; ++k) parts.explore.floors[k] = loaded.info.floors[k];
+      parts.explore.have_floors = true;
+      from = loaded.info.map_id;
+    } else if (last_saved_floors(o.maps_dir, parts.explore.floors, &from)) {
+      parts.explore.have_floors = true;
+    }
+    if (parts.explore.have_floors)
+      std::fprintf(stderr, "roverslam: drive floors from map %s: forward %.2f, reverse %.2f, pivot left %.2f, pivot right %.2f\n", from.c_str(),
+                   static_cast<double>(parts.explore.floors[0]), static_cast<double>(parts.explore.floors[1]),
+                   static_cast<double>(parts.explore.floors[2]), static_cast<double>(parts.explore.floors[3]));
+  }
   {
     std::FILE* bf = std::fopen("/proc/sys/kernel/random/boot_id", "r");
     char bid[80] = {};
@@ -966,10 +983,12 @@ int main(int argc, char** argv) {
   if (slam.explore() != nullptr) {
     const Explorer& ex = slam.explore()->explorer();
     const ExploreStats& es = ex.stats();
+    float fl[4];
+    ex.floors(fl);
     std::fprintf(stderr,
                  "roverslam: explore: %s (%s); path %.1f m, %llu plans (max %.1f ms), %llu legs (%llu done), %llu stations, %llu stucks, "
                  "%llu range stops, %llu map abandons, %llu lost stops, %llu pivot stalls, %llu no progress, %llu creep ticks, %llu intents; "
-                 "control messages dropped %llu\n",
+                 "control messages dropped %llu; breakaways %llu, blocked legs %llu, floors fwd %.2f rev %.2f left %.2f right %.2f\n",
                  ex.ended() ? "ended" : "did not end", ex.reason(), es.path_m, static_cast<unsigned long long>(es.plans),
                  static_cast<double>(es.plan_ns_max) / 1e6, static_cast<unsigned long long>(es.legs),
                  static_cast<unsigned long long>(es.legs_done), static_cast<unsigned long long>(es.stations),
@@ -977,7 +996,9 @@ int main(int argc, char** argv) {
                  static_cast<unsigned long long>(es.map_abandons), static_cast<unsigned long long>(es.lost_stops),
                  static_cast<unsigned long long>(es.pivot_stalls), static_cast<unsigned long long>(es.no_progress),
                  static_cast<unsigned long long>(es.creep_ticks), static_cast<unsigned long long>(es.intents),
-                 static_cast<unsigned long long>(slam.explore()->out_dropped()));
+                 static_cast<unsigned long long>(slam.explore()->out_dropped()), static_cast<unsigned long long>(es.breakaways),
+                 static_cast<unsigned long long>(es.blocked_legs), static_cast<double>(fl[0]), static_cast<double>(fl[1]),
+                 static_cast<double>(fl[2]), static_cast<double>(fl[3]));
   }
   if (slam.floor_feed() != nullptr && slam.map_worker() != nullptr && slam.map_worker()->mapper().floor() != nullptr && !o.quiet) {
     const FloorStats& fs = slam.map_worker()->mapper().floor()->stats();
@@ -994,6 +1015,15 @@ int main(int argc, char** argv) {
     const Mapper& mp = slam.map_worker()->mapper();
     FileMapSink sink(o.map_dump, mp.config().cell_m);
     dump_grid(mp, &sink);
+    // The surface and stuck layers go beside it, in the same files, in DIR/surface and DIR/stuck (not on the bus: see the record).
+    for (int layer = 0; layer < 2; ++layer) {
+      const rover::TileGrid* g = layer == 0 ? mp.surface_grid() : mp.stuck_grid();
+      if (g == nullptr || g->tiles() == 0) continue;
+      FileMapSink ls(o.map_dump + (layer == 0 ? "/surface" : "/stuck"), mp.config().cell_m);
+      g->for_each_tile([&](int tx, int ty, const std::int8_t* cells) { ls.on_tile(tx, ty, g->tile_revision(tx, ty), cells); });
+      ls.on_published(g->revision(), MapBounds());
+      if (!ls.ok()) std::fprintf(stderr, "roverslam: could not write the %s layer to %s\n", layer == 0 ? "surface" : "stuck", o.map_dump.c_str());
+    }
     if (!sink.ok()) std::fprintf(stderr, "roverslam: could not write the map to %s\n", o.map_dump.c_str());
     else if (!o.quiet) std::fprintf(stderr, "roverslam: map dump: %llu tiles, revision %llu, in %s\n", static_cast<unsigned long long>(sink.tiles_written()),
                                     static_cast<unsigned long long>(mp.grid().revision()), o.map_dump.c_str());

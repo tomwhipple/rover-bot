@@ -121,12 +121,19 @@ struct RevisionInfo {
   bool has_correction = false;                 // the correction C (map = C o odometry frame) and the match edges
   double corr_x = 0, corr_y = 0, corr_h = 0;
   std::vector<MatchRow> matches;
+  // The breakaway controller's floors, the drive level that broke the rover free per kind of move (breakaway.hpp: forward, reverse,
+  // pivot left, pivot right), and the two layers' tile counts (the layers are in surface.rvmap and stuck.rvmap beside tiles.rvmap).
+  // A manifest from before has none of these: no floors (a run then starts from the last saved ones), no layers.
+  bool has_floors = false;
+  float floors[4] = {0, 0, 0, 0};
+  std::uint32_t surface_tiles = 0, stuck_tiles = 0;
 };
 
 // A map read back: the newest revision that checked out.
 struct LoadedMap {
   RevisionInfo info;
   std::unique_ptr<TileGrid> grid;
+  std::unique_ptr<TileGrid> surface, stuck;        // the layers when the revision has them and they check out (else null, with a note)
   std::vector<std::unique_ptr<Station>> stations;  // the station objects (sweeps), in the manifest's order
   std::uint32_t revisions_refused = 0;             // newer revisions that did not check out
   std::string note;                                // why, in words
@@ -421,11 +428,15 @@ class MapDir {
 
   // The commit of a revision (the order is at the top of the file). `tiles` are the map's tiles; info.seq must be
   // the next number (open() says which) and info.tile_count is set here.
-  bool commit(RevisionInfo* info, const MapStore::TileRef* tiles, std::size_t n_tiles) {
+  // `surface` and `stuck`: the layers' tiles (null or empty: none), saved beside the map's in files of the same format.
+  bool commit(RevisionInfo* info, const MapStore::TileRef* tiles, std::size_t n_tiles, const std::vector<MapStore::TileRef>* surface = nullptr,
+              const std::vector<MapStore::TileRef>* stuck = nullptr, std::uint64_t surface_rev = 0, std::uint64_t stuck_rev = 0) {
     using namespace map_dir_detail;
     err_.clear();
     info->map_id = id_;
     info->tile_count = static_cast<std::uint32_t>(n_tiles);
+    info->surface_tiles = surface != nullptr ? static_cast<std::uint32_t>(surface->size()) : 0;
+    info->stuck_tiles = stuck != nullptr ? static_cast<std::uint32_t>(stuck->size()) : 0;
     if (!sync_dir(dir_ + "/objects")) {
       err_ = errno_text("cannot fsync", dir_ + "/objects");
       return false;
@@ -442,6 +453,16 @@ class MapDir {
       err_ = store.error();
       remove_flat_dir(tmp);
       return false;
+    }
+    for (int layer = 0; layer < 2; ++layer) {
+      const std::vector<MapStore::TileRef>* l = layer == 0 ? surface : stuck;
+      if (l == nullptr || l->empty()) continue;
+      MapStore ls;
+      if (!ls.save_tiles(l->data(), l->size(), info->cell_m, layer == 0 ? surface_rev : stuck_rev, (tmp + (layer == 0 ? "/surface.rvmap" : "/stuck.rvmap")).c_str())) {
+        err_ = ls.error();
+        remove_flat_dir(tmp);
+        return false;
+      }
     }
     const std::string text = manifest_text(*info);
     if (!atomic_write(tmp + "/manifest", text.data(), text.size(), &err_) || !sync_dir(tmp)) {
@@ -481,6 +502,8 @@ class MapDir {
     add("boot_id %s\n", r.boot_id.empty() ? "-" : r.boot_id.c_str());
     add("cell_m %.9g\n", static_cast<double>(r.cell_m));
     add("tiles %u\n", static_cast<unsigned>(r.tile_count));
+    if (r.has_floors) add("floors %.9g %.9g %.9g %.9g\n", static_cast<double>(r.floors[0]), static_cast<double>(r.floors[1]), static_cast<double>(r.floors[2]), static_cast<double>(r.floors[3]));
+    if (r.surface_tiles > 0 || r.stuck_tiles > 0) add("layers %u %u\n", static_cast<unsigned>(r.surface_tiles), static_cast<unsigned>(r.stuck_tiles));
     if (r.have_last_pose) add("last_pose %.17g %.17g %.17g\n", r.last_x, r.last_y, r.last_heading);
     for (const StationRow& s : r.stations) {
       add("station %u %.17g %.17g %.17g", static_cast<unsigned>(s.id), s.x, s.y, s.heading);
@@ -570,6 +593,22 @@ inline bool parse_manifest(const std::vector<unsigned char>& bytes, RevisionInfo
       r.cell_m = static_cast<float>(std::strtod(s, nullptr));
     } else if (k == "tiles") {
       r.tile_count = static_cast<std::uint32_t>(std::strtoul(s, nullptr, 10));
+    } else if (k == "floors") {
+      double f[4];
+      if (std::sscanf(s, "%lf %lf %lf %lf", &f[0], &f[1], &f[2], &f[3]) != 4) {
+        *why = "a floors line is wrong";
+        return false;
+      }
+      r.has_floors = true;
+      for (int c = 0; c < 4; ++c) r.floors[c] = static_cast<float>(f[c] > 0.0 && f[c] < 1.0 ? f[c] : 0.0);
+    } else if (k == "layers") {
+      unsigned a = 0, b = 0;
+      if (std::sscanf(s, "%u %u", &a, &b) != 2) {
+        *why = "a layers line is wrong";
+        return false;
+      }
+      r.surface_tiles = a;
+      r.stuck_tiles = b;
     } else if (k == "last_pose") {
       r.have_last_pose = std::sscanf(s, "%lf %lf %lf", &r.last_x, &r.last_y, &r.last_heading) == 3;
     } else if (k == "station") {
@@ -788,9 +827,27 @@ inline bool load_revision(const std::string& root, const std::string& map_id, st
       return false;
     }
   }
+  // The layers are advisory (a cost to the planner, a picture): a layer file that is missing or damaged leaves that layer empty and says
+  // so in the note, it does not make the revision unusable.
+  std::unique_ptr<TileGrid> layer_grid[2];
+  std::string layer_note;
+  for (int layer = 0; layer < 2; ++layer) {
+    const std::uint32_t want = layer == 0 ? info.surface_tiles : info.stuck_tiles;
+    if (want == 0) continue;
+    auto g = std::make_unique<TileGrid>(info.cell_m, max_tiles);
+    MapStore ls;
+    if (ls.load(g.get(), (rev + (layer == 0 ? "/surface.rvmap" : "/stuck.rvmap")).c_str()) && ls.tiles_skipped() == 0 && g->tiles() == want) {
+      layer_grid[layer] = std::move(g);
+    } else {
+      layer_note += std::string(layer_note.empty() ? "" : "; ") + (layer == 0 ? "surface" : "stuck") + " layer not loaded: " + (ls.error().empty() ? "damaged" : ls.error());
+    }
+  }
   out->info = std::move(info);
   out->grid = std::move(grid);
+  out->surface = std::move(layer_grid[0]);
+  out->stuck = std::move(layer_grid[1]);
   out->stations = std::move(stations);
+  if (!layer_note.empty()) out->note = layer_note;
   return true;
 }
 
@@ -809,7 +866,7 @@ inline bool load_map(const std::string& root, const std::string& map_id, std::si
     LoadedMap lm;
     if (load_revision(root, map_id, seq, max_tiles, &lm, &w)) {
       lm.revisions_refused = refused;
-      lm.note = note;
+      lm.note = note.empty() ? lm.note : (lm.note.empty() ? note : note + "; " + lm.note);
       *out = std::move(lm);
       return true;
     }
@@ -854,6 +911,29 @@ inline std::vector<MapSummary> list_maps(const std::string& root) {
     return a.saved_wall_ns != b.saved_wall_ns ? a.saved_wall_ns > b.saved_wall_ns : a.id > b.id;
   });
   return out;
+}
+
+// The floors (breakaway.hpp) of the newest saved map under `root` that has any: what a NEW map starts from (the floors belong to the rover and
+// the floors it lives on, not to one room; the explorer lets a floor that is too high sink by 0.02 at each start that moves at once). `from` (if
+// not null) gets that map's id. Reads only manifests, not tiles. False when no saved map has floors.
+inline bool last_saved_floors(const std::string& root, float out[4], std::string* from = nullptr) {
+  for (const MapSummary& m : list_maps(root)) {
+    for (const std::uint64_t seq : map_dir_detail::list_revisions(root + "/" + m.id)) {
+      std::vector<unsigned char> mb;
+      RevisionInfo info;
+      std::string why;
+      if (!map_dir_detail::read_whole(root + "/" + m.id + "/" + map_dir_detail::rev_name(seq) + "/manifest", &mb, std::size_t{16} << 20) ||
+          !parse_manifest(mb, &info, &why))
+        continue;
+      if (info.has_floors && (info.floors[0] > 0 || info.floors[1] > 0 || info.floors[2] > 0 || info.floors[3] > 0)) {
+        for (int k = 0; k < 4; ++k) out[k] = info.floors[k];
+        if (from != nullptr) *from = m.id;
+        return true;
+      }
+      break;  // the newest readable revision of this map has none: the next map
+    }
+  }
+  return false;
 }
 
 }  // namespace slam

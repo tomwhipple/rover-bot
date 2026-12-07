@@ -74,6 +74,7 @@
 
 #include "floor_layer.hpp"
 #include "odometry.hpp"
+#include "surface_layer.hpp"
 
 namespace rover {
 namespace slam {
@@ -142,6 +143,23 @@ struct MapConfig {
 
   // The camera's floor (floor_layer.hpp). Off unless asked: with it off the mapper is the sonar mapper, cell for cell.
   FloorConfig floor;
+
+  // The surface and stuck layers (surface_layer.hpp, docs/2026-12-07-surfaces-and-breakaway.md): two more grids of the same cells,
+  // beside the occupancy grid and never mixed into it.
+  //   surface  the motor model's gain (mean of the two sides, m/s per volt), quantised from gain_lo -> 1 to gain_hi -> 127 and blended
+  //            into the cells under the body by 1/2^surface_shift, but only from a HEALTHY frame: the pose valid, the wheels driven,
+  //            the body moving (|v| over surface_min_v), not LOST, VISION_LOST, STUCK or SLIP, the heading's sigma under
+  //            surface_max_sigma_h and the gains' sigma under surface_max_sigma_gain (the filter has learned them: its prior is 0.04)
+  //   stuck    mark_stuck(): stuck_delta added in the strip stuck_depth_m ahead of the body; a healthy frame at speed over a marked cell
+  //            takes stuck_clear off it (a mark fades when the rover has driven over it, and is halved when a saved map is loaded)
+  bool surface_layers = true;
+  BodyBox body;
+  float gain_lo = 0.02f, gain_hi = 0.20f;
+  int surface_shift = 3;
+  double surface_min_v = 0.03;
+  double surface_max_sigma_h = 0.15, surface_max_sigma_gain = 0.03;
+  int stuck_delta = 40, stuck_clear = 6;
+  float stuck_depth_m = 0.15f;
 };
 
 // The filter's pose at one frame, the part the mapper needs.
@@ -158,6 +176,8 @@ struct PoseIn {
   double v = 0;
   bool driven = false;
   double cov[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  // The motor model's gains and their uncertainty, for the surface layer (0 gain: none; the stand-ins of the tests leave them 0).
+  double gain_l = 0, gain_r = 0, sigma_gain = 0;
 };
 
 inline PoseIn pose_from(const OdomOut& o) {
@@ -175,6 +195,9 @@ inline PoseIn pose_from(const OdomOut& o) {
   p.v = o.v;
   p.driven = o.driven;
   for (int k = 0; k < 9; ++k) p.cov[k] = o.pose_cov[k];
+  p.gain_l = o.gain_l;
+  p.gain_r = o.gain_r;
+  p.sigma_gain = std::fmax(o.sigma_gain_l, o.sigma_gain_r);
   return p;
 }
 
@@ -209,6 +232,7 @@ struct MapStats {
   std::uint64_t dropped_pending = 0;   // readings lost because the pose never came and the ring wrapped
   std::uint64_t tiles_refused = 0;     // a tile was needed and max_tiles were in use
   std::uint64_t cells_changed = 0;
+  std::uint64_t surface_stamps = 0, surface_skipped = 0, stuck_marks = 0;  // the surface layer: frames stamped and frames not healthy; stuck marks made
   std::int64_t ns_sum = 0, ns_max = 0;  // per applied reading, when a clock was given
   std::uint64_t timed = 0;
 };
@@ -226,6 +250,10 @@ class Mapper {
       floor_.reset(new FloorLayer(cfg_.floor));
       fp_.reset(new FloorPend[kFloorPending]);
     }
+    if (cfg_.surface_layers) {
+      surface_.reset(new TileGrid(cfg_.cell_m, cfg_.max_tiles));
+      stuck_.reset(new TileGrid(cfg_.cell_m, cfg_.max_tiles));
+    }
     // Nested layers need to be widest first: sort by width (insertion, at most four).
     for (int i = 1; i < cfg_.n_layers; ++i)
       for (int j = i; j > 0 && cfg_.layers[j].half_deg > cfg_.layers[j - 1].half_deg; --j) std::swap(cfg_.layers[j], cfg_.layers[j - 1]);
@@ -241,7 +269,33 @@ class Mapper {
 
   // The filter's pose at a frame, in time order (an earlier time than the last is refused).
   void on_pose(const PoseIn& p) {
+    if (surface_) stamp_layers(p);
     if (poses_.push(p.t_ns, p)) drain(false);
+  }
+
+  // ---- the surface and stuck layers ----
+  // Both are the mapper's own grids (the same cell size as the occupancy grid; null with MapConfig::layers off). Written here, on the
+  // thread that feeds the mapper; read by the explorer's planner on that thread, saved by the keeper on it, and (not yet) put on the bus.
+  const TileGrid* surface_grid() const { return surface_.get(); }
+  const TileGrid* stuck_grid() const { return stuck_.get(); }
+  // A leg ended STUCK or blocked with the body's front at (x, y) facing `heading` (the map's frame): marks the strip ahead.
+  void mark_stuck(double x, double y, double heading) {
+    if (!stuck_) return;
+    if (stamp_stuck(*stuck_, x, y, heading, cfg_.body, cfg_.stuck_depth_m, cfg_.stuck_delta) > 0) ++stats_.stuck_marks;
+  }
+  // A saved map's layers (null: none): its cells become this run's; the stuck marks are halved (a mark is a guess about an obstacle
+  // that may have moved, so a map that is loaded again trusts it half as much), the surface is taken as it was.
+  bool load_layers(const TileGrid* surface, const TileGrid* stuck) {
+    bool ok = true;
+    if (surface_ && surface != nullptr && surface->cell_m() == surface_->cell_m() && surface_->tiles() == 0)
+      surface->for_each_tile([&](int tx, int ty, const std::int8_t* cells) { ok = surface_->load_tile(tx, ty, cells, surface->tile_revision(tx, ty)) && ok; });
+    if (stuck_ && stuck != nullptr && stuck->cell_m() == stuck_->cell_m() && stuck_->tiles() == 0)
+      stuck->for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
+        std::int8_t half[TileGrid::kTileCells];
+        for (std::size_t i = 0; i < TileGrid::kTileCells; ++i) half[i] = static_cast<std::int8_t>(cells[i] > 0 ? (cells[i] + 1) / 2 : 0);
+        ok = stuck_->load_tile(tx, ty, half, stuck->tile_revision(tx, ty)) && ok;
+      });
+    return ok;
   }
 
   // One State: its time on the boot clock, and the pan angle and the range it carried (either may be absent).
@@ -376,6 +430,21 @@ class Mapper {
 
  private:
   static constexpr double kPi = 3.14159265358979323846;
+
+  // The body's grip into the cells under it, and the marks it has driven over out of the stuck layer, from a healthy frame only.
+  void stamp_layers(const PoseIn& p) {
+    const bool gains = p.gain_l > 0.0 && p.gain_r > 0.0;
+    const bool healthy = p.valid && p.driven && gains && std::fabs(p.v) >= cfg_.surface_min_v &&
+                         (p.flags & (kFlagLost | kFlagVisionLost | kFlagStuck | kFlagSlip)) == 0 &&
+                         std::sqrt(std::fmax(p.var_h, 0.0)) <= cfg_.surface_max_sigma_h && p.sigma_gain <= cfg_.surface_max_sigma_gain;
+    if (!healthy) {
+      ++stats_.surface_skipped;
+      return;
+    }
+    const std::int8_t q = quantise_gain(static_cast<float>(0.5 * (p.gain_l + p.gain_r)), cfg_.gain_lo, cfg_.gain_hi);
+    if (stamp_surface(*surface_, p.x, p.y, p.heading, cfg_.body, q, cfg_.surface_shift) > 0) ++stats_.surface_stamps;
+    if (stuck_ && p.v > 0) unstamp_stuck(*stuck_, p.x, p.y, p.heading, cfg_.body, cfg_.stuck_clear);
+  }
 
   static constexpr int kMaxRun = 160;  // 8 s of readings; a longer run is closed unplaced
   struct RunPt {
@@ -921,6 +990,7 @@ class Mapper {
 
   MapConfig cfg_;
   std::unique_ptr<TileGrid> sonar_;
+  std::unique_ptr<TileGrid> surface_, stuck_;  // the layers (MapConfig::layers)
   std::unique_ptr<FloorLayer> floor_;
   std::unique_ptr<FloorPend[]> fp_;
   FloorObserver* floor_observer_ = nullptr;

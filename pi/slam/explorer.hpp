@@ -39,9 +39,17 @@
 //   pose or State     no pose for 0.4 s or no State for 0.5 s zeroes motion; 5 s of it ends the run
 //   limits            max_run_s (600) of run time and max_path_m (40) of path ends the run; the area is a box (box_*, in
 //                     the map frame, origin where the rover started): nothing outside it is planned
-//   pivots            level between pivot_min_level (0.40) and pivot_cap_level (0.55: the camera loses track above
-//                     about that); stalled 0.8 s with under 3 deg of turn raises the level by 0.05, per direction, up
-//                     to the cap; stalled at the cap for 3 s abandons the leg
+//   breakaway         every level the explorer asks for goes through the breakaway controller (breakaway.hpp), per kind of
+//                     move (forward, reverse, pivot left, pivot right): the level is raised while it is asked for and the
+//                     rover is not seen to move, never above the kind's cap (forward and reverse max_pwm / 150 = 0.73,
+//                     pivots pivot_cap_level 0.55: the camera loses track above about that), and the level that broke
+//                     the rover free is remembered and started from next time (floors(), set_floors(): saved with the map).
+//                     "Moving" is the odometry filter's speed over move_v_mps (0.03) for a forward or reverse drive, its
+//                     turn rate over move_w_rps (0.07) the right way for a pivot, on move_frames (2) pose frames in a row,
+//                     and the filter not saying STUCK. A leg ends the way a STUCK leg did (stop, back off, mark, sweep, plan)
+//                     when the controller says blocked (at its cap and still for blocked_s), or the filter says STUCK
+//                     with the level at the cap, or STUCK for stuck_backstop_s whatever the level; a pivot that is blocked
+//                     ends the same way (the mark is across the heading it could not turn to).
 //   aborted legs      6 legs in a row that did not reach their end (range stop, map changed, stalled) end the run
 #ifndef ROVER_SLAM_EXPLORER_HPP
 #define ROVER_SLAM_EXPLORER_HPP
@@ -54,6 +62,7 @@
 #include <memory>
 
 #include "../vision/grid.hpp"
+#include "breakaway.hpp"
 #include "explore_wire.hpp"
 #include "frame_result.hpp"
 #include "grid_planner.hpp"
@@ -97,6 +106,9 @@ class ExploreSink {
   virtual void home() = 0;
   virtual void intent(double linear, double angular, double pan_deg) = 0;
   virtual void log(const char* /*line*/) {}
+  // A leg ended STUCK or blocked at this pose (the map's frame): the body's front is at `heading` (a blocked pivot: the heading it
+  // could not turn to). The owner of the map's stuck layer (mapper.hpp) marks the strip ahead; `pivot` says it was a pivot.
+  virtual void stuck_mark(double /*x*/, double /*y*/, double /*heading*/, bool /*pivot*/) {}
 };
 
 struct ExploreConfig {
@@ -125,11 +137,7 @@ struct ExploreConfig {
   double pivot_level = 0.45;
   double pivot_min_level = 0.40;
   double pivot_cap_level = 0.55;
-  double pivot_step = 0.05;
   double turn_tol_deg = 6;
-  double pivot_check_s = 0.8;
-  double pivot_stall_deg = 3;
-  double pivot_fail_s = 3.0;
   double pivot_settle_s = 0.35;
   int pivot_tries = 5;
   double face_min_deg = 25;  // at a leg's end it faces its frontier when the bearing is further off than this
@@ -177,12 +185,23 @@ struct ExploreConfig {
   double home_wait_s = 4;
   double intent_period_s = 0.05;
 
+  // Breakaway (breakaway.hpp): the level is raised while a move is asked for and not seen. The caps are the kinds' own (forward and
+  // reverse: max_pwm over the firmware's, pivots: pivot_cap_level); `ba` carries the timing (wait 0.40 s, then 0.05 every 0.20 s,
+  // blocked after 1.0 s at the cap) and its own caps are overwritten from these.
+  BreakawayParams ba;
+  double move_v_mps = 0.03;      // "moving" forward or back: the filter's speed over this, half the creep (0.06) and under the fits' 0.04
+  double move_w_rps = 0.07;      // "moving" in a pivot: the filter's turn rate over this (4 deg/s: the old stall check's 3 deg in 0.8 s)
+  int move_frames = 2;           // pose frames in a row (about 0.13 s at 15 a second): one noisy frame neither starts nor stops a count
+  double stuck_backstop_s = 4.0; // the filter's STUCK this long ends a leg whatever the level (it cannot be at the cap and unseen forever)
+
   PlanParams plan;
 };
 
 struct ExploreStats {
   std::uint64_t plans = 0, legs = 0, legs_done = 0, stations = 0, stucks = 0, range_stops = 0, map_abandons = 0,
                 lost_stops = 0, pivot_stalls = 0, no_progress = 0, intents = 0, creep_ticks = 0, frame_changes = 0, frame_replans = 0;
+  std::uint64_t blocked_legs = 0;     // drive legs given up because the controller said blocked, or STUCK at the cap (a share of `stucks`)
+  std::uint64_t breakaways = 0;       // drives in which the level was raised and the rover then moved (a floor was learned)
   std::int64_t plan_ns_sum = 0, plan_ns_max = 0;
   double path_m = 0;
 };
@@ -198,8 +217,24 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const double cell = 0.05;
     max_cells_ = static_cast<std::size_t>(std::ceil(std::max(cfg_.box_x1 - cfg_.box_x0, cfg_.box_y1 - cfg_.box_y0) / cell)) + 4;
     planner_.reset(new GridPlanner(max_cells_, max_cells_, 32, 4096));
-    floor_[0] = floor_[1] = cfg_.pivot_min_level;
+    BreakawayParams bp = cfg_.ba;
+    bp.cap[static_cast<int>(MoveKind::kForward)] = bp.cap[static_cast<int>(MoveKind::kReverse)] =
+        static_cast<float>(cfg_.max_pwm / cfg_.pwm_max_firmware);
+    bp.cap[static_cast<int>(MoveKind::kPivotLeft)] = bp.cap[static_cast<int>(MoveKind::kPivotRight)] = static_cast<float>(cfg_.pivot_cap_level);
+    ba_ = Breakaway(bp);
+    cap_fwd_ = static_cast<double>(bp.cap[0]);
   }
+
+  // The floors the breakaway controller has learned (forward, reverse, pivot left, pivot right), for saving with the map, and
+  // the ones a run starts from (restored from the map, or from the last saved ones).
+  void floors(float out[kMoveKinds]) const {
+    for (std::size_t k = 0; k < kMoveKinds; ++k) out[k] = ba_.floor_of(static_cast<MoveKind>(k));
+  }
+  void set_floors(const float in[kMoveKinds]) {
+    for (std::size_t k = 0; k < kMoveKinds; ++k) ba_.set_floor(static_cast<MoveKind>(k), in[k]);
+  }
+  // The map's surface and stuck layers (mapper.hpp), read by the planner as a soft cost (grid_planner.hpp). Null: no cost.
+  void set_layers(const TileGrid* surface, const TileGrid* stuck) { planner_->set_layers(surface, stuck); }
 
   void set_clock(ClockFn c) { clock_ = c; }
 
@@ -209,6 +244,12 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       const double d = std::hypot(p.x - pose_.x, p.y - pose_.y);
       if (d < 0.5) stats_.path_m += d;
     }
+    // "Moving", per kind of move, counted in frames: the filter's own speed and turn rate against the thresholds, the filter not
+    // saying STUCK (it zeroes v and w while it does; the flag is what says the camera, the gyro and the sonar agree on rest).
+    const bool ok = p.valid && !(p.flags & kFlagStuck);
+    const bool seen[kMoveKinds] = {ok && p.v > cfg_.move_v_mps, ok && p.v < -cfg_.move_v_mps, ok && p.w > cfg_.move_w_rps,
+                                   ok && p.w < -cfg_.move_w_rps};
+    for (std::size_t k = 0; k < kMoveKinds; ++k) mv_frames_[k] = seen[k] ? mv_frames_[k] + 1 : 0;
     pose_ = p;
     pose_rx_ = now;
     have_pose_ = true;
@@ -263,14 +304,15 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return n[static_cast<int>(p)];
   }
   // The last command it computed (what the next Intent carries).
-  double cmd_linear() const { return cmd_lin_; }
-  double cmd_angular() const { return cmd_ang_; }
+  double cmd_linear() const { return out_lin_; }  // what the next Intent carries: the level asked, with the breakaway controller's raise
+  double cmd_angular() const { return out_ang_; }
   double cmd_pan() const { return cmd_pan_; }
   // The leg being driven (for the tests and the trace).
   const Leg& leg() const { return leg_; }
   const ExplorePose& last_pose() const { return pose_; }
   double range_cm() const { return have_range_ ? range_cm_ : 0.0; }
-  double pivot_floor(bool left) const { return floor_[left ? 1 : 0]; }
+  double pivot_floor(bool left) const { return static_cast<double>(ba_.floor_of(left ? MoveKind::kPivotLeft : MoveKind::kPivotRight)); }
+  bool blocked_now() const { return ba_.blocked(); }
 
   // Stops it from outside (a signal): the same as a limit.
   void request_end(std::int64_t now, const char* why) {
@@ -309,6 +351,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       case Phase::kFinish: finishing_tick(now); break;
       default: active_tick(now, grid); break;
     }
+    shape(now);
     emit(now);
   }
 
@@ -335,17 +378,65 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
   void zero() { set_cmd(0, 0, cmd_pan_); }
 
+  // The level asked (cmd_lin_, cmd_ang_) through the breakaway controller, once per tick, off the camera's path, with no allocation:
+  // what goes out is out_lin_ and out_ang_. A drive's level goes up by what the controller adds, on both wheels; a pivot's and a
+  // reverse's level is replaced by the controller's. Nothing asked (or not driving) ends the controller's drive.
+  void shape(std::int64_t now) {
+    const double dt = ba_last_ != 0 ? since(now, ba_last_) : 0.0;
+    ba_last_ = now;
+    MoveKind kind = MoveKind::kForward;
+    double asked = 0.0;
+    if (holding_ && phase_ == Phase::kDrive && cmd_lin_ > 0) {
+      kind = MoveKind::kForward;
+      asked = cmd_lin_;
+    } else if (holding_ && phase_ == Phase::kBackoff && cmd_lin_ < 0) {
+      kind = MoveKind::kReverse;
+      asked = -cmd_lin_;
+    } else if (holding_ && phase_ == Phase::kTurn && cmd_lin_ == 0 && cmd_ang_ != 0) {
+      kind = cmd_ang_ > 0 ? MoveKind::kPivotLeft : MoveKind::kPivotRight;
+      asked = std::fabs(cmd_ang_);
+    }
+    if (!(asked > 0.0)) {
+      ba_.tick(kind, 0.0f, false, static_cast<float>(dt));
+      out_lin_ = cmd_lin_;
+      out_ang_ = cmd_ang_;
+      at_cap_ = false;
+      boosted_ = false;
+      return;
+    }
+    const bool moving = mv_frames_[static_cast<std::size_t>(kind)] >= cfg_.move_frames;
+    const double applied = static_cast<double>(ba_.tick(kind, static_cast<float>(asked), moving, static_cast<float>(dt)));
+    const double cap = static_cast<double>(ba_cap(kind));
+    at_cap_ = applied >= cap - 1e-4;
+    if (applied > asked + 1e-4 && !moving) boosted_ = true;
+    if (moving && boosted_) {
+      boosted_ = false;
+      ++stats_.breakaways;
+      note("explore: broke away at level %.2f (asked %.2f)", applied, asked);
+    }
+    switch (kind) {
+      case MoveKind::kForward: out_lin_ = cmd_lin_ + (applied - asked); out_ang_ = cmd_ang_; break;
+      case MoveKind::kReverse: out_lin_ = -applied; out_ang_ = cmd_ang_; break;
+      case MoveKind::kPivotLeft: out_lin_ = 0; out_ang_ = applied; break;
+      case MoveKind::kPivotRight: out_lin_ = 0; out_ang_ = -applied; break;
+    }
+  }
+  float ba_cap(MoveKind k) const {
+    return (k == MoveKind::kPivotLeft || k == MoveKind::kPivotRight) ? static_cast<float>(cfg_.pivot_cap_level) : static_cast<float>(cap_fwd_);
+  }
+
   // The Intent stream: every intent_period_s while we hold control (or are asking to), nothing otherwise.
   void emit(std::int64_t now) {
     if (!holding_ || phase_ == Phase::kEnded) return;
     if (last_intent_ != 0 && since(now, last_intent_) < cfg_.intent_period_s - 0.004) return;
     last_intent_ = now;
     ++stats_.intents;
-    sink_->intent(cmd_lin_, cmd_ang_, cmd_pan_);
+    sink_->intent(out_lin_, out_ang_, cmd_pan_);
   }
 
   void end_now(const char* why) {
     set_cmd(0, 0, 0);
+    out_lin_ = out_ang_ = 0;
     holding_ = false;
     phase_ = Phase::kEnded;
     std::snprintf(reason_, sizeof reason_, "%s", why);
@@ -658,9 +749,6 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     after_ = after;
     turn_step_ = 0;
     turn_tries_ = 0;
-    turn_ref_heading_ = pose_.heading;
-    turn_ref_t_ = now;
-    stalled_at_cap_ = 0;
     set_cmd(0, 0, 0);
   }
 
@@ -677,8 +765,6 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         return abandon_leg(now);
       }
       turn_step_ = 0;
-      turn_ref_heading_ = pose_.heading;
-      turn_ref_t_ = now;
     }
     const double coast = std::max(0.7 * tol, std::fabs(pose_.w) * 0.12);
     if (std::fabs(err) <= coast) {
@@ -687,29 +773,28 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       set_cmd(0, 0, 0);
       return;
     }
-    const int dir = err > 0 ? 1 : 0;  // 1 = to the left
-    double level = std::fabs(err) > 20.0 * kPi / 180.0 ? std::max(cfg_.pivot_level, floor_[dir]) : floor_[dir];
+    // The level asked; shape() raises it while the rover is not seen to turn (the floor learned for this direction is the base), up to
+    // the cap. At the cap and still for blocked_s it cannot turn here: back off, and mark the way it wanted to face.
+    double level = std::fabs(err) > 20.0 * kPi / 180.0 ? cfg_.pivot_level : cfg_.pivot_min_level;
     level = std::min(level, cfg_.pivot_cap_level);
-    // Stalled? (no turn in a check's time: raise the level, per direction, up to the cap)
-    if (since(now, turn_ref_t_) >= cfg_.pivot_check_s) {
-      if (std::fabs(wrap(pose_.heading - turn_ref_heading_)) < cfg_.pivot_stall_deg * kPi / 180.0) {
-        if (floor_[dir] + 1e-9 < cfg_.pivot_cap_level) {
-          floor_[dir] = std::min(cfg_.pivot_cap_level, floor_[dir] + cfg_.pivot_step);
-          level = std::min(std::max(level, floor_[dir]), cfg_.pivot_cap_level);
-          note("explore: pivot stalled: level %.2f", floor_[dir]);
-        } else {
-          stalled_at_cap_ += cfg_.pivot_check_s;
-          if (stalled_at_cap_ >= cfg_.pivot_fail_s) {
-            ++stats_.pivot_stalls;
-            note("explore: pivot stalled at the cap: leg abandoned");
-            return abandon_leg(now);
-          }
-        }
-      }
-      turn_ref_heading_ = pose_.heading;
-      turn_ref_t_ = now;
+    if (ba_.blocked()) {
+      ++stats_.pivot_stalls;
+      ++stats_.blocked_legs;
+      note("explore: pivot blocked at the cap: backing off and marking the way it could not turn to");
+      return give_up_here(now, turn_target_, true);
     }
     set_cmd(0, err > 0 ? level : -level, 0);
+  }
+
+  // A leg ended STUCK or blocked: stop, back off, mark a no-go across `heading` (and the map's stuck layer), then sweep and plan again.
+  void give_up_here(std::int64_t now, double heading, bool pivot) {
+    ++stats_.stucks;
+    mark_stuck(heading);
+    sink_->stuck_mark(pose_.x, pose_.y, heading, pivot);
+    if (stats_.stucks > static_cast<std::uint64_t>(cfg_.max_stucks)) return begin_finish(now, "stuck too often");
+    phase_ = Phase::kBackoff;
+    t_phase_ = now;
+    set_cmd(0, 0, 0);
   }
 
   void turned(std::int64_t now) {
@@ -794,16 +879,22 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
   void drive(std::int64_t now, const TileGrid& grid) {
-    // STUCK: back off, mark, sweep.
+    // STUCK or blocked: back off, mark, sweep. STUCK (the filter: wheels driven, nothing moves) is not the end of the leg while the
+    // breakaway controller still has room to raise the level: on carpet the rover is "stuck" at the level that does not move it, and
+    // the next step of the ladder does. It is when the level is at its cap (STUCK and at the cap, or the controller's blocked: at the
+    // cap and still for blocked_s), or when STUCK has held for stuck_backstop_s whatever the level.
     if (pose_.flags & kFlagStuck) {
-      ++stats_.stucks;
-      mark_stuck();
-      note("explore: STUCK: backing off and marking the way ahead (stuck %.0f)", static_cast<double>(stats_.stucks));
-      if (stats_.stucks > static_cast<std::uint64_t>(cfg_.max_stucks)) return begin_finish(now, "stuck too often");
-      phase_ = Phase::kBackoff;
-      t_phase_ = now;
-      set_cmd(0, 0, 0);
-      return;
+      if (stuck_since_ == 0) stuck_since_ = now;
+    } else {
+      stuck_since_ = 0;
+    }
+    const bool stuck = (pose_.flags & kFlagStuck) != 0;
+    if (ba_.blocked() || (stuck && at_cap_) || (stuck && since(now, stuck_since_) >= cfg_.stuck_backstop_s)) {
+      if (ba_.blocked() || at_cap_) ++stats_.blocked_legs;
+      if (ba_.blocked()) note("explore: STUCK (blocked at the level cap): backing off and marking the way ahead (stuck %.0f)", static_cast<double>(stats_.stucks + 1));
+      else note("explore: STUCK: backing off and marking the way ahead (stuck %.0f)", static_cast<double>(stats_.stucks + 1));
+      stuck_since_ = 0;
+      return give_up_here(now, pose_.heading, false);
     }
     const double ux = std::cos(leg_hdg_), uy = std::sin(leg_hdg_);
     const double px = pose_.x - leg_sx_, py = pose_.y - leg_sy_;
@@ -899,8 +990,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     begin_station(now, false);
   }
 
-  void mark_stuck() {
-    const double ux = std::cos(pose_.heading), uy = std::sin(pose_.heading);
+  void mark_stuck(double heading) {
+    const double ux = std::cos(heading), uy = std::sin(heading);
     const double cx = pose_.x + ux * cfg_.stuck_mark_ahead_m, cy = pose_.y + uy * cfg_.stuck_mark_ahead_m;
     NoGo g;
     g.ax = static_cast<float>(cx - uy * cfg_.stuck_mark_half_m);
@@ -1006,16 +1097,23 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int range_in_row_ = 0;  // sonar stops since a leg was last driven to its end
 
   // turning
-  double turn_target_ = 0, turn_ref_heading_ = 0, stalled_at_cap_ = 0;
-  std::int64_t turn_ref_t_ = 0, t_settle_ = 0;
+  double turn_target_ = 0;
+  std::int64_t t_settle_ = 0;
   int turn_step_ = 0, turn_tries_ = 0;
   After after_ = After::kDrive;
-  double floor_[2];  // the pivot level each direction needed: [0] right, [1] left
 
   // driving
-  std::int64_t drive_ref_t_ = 0, corridor_t_ = 0;
+  std::int64_t drive_ref_t_ = 0, corridor_t_ = 0, stuck_since_ = 0;
   double drive_ref_prog_ = 0;
   int stop_count_ = 0;
+
+  // the breakaway controller (shape()), and what feeds it
+  Breakaway ba_;
+  double cap_fwd_ = 0.73;
+  int mv_frames_[kMoveKinds] = {0, 0, 0, 0};  // consecutive pose frames seen moving, per kind
+  std::int64_t ba_last_ = 0;
+  double out_lin_ = 0, out_ang_ = 0;           // what goes out: the level asked with the controller's raise
+  bool at_cap_ = false, boosted_ = false;
 };
 
 }  // namespace slam

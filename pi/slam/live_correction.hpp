@@ -85,7 +85,9 @@ class LiveCorrector {
 
   // The grid redrawn from every station's sweep at its graph pose, adopted by `live`. False when it did not fit.
   bool redraw(Mapper* live) {
-    std::unique_ptr<Mapper> fresh(new Mapper(map_cfg_));
+    MapConfig fresh_cfg = map_cfg_;
+    fresh_cfg.surface_layers = false;  // the redraw is of the occupancy grid; the surface and stuck layers are not redrawn
+    std::unique_ptr<Mapper> fresh(new Mapper(fresh_cfg));
     constexpr std::int64_t kGap = 200000000000LL;  // 200 s between stations: the mapper never joins two
     for (std::size_t k = 0; k < stations_.size(); ++k) {
       const Station& s = *stations_[k];

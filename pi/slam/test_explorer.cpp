@@ -52,11 +52,14 @@ struct Sink : ExploreSink {
   void take() override { ++takes; order.push_back("take"); }
   void release() override { ++releases; order.push_back("release"); }
   void home() override { ++homes; order.push_back("home"); }
+  double max_level = 0, max_pivot_level = 0;  // the largest mean level and pivot level that went out
   void intent(double l, double a, double p) override {
     ++intents;
     lin = l;
     ang = a;
     pan = p;
+    if (std::fabs(l) > max_level) max_level = std::fabs(l);
+    if (l == 0 && std::fabs(a) > max_pivot_level) max_pivot_level = std::fabs(a);
     if (last_intent_t != 0) {
       const std::int64_t g = now - last_intent_t;
       if (g > max_gap) max_gap = g;
@@ -65,6 +68,11 @@ struct Sink : ExploreSink {
     last_intent_t = now;
   }
   void log(const char* s) override { log_lines.push_back(s); }
+  int stuck_marks = 0, pivot_marks = 0;
+  void stuck_mark(double, double, double, bool pivot) override {
+    ++stuck_marks;
+    if (pivot) ++pivot_marks;
+  }
   bool logged(const char* sub) const {
     for (const auto& l : log_lines)
       if (l.find(sub) != std::string::npos) return true;
@@ -93,6 +101,11 @@ struct Plant {
   double mismatch = 0.0;          // left wheel (1 + mismatch) of the nominal, right (1 - mismatch)
   double curve = 0.97;            // the right wheel's extra factor: it curves to the right
   double stall_left = 0, stall_right = 0;  // PWM under which a wheel does not turn on a pivot (0 = none)
+  double stall_fwd = 0;                    // PWM under which a wheel does not turn driving straight (carpet: 0 = none); the filter says STUCK
+                                           // after stuck_after_s of the wheels driven and the body still, as the real one does (0.75 s)
+  double stuck_after_s = 0.75;
+  double still_drive_s = 0;
+  double stall_s_total = 0, stall_s_max = 0, stall_run = 0;  // driven and still (a stall), seconds, in total, the longest, the current
   double body_r = 0.10;
   // what the filter says (truth plus the bias a gyro-less filter has; zero here)
   std::uint32_t flags = 0;
@@ -140,7 +153,7 @@ struct Plant {
     const double l = std::max(-150.0, std::min(150.0, (lin - ang) * 150.0));
     const double r = std::max(-150.0, std::min(150.0, (lin + ang) * 150.0));
     auto speed = [&](double pwm, double g, double stall) {
-      if (pwm == 0 || std::fabs(pwm) < stall) return 0.0;
+      if (pwm == 0 || std::fabs(pwm) < std::max(stall, stall_fwd)) return 0.0;
       const double volts = (pack - 2.6) * std::fabs(pwm) / 255.0;
       const double v = g * std::max(0.0, volts - deadband);
       return pwm > 0 ? v : -v;
@@ -191,10 +204,22 @@ struct Plant {
     // STUCK as the filter raises it: driven forward and not moving for a second
     const bool driving_fwd = !timed_out && cmd_lin > 0.2;
     if (driving_fwd && blocked_s > 1.0) flags |= kFlagStuck;
+    // the wheels driven (any way) and the body not moving: a stall; the filter calls it STUCK after stuck_after_s
+    const bool driven = !timed_out && (std::fabs(cmd_lin) > 0.05 || std::fabs(cmd_ang) > 0.05);
+    if (driven && std::fabs(v) < 0.005 && std::fabs(w) < 0.01 && !(cmd_lin == 0 && std::fabs(cmd_ang) < 0.3)) {
+      still_drive_s += dt;
+      stall_run += dt;
+      stall_s_total += dt;
+      if (stall_run > stall_s_max) stall_s_max = stall_run;
+      if (stall_fwd > 0 && cmd_lin > 0.2 && still_drive_s > stuck_after_s) flags |= kFlagStuck;
+    } else {
+      still_drive_s = 0;
+      stall_run = 0;
+    }
     if (!driving_fwd && std::fabs(v) < 1e-6) {
       since_forward += dt;
     }
-    if ((flags & kFlagStuck) && (cmd_lin < 0 || !driving_fwd)) flags &= ~static_cast<std::uint32_t>(kFlagStuck);
+    if ((flags & kFlagStuck) && (cmd_lin < 0 || !driving_fwd || std::fabs(v) > 0.02)) flags &= ~static_cast<std::uint32_t>(kFlagStuck);
   }
   double last_v = 0, last_w = 0;
 };
@@ -623,10 +648,167 @@ void pivot_floor_test() {
   check(r.ex->pivot_floor(true) > 0.40 + 1e-9, "the left pivot level rose above the start", r.ex->pivot_floor(true), 0.40);
   check(r.ex->stats().legs_done >= 3, "legs were driven with the stall floor", static_cast<double>(r.ex->stats().legs_done), 3);
   check(r.ex->pivot_floor(true) <= 0.55 + 1e-9 && r.ex->pivot_floor(false) <= 0.55 + 1e-9, "no pivot level over the cap 0.55");
-  check(r.ex->pivot_floor(false) <= r.ex->pivot_floor(true) + 1e-9, "the easier direction needed no more than the harder one");
-  double lo = 1.0;
-  for (const auto& l : r.sink.log_lines) (void)l;
-  (void)lo;
+  check(r.sink.max_pivot_level <= 0.55 + 1e-6, "no pivot level went out over the cap", r.sink.max_pivot_level, 0.55);
+  // the left pivot needs 76 PWM (0.507): the floor learned for it is a ladder step that moved the plant, so at least 0.507
+  check(r.ex->pivot_floor(true) >= 0.45, "the left floor is what moved it", r.ex->pivot_floor(true), 0.45);
+}
+
+// The planner's soft cost from the stuck and surface layers: a mark makes a way dearer, never impossible (a corridor with a saturated mark across
+// it is still planned through), a second lane without a mark is preferred to the marked one, and known-good floor is cheaper than floor nobody has
+// driven on.
+void layer_cost_test() {
+  GridPlanner gp(80, 80, 32, 4096);
+  const PlanParams pp;
+  auto room = [&](rover::TileGrid* g, bool partition) {
+    for (int cy = -4; cy < 45; ++cy)
+      for (int cx = -4; cx < 64; ++cx) {
+        const bool inside = cx >= 0 && cx < 60 && cy >= 0 && cy < 40;
+        const bool wall_cell = !inside && cx < 60 && cx >= -4;  // the east side stays unknown
+        if (inside) g->add(cx, cy, -30);
+        else if (wall_cell) g->add(cx, cy, 30);
+      }
+    if (partition)  // x 1.0 to 2.0 m, y 0.95 to 1.05 m: two lanes
+      for (int cx = 20; cx < 40; ++cx)
+        for (int cy = 19; cy <= 20; ++cy) g->add(cx, cy, 60);
+  };
+  CellRect rect;
+  rect.min_cx = 0;
+  rect.min_cy = 0;
+  rect.max_cx = 59;
+  rect.max_cy = 39;
+  {  // one corridor: a saturated mark across it
+    rover::TileGrid g(0.05f, 64), stuck(0.05f, 64);
+    room(&g, false);
+    GridPlanner::Status s0 = gp.plan(g, rect, 0.3, 1.0, pp, nullptr, 0, nullptr, 0);
+    const std::int32_t c0 = gp.goal_cost();
+    for (int cx = 28; cx < 32; ++cx)
+      for (int cy = 0; cy < 40; ++cy) stuck.add(cx, cy, 127);
+    gp.set_layers(nullptr, &stuck);
+    GridPlanner::Status s1 = gp.plan(g, rect, 0.3, 1.0, pp, nullptr, 0, nullptr, 0);
+    const std::int32_t c1 = gp.goal_cost();
+    gp.set_layers(nullptr, nullptr);
+    check(s0 == GridPlanner::kOk && s1 == GridPlanner::kOk, "a corridor with a saturated stuck mark across it is still planned through", s1, 0);
+    check(c1 > c0 + 4 * pp.stuck_cost_max - 20 && c1 <= c0 + 4 * pp.stuck_cost_max + 20, "and the mark costs its band's cells, capped, no more",
+          static_cast<double>(c1 - c0), 4.0 * pp.stuck_cost_max);
+  }
+  {  // two lanes: the one with the mark is avoided
+    rover::TileGrid g(0.05f, 64), stuck(0.05f, 64);
+    room(&g, true);
+    gp.plan(g, rect, 0.3, 1.0, pp, nullptr, 0, nullptr, 0);
+    Leg plain_leg;
+    check(gp.leg(0.3, 1.0, 1.0, &plain_leg), "a leg is found with no marks");
+    for (int cx = 24; cx < 28; ++cx)
+      for (int cy = 14; cy < 19; ++cy) stuck.add(cx, cy, 127);  // the south lane
+    gp.set_layers(nullptr, &stuck);
+    gp.plan(g, rect, 0.3, 1.0, pp, nullptr, 0, nullptr, 0);
+    Leg marked_leg;
+    check(gp.leg(0.3, 1.0, 1.0, &marked_leg), "a leg is found with the south lane marked");
+    gp.set_layers(nullptr, nullptr);
+    check(marked_leg.y >= 1.0 - 1e-9, "the marked south lane is avoided: the leg goes north", marked_leg.y, 1.0);
+  }
+  {  // surface: known-good floor costs less than floor not driven on, worst grip costs most
+    rover::TileGrid g(0.05f, 64), good(0.05f, 64), poor(0.05f, 64);
+    room(&g, false);
+    for (int cx = 0; cx < 60; ++cx)
+      for (int cy = 0; cy < 40; ++cy) {
+        good.add(cx, cy, 127);
+        poor.add(cx, cy, 1);
+      }
+    gp.plan(g, rect, 0.3, 1.0, pp, nullptr, 0, nullptr, 0);
+    const std::int32_t c_none = gp.goal_cost();
+    gp.set_layers(&good, nullptr);
+    gp.plan(g, rect, 0.3, 1.0, pp, nullptr, 0, nullptr, 0);
+    const std::int32_t c_good = gp.goal_cost();
+    gp.set_layers(&poor, nullptr);
+    gp.plan(g, rect, 0.3, 1.0, pp, nullptr, 0, nullptr, 0);
+    const std::int32_t c_poor = gp.goal_cost();
+    rover::TileGrid empty(0.05f, 64);
+    gp.set_layers(&empty, nullptr);
+    gp.plan(g, rect, 0.3, 1.0, pp, nullptr, 0, nullptr, 0);
+    const std::int32_t c_unknown = gp.goal_cost();
+    gp.set_layers(nullptr, nullptr);
+    check(c_good == c_none, "the best grip costs nothing extra", c_good, c_none);
+    check(c_good < c_unknown && c_unknown < c_poor, "known good floor is cheaper than floor not driven on, and that than poor grip", c_unknown, c_poor);
+  }
+}
+
+// Carpet: driving straight does not move the rover below PWM 75 (level 0.5), and the filter calls that STUCK after 0.75 s, as it does on
+// the real floor. The explorer asks for 0.40 to 0.52 at the creep; the breakaway controller raises it, the leg goes on, and STUCK is not
+// the end of the leg (it is not at the cap). The rover is not left standing: each stall is short. The floor it learned is saved by floors().
+void carpet_breakaway_test() {
+  Run r;
+  r.plant.stall_fwd = 75;
+  r.cfg.max_run_s = 400;
+  r.cfg.max_path_m = 60;
+  r.start();
+  r.run(400);
+  float f[4];
+  r.ex->floors(f);
+  std::printf("  carpet (straight stalls below PWM 75): %s after %.0f s, legs done %llu, stucks %llu, breakaways %llu, stalls %.1f s in all, longest %.2f s, "
+              "floors fwd %.2f rev %.2f left %.2f right %.2f, highest level %.3f\n",
+              r.ex->reason(), r.sim_s, static_cast<unsigned long long>(r.ex->stats().legs_done), static_cast<unsigned long long>(r.ex->stats().stucks),
+              static_cast<unsigned long long>(r.ex->stats().breakaways), r.plant.stall_s_total, r.plant.stall_s_max, static_cast<double>(f[0]),
+              static_cast<double>(f[1]), static_cast<double>(f[2]), static_cast<double>(f[3]), r.sink.max_level);
+  check(r.ex->stats().breakaways >= 1, "the level was raised until the rover moved", static_cast<double>(r.ex->stats().breakaways), 1);
+  check(r.ex->stats().stucks == 0, "and STUCK, at a level below the cap, did not end a leg", static_cast<double>(r.ex->stats().stucks), 0);
+  check(r.ex->stats().legs_done >= 3, "legs were driven on the carpet", static_cast<double>(r.ex->stats().legs_done), 3);
+  // (it sinks by 0.02 at each start that moves at once and rises again when that is too low: a saw of about 0.48 to 0.52 around 0.50)
+  check(f[0] >= 0.46 && f[0] <= 0.7334, "the forward floor is about the level that moved it (0.50) and under the cap", static_cast<double>(f[0]), 0.5);
+  check(r.sink.max_level <= 0.7334, "no level went out over the forward cap", r.sink.max_level, 0.7334);
+  check(r.plant.stall_s_max < 2.0, "no stall lasted two seconds", r.plant.stall_s_max, 2.0);
+}
+
+// The same carpet, with a start from the floor of the last run: no stall at all at the first drive.
+void floors_restored_test() {
+  Run r;
+  r.plant.stall_fwd = 75;
+  r.cfg.max_run_s = 60;
+  r.start();
+  const float in[4] = {0.52f, 0.52f, 0.5f, 0.5f};
+  r.ex->set_floors(in);
+  r.run(60);
+  check(r.ex->stats().legs >= 1, "a run started from saved floors drove", static_cast<double>(r.ex->stats().legs), 1);
+  check(r.plant.stall_s_max < 0.5, "from a floor that moves it there is no stall at the start of a drive", r.plant.stall_s_max, 0.5);
+  float f[4];
+  r.ex->floors(f);
+  check(f[0] >= 0.46 && f[2] >= 0.45, "the floors stayed near what was restored", static_cast<double>(f[0]), 0.46);
+}
+
+// Pivots need more than the cap allows (the left one needs PWM 95, level 0.63, the cap is 0.55): the pivot is tried up to the cap, no
+// further, is called blocked, and the leg ends as a STUCK one does: backed off, marked, and the run goes on (or ends) without ever
+// sending a pivot level over the cap.
+void blocked_pivot_test() {
+  Run r;
+  r.plant.stall_left = 95;  // both wheels: a pivot with one wheel stalled still turns, at half the rate
+  r.plant.stall_right = 95;
+  r.cfg.max_run_s = 120;
+  r.start();
+  r.run(120);
+  std::printf("  a pivot that needs more than the cap: %s, pivot stalls %llu, blocked legs %llu, marks %d (pivot %d), highest pivot level %.3f\n", r.ex->reason(),
+              static_cast<unsigned long long>(r.ex->stats().pivot_stalls), static_cast<unsigned long long>(r.ex->stats().blocked_legs), r.sink.stuck_marks,
+              r.sink.pivot_marks, r.sink.max_pivot_level);
+  check(r.ex->stats().pivot_stalls >= 1, "a pivot the cap cannot turn is called blocked", static_cast<double>(r.ex->stats().pivot_stalls), 1);
+  check(r.sink.pivot_marks >= 1, "and marked in the stuck layer", r.sink.pivot_marks, 1);
+  check(r.sink.max_pivot_level <= 0.55 + 1e-6, "no pivot level over the cap went out", r.sink.max_pivot_level, 0.55);
+  check(r.sink.max_pivot_level >= 0.55 - 1e-6, "but the pivot was tried at the cap", r.sink.max_pivot_level, 0.55);
+  check(r.sink.logged("pivot blocked"), "the blocked pivot was logged");
+}
+
+// A low board that stops the rover (the sonar does not see it): the level rises while it pushes, STUCK at the cap (or blocked) ends the leg,
+// the strip ahead is marked, and the way is not tried again.
+void board_test() {
+  Run r;
+  r.cfg.max_run_s = 300;
+  r.plant.kerbs.push_back(Seg{1.4, 0.2, 1.4, 2.0});
+  r.start();
+  r.run(300);
+  std::printf("  board: marks %d, stucks %llu, blocked legs %llu, highest level %.3f, longest stall %.2f s\n", r.sink.stuck_marks,
+              static_cast<unsigned long long>(r.ex->stats().stucks), static_cast<unsigned long long>(r.ex->stats().blocked_legs), r.sink.max_level,
+              r.plant.stall_s_max);
+  check(r.sink.stuck_marks >= 1, "the board was marked in the stuck layer", r.sink.stuck_marks, 1);
+  check(r.sink.max_level <= 0.7334, "pushing the board never went over the cap", r.sink.max_level, 0.7334);
+  check(r.ex->stats().stucks <= 3, "the same board was not tried again and again", static_cast<double>(r.ex->stats().stucks), 3);
+  check(r.plant.stall_s_max < 4.5, "the push against the board ended within the backstop", r.plant.stall_s_max, 4.5);
 }
 
 }  // namespace
@@ -642,6 +824,11 @@ int main() {
   lost_test();
   blind_option_test();
   pivot_floor_test();
+  layer_cost_test();
+  carpet_breakaway_test();
+  floors_restored_test();
+  blocked_pivot_test();
+  board_test();
   if (failures == 0) std::printf("test_explorer: ok\n");
   return failures == 0 ? 0 : 1;
 }

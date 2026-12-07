@@ -304,10 +304,17 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       *err = "the saved map's tiles do not fit this run's mapper";
       return false;
     }
+    if (lm != nullptr) map_->mapper_for_feed()->load_layers(lm->surface.get(), lm->stuck.get());  // advisory: a layer that did not load is empty
+    if (explore_) {
+      Mapper* mp = map_->mapper_for_feed();
+      explore_->set_layers(mp->surface_grid(), mp->stuck_grid());
+      explore_->set_stuck_sink([](void* c, double x, double y, double h) { static_cast<Mapper*>(c)->mark_stuck(x, y, h); }, mp);
+    }
     map_->set_origin(parts_.keep.origin);
     shared_frame_.store(parts_.keep.origin, 0);
     map_->set_frame_sink([](void* c, const FrameOrigin& f, std::int64_t t) { static_cast<SharedFrame*>(c)->store(f, t); }, &shared_frame_);
     if (!keeper_) return true;
+    if (parts_.explore.have_floors) keeper_->set_floors(parts_.explore.floors);  // a run that does not explore saves the floors it started with
     if (!keeper_->start(lm, err)) {
       // The maps' directory cannot be used: the run goes on, finds and announces stations, and saves nothing (*err says why).
     }
@@ -781,6 +788,11 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
       // The explorer, if it is on, looks at the map this thread has just brought up to date.
       if (explore_ && !done) any = explore_->step(boot_ns(), map_->mapper().grid()) || any;
+      if (explore_ && keeper_) {  // the floors it has learned go into the next saved revision
+        float f[4];
+        explore_->explorer().floors(f);
+        keeper_->set_floors(f);
+      }
       if (done && !any) break;
       if (!any) sleep_for_ns(5000000);
     }
