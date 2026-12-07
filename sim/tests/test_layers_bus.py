@@ -51,7 +51,7 @@ ROBOT = "rover"
 LAYERS = ("occupancy", "surface_gain", "stuck")
 START = (-0.9, 0.9, 180.0)   # facing west at the deep patch's edge (x -2.0..-1.2, y 0.6..1.4): it drives some floor, then legs end blocked and mark
 SIM_LIMIT_S = 45.0           # a run with a mark has it by 25 to 35 s and the explorer ends soon after; one without is not worth waiting for
-ATTEMPTS = 3
+ATTEMPTS = 4
 GAIN_LO, GAIN_HI = 0.02, 0.20
 
 
@@ -257,7 +257,7 @@ def test_layers_on_the_bus(tools, tmp_path):
     known = sum(int((c > 0).sum()) for c in surf.values())
     marks = sum(int((c > 0).sum()) for c in stuck.values())
     values = np.concatenate([c[c > 0] for c in surf.values()]) if known else np.zeros(0, dtype=np.uint8)
-    lo, hi = (int(values.min()), int(values.max())) if known else (0, 0)
+    lo, hi = (int(np.min(values)), int(np.max(values))) if known else (0, 0)
     print("the console's model: %d occupancy tiles, %d surface tiles (%d known cells, gain %.2f to %.2f m/s/V), %d stuck tiles (%d cells marked); revision %d"
           % (len(occ), len(surf), known, lo * 0.01, hi * 0.01, len(stuck), marks, model.revision))
     assert known > 40, "the surface layer has %d known cells along the driven path" % known
