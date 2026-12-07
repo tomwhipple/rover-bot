@@ -113,7 +113,10 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   recording (`--no-record`, whatever `slam_record_dir` says) and exiting when it cannot open the bus
   (`--require-bus`) so that systemd starts it again. It runs the camera front end and the odometry filter and
   publishes the pose on the bus, `robot/rover/pose` (robo-control's `PoseEstimate`, 15 a second: one for each
-  frame the filter ran on; docs/slam.md "On the bus"). `make deployed` shows its state, restarts and last
+  frame the filter ran on; docs/slam.md "On the bus"). It also builds the sonar map on a thread of its own
+  (`rs-map`, #44) and publishes it as `robot/rover/map/tiles` (`MapTiles`: changed tiles at most once a
+  second, the whole map every 60 s and to a query; the pose carries the map's id; `--no-map` turns it off;
+  [docs/2026-12-06-map-on-the-bus.md](docs/2026-12-06-map-on-the-bus.md)). `make deployed` shows its state, restarts and last
   journal lines; `journalctl -u roverslam` its status every minute. `robot` joins the `i2c` group (the deploy
   does it, once) for the IMU. Only one `roverslam` may use the IMU's I2C bus: a second one refuses to start,
   saying so. That is why a recording steps the service aside: `make slam-record` stops the service, records
