@@ -328,6 +328,41 @@ void test_rest_lock_holds_a_resting_body_under_a_panning_head() {
   }
 }
 
+// A pivot that starts at rest with the gyro on and the camera blind, the model's gains well above the plant's (a pivot of the twin turns
+// at 0.6 of what the gains learned on straights predict): the filter is sure of the model at rest, so the gyro's first frames of the
+// turn were refused as outliers and the heading ran 3 to 13 degrees ahead of the body before the fourth refusal let it in (the twin's
+// tour_b, docs/2026-12-07-labeller-test-drift.md). With the model's change of the turn rate uncertain by a share of itself (w_step_rel),
+// the gyro is taken in the first frame.
+void test_a_pivot_from_rest_is_not_ahead_of_the_gyro() {
+  for (int step_rel = 0; step_rel < 2; ++step_rel) {
+    OdomConfig c = OdomConfig::twin();
+    c.gain0 = 0.18;
+    c.gain_sigma0 = 0.005;
+    c.deadband_sigma0 = 0.01;
+    if (step_rel == 0) c.w_step_rel = 0;
+    Rig r(c);
+    r.p.gl = r.p.gr = 0.03;
+    r.use_gyro = true;
+    r.use_camera = false;
+    r.frame(0, 0);
+    r.drive(2.0, 0, 0);
+    const double h0 = r.out.heading, p0 = r.p.th;
+    double worst = 0;
+    for (int i = 0; i < 24; ++i) {  // 1.6 s of pivot: the first 4 frames are the ones in question
+      r.frame(-67, 67);
+      worst = std::fmax(worst, std::fabs(wrap((r.out.heading - h0) - (r.p.th - p0))));
+    }
+    r.drive(1.0, 0, 0);
+    if (step_rel == 1) {
+      check(worst < 0.03, "a pivot from rest: the heading follows the gyro from the first frame (w_step_rel)", worst, 0.03);
+      check(std::fabs(wrap((r.out.heading - h0) - (r.p.th - p0))) < 0.03, "and ends where the body does", wrap((r.out.heading - h0) - (r.p.th - p0)), 0);
+    } else {
+      check(worst > 0.06, "(the same pivot runs ahead of the gyro without it)", worst, 0.06);
+    }
+    check(cov_ok(r.f), "covariance fine");
+  }
+}
+
 void test_learns_wrong_gains() {
   // The prior says 0.07 and 0.8; the plant has 0.11 and 0.5 at one PWM: the speed is right within a second or two.
   Rig r;
@@ -773,6 +808,7 @@ int main() {
   test_pose_follows_a_drive();
   test_pivot_and_square();
   test_rest_lock_holds_a_resting_body_under_a_panning_head();
+  test_a_pivot_from_rest_is_not_ahead_of_the_gyro();
   test_learns_wrong_gains();
   test_surface_change_settles();
   test_wheel_mismatch_is_a_gain_difference();

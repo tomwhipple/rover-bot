@@ -23,6 +23,9 @@ Held to:
   * what the two sides must agree on, checked against the twin's truth (the model file, the truth log): the camera's
     focal length, pitch and distance ahead of the body, the pan's sense, the map frame being the frame of the start pose.
 
+The twin has its simulated gyro (`sensors=True`), as the real rover has its BNO085: without one, on this twin's blank walls, the filter's
+heading in the last pivot is 4 to 23 degrees too far in half the runs (docs/2026-12-07-labeller-test-drift.md), which this test is not about.
+
 Real time and rendered (CPU EGL): a minute. Shares the xdist group of the other live twin tests. Skipped, saying why, where the
 benchmark's recordings (~/rover-data/vision-bench/2026-12-06) or roverslam's OpenCV are absent."""
 import base64
@@ -62,6 +65,11 @@ ROVERSLAM = pathlib.Path(os.environ.get("ROVERSLAM_BIN", REPO / "build/roverslam
 CORE_LIB = pathlib.Path(os.environ.get("ROVER_CORE_LIB", REPO / "build/librover_core.so"))
 ROBOT = "rover"
 SCENARIO = "tour_b"
+# What the bearing check allows beyond the keyframe's own measured errors (its heading's, its pan's, and its position's seen from the
+# object, as an exact angle). With those three the bearing is explained to within 0.39 degrees over 15 runs and about 1200 objects
+# (the largest excess of each run: -0.17 to 0.39; docs/2026-12-07-labeller-test-drift.md): the remainder is the pan measured at the
+# frame's time against the message's. 1 degree is two and a half times that; it was 3.0 when it was a guess.
+BEARING_MARGIN_DEG = 1.0
 
 
 @pytest.fixture(scope="module")
@@ -239,6 +247,9 @@ def test_the_labeller_follows_roverslams_keyframes_on_the_twin(tools, tmp_path):
         drive = slam_drive.run_scenario(SCENARIO, str(tmp_path), roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB),
                                         jpeg_gray=True, jpeg_quality=10, service=True, on_bus_ready=rig.start, bus_listen=True,
                                         quiet=True, slam_conf=slam_drive.TWIN_CAMERA,
+                                        # the twin's simulated gyro, as the real rover has its BNO085: the filter without one, on this
+                                        # twin's blank walls, turned 4 to 23 degrees too far in the last pivot (rover-bot#77)
+                                        sensors=True,
                                         # the head's servo gain 5, a lag of about 40 ms as the real head's 44: the twin's default
                                         # follows the command with 0.2 s, and the message's pan is the command, not what the image shows
                                         twin_extra=("--pan-kp", "5"),
@@ -327,6 +338,7 @@ def test_the_labeller_follows_roverslams_keyframes_on_the_twin(tools, tmp_path):
     checked = 0
     ratios = []
     bearing_err = []
+    unexplained: list[float] = []
     for o in sorted(model.objects.values(), key=lambda o: o.id):
         if len(o.keyframe_ids) != 1:
             continue                  # a merged object is an average of sightings; one sighting is exactly one placement
@@ -357,9 +369,13 @@ def test_the_labeller_follows_roverslams_keyframes_on_the_twin(tools, tmp_path):
         true_seen = math.atan2(wy - (t["y"] + twin["ahead"] * math.sin(t["yaw"])), wx - (t["x"] + twin["ahead"] * math.cos(t["yaw"])))
         err = abs(math.degrees(wrap(true_seen - true_phi)))
         # what the keyframe's own errors explain: its heading's, its pan's, and its position's seen from the object, and a margin
-        explained = (math.degrees(pose_err[k][1]) + pan_err[k] + math.degrees(math.atan2(pose_err[k][0], max(math.hypot(o.x_m - cam_x, o.y_m - cam_y), 0.3))) + 3.0)
+        dist = math.hypot(o.x_m - cam_x, o.y_m - cam_y)
+        explained = (math.degrees(pose_err[k][1]) + pan_err[k] + math.degrees(math.asin(min(1.0, pose_err[k][0] / max(dist, 1e-3)))))
         bearing_err.append(err)
-        assert err <= explained, "object %d (%s) is %.1f degrees off the true bearing of its box, its keyframe %d's errors explain %.1f" % (o.id, o.label, err, k, explained)
+        unexplained.append(err - explained)
+        assert err <= explained + BEARING_MARGIN_DEG, \
+            "object %d (%s) is %.1f degrees off the true bearing of its box, its keyframe %d's errors explain %.1f (+ %.1f margin)" % (
+                o.id, o.label, err, k, explained, BEARING_MARGIN_DEG)
         # the floor distance, if it came from the floor: the formula with the message's camera height against the true one
         down = (y2 / 1000.0 * cam.height - cam.cy) / cam.fy
         if down > 0.05 * cam.height / cam.fy:
@@ -379,8 +395,8 @@ def test_the_labeller_follows_roverslams_keyframes_on_the_twin(tools, tmp_path):
     assert len(inside) >= 0.3 * len(model.objects) and len(inside) >= 10, "%d of %d objects are in the room" % (len(inside), len(model.objects))
     print("\n%d of %d objects are in the room (the others are beyond its walls)" % (len(inside), len(model.objects)))
     print("\n%s: %d keyframes, %d objects (%d of one sighting checked); keyframe pose error up to %.2f m and %.1f deg, pan error up to %.1f deg; "
-          "bearing from the truth up to %.1f deg (median %.1f); camera height %.3f in the message, %.3f true (distances %.3f of true); "
+          "bearing from the truth up to %.1f deg (median %.1f), beyond what the keyframe's errors explain by up to %.2f deg; camera height %.3f in the message, %.3f true (distances %.3f of true); "
           "pan axis %.3f m ahead of the body, the camera %.3f; labeller %s s a keyframe; objects (world): %s" % (
               SCENARIO, n_kf, len(model.objects), checked, max(p for p, _ in pose_err), math.degrees(max(h for _, h in pose_err)), max(pan_err),
-              max(bearing_err), sorted(bearing_err)[len(bearing_err) // 2], cam.mount_height_m, twin["height"], height_ratio,
+              max(bearing_err), sorted(bearing_err)[len(bearing_err) // 2], max(unexplained), cam.mount_height_m, twin["height"], height_ratio,
               twin["pan_axis_ahead"], twin["ahead"], status["seconds_median"], report))
