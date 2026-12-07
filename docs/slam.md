@@ -234,6 +234,12 @@ without a gyro it reaches 27 to 76 % of the reachable floor and ends when the ca
 pose 99 to 100 % ([2026-12-06-explorer-twin-fidelity.md](2026-12-06-explorer-twin-fidelity.md)). A person's TAKE and a Stop end
 it in about 0.05 s. Doorways, other rooms and the real rover are not done. Runs, rules with their numbers, and what the first
 real-floor run needs: [2026-12-06-explorer-twin.md](2026-12-06-explorer-twin.md).
+*(2026-12-07, rover-bot#46, #43, twin only)* **With the gyro the real hub delivers** (gaps of 0.3 to 6.5 s under motor power, none at rest, the gyro away for
+a third to a half of the driven time; the twin's `--gyro-gaps real|worst` is made from the five floor recordings): the unchanged explorer made no contact in 48 twin runs and
+covered 95 to 96 %, but its heading error had a tail (63 to 101 degrees, never flagged; one run stayed lost for 800 s). It now holds the wheels while the gyro is away
+(`gyro_hold`; away while driven 34 to 49 % down to 6 to 10 %, 1.2 to 1.5 times the time), ends after 9 s without the gyro, ends (or, from the console, refuses the start)
+with "the gyro was away N % of the last 40 s of driving: not exploring on this pose" over 85 %; the median pose error is not better, the tail is
+([2026-12-07-explorer-gyro-dropouts.md](2026-12-07-explorer-gyro-dropouts.md)).
 
 ## Keeping the map
 
