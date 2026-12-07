@@ -336,8 +336,8 @@ class CvTracker : public ImageTracker {
     const RigidFit fit = ransac_.fit(pairs_.data(), n_pairs, seed_++, fp);
     if (fit.ok) {
       out->floor_valid = true;
-      out->floor_fwd_m = fit.tx;
-      out->floor_left_m = fit.ty;
+      out->floor_fwd_m = fit.tx * cam_.floor_scale;
+      out->floor_left_m = fit.ty * cam_.floor_scale;
       out->floor_turn_rad = fit.psi;
       out->floor_inliers = fit.inliers;
       out->floor_quality = fit.quality;
