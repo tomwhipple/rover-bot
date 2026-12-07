@@ -92,10 +92,20 @@ struct Rig {
     w.bool_field(6, stopped);
     put(kEvControl, b, w.size());
   }
+  float wheel_pwm = 0;   // the wheels' applied PWM in State (both)
+  bool gyro_ok = true;   // the pose frames say the gyro is there
   void put_state() {
-    unsigned char b[64];
+    unsigned char b[128];
     pb_out::Writer w(b, sizeof b);
     w.string_field(2, "IDLE", 4);
+    if (wheel_pwm != 0) {
+      for (const char* name : {"left_wheel", "right_wheel"}) {
+        const std::size_t m = w.begin(3);
+        w.string_field(1, name, std::strlen(name));
+        w.float_field(3, wheel_pwm);
+        w.end(m);
+      }
+    }
     put(kEvState, b, w.size());
   }
   void put_pose() {
@@ -106,6 +116,7 @@ struct Rig {
     p->pose.x = px;
     p->pose.y = py;
     p->pose.flags = pose_flags;
+    p->pose.gyro_valid = gyro_ok;
     svc->pose_in().publish();
   }
   void command(std::uint32_t kind, const char* name = "", const mw::LimitsIn* l = nullptr, std::uint64_t id = 0) {
@@ -206,6 +217,46 @@ void test_refusals() {
     r.command(mw::kCmdExplore);
     r.run(0.1);
     check(r.st().reply_refusal == mw::kRefPoseLost && r.st().refusal == mw::kRefPoseLost, "a LOST pose: refused");
+  }
+  {  // the gyro away over the limit's share of the driving seen: refused, with the share; at rest the gyro's absence counts for nothing
+    Rig r;
+    r.gyro_ok = false;
+    ready(r);  // away, but the wheels are not driven: nothing to judge by
+    r.command(mw::kCmdExplore);
+    r.run(0.1);
+    check(r.st().reply_accepted && r.st().state == mw::kStateExploring, "the gyro away at rest: not a refusal");
+    Rig d;
+    d.wheel_pwm = 70;
+    d.gyro_ok = false;
+    d.run(12, true);  // 12 s of driving with the gyro away (a person's drive before the start)
+    d.wheel_pwm = 0;
+    d.run(1, true);
+    d.command(mw::kCmdExplore);
+    d.run(0.1);
+    check(!d.st().reply_accepted && d.st().reply_refusal == mw::kRefRobotUnfit && d.st().refusal == mw::kRefRobotUnfit, "the gyro away all of 12 s of driving: refused");
+    check(std::strstr(d.st().reply_text, "gyro was away 100 %") != nullptr && std::strstr(d.st().end_text, "gyro") != nullptr,
+          "with the share in the answer and in the status line");
+    Rig h;  // half of it away: not refused
+    h.wheel_pwm = 70;
+    for (int k = 0; k < 24; ++k) {
+      h.gyro_ok = (k % 2) == 0;
+      h.run(0.5, k == 0);
+    }
+    h.wheel_pwm = 0;
+    h.gyro_ok = true;
+    h.run(1, true);
+    h.command(mw::kCmdExplore);
+    h.run(0.1);
+    check(h.st().reply_accepted, "the gyro away half of the driving: started");
+    Rig f;  // a little driving only (4 s): too little to judge by
+    f.wheel_pwm = 70;
+    f.gyro_ok = false;
+    f.run(4, true);
+    f.wheel_pwm = 0;
+    f.run(1, true);
+    f.command(mw::kCmdExplore);
+    f.run(0.1);
+    check(f.st().reply_accepted, "under 8 s of driving seen: not judged");
   }
   {
     Rig r(false, true);

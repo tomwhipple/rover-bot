@@ -147,7 +147,7 @@ build/test/test_planner_accept: pi/slam/test_planner_accept.cpp pi/slam/grid_pla
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
 # The explorer on scripted control messages and a kinematic stand-in for the rover in a room (simulated time only).
-build/test/test_explorer: pi/slam/test_explorer.cpp pi/slam/explorer.hpp pi/slam/explore_wire.hpp pi/slam/grid_planner.hpp pi/slam/frontier.hpp pi/vision/grid.hpp
+build/test/test_explorer: pi/slam/test_explorer.cpp pi/slam/explorer.hpp pi/slam/gyro_watch.hpp pi/slam/explore_wire.hpp pi/slam/grid_planner.hpp pi/slam/frontier.hpp pi/vision/grid.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
@@ -166,7 +166,7 @@ build/test/test_map_command_wire: pi/slam/test_map_command_wire.cpp pi/slam/map_
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
 # The explore service: idle until asked, what it refuses and why, a run through the control rules, save and new map, --explore at once.
-build/test/test_explore_service: pi/slam/test_explore_service.cpp pi/slam/explore_service.hpp pi/slam/explorer.hpp pi/slam/map_command_wire.hpp pi/slam/explore_wire.hpp pi/slam/grid_planner.hpp pi/slam/frontier.hpp pi/vision/grid.hpp
+build/test/test_explore_service: pi/slam/test_explore_service.cpp pi/slam/explore_service.hpp pi/slam/gyro_watch.hpp pi/slam/explorer.hpp pi/slam/map_command_wire.hpp pi/slam/explore_wire.hpp pi/slam/grid_planner.hpp pi/slam/frontier.hpp pi/vision/grid.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 

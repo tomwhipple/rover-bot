@@ -260,6 +260,7 @@ struct Run {
   std::int64_t now = 1000000000;
   bool pose_on = true, state_on = true;
   std::uint32_t force_flags = 0;
+  bool gyro_ok = true;        // the pose frames say the gyro is there
   bool holder_free = true;
   std::string holder = "";
   bool granted = false;
@@ -299,6 +300,7 @@ struct Run {
       p.gain_r = plant.gain;
       p.deadband = plant.deadband;
       p.flags = plant.flags | force_flags;
+      p.gyro_valid = gyro_ok;
       ex->on_pose(now, p);
     }
     if (state_on && tick_no % 20 == 0) {  // every 100 ms
@@ -636,6 +638,120 @@ void blind_option_test() {
   check(r.ex->ended() && std::strstr(r.ex->reason(), "lost") != nullptr, "and ends after the legs are used");
 }
 
+// The hub's gaps, scripted in simulated time (no luck): the gyro is away `away_s` out of every `period_s` of the run's clock, from `from_s`.
+struct GapScript {
+  double from_s = 0, period_s = 1.0, away_s = 0.3;
+  bool away(double t) const { return t >= from_s && std::fmod(t - from_s, period_s) < away_s; }
+};
+
+// Ticks until the run ends or `seconds` pass, the gyro following the script; returns the path moved while the gyro was away (m).
+double run_with_gaps(Run& r, const GapScript& g, double seconds) {
+  int n = 100000;
+  const std::int64_t end = r.now + static_cast<std::int64_t>(seconds * 1e9);
+  double moved_away = 0;
+  while (!r.ex->ended() && r.now < end) {
+    r.gyro_ok = !g.away(r.sim_s);
+    const double p0 = r.plant.path;
+    r.tick(n++);
+    if (!r.gyro_ok) moved_away += r.plant.path - p0;
+  }
+  return moved_away;
+}
+
+// Ticks until the explorer is sending a motion command (a leg, a pivot or a back-off), at most `limit_s`.
+bool run_to_motion(Run& r, double limit_s = 60) {
+  int n = 300000;
+  const std::int64_t end = r.now + static_cast<std::int64_t>(limit_s * 1e9);
+  while (!r.ex->ended() && r.now < end) {
+    r.tick(n++);
+    if (r.sink.lin != 0 || r.sink.ang != 0) return true;
+  }
+  return false;
+}
+
+void gyro_hold_test() {
+  {  // the gyro goes away while it drives: the wheels are zero until it is back, then it drives on
+    Run r;
+    r.start();
+    r.run(14);
+    check(run_to_motion(r) && r.plant.path > 0.05, "it was driving", r.plant.path, 0.05);
+    r.gyro_ok = false;
+    r.run(0.4);  // the zero reaches the wheels (the plant holds a command 0.3 s)
+    const double p0 = r.plant.path;
+    r.run(3.0);
+    check(r.plant.path - p0 < 0.005 && !r.ex->ended(), "the gyro away: the wheels are held", r.plant.path - p0, 0.005);
+    check(r.sink.lin == 0 && r.sink.ang == 0 && r.ex->gyro_holding(), "and it says it holds them");
+    r.gyro_ok = true;
+    r.run(4.0);
+    check(r.ex->stats().gyro_holds >= 1 && !r.ex->gyro_holding(), "the gyro back: it lets go");
+    check(r.plant.path - p0 > 0.05 || r.ex->phase() == Explorer::Phase::kSweep, "and goes on (or is at a station)", r.plant.path - p0, 0.05);
+  }
+  {  // a train of gaps of 0.3 s every second (what the real hub does at motor power, a quarter of it): it holds each time, never moves on the
+     // gyro's absence beyond the frames it takes to notice, and still explores the room
+    Run r;
+    r.cfg.max_run_s = 1500;
+    r.cfg.max_path_m = 80;
+    GapScript g;
+    g.from_s = 5;
+    r.start();
+    const double moved = run_with_gaps(r, g, 1200);
+    std::printf("  gaps 0.3/1.0 s: %s after %.0f s; holds %llu (%.0f s), path %.1f m, moved with the gyro away %.3f m\n", r.ex->reason(), r.sim_s,
+                static_cast<unsigned long long>(r.ex->stats().gyro_holds), r.ex->stats().gyro_hold_s, r.plant.path, moved);
+    check(r.ex->explored(), "gaps of 0.3 s every second: the room is still explored");
+    check(r.ex->stats().gyro_holds > 20, "it held the wheels many times", static_cast<double>(r.ex->stats().gyro_holds), 20);
+    check(!r.plant.touched_wall, "and touched nothing");
+    // what it needs to notice: a pose frame (65 ms) and an Intent (50 ms) at the creep to cruise: about a centimetre a time
+    check(moved < 0.012 * static_cast<double>(r.ex->stats().gyro_holds), "the body moved about a centimetre per hold while the gyro was away", moved,
+          0.012 * static_cast<double>(r.ex->stats().gyro_holds));
+  }
+  {  // without the gate (gyro_hold off) the same gaps are driven through
+    Run r;
+    r.cfg.gyro_hold = false;
+    r.cfg.max_run_s = 1500;
+    GapScript g;
+    g.from_s = 5;
+    r.start();
+    const double moved = run_with_gaps(r, g, 1200);
+    check(r.ex->stats().gyro_holds == 0 && moved > 0.2 * r.plant.path, "gyro_hold off: it drives through the gaps", moved, 0.2 * r.plant.path);
+  }
+  {  // the gyro never comes back: it waits gyro_wait_s at rest and ends the run, saying why
+    Run r;
+    r.start();
+    r.run(14);
+    run_to_motion(r);
+    r.gyro_ok = false;
+    const std::int64_t t0 = r.now;
+    int n = 200000;
+    while (!r.ex->ended() && r.now < t0 + static_cast<std::int64_t>(30e9)) r.tick(n++);
+    check(r.ex->ended() && std::strstr(r.ex->reason(), "gyro did not come back") != nullptr, "the gyro never back: the run ends, saying so");
+    const double waited = static_cast<double>(r.now - t0) / 1e9;
+    check(waited > r.cfg.gyro_wait_s && waited < r.cfg.gyro_wait_s + 6, "after about gyro_wait_s", waited, r.cfg.gyro_wait_s);
+    check(r.sink.lin == 0 && r.sink.ang == 0, "motion zero at the end");
+  }
+  {  // the hub is away nearly all of the time (0.9 s of every second): it ends on the share, saying how much
+    Run r;
+    GapScript g;
+    g.from_s = 5;
+    g.period_s = 1.0;
+    g.away_s = 0.93;
+    r.cfg.gyro_wait_s = 20;
+    r.start();
+    run_with_gaps(r, g, 400);
+    check(r.ex->ended() && std::strstr(r.ex->reason(), "gyro was away") != nullptr, "the gyro away over 85 % of the driving: the run ends, saying so");
+    check(r.sink.logged("not exploring on this pose") || std::strstr(r.ex->reason(), "not exploring on this pose") != nullptr, "with its reason");
+  }
+  {  // and a hub away half of the time does not end it
+    Run r;
+    GapScript g;
+    g.from_s = 5;
+    g.period_s = 1.0;
+    g.away_s = 0.5;
+    r.start();
+    run_with_gaps(r, g, 400);
+    check(!(r.ex->ended() && std::strstr(r.ex->reason(), "gyro") != nullptr), "the gyro away half of the time: not a reason to end");
+  }
+}
+
 void pivot_floor_test() {
   // The carpet: the left pivot does not turn below PWM 76 (level 0.507), the right below 70 (0.467).
   Run r;
@@ -823,6 +939,7 @@ int main() {
   pole_test();
   lost_test();
   blind_option_test();
+  gyro_hold_test();
   pivot_floor_test();
   layer_cost_test();
   carpet_breakaway_test();
