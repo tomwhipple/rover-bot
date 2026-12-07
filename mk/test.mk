@@ -52,6 +52,16 @@ match-truth: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(ROVERD_BIN) $(ROVERSL
 	PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
 	  $(PY) sim/match_truth.py $(MATCH_OUT) --runs $(MATCH_RUNS) --jobs $(MATCH_JOBS) --scenarios $(MATCH_SCENARIOS) $(MATCH_ARGS)
 
+# Opt-in, by hand: the surfaces_lived runs (rover-bot#44, #46): the explorer with the breakaway controller and the surface and stuck layers (this tree's
+# roverslam) against SURFACES_BASE (a roverslam built from before that change; without it, only this tree's), 8 runs each, 2 at a time, then the table and
+# the pictures. Output in build/surfaces-runs/. Real time: about 5 minutes a run. Do not run it beside the gate (rover-bot#77).
+.PHONY: explore-surfaces
+explore-surfaces: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(ROVERD_BIN) $(ROVERSLAM_BIN) ## the surfaces_lived runs, with and without the breakaway code (opt-in; SURFACES_BASE=path of an older roverslam; output in build/surfaces-runs/)
+	mkdir -p build/surfaces-runs
+	PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 $(PY) sim/surfaces_batch.py build/surfaces-runs 420 $(if $(SURFACES_BASE),base=$(abspath $(SURFACES_BASE))) new=$(abspath $(ROVERSLAM_BIN))
+	$(PY) sim/surfaces_analyze.py build/surfaces-runs
+	PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) $(PY) sim/surfaces_pictures.py build/surfaces-runs/pictures $$(ls -d build/surfaces-runs/new/*/)
+
 roverd-test: _roverd_units $(_roverd_py)/robo_v1_pb2.py ## build roverd and run its unit tests, then its bus tests in parallel workers
 	$(ROVERD_BUILD)/roverd_units
 	$(call run_pytest,ROVERD_BIN=$(abspath $(ROVERD_BIN)) PYTHONPATH=$(abspath $(_roverd_py)) PYTHONDONTWRITEBYTECODE=1,pi/roverd/tests)

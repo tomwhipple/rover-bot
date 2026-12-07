@@ -121,6 +121,9 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   twin's long exploration runs by hand ([docs/2026-12-06-explorer-twin.md](docs/2026-12-06-explorer-twin.md): the rules and their
   numbers, the runs, what the first real-floor run needs; [docs/2026-12-06-explorer-twin-fidelity.md](docs/2026-12-06-explorer-twin-fidelity.md):
   the twin's simulated gyro and true pose for `roverslam --sim-sensors` (twin only), the `*_lived` worlds, the three matrices).
+  *Built (2026-12-07, twin and recordings only):* the explorer drives through the breakaway controller (a level raised while the rover is not seen to
+  move, floors saved with the map), and the mapper keeps surface and stuck layers that the planner uses; `make explore-surfaces` runs the twin's
+  comparison ([docs/2026-12-07-surfaces-and-breakaway.md](docs/2026-12-07-surfaces-and-breakaway.md)).
   `roverslam --floor` (off unless given) adds the camera's floor to the map
   ([docs/2026-12-06-floor-follower.md](docs/2026-12-06-floor-follower.md): the follower, the fusion with the sonar, by-eye counts on
   the real frames, the twin's scores and the dangerous error, the cost). It also finds stations (the body still,

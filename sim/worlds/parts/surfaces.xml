@@ -1,0 +1,23 @@
+<!-- Floors that need more than the explorer's usual level, and a board the sonar cannot see (rover-bot#44, #46; docs/2026-12-07-surfaces-and-breakaway.md).
+     Patches 0.5 mm proud of the floor, as parts/patches.xml, each its own rolling resistance (the third friction number) and so its own motor deadband: a wheel
+     turns when kt * volts beats the joint's friction loss and the patch's rolling resistance, and the contact is soft, so below that it creeps (a few cm a
+     second) rather than stops. The twin's pack is 11.8 V and the driver drops 2.6 V: a PWM p is 0.0361 * p volts at the motor; roverd's level L is PWM 150 * L.
+     Measured with a scripted ramp (1.5 s forward, 1.5 s back, 1.5 s pivot each way at each PWM; the numbers are in the record):
+       stiff  (y = -1.0, x -2.8 to -0.4)  rolling 0.0095: level 0.35 (PWM 52) creeps at 0.016 m/s, 0.45 at 0.029, 0.50 at 0.034, 0.60 at 0.055 m/s: under the
+                                          explorer's "moving" speed (0.03 m/s) below about 0.45; pivots turn at 8 deg/s at 0.35 (a stiff patch for driving straight)
+       deep   (y = +1.0, x -2.0 to -1.2)  rolling 0.03: at the caps (0.73 straight, 0.55 pivots) the rover creeps at about 0.01 m/s and turns at under 4 deg/s
+                                          (the explorer's "moving" turn rate is 0.07 rad/s = 4 deg/s): neither reaches "moving", so the controller reaches its cap and says blocked.
+                                          THE TWIN CANNOT MAKE A PATCH THAT BLOCKS PIVOTS AND NOT STRAIGHT DRIVING: both wheels fight the same resistance, so at one level a
+                                          pivot (which is "seen" at a wheel speed of 6 mm/s) is seen long before a straight drive (30 mm/s).
+     GUESSES set to those numbers, not measured on a real floor.
+     The board: the 3 cm board of parts/kerb.xml (the wheels' radius is 3.3 cm: it stops the body; the sonar's beam passes over it), 0.9 m wide, across the middle
+     of the room between the lanes, its near face 0.9 m ahead of the east start. -->
+<mujoco>
+  <worldbody>
+    <geom name="patch_stiff" type="box" pos="-1.6 -1.0 -0.0095" size="1.2 0.4 0.01" material="pile" priority="1"
+          condim="6" friction="1.0 0.005 0.0095"/>
+    <geom name="patch_deep" type="box" pos="-1.6 1.0 -0.0095" size="0.4 0.4 0.01" material="slate" priority="1"
+          condim="6" friction="1.0 0.005 0.03"/>
+    <geom name="kerb" type="box" pos="-1.57 0 0.015" size="0.03 0.45 0.015" material="board"/>
+  </worldbody>
+</mujoco>

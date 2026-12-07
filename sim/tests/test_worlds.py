@@ -47,7 +47,7 @@ def make_twin(lib, tmp_path):
 
 
 def test_the_worlds_are_there():
-    assert WORLDS == ["doorway", "doorway_lived", "floor_clutter", "home", "kerb", "patches", "patches_lived"]
+    assert WORLDS == ["doorway", "doorway_lived", "floor_clutter", "home", "kerb", "patches", "patches_lived", "surfaces_lived"]
 
 
 def _canon(el, drop=()):
@@ -193,6 +193,36 @@ def test_patches_change_the_speed_for_the_same_pwm(make_twin):
     assert v["carpet", 40] > 0.005 and v["hard", 40] > 0.02
     # the deadband: the carpet's speed against the hard patch's falls with the PWM
     assert v["carpet", 40] / v["hard", 40] < 0.7 * v["carpet", 100] / v["hard", 100]
+
+
+# ---- the surfaces world (rover-bot#44, #46): floors that need more than the explorer's first level, a board the sonar cannot see
+
+def test_surfaces_stiff_deep_and_board(make_twin):
+    """The stiff lane (y = -1.0) creeps at PWM 52 (level 0.35) and drives at PWM 100; the deep patch (y = +1.0, x -2.0 to -1.2) barely moves the rover
+    even at PWM 110 (the straight cap, level 0.73); the low board across the middle stops the body and the sonar's range does not change."""
+    def covered(y, x0, pwm, seconds):
+        twin = make_twin("--world", "surfaces_lived", "--start", str(x0), str(y), "0", "--range-model", "nearest", "--pose-period", "0.05")
+        log = PoseLog(twin)
+        twin.drive_for(pwm, pwm, seconds)
+        poses = [p for p in log.stop() if p["left_pwm"] > 0]
+        return poses[-1]["x"] - poses[0]["x"]
+
+    low, high = covered(-1.0, -2.6, 52, 3.0), covered(-1.0, -2.6, 100, 3.0)
+    deep = covered(1.0, -1.9, 110, 3.0)
+    print("stiff lane at PWM 52 / 100 over 3 s: %.3f / %.3f m; deep patch at PWM 110: %.3f m" % (low, high, deep))
+    assert low < 0.07 and high > 0.3 and high > 6 * low
+    assert deep < 0.07
+    twin = make_twin("--world", "surfaces_lived", "--start", "-2.5", "0", "0", "--range-model", "nearest", "--pose-period", "0.05")
+    log = PoseLog(twin)
+
+    def stalled():
+        ps = log.poses
+        return len(ps) > 25 and ps[-1]["x"] > -2.0 and abs(ps[-1]["x"] - ps[-11]["x"]) < 0.001
+
+    assert twin.drive_for(100, 100, 40, until=stalled), "the rover did not stop at the board"
+    poses = log.stop()
+    assert -1.70 < poses[-1]["x"] < -1.60, "the wheels stop at the board's near face (x = -1.60) less their radius"
+    assert max(p["range_cm"] for p in poses[-20:]) - min(p["range_cm"] for p in poses[-20:]) <= 1
 
 
 # ---- the doorway

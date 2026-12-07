@@ -99,6 +99,8 @@ def world_shapes(world):
 
 def kerb_box(world):
     """The kerb of the kerb world (3 cm high, below the sonar, so not one of the shapes): cx, cy, hx, hy."""
+    if world.startswith("surfaces"):
+        return (-1.57, 0.0, 0.03, 0.45)
     return (-1.57, 0.0, 0.03, 0.8) if world == "kerb" else None
 
 

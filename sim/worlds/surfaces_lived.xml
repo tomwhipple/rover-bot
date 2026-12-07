@@ -1,0 +1,9 @@
+<!-- Room A with a stiff carpet lane, a deep one that the rover cannot pivot on, and a low board across the middle (parts/surfaces.xml), with the walls
+     that carry what a real room's do (parts/walldetail.xml). The patches_lived world with other floors and a board. -->
+<mujoco model="rover-surfaces-lived">
+  <include file="parts/base.xml"/>
+  <include file="parts/rover.xml"/>
+  <include file="parts/rooms.xml"/>
+  <include file="parts/surfaces.xml"/>
+  <include file="parts/walldetail.xml"/>
+</mujoco>

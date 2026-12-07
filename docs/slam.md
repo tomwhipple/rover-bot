@@ -263,7 +263,9 @@ Additive messages in robo-control's schema, none of them specific to this rover:
   -50..+100, unscaled), `TILE_NONE`, 7 tiles to a message (`parts`), changed tiles at most once a second, a
   `full` map every 60 s and as the answer to a `MapRequest` query. Measured, with the Pi's cost still to
   measure: [2026-12-06-map-on-the-bus.md](2026-12-06-map-on-the-bus.md). Not yet: saving the map (#45),
-  other layers, stations, keyframes, objects.
+  other layers, stations, keyframes, objects. *Built (2026-12-07, twin only):* the surface and stuck layers are made, saved with the map and used by
+  the planner and the explorer's breakaway, but not yet published: `surface_gain` and `stuck` are in the schema, roverslam's publisher is still
+  single-layer ([2026-12-07-surfaces-and-breakaway.md](2026-12-07-surfaces-and-breakaway.md)).
 - `robot/<id>/map/stations`: the station graph, so the path redraws after a correction. *Built (2026-12-06):* the
   whole graph (stations, and the chain of `odometry` edges, since no correction exists yet) at each station and every
   30 s, in parts of 150 stations.
