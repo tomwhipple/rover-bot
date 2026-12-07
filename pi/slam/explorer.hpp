@@ -157,6 +157,8 @@ struct ExploreConfig {
   double backoff_s = 1.2;
   double backoff_level = 0.40;
   int max_stucks = 8;
+  double first_leg_m = 0;                // > 0 (twin tests only, --explore-first-leg): the first leg is this long, at first_leg_heading_rad (the map's frame)
+  double first_leg_heading_rad = 0;
   double stuck_mark_ahead_m = 0.14, stuck_mark_half_m = 0.5, stuck_mark_r_m = 0.05;
   double lost_wait_s = 16;               // lost this long after the first sweep (and lost_resweeps more) ends the run
   int lost_resweeps = 2;                 // still lost after a sweep: sweep the head again this many times (more of the room in view) before giving up
@@ -719,7 +721,20 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     have_target_ = true;
 
     Leg leg;
-    if (planner_->leg(pose_.x, pose_.y, cfg_.leg_max_m, &leg) && leg.length >= 0.08) {
+    bool have_leg;
+    if (cfg_.first_leg_m > 0 && !first_leg_done_) {
+      // TWIN TESTS (--explore-first-leg): the first leg is the one asked for, whatever the planner chose; it is driven, and ends STUCK or
+      // blocked, by the same code as any other leg, so a test gets the stuck mark of the real path without depending on the planner's luck.
+      first_leg_done_ = true;
+      leg.heading = cfg_.first_leg_heading_rad;
+      leg.length = cfg_.first_leg_m;
+      leg.x = pose_.x + std::cos(leg.heading) * leg.length;
+      leg.y = pose_.y + std::sin(leg.heading) * leg.length;
+      have_leg = true;
+    } else {
+      have_leg = planner_->leg(pose_.x, pose_.y, cfg_.leg_max_m, &leg) && leg.length >= 0.08;
+    }
+    if (have_leg) {
       leg_ = leg;
       leg_sx_ = pose_.x;
       leg_sy_ = pose_.y;
@@ -1080,6 +1095,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool lost_mode_ = false;
   bool blind_ = false;
   int blind_legs_ = 0;
+  bool first_leg_done_ = false;
   int lost_backoffs_ = 0;
   int lost_resweeps_ = 0;
   bool backing_from_lost_ = false;

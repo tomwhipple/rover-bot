@@ -181,6 +181,7 @@ const char* const kUsage =
     "  --explore-path M    the run's distance limit, metres of path (default 40)\n"
     "  --explore-speed V   the cruise speed, m/s (default 0.15; the creep is 0.06)\n"
     "  --explore-leg M     the longest leg, metres (default 1.0)\n"
+    "  --explore-first-leg DEG,M   TWIN TESTS: the first leg is M metres at DEG degrees (the map's frame), not the planner's choice\n"
     "  --explore-blind N   when the camera has lost track and does not recover, go on N legs on the wheels alone at\n"
     "                      the creep (default 0: the run ends; for the twin's blank walls, not for the real rover)\n"
     "  --sim-sensors FILE  TWIN ONLY: the twin's simulated gyro from FILE (sim/rover_twin.py --sim-sensors); needs\n"
@@ -328,6 +329,16 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
         if (d < 0.1 || d > 3) return false;
         o->explore_cfg.leg_max_m = d;
       }
+    } else if (a == "--explore-first-leg") {
+      const char* v = val();
+      char* end = nullptr;
+      if (v == nullptr) return false;
+      const double deg = std::strtod(v, &end);
+      if (end == v || *end != ',' || std::fabs(deg) > 360) return false;
+      double m;
+      if (!to_double(end + 1, &m) || m < 0.1 || m > 3) return false;
+      o->explore_cfg.first_leg_heading_rad = deg * 3.14159265358979323846 / 180.0;
+      o->explore_cfg.first_leg_m = m;
     } else if (a == "--explore-blind") {
       const char* v = val();
       double d;
