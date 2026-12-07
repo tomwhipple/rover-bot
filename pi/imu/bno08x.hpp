@@ -673,12 +673,31 @@ struct Config {
   // Poll period. Without the INT pin the reader reads on a timer; see poll_ns's choice in the PR.
   std::int64_t poll_ns = 4000000;
   std::int64_t response_timeout_ns = 500000000;   // for Product ID and the Set Feature responses
-  std::int64_t reset_timeout_ns = 2000000000;     // from the soft reset to "reset complete"
+  // From the soft reset to "reset complete". [device, 2026-12-07 capture] the hub took 147 ms from our
+  // reset command to its advertisement and about 17 ms more to "reset complete"; 600 ms is four times that.
+  std::int64_t reset_timeout_ns = 600000000;
   std::int64_t reset_settle_ns = 100000000;       // no read this soon after the reset command
   std::int64_t stall_ns = 500000000;              // nothing from a running hub for this long: start over
   std::int64_t backoff_min_ns = 100000000;
   std::int64_t backoff_max_ns = 5000000000;
+  // A hub that answers reads (it ACKs, it just says nothing or ignores us) is not an absent one: its
+  // backoff stops growing here, so a hub that comes back is found again within about a second.
+  std::int64_t backoff_present_max_ns = 500000000;
   std::int64_t error_timeout_ns = 300000000;      // failed reads for this long without one good: start over
+  // Set Feature -> its Get Feature response. [device] the response came 37 and 42 ms after the command
+  // (two clean restarts of 2026-12-07), the first sample about 10 ms after that: 150 ms is 3.5 times the
+  // slower. An unconfirmed report is sent again, up to max_enable_tries sends, then the hub is started over.
+  std::int64_t enable_deadline_ns = 150000000;
+  int max_enable_tries = 3;
+  // A running report is re-enabled when no sample of it came for this long plus five of its intervals.
+  std::int64_t sample_margin_ns = 150000000;
+  // A soft reset is sent only into a quiet hub: no failed read and no packet for quiesce_ns, and a restart
+  // that is under way is not reset again. quiesce_max_ns ends the wait (the hub is absent, or never quiet).
+  // [device] a restart is 90 to 160 ms of NACKs, then 60 ms of start-up packets.
+  std::int64_t quiesce_ns = 100000000;
+  std::int64_t quiesce_max_ns = 300000000;
+  std::int64_t quiesce_poll_ns = 20000000;
+  int max_write_tries = 8;                        // failed writes in a row (to a hub that answers reads) before starting over
   int max_packets_per_step = 64;
   bool reset_first = false;                       // soft-reset at the first start too
 };
@@ -711,11 +730,16 @@ struct Stats {
   std::uint64_t soft_resets = 0;
   std::uint64_t restarts = 0;         // failures that sent the driver back to the start
   std::uint64_t unsolicited_resets = 0;
+  std::uint64_t re_enables = 0;       // Set Features sent again: a report that did not answer or did not deliver
+  std::uint64_t bad_feature_responses = 0;  // Get Feature responses with an interval no request could give: not taken as enabled
+  std::uint64_t write_retries = 0;    // failed writes tried again on the next poll
+  std::uint64_t deferred_resets = 0;  // soft resets held back because the hub was busy restarting
   ReportStats report[kMaxReportId];
 };
 
 enum class State : std::uint8_t {
   kStart,          // about to begin an attempt
+  kQuiesce,        // a soft reset is due: waiting for a quiet hub
   kResetting,      // soft reset sent, waiting for "reset complete"
   kWaitProductId,
   kWaitFeatures,
@@ -727,6 +751,7 @@ enum class State : std::uint8_t {
 inline const char* state_name(State s) {
   switch (s) {
     case State::kStart: return "start";
+    case State::kQuiesce: return "quiesce";
     case State::kResetting: return "resetting";
     case State::kWaitProductId: return "wait-product-id";
     case State::kWaitFeatures: return "wait-features";
@@ -770,6 +795,8 @@ class Bno08x {
     switch (state_) {
       case State::kStart:
         return begin_attempt(now, on_event);
+      case State::kQuiesce:
+        return quiesce(now, on_event);
       case State::kResetting:
         return wait_for(now, on_event, cfg_.reset_timeout_ns);
       case State::kWaitProductId:
@@ -849,6 +876,10 @@ class Bno08x {
     std::int64_t b = cfg_.backoff_min_ns;
     for (int k = 1; k < failures_ && b < cfg_.backoff_max_ns; ++k) b *= 2;
     if (b > cfg_.backoff_max_ns) b = cfg_.backoff_max_ns;
+    // A hub that answered reads a moment ago is present, only silent or deaf: do not back off long.
+    if (answered_ && now - last_ok_read_ns_ < 2 * cfg_.error_timeout_ns && b > cfg_.backoff_present_max_ns) {
+      b = cfg_.backoff_present_max_ns;
+    }
     state_ = State::kBackoff;
     backoff_until_ = now + b;
     return backoff_until_;
@@ -860,26 +891,132 @@ class Bno08x {
     for (ReportStats& r : stats_.report) r.seq_valid = false;
     confirmed_ = 0;
     deadline_ = 0;
+    pending_sets_ = 0;
+    pid_pending_ = false;
+    write_fail_streak_ = 0;
+    reset_tries_ = 0;
+    deferred_this_attempt_ = false;
+    answered_ = false;
+    for (std::size_t k = 0; k < kMaxReportId; ++k) {
+      tries_[k] = 0;
+      sample_tries_[k] = 0;
+      due_[k] = 0;
+      sample_due_[k] = 0;
+    }
     const bool reset = cfg_.reset_first || (failures_ > 0 && !hub_restarted_);
     hub_restarted_ = false;
     if (reset) {
-      ++stats_.soft_resets;
-      if (!send_soft_reset()) return fail(now);
-      state_ = State::kResetting;
-      deadline_ = now + cfg_.reset_timeout_ns;
-      next_poll_ = now + cfg_.reset_settle_ns;
-      return next_poll_;
+      // Not at once: a hub that is restarting by itself must not get a reset on top of its own.
+      state_ = State::kQuiesce;
+      deadline_ = now + cfg_.quiesce_max_ns;
+      return now;
     }
     // Drain what a previous run left queued, so the wait for the Product ID sees only its answer.
     for (int k = 0; k < cfg_.max_packets_per_step; ++k) {
       const ReadResult r = read_one(now, on_event, false);
       if (r.status != IoStatus::kOk) break;
     }
-    if (!send_product_id_request()) return fail(now);
+    pid_pending_ = true;
     state_ = State::kWaitProductId;
     deadline_ = now + cfg_.response_timeout_ns;
+    if (!try_product_id()) return fail(now);
     next_poll_ = now + cfg_.poll_ns;
     return next_poll_;
+  }
+
+  // The Product ID request, sent again on the next poll when a write fails (to a hub that answers reads).
+  bool try_product_id() {
+    if (!pid_pending_) return true;
+    if (send_product_id_request()) {
+      pid_pending_ = false;
+      write_fail_streak_ = 0;
+      return true;
+    }
+    ++stats_.write_retries;
+    return answered_ && ++write_fail_streak_ < cfg_.max_write_tries;
+  }
+
+  // Waits for a quiet hub, then sends the soft reset. A hub that restarts by itself meanwhile is
+  // taken as restarted: no reset of ours.
+  template <class F>
+  std::int64_t quiesce(std::int64_t now, F& on_event) {
+    got_reset_ = false;
+    poll(now, on_event);
+    if (got_reset_) return hub_restarted(now);
+    const bool quiet = answered_ && now - last_activity_ns_ >= cfg_.quiesce_ns;
+    if (!quiet && now < deadline_) {
+      if (!deferred_this_attempt_ && now - last_activity_ns_ < cfg_.quiesce_ns) {
+        deferred_this_attempt_ = true;
+        ++stats_.deferred_resets;
+      }
+      next_poll_ = now + cfg_.quiesce_poll_ns;
+      return next_poll_;
+    }
+    ++stats_.soft_resets;
+    if (send_soft_reset()) {
+      state_ = State::kResetting;
+      deadline_ = now + cfg_.reset_timeout_ns;
+      next_poll_ = now + cfg_.reset_settle_ns;
+      return next_poll_;
+    }
+    // The hub NACKed the write: it is busy. Wait for quiet again, a few times, unless it never answered.
+    ++stats_.write_retries;
+    if (!answered_ || ++reset_tries_ >= 3) return fail(now);
+    last_activity_ns_ = now;
+    deadline_ = now + cfg_.quiesce_max_ns;
+    next_poll_ = now + cfg_.quiesce_poll_ns;
+    return next_poll_;
+  }
+
+  std::int64_t budget_ns(std::uint8_t id) const {
+    return cfg_.sample_margin_ns + 5 * static_cast<std::int64_t>(interval_for(id)) * 1000;
+  }
+
+  // Sends the Set Features that are pending (first sends, retries of failed writes) or overdue
+  // (no response by enable_deadline_ns). False: start over.
+  bool service_enables(std::int64_t now) {
+    for (const std::uint8_t id : {kReportGameRotationVector, kReportGyroscope, kReportAccelerometer,
+                                  kReportGravity}) {
+      if (!enabled(id)) continue;
+      const std::uint32_t bit = 1u << id;
+      bool send_now = (pending_sets_ & bit) != 0;
+      if (!send_now && (confirmed_ & bit) == 0 && now >= due_[id]) {
+        if (tries_[id] >= cfg_.max_enable_tries) return false;
+        send_now = true;
+      }
+      if (!send_now) continue;
+      if (send_set_feature(id, interval_for(id))) {
+        if (tries_[id] > 0) ++stats_.re_enables;
+        ++tries_[id];
+        pending_sets_ &= ~bit;
+        due_[id] = now + cfg_.enable_deadline_ns;
+        write_fail_streak_ = 0;
+      } else {
+        ++stats_.write_retries;
+        pending_sets_ |= bit;
+        if (!answered_ || ++write_fail_streak_ >= cfg_.max_write_tries) return false;
+      }
+    }
+    return true;
+  }
+
+  // Running: a wanted report that has delivered no sample for its budget is enabled again.
+  bool service_samples(std::int64_t now) {
+    for (const std::uint8_t id : {kReportGameRotationVector, kReportGyroscope, kReportAccelerometer,
+                                  kReportGravity}) {
+      if (!enabled(id) || now < sample_due_[id]) continue;
+      if (sample_tries_[id] >= cfg_.max_enable_tries) return false;
+      if (send_set_feature(id, interval_for(id))) {
+        ++stats_.re_enables;
+        ++sample_tries_[id];
+        sample_due_[id] = now + budget_ns(id);
+        write_fail_streak_ = 0;
+      } else {
+        ++stats_.write_retries;
+        if (++write_fail_streak_ >= cfg_.max_write_tries) return false;
+      }
+    }
+    return true;
   }
 
   // Reads one packet and parses it. forward = false: the events are dropped (the drain).
@@ -887,6 +1024,11 @@ class Bno08x {
   ReadResult read_one(std::int64_t, F& on_event, bool forward) {
     std::uint8_t buf[kMaxPacket];
     const ReadResult r = bus_.read_packet(buf, sizeof buf);
+    if (r.status == IoStatus::kNone || r.status == IoStatus::kOk) {
+      answered_ = true;
+      last_ok_read_ns_ = bus_.now_ns();
+    }
+    if (r.status != IoStatus::kNone) last_activity_ns_ = bus_.now_ns();
     switch (r.status) {
       case IoStatus::kNone:
         ++stats_.empty_polls;
@@ -941,8 +1083,17 @@ class Bno08x {
         break;
       case EventKind::kFeatureResponse:
         if (e.feature.report_id < kMaxReportId) {
-          stats_.report[e.feature.report_id].interval_us = e.feature.interval_us;
-          if (e.feature.interval_us != 0) confirmed_ |= 1u << (e.feature.report_id & 31);
+          const std::uint32_t want = interval_for(e.feature.report_id);
+          // A response is believed only when its interval could be an answer to our request: the hub
+          // may round it, a bit flip on the wire gives something like 4294922000 us (seen 2026-12-07).
+          const std::uint32_t got = e.feature.interval_us;
+          const bool plausible_interval = want != 0 && got >= want / 8 && got <= static_cast<std::uint64_t>(want) * 8;
+          if (want != 0 && got != 0 && !plausible_interval) {
+            ++stats_.bad_feature_responses;
+          } else {
+            stats_.report[e.feature.report_id].interval_us = got;
+            if (got != 0 && want != 0) confirmed_ |= 1u << (e.feature.report_id & 31);
+          }
         }
         break;
       case EventKind::kResetComplete:
@@ -988,6 +1139,8 @@ class Bno08x {
     r.last_ns = packet_ns;
     r.last_sample_ns = t;
     confirmed_ |= 1u << (s.report_id & 31);
+    sample_due_[s.report_id] = packet_ns + budget_ns(s.report_id);
+    sample_tries_[s.report_id] = 0;
     last_data_ns_ = packet_ns;
     return true;
   }
@@ -1001,7 +1154,7 @@ class Bno08x {
       if (r.status == IoStatus::kError || r.status == IoStatus::kOversize) {
         // A hub that is busy, or rebooting after the soft reset, NACKs for a while: that is waited
         // out, up to error_timeout_ns in a row (the reset wait has its own, longer, deadline).
-        return state_ == State::kResetting || now - first_error_ns_ < cfg_.error_timeout_ns;
+        return state_ == State::kResetting || state_ == State::kQuiesce || now - first_error_ns_ < cfg_.error_timeout_ns;
       }
     }
     return true;
@@ -1027,23 +1180,33 @@ class Bno08x {
       return hub_restarted(now);
     }
     if (state_ == State::kResetting && got_reset_) {
-      if (!send_product_id_request()) return fail(now);
+      pid_pending_ = true;
       state_ = State::kWaitProductId;
       deadline_ = now + cfg_.response_timeout_ns;
-    } else if (state_ == State::kWaitProductId && got_product_) {
+      if (!try_product_id()) return fail(now);
+    } else if (state_ == State::kWaitProductId && !pid_pending_ && got_product_) {
       confirmed_ = 0;
-      for (std::uint8_t id : {kReportGameRotationVector, kReportGyroscope, kReportAccelerometer,
-                              kReportGravity}) {
-        if (enabled(id) && !send_set_feature(id, interval_for(id))) return fail(now);
-      }
+      pending_sets_ = wanted_mask();
       state_ = State::kWaitFeatures;
       deadline_ = now + cfg_.response_timeout_ns;
-    } else if (state_ == State::kWaitFeatures && (confirmed_ & wanted_mask()) == wanted_mask()) {
-      state_ = State::kRunning;
-      failures_ = 0;
-      consecutive_errors_ = 0;
-      last_data_ns_ = now;
-      next_poll_ = now;
+      if (!service_enables(now)) return fail(now);
+    } else if (state_ == State::kWaitProductId) {
+      if (!try_product_id()) return fail(now);
+    } else if (state_ == State::kWaitFeatures) {
+      if (!service_enables(now)) return fail(now);
+      if ((confirmed_ & wanted_mask()) == wanted_mask()) {
+        state_ = State::kRunning;
+        failures_ = 0;
+        consecutive_errors_ = 0;
+        last_data_ns_ = now;
+        next_poll_ = now;
+        write_fail_streak_ = 0;
+        for (std::uint8_t id : {kReportGameRotationVector, kReportGyroscope, kReportAccelerometer,
+                                kReportGravity}) {
+          if (enabled(id) && sample_due_[id] < now) sample_due_[id] = now + budget_ns(id);
+          sample_tries_[id] = 0;
+        }
+      }
     }
     if (state_ != State::kRunning && now >= deadline_) return fail(now);
     next_poll_ = now + cfg_.poll_ns;
@@ -1065,6 +1228,7 @@ class Bno08x {
     if (!poll(now, on_event)) return fail(now);
     if (got_reset_) return hub_restarted(now);
     if (now - last_data_ns_ > cfg_.stall_ns) return fail(now);
+    if (!service_samples(now)) return fail(now);
     // A fixed-rate schedule from the last deadline, so the period does not drift with the work.
     next_poll_ += cfg_.poll_ns;
     if (next_poll_ <= now) next_poll_ = now + cfg_.poll_ns;
@@ -1089,6 +1253,19 @@ class Bno08x {
   bool got_product_ = false;
   bool got_reset_ = false;
   bool hub_restarted_ = false;
+  // Recovery bookkeeping.
+  bool answered_ = false;                 // a read of this attempt got an answer (a packet or "nothing"): the hub is present
+  bool pid_pending_ = false;
+  bool deferred_this_attempt_ = false;
+  int write_fail_streak_ = 0;
+  int reset_tries_ = 0;
+  std::int64_t last_activity_ns_ = 0;     // the last failed read or packet
+  std::int64_t last_ok_read_ns_ = 0;
+  std::uint32_t pending_sets_ = 0;        // Set Features to send (bit per report id)
+  std::int64_t due_[kMaxReportId] = {};   // a Set Feature unconfirmed by then is sent again
+  int tries_[kMaxReportId] = {};
+  std::int64_t sample_due_[kMaxReportId] = {};  // running: no sample by then, send the Set Feature again
+  int sample_tries_[kMaxReportId] = {};
 };
 
 // ---------------------------------------------------------------------------------------------

@@ -218,6 +218,11 @@ void print_stats(const Stats& s, const LinuxI2c& bus, std::int64_t run_ns, std::
               static_cast<unsigned long long>(s.soft_resets),
               static_cast<unsigned long long>(s.unsolicited_resets));
   std::printf(
+      "  re-enables %llu (Set Features sent again), bad feature responses %llu, write retries %llu, "
+      "soft resets held back %llu\n",
+      static_cast<unsigned long long>(s.re_enables), static_cast<unsigned long long>(s.bad_feature_responses),
+      static_cast<unsigned long long>(s.write_retries), static_cast<unsigned long long>(s.deferred_resets));
+  std::printf(
       "  bus: %llu transactions, syscall time %.3f s = %.1f%% of the run, wire time at %.0f kHz from the "
       "bytes %.3f s = %.1f%%\n",
       static_cast<unsigned long long>(bus.transactions() - tx0), bus_s, secs > 0 ? 100.0 * bus_s / secs : 0.0,

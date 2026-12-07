@@ -220,7 +220,7 @@ inline ReplayResult replay_recording(const std::string& dir, const ReplayOptions
         ImuRestartIn in;
         in.t_ns = it.boot_ns;
         in.cause = it.size >= 1 ? it.data[0] : 0;
-        core.on_imu_restart(in);
+        if (in.cause != 3) core.on_imu_restart(in);  // cause 3: a Set Feature sent again, not a restart
         break;
       }
       default: break;  // stream notes

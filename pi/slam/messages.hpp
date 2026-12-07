@@ -19,7 +19,9 @@
 //        quaternion i j k real, Q9 rad/s, Q8 m/s^2), i64 packet_ns (when the packet was read).
 //   kEvImuRestart  boot_ns = when the reader noticed, 16 bytes: u8 cause (1 the reader gave up on
 //        the hub and started over, 2 the hub restarted by itself), 3 zero bytes, u32 restarts,
-//        u32 unsolicited_resets, u32 attempts (the reader's counters at that moment).
+//        u32 unsolicited_resets, u32 attempts (the reader's counters at that moment). Cause 3: the
+//        reader sent a Set Feature again (a report did not answer or deliver: rover-bot#43), not a
+//        restart; bytes 1 and 2 are then the u16 count of such re-enables so far (saturating).
 //   kEvStream   boot_ns = when it happened, 8 bytes: u8 code (1 connected, 2 disconnected, 3 the
 //        server refused, 4 parts dropped as malformed since the last event), 3 zero bytes, u32
 //        value (the number of the connection, or the count for code 4).
@@ -88,6 +90,7 @@ struct ImuMsg {
   std::int16_t raw[4];
   float v[4];              // SI values (rad/s, m/s^2, unit quaternion), from raw
   std::uint32_t restarts, unsolicited, attempts;  // a restart's counters
+  std::uint32_t re_enables;                       // kind 3: the Set Features sent again so far
 };
 
 // A bus message, or a note about the stream.
@@ -152,6 +155,7 @@ inline std::size_t encode_imu(const ImuMsg& m, std::uint16_t* kind, unsigned cha
   }
   *kind = kEvImuRestart;
   out[0] = m.kind;
+  if (m.kind == 3) wire::put16(out + 1, static_cast<std::uint16_t>(m.re_enables > 0xFFFFu ? 0xFFFFu : m.re_enables));
   wire::put32(out + 4, m.restarts);
   wire::put32(out + 8, m.unsolicited);
   wire::put32(out + 12, m.attempts);
