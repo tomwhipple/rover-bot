@@ -32,6 +32,7 @@
 
 #include "keyframe.hpp"
 #include "match_geometry.hpp"
+#include "pan_mount.hpp"
 #include "station.hpp"
 #include "sweep_check.hpp"
 
@@ -187,6 +188,11 @@ struct StationMatchParams {
   // axes are not known to be the body's, attitude.hpp). The mount's own (pitch, roll) is then the camera's relative to the
   // IMU's level, and mount_calibration solves exactly that.
   double att_pitch_scale = 0, att_roll_scale = 0;
+  // The camera as the real head mounts it (pan_mount.hpp, docs/2026-12-07-measured-camera.md): when `mounted`, a keyframe's rays come from
+  // ray_body(pan_pose(mount, pan)) (the tilted axis, the angled camera, the pan gain) and `cam.tilt_rad`, `cam.roll_rad` are not used.
+  // Off (the default): the single level model of `cam`.
+  bool mounted = false;
+  PanMount mount;
 };
 
 inline geom::CameraIntrinsics scaled_cam(const StationMatchParams& p, int width, int height) {
@@ -206,6 +212,17 @@ inline geom::CameraIntrinsics keyframe_cam(const StationMatchParams& p, const Ke
     c.body_roll_rad = p.att_roll_scale * k.att_roll_rad;
   }
   return c;
+}
+
+// The ray of pixel (u, v) of keyframe k, in the station's body frame: the level model of the keyframe's camera `c`, or the head's mount.
+inline geom::Ray keyframe_ray(const StationMatchParams& p, const geom::CameraIntrinsics& c, const KeyframeFeat& k, double u, double v) {
+  if (!p.mounted) return geom::ray_from_pixel(c, u, v, k.pan_rad);
+  const Vec3 r = ray_body(pan_pose(p.mount, k.pan_rad), Intrinsics{c.f, c.cx, c.cy}, u, v);
+  geom::Ray out;
+  out.x = r.x;
+  out.y = r.y;
+  out.z = r.z;
+  return out;
 }
 
 // The cheap screen: mutual matches among the strongest features of every keyframe pair.
@@ -284,8 +301,8 @@ inline PairMatch match_pair(const StationRec& a, const StationRec& b, const Stat
         const KeyPointRec& pa = ka.pts[static_cast<std::size_t>(m.q)];
         const KeyPointRec& pb = kb.pts[static_cast<std::size_t>(m.t)];
         geom::RayMatch rm;
-        rm.a = geom::ray_from_pixel(cka, static_cast<double>(pa.x), static_cast<double>(pa.y), ka.pan_rad);
-        rm.b = geom::ray_from_pixel(ckb, static_cast<double>(pb.x), static_cast<double>(pb.y), kb.pan_rad);
+        rm.a = keyframe_ray(p, cka, ka, static_cast<double>(pa.x), static_cast<double>(pa.y));
+        rm.b = keyframe_ray(p, ckb, kb, static_cast<double>(pb.x), static_cast<double>(pb.y));
         rays.push_back(rm);
         PixelMatch px;
         px.ua = pa.x;
