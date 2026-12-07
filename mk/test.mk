@@ -93,6 +93,8 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	@build/test/test_frontier_accept
 	@build/test/test_surface_layer
 	@build/test/test_surface_layer_accept
+	@build/test/test_pan_mount_accept
+	@build/test/test_pan_mount_fit_accept
 	@build/test/test_explore_wire
 	@build/test/test_planner_accept
 	@build/test/test_explorer
