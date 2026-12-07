@@ -45,7 +45,7 @@ since the last visit into one packet, so a visit costs about the same whatever i
 | Poll period | Visits per second | Transactions per second | Wire bits per second (estimate) |
 |---|---|---|---|
 | 4 ms (before) | 252 | 757 (measured) | about 74 000 |
-| 10 ms (now, the report interval at 100 Hz) | 100 | about 300 to 350 | about 51 000 |
+| 10 ms (the report interval at 100 Hz; not the default, see below) | 100 | about 300 to 350 | about 51 000 |
 
 The wire-bit figures are estimates, not measurements: packets of about 22 bytes at one visit in 4 ms and
 about 45 at one in 10 ms (the 4-byte header, the 5-byte timebase and the reports that accrued, 10 to 14
@@ -84,5 +84,25 @@ been tried on the rover.
 
 `pi/deploy.sh` removes `/etc/systemd/system/roverslam.service.d/imu-bus-temp.conf` (the temporary
 `--imu-dev /dev/i2c-3` drop-in) by that exact path and restarts roverslam. The defaults now are
-`slam_imu_dev = /dev/i2c-3`, `imu_dump --dev /dev/i2c-3` and a poll period of 10 ms
-(`slam_imu_poll_ms`, `--imu-poll-ms`, `imu_dump --poll-ms`).
+`slam_imu_dev = /dev/i2c-3`, `imu_dump --dev /dev/i2c-3` and a poll period of 4 ms
+(`slam_imu_poll_ms`, `--imu-poll-ms`, `imu_dump --poll-ms`); the poll period was 10 ms for a while after
+that change and is not (the next section).
+
+## On the rover after the deploy
+
+Two 3-second pivots at drive level 0.6, on the rover, after the change above was deployed:
+
+| poll period | failed reads | hub resets (cause "internal") | longest gyro gap |
+|---|---|---|---|
+| 10 ms (the deployed default) | 20 | 2, each after exactly 10 failed reads, one at each motor start | 316 ms |
+| 4 ms (`imu_dump --poll-ms 4`), minutes later | 1 | 0 | 22 ms |
+| about 4 ms, earlier the same day, before the change | 0 | 0 | 23 ms |
+
+The CPU cost of the 10 ms poll was smaller than estimated: about 530 bus transactions a second and
+`roverslam` at 58 % of a core, against 757 a second and 68 % at 4 ms. At rest both are clean.
+
+The default poll period is 4 ms again.
+
+Open: why a 10 ms poll makes the hub reset at motor starts (it resets itself with cause "internal"
+after 10 failed reads in a row); other ways to cut the bus cost are `i2c_gpio_delay_us=1` and lower
+accelerometer and rotation-vector report rates, both untried.

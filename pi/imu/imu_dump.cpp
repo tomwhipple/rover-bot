@@ -12,7 +12,7 @@
 //   --raw FILE        every packet read or written, with its boot-clock time (format in bno08x.hpp)
 //   --stats           at the end: achieved rates, lost samples, gaps, read errors, bus time
 //   --quiet           no sample lines
-//   --poll-ms MS      poll period (default 10, the 100 Hz report interval)
+//   --poll-ms MS      poll period (default 4)
 //   --reset           soft-reset the sensor first (the first attempt otherwise does not)
 //   --keep            leave the reports on at the end (default: turn them off)
 //   --bus-khz K       the bus speed, only for the bus time computed from the bytes (default 100)
@@ -77,7 +77,7 @@ struct Options {
   const char* raw = nullptr;
   const char* dev = "/dev/i2c-3";
   int addr = 0x4B;
-  double poll_ms = 10;
+  double poll_ms = 4;
   double bus_khz = 100;
   bool stats = false, quiet = false, reset = false, keep = false;
 };

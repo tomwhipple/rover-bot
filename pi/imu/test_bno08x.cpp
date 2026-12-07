@@ -786,7 +786,7 @@ void test_driver_bringup() {
 // the kernel, so the reader's transactions per second are CPU. A visit is one header read, the packet read
 // again from its start when something is pending, and the drain's last, empty, header read; the hub batches
 // what accrued into one packet, so fewer, larger visits carry the same samples. Run on the fake hub for the
-// same 20 s at the old default (4 ms), the new one (10 ms, the report interval) and the slowest one allowed
+// same 20 s at the default (4 ms), a 10 ms poll (the report interval) and the slowest one allowed
 // in the rest of this file's cases (30 ms): the same samples arrive, none is lost, and the bus transactions
 // per second fall (on the fake hub 600, 350 and 217; on the rover 757 at 4 ms).
 struct PollCase {
@@ -839,8 +839,9 @@ void test_poll_period_cost() {
   check(b.tx_per_s < 0.65 * a.tx_per_s, "poll 10 ms needs under 65 % of the bus transactions of poll 4 ms", b.tx_per_s, a.tx_per_s);
   check(d.tx_per_s < b.tx_per_s, "a longer poll costs fewer transactions still", d.tx_per_s, b.tx_per_s);
   check(b.max_gap_ns < 40 * kMs, "poll 10 ms: no arrival gap over 40 ms", b.max_gap_ns / kMs, 40);
-  // The default is the report interval: the stamp is late by half of it on average, the hub never holds more than one batch.
-  check_eq(Config{}.poll_ns, 10 * kMs, "the default poll period is the 10 ms report interval");
+  // The default is 4 ms: the stamp is late by half of it on average. 10 ms was tried on the rover on
+  // 2026-12-07 and the hub reset itself at motor starts (docs/2026-12-07-imu-own-bus.md).
+  check_eq(Config{}.poll_ns, 4 * kMs, "the default poll period is 4 ms");
 }
 
 void test_driver_hub_restarts_by_itself() {
