@@ -334,7 +334,9 @@ class Keeper : public StationHandler {
   }
   // The name a save gave the map ("" until then), and the newest revision on disk (0: none).
   const char* map_name() const { return name_.c_str(); }
-  std::uint64_t saved_revision() const { return saved_revision_; }
+  // The map's revision as the bus has it (MapTiles.revision: one counter over the occupancy grid and both layers) at the newest save. A
+  // map continued and not yet saved again: the occupancy grid's revision it was saved with (the manifest keeps no other).
+  std::uint64_t saved_revision() const { return saved_once_ ? saved_map_revision_ : saved_revision_; }
 
   const std::string& last_error() const { return last_error_; }
 
