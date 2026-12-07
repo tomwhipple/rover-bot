@@ -148,6 +148,7 @@ class Controller:
         self.cid = "slam_drive"
         self.log = []
         self.pan = None  # the head's last commanded angle, degrees (None: never asked)
+        self._sim_t = 0.0
 
     def _header(self, topic):
         self.seq[topic] = self.seq.get(topic, 0) + 1
@@ -169,9 +170,23 @@ class Controller:
         self.session.put(self.prefix + "cmd/intent", self.pb.Intent(
             header=self._header("cmd/intent"), controller_id=self.cid, channels=ch).SerializeToString())
 
+    def sim_now(self):
+        """The twin's time, simulated seconds: the pose dump's `t`. The script's durations are in this time, not the
+        wall clock's: the twin runs in real time, and a busy host (the gate's other jobs, other builders') slows it, so a
+        wait or a sweep timed by the wall clock would be shorter for the rover than the script says (rover-bot#77).
+        The wall clock only bounds a wait (`wall_ceiling`), for a twin that has stopped."""
+        p = read_pose(self.pose_file)
+        if p:
+            self._sim_t = p["t"]
+        return self._sim_t
+
+    @staticmethod
+    def wall_ceiling(seconds):
+        return time.monotonic() + 120.0 + 20.0 * seconds
+
     def hold(self, seconds, linear=0.0, angular=0.0, pan=None, until=None):
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
+        end, ceiling = self.sim_now() + seconds, self.wall_ceiling(seconds)
+        while self.sim_now() < end and time.monotonic() < ceiling:
             self.intent(linear, angular, pan)
             time.sleep(0.05)
             if until is not None and until():
@@ -215,15 +230,15 @@ class Controller:
         wave from the centre), as the real wander's cruise pans the head."""
         p0 = self.pose()[axis]
         sign = 1 if v > p0 else -1
-        t0 = time.monotonic()
+        t0, ceiling = self.sim_now(), self.wall_ceiling(40.0)
         period = 4.0 * half_deg / rate
 
         def pan_now():
-            ph = ((time.monotonic() - t0) % period) / period
+            ph = ((self.sim_now() - t0) % period) / period
             tri = 4.0 * ph if ph < 0.25 else (2.0 - 4.0 * ph if ph < 0.75 else 4.0 * ph - 4.0)
             return half_deg * tri
 
-        while time.monotonic() - t0 < 40.0:
+        while self.sim_now() - t0 < 40.0 and time.monotonic() < ceiling:
             self.intent(linear=lvl, pan=pan_now())
             time.sleep(0.05)
             if sign * (self.pose()[axis] - v) >= 0:
@@ -231,12 +246,18 @@ class Controller:
         self.pan_to(0.0, rate)
 
     def pan_to(self, deg, rate):
-        """Moves the commanded pan to deg at rate degrees a second, in 50 ms steps, the wheels stopped."""
+        """Moves the commanded pan to deg at rate degrees a second of simulated time, a new command every 50 ms, the
+        wheels stopped."""
         start = self.pan if self.pan is not None else 0.0
-        steps = max(1, int(abs(deg - start) / rate / 0.05))
-        for k in range(1, steps + 1):
-            self.intent(pan=start + (deg - start) * k / steps)
+        seconds = max(0.05, abs(deg - start) / rate)
+        t0, ceiling = self.sim_now(), self.wall_ceiling(seconds)
+        while time.monotonic() < ceiling:
+            frac = (self.sim_now() - t0) / seconds
+            if frac >= 1.0:
+                break
+            self.intent(pan=start + (deg - start) * frac)
             time.sleep(0.05)
+        self.intent(pan=deg)
 
     def sweep(self, half_deg, rate):
         """A head sweep standing still, as in the real wanders: centre, to -half, to +half, back to centre."""
@@ -293,12 +314,14 @@ class SlamRig:
 
 def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, jpeg_gray=False,
                  wheel_mismatch=None, pan_noise=0.0, service=False, on_bus_ready=None, quiet=False, slam_conf=None,
-                 slam_args=(), during=None, sensors=False, twin_extra=()):
+                 slam_args=(), during=None, sensors=False, twin_extra=(), bus_listen=False):
     """Runs one scenario in real time and returns {"out": its directory, "ns": the bus namespace, "end": the
     twin's end pose}. `service` runs roverslam as the unit on the Pi does (no recording, the bus required);
     otherwise it records to OUTDIR/SCENARIO/rec. `on_bus_ready(ns, endpoints)` is called once roverd's session
     is up and before roverslam starts (endpoints: roverd's and roverslam's, to connect to), so that a subscriber
-    is there for its first pose. `slam_conf` is a
+    is there for its first pose. With `bus_listen` it is called as on_bus_ready(ns, endpoints, listen), `listen` an
+    endpoint for the client to LISTEN on (and not connect to roverslam's): roverslam connects to it as it starts, so the
+    client is joined before roverslam publishes its first message. `slam_conf` is a
     dict of /etc/rover.conf settings for roverslam alone (the twin's camera, see TWIN_CAMERA); `slam_args` are
     more command-line arguments for roverslam (--map-full, --map-dump, ...); without --maps-dir a run saves nothing
     (--no-save). `during(rig)`, when given, runs on a thread while the scenario's script plays, and may kill roverslam and
@@ -363,7 +386,18 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
             conf_path = out / "slam.conf"
             conf_path.write_text("".join("%s = %s\n" % kv for kv in slam_conf.items()))
             slam_env["ROVER_CONF"] = str(conf_path)
-        if on_bus_ready is not None:
+        if on_bus_ready is not None and bus_listen:
+            # The client listens, and roverslam connects to it as it opens its session: the client has joined before
+            # roverslam can publish anything. A client that connects to roverslam's own port, which is not open until
+            # roverslam starts, retries after a second or more and, on a busy host, misses the first messages (the
+            # first map message, which the schema says is a full map: rover-bot#77).
+            with socket.socket() as s3:
+                s3.bind(("127.0.0.1", 0))
+                lport = s3.getsockname()[1]
+            listen_ep = "tcp/127.0.0.1:%d" % lport
+            slam_env["ROBO_ZENOH_CONNECT"] = "tcp/127.0.0.1:%d,%s" % (zport, listen_ep)   # the environment's wins over --bus-connect
+            on_bus_ready(ns, ["tcp/127.0.0.1:%d" % zport, "tcp/127.0.0.1:%d" % sport], listen_ep)
+        elif on_bus_ready is not None:
             on_bus_ready(ns, ["tcp/127.0.0.1:%d" % zport, "tcp/127.0.0.1:%d" % sport])
         # The unit's arguments on the Pi are `--no-record --require-bus --status 60` (pi/roverslam.service); the
         # twin has no IMU, so --no-imu. Otherwise it records, as it always did here.

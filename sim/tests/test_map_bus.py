@@ -93,11 +93,13 @@ class MapTap:
         self.capture = capture
         self.captured = []
 
-    def start(self, ns, endpoints):
+    def start(self, ns, endpoints, listen):
+        """This client listens and roverslam connects to it (slam_drive's bus_listen): it has joined before roverslam's
+        first message, which the test holds to be a full map."""
         os.environ["ROBO_NS"] = ns  # robo.bus names its keys from the environment at each call
         from robo import bus as robo_bus
         self.ns, self.endpoints = ns, list(endpoints)
-        self.bus = robo_bus.Bus(connect=list(endpoints), scouting=False, listen=[])
+        self.bus = robo_bus.Bus(connect=[], scouting=False, listen=[listen])
         self.bus.subscribe(robo_bus.pose_key(ROBOT), self._on_pose)
         self.bus.subscribe(robo_bus.map_tiles_key(ROBOT), self._on_tiles)
         self._joiner = threading.Thread(target=self._join_late, name="late-joiner", daemon=True)
@@ -190,7 +192,7 @@ class Run:
         self.drive: Any = None
         try:
             self.drive = slam_drive.run_scenario(scenario, str(tmp_path), roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB),
-                                                 jpeg_gray=True, jpeg_quality=10, service=False, on_bus_ready=self.tap.start, quiet=True,
+                                                 jpeg_gray=True, jpeg_quality=10, service=False, on_bus_ready=self.tap.start, bus_listen=True, quiet=True,
                                                  slam_conf=slam_drive.TWIN_CAMERA,
                                                  slam_args=("--map-full", str(FULL_PERIOD_S), "--map-dump", str(self.dump)))
             time.sleep(0.8)   # the last batch is put as roverslam ends: let it arrive before the client goes

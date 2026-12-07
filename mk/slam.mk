@@ -32,6 +32,12 @@ $(ROVERSLAM_BIN): $(_slam_deps) $(ROVERSLAM_BUILD)/.vars
 $(ROVERSLAM_BUILD)/.replay.stamp: $(ROVERSLAM_BIN)
 	@if [ -n "$(_slam_cv)" ]; then cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-replay && touch $@; fi
 
+# Built with the rest of what the tests build from (`generated`, a step of its own before the gates), not by each gate that
+# needs it: sim-test, roverslam-test, tidy and slam-cv-test run side by side in the pre-push hook, and each used to
+# find the binary out of date and link it, in one build directory, at the same time, while another gate ran it:
+# "Text file busy" from `roverslam --version` (rover-bot#77).
+generated: $(if $(ON_LINUX),$(ROVERSLAM_BIN) $(ROVERSLAM_BUILD)/.replay.stamp)
+
 roverslam: $(ROVERSLAM_BIN) ## build roverslam here (no JPEG decode without turbojpeg.h) into build/roverslam (ROBO_CONTROL_BUILD=dir: dir/roverslam)
 
 # What the host tests of the slam pieces are built with: the repo's flags, ASan and UBSan, threads.

@@ -81,7 +81,7 @@ def test_world_loads(make_twin, world):
     twin = make_twin("--world", world)
     p = twin.wait_pose()
     assert (p["x"], p["y"], p["yaw_deg"]) == pytest.approx((-2.5, 0.0, 0.0), abs=0.01)
-    time.sleep(0.3)
+    twin.sim_sleep(0.3)
     p = twin.pose()
     assert 20 < p["range_cm"] < 400, "the range sees the doorway's partition wall or what is in front"
 
@@ -230,9 +230,11 @@ def test_cable_is_crossed_and_the_range_never_sees_it(make_twin):
     twin = make_twin("--world", "floor_clutter", "--start", "0.8", "-1.2", "0", "--range-model", "nearest",
                      "--pose-period", "0.05")
     log = PoseLog(twin)
-    assert twin.drive_for(100, 100, 30, until=lambda: twin.pose()["x"] > 1.9)
+    # (until the pose LOG has passed it, not the pose file: the log's thread reads the file a few ms behind the test's
+    # thread, and stopping the drive at the file's x left the log's last dump short of 1.9 on a busy host: rover-bot#77)
+    assert twin.drive_for(100, 100, 30, until=lambda: bool(log.poses) and log.poses[-1]["x"] > 1.9), "the cable did not stop it"
     poses = log.stop()
-    assert poses[-1]["x"] > 1.9, "the cable did not stop it"
+    assert poses[-1]["x"] > 1.9
     # what the empty room gives the cone from the lane (y = -1.2, the south wall 0.8 m to the right): the
     # south wall along the cone's right-hand ray (22 degrees right of the heading: 2.14 m) or the east wall
     # ahead (x = 3.5), whichever is nearer; the cable is not in it
@@ -266,7 +268,7 @@ def test_board_edge_stops_the_body_unseen(make_twin):
 def test_furniture_legs_are_seen_by_the_sonar(make_twin):
     """A table leg (4 cm square) stands where the cone sees it: the reading is the leg's face."""
     twin = make_twin("--world", "doorway", "--start", "-2.6", "1.62", "0", "--range-model", "nearest")
-    time.sleep(0.5)
+    twin.sim_sleep(0.5)
     r = twin.pose()["range_cm"]
     # the sensor at x = -2.465, the leg's near face at x = -2.02
     assert abs(r - 44.5) <= 2, r
@@ -284,7 +286,7 @@ def test_two_objects_flip_the_reading(make_twin):
     for rm in ("nearest", "echo"):
         twin = make_twin("--model", model, "--range-model", rm, "--pose-period", "0.06")
         log = PoseLog(twin)
-        time.sleep(7)
+        twin.sim_sleep(7)
         reads = [p["range_cm"] for p in log.stop()]
         counts[rm] = {v: reads.count(v) for v in sorted(set(reads))}
         assert len(reads) > 80
@@ -386,7 +388,7 @@ def test_pan_noise_is_off_by_default_and_wanders_when_asked(make_twin):
     for noise in ("0", "1"):
         twin = make_twin("--pan-noise", noise, "--pose-period", "0.05", "--seed", "3")
         log = PoseLog(twin)
-        time.sleep(8)
+        twin.sim_sleep(8)
         poses = log.stop()
         assert all(p["pan_cmd"] == 0 for p in poses)
         rms[noise] = statistics.pstdev(p["pan_deg"] for p in poses)

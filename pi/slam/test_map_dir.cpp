@@ -298,19 +298,40 @@ int child_main(const std::string& root, const std::string& progress) {
   }
 }
 
+// The last revision the child recorded as committed (and its station count): false while there is no complete record.
+bool progress_read(const std::string& path, unsigned long long* said, unsigned* stations) {
+  FILE* f = std::fopen(path.c_str(), "r");
+  if (f == nullptr) return false;
+  const bool ok = std::fscanf(f, "%llu %u", said, stations) == 2;
+  std::fclose(f);
+  return ok;
+}
+
 void kill_test(int rounds) {
   const std::string root = temp_root();
   const std::string progress = root + "-progress";
   unsigned seed = 12345;
+  long long last_said = -1;  // what the child had recorded when the last round ended
   int loaded_ok = 0;
   std::uint64_t min_seq = ~0ull, max_seq = 0;
   for (int r = 0; r < rounds; ++r) {
     const pid_t pid = ::fork();
     if (pid == 0) _exit(child_main(root, progress));
     seed = seed * 1103515245u + 12345u;
-    // (until some round has committed, wait much longer: on a loaded host the first fsync'd commit can take over 100 ms)
-    const unsigned base_us = loaded_ok == 0 ? 400000u : 2000u;
-    std::this_thread::sleep_for(std::chrono::microseconds(base_us + (seed >> 8) % 60000));
+    // The kill comes at a random moment after the child has done something new, not after a fixed time: how long the
+    // child's start and its first fsync'd commit take depends on the host (over a second on a busy one, rover-bot#77),
+    // and a kill that comes before any commit tests nothing. Every fifth round is killed at once instead, in the middle
+    // of the child's start or its first commit; the wait is bounded by 30 s (a child that never commits fails below).
+    const bool at_once = r % 5 == 4;
+    if (!at_once) {
+      const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+      unsigned long long now_said = 0;
+      unsigned now_stations = 0;
+      while (std::chrono::steady_clock::now() < give_up && !(progress_read(progress, &now_said, &now_stations) && static_cast<long long>(now_said) > last_said)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::microseconds((seed >> 8) % 60000));
     ::kill(pid, SIGKILL);
     int status = 0;
     ::waitpid(pid, &status, 0);
@@ -318,10 +339,8 @@ void kill_test(int rounds) {
     // what the child said it had committed
     unsigned long long said = 0;
     unsigned said_stations = 0;
-    if (FILE* f = std::fopen(progress.c_str(), "r")) {
-      if (std::fscanf(f, "%llu %u", &said, &said_stations) != 2) said = 0;
-      std::fclose(f);
-    }
+    if (!progress_read(progress, &said, &said_stations)) said = 0;
+    else last_said = static_cast<long long>(said);
     LoadedMap lm;
     std::string why;
     if (!load_map(root, "map-kill", 64, &lm, &why)) {

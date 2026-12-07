@@ -286,7 +286,12 @@ def main():
     ap.add_argument("--sim-sensors", metavar="PATH",
                     help="write the simulated gyro and the true pose to PATH for `roverslam --sim-sensors PATH` "
                          "(SimSensors: noise, bias and timing from the real recordings)")
-    ap.add_argument("--gyro-noise", type=float, default=0.0026, metavar="RADPS",
+    ap.add_argument("--max-catchup", type=float, default=MAX_CATCHUP_S, metavar="S",
+                    help="the most the twin's simulated time may fall behind the wall clock (a starved CPU) before "
+                         "it drops the rest, so that sim time then lags wall time; it steps the missed time at once "
+                         "otherwise. A test that reads sim time (State's ms, the pose dump's t) and has no camera "
+                         "wants a large value, so that no simulated time is dropped (default: %(default)s)")
+    ap.add_argument("--gyro-noise",type=float, default=0.0026, metavar="RADPS",
                     help="the gyro's white noise, rms (default: %(default)s, floor-02)")
     ap.add_argument("--gyro-dropouts", type=float, default=0.0, metavar="PER_S",
                     help="the hub's pauses under motor load (floor-04, floor-06): the rate per second at full power of a "
@@ -502,8 +507,8 @@ def main():
                     raise
 
             target = time.monotonic() - wall0
-            if target - sim_t > MAX_CATCHUP_S:
-                sim_t = target - MAX_CATCHUP_S
+            if target - sim_t > args.max_catchup:
+                sim_t = target - args.max_catchup
             while sim_t < target:
                 if sim_t >= next_range:
                     range_cm = measure_range()
