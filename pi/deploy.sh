@@ -112,7 +112,19 @@ if put "$src/roverd.service" "$units/roverd.service" 644; then roverd_changed=1;
 if put "$src/rovercam.service" "$units/rovercam.service" 644; then rovercam_changed=1; units_changed=1; fi
 if put "$src/roverslam.service" "$units/roverslam.service" 644; then roverslam_changed=1; units_changed=1; fi
 
-# roverslam reads the IMU through /dev/i2c-1, which belongs to the i2c group (0660): the service account
+# The temporary drop-in of 2026-12-07 (#43), made by hand while the IMU moved to its own bus: it added
+# --imu-dev /dev/i2c-3, which is now the default (slam_imu_dev). Removed here by its exact path (and its
+# directory, only if that is then empty), so the unit is the repo's alone; the service restarts below.
+tmpdrop="$units/roverslam.service.d/imu-bus-temp.conf"
+if [ -e "$tmpdrop" ]; then
+  $sudo rm -f "$tmpdrop"
+  $sudo rmdir "$units/roverslam.service.d" 2>/dev/null || true
+  echo "deploy: removed $tmpdrop"
+  roverslam_changed=1
+  units_changed=1
+fi
+
+# roverslam reads the IMU through /dev/i2c-3 (the IMU's own bus, pi/board-imu.sh), which belongs to the i2c group (0660): the service account
 # joins it, here, so that the rover boots with its IMU in use and no step by hand. The service starts again
 # below when the membership was added (a running process keeps the groups it started with).
 if getent group i2c >/dev/null 2>&1; then
@@ -122,7 +134,7 @@ if getent group i2c >/dev/null 2>&1; then
     roverslam_changed=1
   fi
 else
-  echo "deploy: this Pi has no i2c group: roverslam reaches the IMU only if /dev/i2c-1 is open to robot" >&2
+  echo "deploy: this Pi has no i2c group: roverslam reaches the IMU only if /dev/i2c-3 is open to robot" >&2
 fi
 test -e "$CONF" || $sudo install -m 644 "$src/rover.conf" "$CONF"
 
@@ -161,8 +173,9 @@ fi
 # reports what is wrong with the clock and never stops a deploy.
 sh "$src/board-clock.sh" || echo "deploy: the board's clock is not right yet (above); the deploy goes on" >&2
 
-# The rover's IMU on the Pi's I2C bus 1 (a BNO085 at 0x4B, #43; pi/board-imu.sh says how). It makes
-# i2c-dev load at boot and reports whether the IMU answers; it never stops a deploy.
+# The rover's IMU on its own software I2C bus 3 (a BNO085 at 0x4B, #43; pi/board-imu.sh says how). It puts
+# the bus in config.txt for every boot, loads it now, makes i2c-dev load at boot and reports whether the IMU
+# answers; it never stops a deploy. It runs before the services restart, so roverslam finds the bus.
 sh "$src/board-imu.sh" || echo "deploy: the IMU is not reachable yet (above); the deploy goes on" >&2
 
 # The record. description_commit is the short hash, as a simulated run's; "-dirty" when the deployed

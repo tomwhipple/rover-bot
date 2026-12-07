@@ -1,4 +1,4 @@
-// pi/imu/bno08x.hpp: a reader for the BNO085 (BNO08x) IMU on the Pi's I2C bus 1, header-only C++17,
+// pi/imu/bno08x.hpp: a reader for the BNO085 (BNO08x) IMU on its own I2C bus (a software bus, /dev/i2c-3; it was the Pi's bus 1 until 2026-12-07), header-only C++17,
 // standard library and POSIX/Linux i2c-dev only. Two layers:
 //
 //   1. Pure parser and encoder, no I/O (parse_packet, encode_*): SHTP packet framing, the commands
@@ -72,11 +72,22 @@
 // wait: on average half a poll period. The sample times are therefore uniform to within the poll
 // period, and a consumer that wants better regresses them against the sequence numbers.
 //
-// POLL PERIOD. Default 4 ms: under half of the 10 ms report interval of 100 Hz (so the stamp is
-// late by 2 ms on average, 4 ms at worst) while an empty poll costs a 4-byte read, 0.4 ms on the
-// wire at 100 kHz. Measured on the device at 100 Hz, 20 s each (2, 4, 8, 16 ms), the delivered
-// rates and the bus load were the same within the run-to-run noise (see the PR): the hub's own
-// resets, not the poll period, set the loss. Shorter than 2 ms only adds bus load.
+// POLL PERIOD. Default 10 ms, the report interval of 100 Hz; roverslam's slam_imu_poll_ms sets it, and
+// never above the report interval. It was 4 ms while the bus was the hardware one, where an empty
+// poll cost a 4-byte read, 0.4 ms on the wire at 100 kHz, and the stamp was late by 2 ms on average.
+// Measured on the device at 100 Hz, 20 s each (2, 4, 8, 16 ms), the delivered rates and the bus load
+// were the same within the run-to-run noise: the hub's own resets, not the poll period, set the loss.
+// On the software bus (i2c-gpio, #43) every wire bit is a busy-wait in the kernel (the reader was
+// 757 transactions per second at 4 ms, 68 % of a core in roverslam), and the hub batches what accrued
+// between two visits into one packet, so a visit costs the same whether it carries 4 ms of samples or 10:
+// at 10 ms the visits fall from 252 to 100 per second, three transactions each (header, packet, the
+// drain's empty header): about 300 to 350 transactions per second against 757, and about a third fewer
+// wire bits (the samples' own bytes are the rest); no sample is lost (test_poll_period_cost), only the
+// stamp is late by 5 ms on average instead of 2 (the consumer regresses stamps against sequence
+// numbers, as above). A visit is still drained to the empty header read, so a hub that
+// holds several packets is emptied in one visit; the hub keeps at least 100 ms of reports.
+// A single read of header and cargo (a guessed length on the first transaction) was not done: what the
+// hub does with a read longer than its packet is not documented here and was not tried on the device.
 //
 // RECOVERY (see Bno08x below). Everything the driver does after a failure goes through the same
 // path: stop talking, back off (100 ms doubling to 5 s, with no bus traffic while it waits), then
@@ -546,7 +557,7 @@ class LinuxI2c {
 
   // Opens the device and selects the address (I2C_SLAVE, not I2C_SLAVE_FORCE: a kernel driver that
   // owns the address makes this fail rather than share it). False and errno on failure.
-  bool open(const char* dev = "/dev/i2c-1", int address = 0x4B) {
+  bool open(const char* dev = "/dev/i2c-3", int address = 0x4B) {
     close();
     fd_ = ::open(dev, O_RDWR | O_CLOEXEC);
     if (fd_ < 0) return false;
@@ -670,8 +681,8 @@ struct Config {
   std::uint32_t gyro_us = 10000;
   std::uint32_t accel_us = 10000;
   std::uint32_t gravity_us = 0;
-  // Poll period. Without the INT pin the reader reads on a timer; see poll_ns's choice in the PR.
-  std::int64_t poll_ns = 4000000;
+  // Poll period. Without the INT pin the reader reads on a timer; see POLL PERIOD at the top.
+  std::int64_t poll_ns = 10000000;
   std::int64_t response_timeout_ns = 500000000;   // for Product ID and the Set Feature responses
   // From the soft reset to "reset complete". [device, 2026-12-07 capture] the hub took 147 ms from our
   // reset command to its advertisement and about 17 ms more to "reset complete"; 600 ms is four times that.

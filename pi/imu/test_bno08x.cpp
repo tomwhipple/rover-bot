@@ -782,6 +782,67 @@ void test_driver_bringup() {
   check_eq(static_cast<long long>(drv.state()), static_cast<long long>(State::kStopped), "stopped");
 }
 
+// The poll period against the bus cost (#43). On the software bus (i2c-gpio) every wire bit is a busy-wait in
+// the kernel, so the reader's transactions per second are CPU. A visit is one header read, the packet read
+// again from its start when something is pending, and the drain's last, empty, header read; the hub batches
+// what accrued into one packet, so fewer, larger visits carry the same samples. Run on the fake hub for the
+// same 20 s at the old default (4 ms), the new one (10 ms, the report interval) and the slowest one allowed
+// in the rest of this file's cases (30 ms): the same samples arrive, none is lost, and the bus transactions
+// per second fall (on the fake hub 600, 350 and 217; on the rover 757 at 4 ms).
+struct PollCase {
+  double tx_per_s = 0;
+  double bytes_per_s = 0;
+  int samples[3] = {};
+  std::uint64_t lost[3] = {};
+  std::int64_t max_gap_ns = 0;
+};
+PollCase run_poll_case(std::int64_t poll_ns) {
+  FakeBus bus;
+  Config cfg;
+  cfg.poll_ns = poll_ns;
+  Bno08x<FakeBus> drv(bus, cfg);
+  Counts c;
+  run_until(drv, bus, 2 * kSec, &c);       // bring-up
+  const int reads0 = bus.reads;
+  const std::uint64_t packets0 = drv.stats().packets;
+  const int s0[3] = {c.samples[kReportGameRotationVector], c.samples[kReportGyroscope], c.samples[kReportAccelerometer]};
+  run_until(drv, bus, 22 * kSec, &c);      // the 20 s measured
+  PollCase r;
+  r.tx_per_s = ((bus.reads - reads0) + static_cast<double>(drv.stats().packets - packets0)) / 20.0;
+  r.samples[0] = c.samples[kReportGameRotationVector] - s0[0];
+  r.samples[1] = c.samples[kReportGyroscope] - s0[1];
+  r.samples[2] = c.samples[kReportAccelerometer] - s0[2];
+  const std::uint8_t ids[3] = {kReportGameRotationVector, kReportGyroscope, kReportAccelerometer};
+  for (int k = 0; k < 3; ++k) {
+    r.lost[k] = drv.stats().report[ids[k]].lost;
+    r.max_gap_ns = r.max_gap_ns > drv.stats().report[ids[k]].max_arrival_gap_ns ? r.max_gap_ns : drv.stats().report[ids[k]].max_arrival_gap_ns;
+  }
+  check_eq(static_cast<long long>(drv.state()), static_cast<long long>(State::kRunning), "poll case: running at the end");
+  check_eq(drv.stats().restarts, 0, "poll case: the reader never restarted");
+  return r;
+}
+
+void test_poll_period_cost() {
+  const PollCase a = run_poll_case(4 * kMs);
+  const PollCase b = run_poll_case(10 * kMs);
+  const PollCase d = run_poll_case(30 * kMs);
+  std::printf("  poll 4 ms: %.0f transactions/s, samples %d/%d/%d; poll 10 ms: %.0f, samples %d/%d/%d; poll 30 ms: %.0f, samples %d/%d/%d (20 s, grv/gyro/accel)\n",
+              a.tx_per_s, a.samples[0], a.samples[1], a.samples[2], b.tx_per_s, b.samples[0], b.samples[1], b.samples[2],
+              d.tx_per_s, d.samples[0], d.samples[1], d.samples[2]);
+  for (int k = 0; k < 3; ++k) {
+    check(b.samples[k] >= a.samples[k] - 1 && b.samples[k] <= a.samples[k] + 1, "poll 10 ms delivers the samples poll 4 ms does", b.samples[k], a.samples[k]);
+    check(d.samples[k] >= a.samples[k] - 3 && d.samples[k] <= a.samples[k] + 3, "poll 30 ms delivers the samples poll 4 ms does", d.samples[k], a.samples[k]);
+    check_eq(static_cast<long long>(a.lost[k]), 0, "poll 4 ms loses no sample");
+    check_eq(static_cast<long long>(b.lost[k]), 0, "poll 10 ms loses no sample");
+    check_eq(static_cast<long long>(d.lost[k]), 0, "poll 30 ms loses no sample");
+  }
+  check(b.tx_per_s < 0.65 * a.tx_per_s, "poll 10 ms needs under 65 % of the bus transactions of poll 4 ms", b.tx_per_s, a.tx_per_s);
+  check(d.tx_per_s < b.tx_per_s, "a longer poll costs fewer transactions still", d.tx_per_s, b.tx_per_s);
+  check(b.max_gap_ns < 40 * kMs, "poll 10 ms: no arrival gap over 40 ms", b.max_gap_ns / kMs, 40);
+  // The default is the report interval: the stamp is late by half of it on average, the hub never holds more than one batch.
+  check_eq(Config{}.poll_ns, 10 * kMs, "the default poll period is the 10 ms report interval");
+}
+
 void test_driver_hub_restarts_by_itself() {
   FakeBus bus;
   Config cfg;
@@ -1209,6 +1270,7 @@ int main() {
   test_plausible();
   test_raw_format();
   test_driver_bringup();
+  test_poll_period_cost();
   test_driver_hub_restarts_by_itself();
   test_driver_dead_sensor_backs_off();
   test_driver_recovers_after_outage();

@@ -109,7 +109,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   std::string imu_dev;
   int imu_addr = 0x4B;
   std::uint32_t grv_us = 0, gyro_us = 0, accel_us = 0;
-  double poll_ms = 4;
+  double poll_ms = 10;   // slam_imu_poll_ms
   bool keep_imu = false;
   // The explorer (explore_service.hpp): off unless --explore is given, and never set by /etc/rover.conf, so the
   // service on the Pi does not drive by itself.
@@ -139,11 +139,11 @@ const char* const kUsage =
     "  --no-frontend       decode frames but do not track them (the camera front end is off)\n"
     "  --cv-threads N      OpenCV's threads (default slam_cv_threads, 2; 0 = the calling thread alone)\n"
     "  --no-imu            no IMU\n"
-    "  --imu-dev PATH      the IMU's I2C device (default slam_imu_dev, /dev/i2c-1)\n"
+    "  --imu-dev PATH      the IMU's I2C device (default slam_imu_dev, /dev/i2c-3)\n"
     "  --imu-addr N        its address (default slam_imu_addr, 0x4B)\n"
     "  --imu-rate HZ       the three reports' rate (default slam_imu_hz, 100); 0 = no IMU\n"
     "  --imu-grv-rate HZ, --imu-gyro-rate HZ, --imu-accel-rate HZ   one report's rate (0 turns it off)\n"
-    "  --imu-poll-ms MS    the IMU poll period (default 4)\n"
+    "  --imu-poll-ms MS    the IMU poll period (default slam_imu_poll_ms, 10; never above the report interval)\n"
     "  --imu-keep          leave the IMU's reports on at the end\n"
     "  --no-bus            no State or commands from the bus (and so no pose published)\n"
     "  --no-pose           do not publish the pose\n"
@@ -222,6 +222,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   if (o->url.empty()) o->url = "http://127.0.0.1:" + conf.at("stream_port") + "/mast.mjpg";
   o->imu_dev = conf.at("slam_imu_dev");
   o->imu_addr = std::stoi(conf.at("slam_imu_addr"));
+  o->poll_ms = std::stoi(conf.at("slam_imu_poll_ms"));
   o->cv_threads = std::stoi(conf.at("slam_cv_threads"));
   o->pan_tau_ms = std::stoi(conf.at("slam_pan_tau_ms"));
   o->maps_dir = conf.at("slam_maps_dir");
@@ -772,7 +773,13 @@ int main(int argc, char** argv) {
   parts.imu.game_rotation_us = o.grv_us;
   parts.imu.gyro_us = o.gyro_us;
   parts.imu.accel_us = o.accel_us;
-  parts.imu.poll_ns = static_cast<std::int64_t>(o.poll_ms * 1e6);
+  // The poll period is never slower than the shortest report interval: a slower one only batches more per visit
+  // and stamps later.
+  double poll_ms = o.poll_ms;
+  for (const std::uint32_t us : {o.grv_us, o.gyro_us, o.accel_us}) {
+    if (us != 0 && static_cast<double>(us) / 1000.0 < poll_ms) poll_ms = static_cast<double>(us) / 1000.0;
+  }
+  parts.imu.poll_ns = static_cast<std::int64_t>(poll_ms * 1e6);
   parts.imu_keep_on = o.keep_imu;
 
   Slam<rover::RecordingWriter, PiImuBus> slam(parts, recording ? &writer : nullptr, imu);
@@ -800,7 +807,7 @@ int main(int argc, char** argv) {
     writer.meta("imu_grv_interval_us", std::to_string(o.grv_us));
     writer.meta("imu_gyro_interval_us", std::to_string(o.gyro_us));
     writer.meta("imu_accel_interval_us", std::to_string(o.accel_us));
-    writer.meta("imu_poll_ms", std::to_string(o.poll_ms));
+    writer.meta("imu_poll_ms", std::to_string(poll_ms));
     writer.meta("robot_id", o.robot_id);
     writer.meta("bus", o.bus ? "on" : "off");
     writer.meta("frame_queue", std::to_string(parts.cap.rec_frames));

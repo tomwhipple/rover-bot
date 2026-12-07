@@ -50,10 +50,10 @@ pi-remove-build-tools: ## on PI_HOST, a DRY RUN that prints what removing this p
 board-clock: ## the aLaMode's battery-backed clock on PI_HOST: set it up and report (ARGS=--check: report only)
 	ssh $(PI_HOST) sh -s -- $(ARGS) < pi/board-clock.sh
 
-board-imu: ## the rover's IMU (a BNO085) on PI_HOST: make i2c-dev load at boot and report (ARGS=--check: report only)
+board-imu: ## the rover's IMU (a BNO085, on its own software I2C bus 3, GPIO4 and GPIO17) on PI_HOST: set up its bus and i2c-dev for every boot and now, and report (ARGS=--check: report only)
 	ssh $(PI_HOST) sh -s -- $(ARGS) < pi/board-imu.sh
 
-imu-dump: ## run imu_dump on PI_HOST (ARGS: its options, e.g. ARGS="--seconds 10 --stats --quiet"); it only reads the IMU; installed by make deploy
+imu-dump: ## run imu_dump on PI_HOST (ARGS: its options, e.g. ARGS="--seconds 10 --stats --quiet"; reads /dev/i2c-3 unless ARGS has --dev); it only reads the IMU; installed by make deploy
 	ssh $(PI_HOST) '[ -x $(PI_PREFIX)/bin/imu_dump ] || { echo "imu-dump: $(PI_PREFIX)/bin/imu_dump is not installed on $(PI_HOST): make deploy"; exit 1; }; $(PI_PREFIX)/bin/imu_dump $(ARGS)'
 
 # Against the real rover on the default bus namespace. It moves the pan; it refuses to send motion

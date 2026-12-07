@@ -99,11 +99,17 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   makes the aLaMode's battery-backed clock (a DS3231 on the Pi's I2C bus) the Pi's boot clock, so a
   power-off no longer leaves the Pi's time, and its frames' times, wrong until NTP syncs (#40);
   `make board-clock` runs it alone (`ARGS=--check` only reports). It also runs `pi/board-imu.sh`, which
-  makes the `i2c-dev` module load at boot — user programs reach the rover's BNO085 IMU (at 0x4B on
-  I2C bus 1) through `/dev/i2c-1`, which exists only while it is loaded — and reports whether the
-  IMU answers. It also sets the I2C bus speed (`dtparam=i2c_arm_baudrate=` in `config.txt`, 400 kHz by
-  default, `BOARD_IMU_BAUD=off` removes the line) and reports the speed the bus runs at; a change takes
-  effect at the next boot. `make board-imu` runs it alone (`ARGS=--check` only reports). The deploy also
+  sets up the rover's BNO085 IMU (at 0x4B) on its OWN I2C bus, a software one (the kernel's `i2c-gpio`)
+  on GPIO4 (header pin 7, SDA) and GPIO17 (pin 11, SCL), `/dev/i2c-3`: the hardware bus 1 (pins 3 and 5,
+  shared with the clock chip) is too noisy while the motors run, and the IMU there failed its reads and
+  restarted (#43, [docs/2026-12-07-imu-own-bus.md](docs/2026-12-07-imu-own-bus.md)). It puts the
+  `dtoverlay=i2c-gpio,bus=3,...` and `gpio=4,17=pu` (pull-ups) lines in `config.txt` under `[all]`, once
+  each, loads the bus at once if it is not there (no reboot after a deploy), makes the `i2c-dev` module load
+  at boot, and reports whether the IMU answers on bus 3 (and says so when it still answers on bus 1, the old
+  wiring). Bus 1 stays on for the clock chip at the kernel's 100 kHz: the deploy drops the old 400 kHz line
+  (`BOARD_IMU_BAUD=400000` puts it back). The software bus's speed is one variable in the script
+  (`i2c_gpio_delay_us`, 2). The deploy also removes the temporary `roverslam.service.d/imu-bus-temp.conf` of
+  2026-12-07. `make board-imu` runs the script alone (`ARGS=--check` only reports). The deploy also
   installs `imu_dump` (`pi/imu/`, the BNO085 reader's tool, #43); `make imu-dump ARGS="--seconds 10
   --stats --quiet"` runs it on the Pi (it only reads the IMU: nothing moves, `roverd` is untouched;
   `--raw FILE` saves every packet for the host tests).
@@ -151,7 +157,7 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   format; its events are described in `pi/slam/messages.hpp`. `meta.txt` holds the counts (frames
   received, written and dropped, queue high water marks, IMU restarts and gaps, bytes a minute); a
   full disk drops and counts, it never stalls the camera. Its keys in `/etc/rover.conf`:
-  `slam_stream_url`, `slam_imu_dev`, `slam_imu_addr`, `slam_imu_hz`, `slam_record_dir`, and for the
+  `slam_stream_url`, `slam_imu_dev`, `slam_imu_addr`, `slam_imu_hz`, `slam_imu_poll_ms` (the reader's poll period, 10 ms: the software bus costs CPU per bit), `slam_record_dir`, and for the
   camera front end (tracking, floor motion, gyro, head pan; built when OpenCV 5.1.0 is, `make opencv`)
   `slam_cam_focal_px`, `slam_cam_height_mm`, `slam_cam_tilt_decideg` (the last two are the owner's
   ruler measurement, 165 mm and level; a second calibration, rover-bot#39, is to come; outputs say "measured

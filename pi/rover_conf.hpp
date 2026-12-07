@@ -26,7 +26,8 @@ inline Conf defaults() {
           {"drive_trim", "0"},  // roverd: tenths of a percent, -300..300 (the only signed setting)
           // roverslam. The three text settings are the only ones that are not whole numbers.
           {"slam_stream_url", ""},          // "" = http://127.0.0.1:<stream_port>/mast.mjpg
-          {"slam_imu_dev", "/dev/i2c-1"},   // the IMU's I2C device
+          {"slam_imu_dev", "/dev/i2c-3"},   // the IMU's I2C device: its own software bus on GPIO4 and GPIO17 (pi/board-imu.sh, #43)
+          {"slam_imu_poll_ms", "10"},       // how often the reader polls the hub, ms; never above the report interval (a software bus busy-waits per bit)
           {"slam_imu_addr", "75"},          // its address, decimal (75 = 0x4B)
           {"slam_imu_hz", "100"},           // game rotation vector, gyroscope and accelerometer rate; 0 = no IMU
           {"slam_record_dir", ""},          // "" = record only on --record; else each run records to a
@@ -119,6 +120,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_odom_profile") ok = val == "rover" || val == "twin";
     if (ok && key == "slam_imu_addr") ok = std::stoi(val) >= 8 && std::stoi(val) <= 119 && std::stoi(val) != 104;
     if (ok && key == "slam_imu_hz") ok = std::stoi(val) <= 1000;
+    if (ok && key == "slam_imu_poll_ms") ok = std::stoi(val) >= 1 && std::stoi(val) <= 50;
     if (ok && key == "camera_rotation") ok = val == "0" || val == "180";
     if (ok && key == "drive_trim") ok = std::abs(std::stoi(val)) <= 300;
     if (ok && key == "slam_cam_focal_px") ok = std::stoi(val) >= 100 && std::stoi(val) <= 2000;

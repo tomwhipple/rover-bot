@@ -1,18 +1,18 @@
-// pi/imu/imu_dump.cpp: reads the rover's BNO085 on I2C bus 1 (pi/imu/bno08x.hpp) and prints what it
+// pi/imu/imu_dump.cpp: reads the rover's BNO085 on its own I2C bus, /dev/i2c-3 (pi/imu/bno08x.hpp) and prints what it
 // reports. Prints the product id, turns on the game rotation vector, the calibrated gyroscope and the
 // accelerometer (and gravity on request), then prints samples, saves every raw packet, or prints
 // the achieved rates. It never touches the drive, the pan or roverd.
 //
 //   imu_dump [--rate HZ] [--grv-rate HZ] [--gyro-rate HZ] [--accel-rate HZ] [--gravity-rate HZ]
 //            [--seconds N] [--raw FILE] [--stats] [--quiet] [--poll-ms MS] [--reset] [--keep]
-//            [--dev /dev/i2c-1] [--addr 0x4B] [--bus-khz 100]
+//            [--dev /dev/i2c-3] [--addr 0x4B] [--bus-khz 100]
 //
 //   --rate HZ         all three reports at HZ (default 100); the others override one report; 0 turns it off
 //   --seconds N       stop after N seconds of running (default: until SIGINT/SIGTERM)
 //   --raw FILE        every packet read or written, with its boot-clock time (format in bno08x.hpp)
 //   --stats           at the end: achieved rates, lost samples, gaps, read errors, bus time
 //   --quiet           no sample lines
-//   --poll-ms MS      poll period (default 4)
+//   --poll-ms MS      poll period (default 10, the 100 Hz report interval)
 //   --reset           soft-reset the sensor first (the first attempt otherwise does not)
 //   --keep            leave the reports on at the end (default: turn them off)
 //   --bus-khz K       the bus speed, only for the bus time computed from the bytes (default 100)
@@ -75,9 +75,9 @@ struct Options {
   std::uint32_t grv_us = 10000, gyro_us = 10000, accel_us = 10000, gravity_us = 0;
   double seconds = 0;
   const char* raw = nullptr;
-  const char* dev = "/dev/i2c-1";
+  const char* dev = "/dev/i2c-3";
   int addr = 0x4B;
-  double poll_ms = 4;
+  double poll_ms = 10;
   double bus_khz = 100;
   bool stats = false, quiet = false, reset = false, keep = false;
 };
@@ -86,7 +86,7 @@ int usage() {
   std::fputs(
       "usage: imu_dump [--rate HZ] [--grv-rate HZ] [--gyro-rate HZ] [--accel-rate HZ] [--gravity-rate HZ]\n"
       "                [--seconds N] [--raw FILE] [--stats] [--quiet] [--poll-ms MS] [--reset] [--keep]\n"
-      "                [--dev PATH] [--addr 0x4B] [--bus-khz 100]\n",
+      "                [--dev PATH (default /dev/i2c-3)] [--addr 0x4B] [--bus-khz 100]\n",
       stderr);
   return 2;
 }
