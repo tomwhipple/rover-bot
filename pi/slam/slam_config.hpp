@@ -24,12 +24,19 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
   // The factor is the real rover's (fitted to its taped drives); the twin's camera is true by construction and keeps 1.
   if (conf.at("slam_odom_profile") != "twin") c.camera.floor_scale = std::stod(conf.at("slam_floor_scale_permille")) / 1000.0;
   c.odom.stuck_floor_speed *= c.camera.floor_scale;  // tuned in the level model's metres, with scale 1
+  c.odom.stuck_mean_speed *= c.camera.floor_scale;
   c.gyro_sign = std::stod(conf.at("slam_gyro_sign"));
   c.pan_sign = std::stod(conf.at("slam_pan_sign"));
   c.gyro_gap_ns = static_cast<std::int64_t>(std::stoi(conf.at("slam_gyro_gap_ms"))) * 1000000;
   c.pan_lag_ns = static_cast<std::int64_t>(std::stoi(conf.at("slam_pan_lag_ms"))) * 1000000;
   c.odom.wheel_lag_ns = static_cast<double>(std::stoi(conf.at("slam_wheel_lag_ms"))) * 1e6;
   c.odom.track_m = std::stod(conf.at("slam_track_mm")) / 1000.0;
+  // The floor's gain prior and its band (the twin's motors keep OdomConfig::twin()'s).
+  if (conf.at("slam_odom_profile") != "twin") {
+    c.odom.gain0 = std::stod(conf.at("slam_wheel_gain_milli")) / 1000.0;
+    c.odom.gain_band_ratio = std::stod(conf.at("slam_wheel_gain_band_permille")) / 1000.0;
+    c.odom.gain_right_ratio = std::stod(conf.at("slam_wheel_gain_right_permille")) / 1000.0;
+  }
   if (conf.at("slam_cam_mount") == "pan") {
     PanMount& m = c.camera.mount;
     c.camera.mounted = true;
@@ -59,6 +66,7 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
     // frames: 8.7 -> 14.0 and 26 -> 42.5 mm/s), so the speed under which a fit counts as "not moving" for STUCK (tuned in the level
     // model's metres) grows with it.
     c.odom.stuck_floor_speed *= 1.6;
+    c.odom.stuck_mean_speed *= 1.6;
   }
   c.odom.head_ahead_m = std::stod(conf.at("slam_cam_ahead_mm")) / 1000.0 - c.odom.cam_ahead_of_head_m;
   return c;

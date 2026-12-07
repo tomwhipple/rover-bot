@@ -126,6 +126,9 @@ struct Rig {
   bool use_camera = true, use_gyro = false, use_far = true, use_floor = true;
   bool still_flag_when_stopped = true;  // report "no motion seen" when the body does not move
   bool known_wheels = true;
+  // What the floor fit says about itself, and an error it makes while moving (the real carpet's fit is noise: docs/2026-12-07-false-stuck.md).
+  int floor_inliers = 60;
+  double floor_quality = 0.9, floor_rms = 0.0, fwd_bias = 0.0;
 
   // The plant here is the twin's (deadband 0.8 V, no left-pivot extra), so the default config is OdomConfig::twin().
   explicit Rig(const OdomConfig& c = OdomConfig::twin()) : f(c) {}
@@ -155,11 +158,12 @@ struct Rig {
         const bool moved = std::fabs(fwd) > 0.0004 || std::fabs(turn) > 0.0005;
         in.no_motion = !moved && still_flag_when_stopped;
         in.floor_valid = use_floor && moved;
-        in.floor_fwd_m = fwd + nz.fwd * rng.gauss();
+        in.floor_fwd_m = fwd + fwd_bias + nz.fwd * rng.gauss();
         in.floor_left_m = left + nz.left * rng.gauss();
         in.floor_turn_rad = turn + 3 * nz.turn * rng.gauss();
-        in.floor_inliers = 60;
-        in.floor_quality = 0.9;
+        in.floor_inliers = floor_inliers;
+        in.floor_quality = floor_quality;
+        in.floor_rms_px = floor_rms;
         in.far_valid = use_far;
         in.far_turn_rad = turn + nz.turn * rng.gauss();
       }
@@ -739,6 +743,198 @@ void test_slip() {
   check(ends >= 1 && !(r.out.flags & kFlagSlip), "and ends once the model has learned the floor", ends, 1);
 }
 
+// ---- the rules that keep the real carpet's noisy floor fit from wrecking the filter (docs/2026-12-07-false-stuck.md) ----
+
+// The rover profile (the rules on) against the test plant (a deadband of 0.8 V, equal gains of 0.09).
+OdomConfig rover_rules() {
+  OdomConfig c;
+  c.gain0 = 0.09;
+  c.deadband0 = 0.8;
+  c.deadband_sigma0 = 0.3;
+  c.left_pivot_extra_v = 0.0;
+  return c;
+}
+
+// A steady straight drive, a pivot with a forward fit that is wrong (+12 mm a frame while pivoting: the real fit's bias) and a stop.
+// The gains must not learn from any of it: not in the pivot, not at its end where the gyro sees the turn stop sooner than the model's lag
+// says (that frame took the real rover's gains from 0.07 to 0.03), not for gain_pivot_hold_s after.
+double pivot_gain_move(bool rules) {
+  OdomConfig c = rover_rules();
+  c.gain_rules = rules;
+  Rig r(c);
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(2.0, 90, 90);
+  const double gl0 = r.out.gain_l, gr0 = r.out.gain_r;
+  r.floor_inliers = 25;
+  r.floor_quality = 0.6;
+  r.floor_rms = 0.5;
+  r.fwd_bias = 0.012;
+  r.drive(1.8, -67, 67);
+  r.p.w *= 0.2;  // the body stops turning sooner than the model's lag says (the caster, the carpet's grip)
+  r.fwd_bias = 0;
+  r.drive(0.8, 0, 0);
+  return std::fmax(std::fabs(r.out.gain_l - gl0), std::fabs(r.out.gain_r - gr0));
+}
+
+void test_gains_do_not_learn_in_a_pivot() {
+  const double with_rules = pivot_gain_move(true), without = pivot_gain_move(false);
+  check(with_rules < 1e-9, "the gains do not move in a pivot, at its end or just after it", with_rules, 0);
+  check(without > 0.003, "(without the rules the same pivot moves them)", without, 0.003);
+}
+
+void test_gains_stay_in_their_band_and_learn_slowly() {
+  // The plant's wheels are three times the prior's: the learned gains rise, no faster than gain_step_per_s and not past the band.
+  for (int rules = 0; rules < 2; ++rules) {
+    OdomConfig c = rover_rules();
+    c.gain_rules = rules == 1;
+    Rig r(c);
+    r.p.gl = r.p.gr = 0.27;
+    r.use_gyro = true;
+    r.frame(0, 0);
+    r.drive(1.0, 0, 0);
+    double worst_step = 0, prev = r.out.gain_l, top = 0;
+    for (int i = 0; i < 90; ++i) {
+      r.frame(90, 90);
+      worst_step = std::fmax(worst_step, std::fabs(r.out.gain_l - prev));
+      prev = r.out.gain_l;
+      top = std::fmax(top, std::fmax(r.out.gain_l, r.out.gain_r));
+    }
+    if (rules == 1) {
+      check(top <= 0.09 * c.gain_band_ratio + 1e-9, "the gains stay inside the band round the prior", top, 0.09 * c.gain_band_ratio);
+      check(worst_step <= c.gain_step_per_s * r.dt + 1e-9, "and move no faster than the step limit", worst_step, c.gain_step_per_s * r.dt);
+      check(top > 0.09 * 1.2, "(they do learn, up to the band)", top, 0.12);
+    } else {
+      check(top > 0.09 * c.gain_band_ratio + 0.01, "(without the rules they go past it)", top, 0.144);
+    }
+  }
+  // The right wheel's prior is its own: the band is round that.
+  OdomConfig c = rover_rules();
+  c.gain_right_ratio = 0.8;
+  OdometryFilter f(c);
+  check(std::fabs(f.state()[OdometryFilter::kGR] - 0.072) < 1e-12 && std::fabs(f.state()[kGL] - 0.09) < 1e-12, "the right wheel starts at its own prior", f.state()[OdometryFilter::kGR], 0.072);
+}
+
+// One frame with a floor fit of the given quality and forward motion at the commanded PWM, no gyro unless asked.
+void fit_frame(Rig* r, double fwd, int inliers, double quality, double rms, double gyro_turn = -1e9) {
+  OdomIn in = r->input(90, 90);
+  in.have_prev = true;
+  in.floor_valid = true;
+  in.floor_fwd_m = fwd;
+  in.floor_inliers = inliers;
+  in.floor_quality = quality;
+  in.floor_rms_px = rms;
+  in.floor_calibrated = true;
+  if (gyro_turn > -1e8) {
+    in.gyro_valid = true;
+    in.gyro_turn_rad = gyro_turn;
+  }
+  r->f.step(in, &r->out);
+  r->t += static_cast<std::int64_t>(r->dt * 1e9);
+}
+
+void test_forward_measurement_rules() {
+  Rig r(rover_rules());
+  r.p.gl = r.p.gr = 0.09;
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(2.0, 90, 90);  // steady at the model's speed (0.09 * (3.25 - 0.8) = 0.22 m/s, 14.7 mm a frame)
+  const double want = 0.0147;
+  const std::uint32_t fwd = kMeasFloorFwd;
+  fit_frame(&r, want, 50, 1.0, 0.1);
+  check(r.out.used & fwd, "a good fit that agrees is used", r.out.used, fwd);
+  fit_frame(&r, want, 16, 0.4, 0.5);
+  check(!(r.out.used & fwd) && (r.out.gated & fwd), "a fit of 16 inliers, quality 0.4 and 0.5 px is not", r.out.used, 0);
+  fit_frame(&r, want, 50, 1.0, 0.9);
+  check(!(r.out.used & fwd), "nor one with a residual of 0.9 px", r.out.used, 0);
+  fit_frame(&r, -0.008, 25, 0.6, 0.5);
+  check(!(r.out.used & fwd) && (r.out.gated & fwd), "a mediocre fit against the commanded direction is not", r.out.used, 0);
+  // While turning (a pivot's fit reads as forward motion): the gyro says 2 degrees in the frame.
+  fit_frame(&r, want, 50, 1.0, 0.1, 0.035);
+  check(!(r.out.used & fwd) && (r.out.gated & fwd), "a good fit while the body turns is not", r.out.used, 0);
+  // The same input with the rule off is used (the twin's profile).
+  OdomConfig off = rover_rules();
+  off.fwd_min_inliers = 0;
+  Rig q(off);
+  q.use_gyro = true;
+  q.frame(0, 0);
+  q.drive(1.0, 0, 0);
+  q.drive(2.0, 90, 90);
+  fit_frame(&q, want, 16, 0.4, 0.5);
+  check(q.out.used & fwd, "(with the rule off that fit is used)", q.out.used, fwd);
+}
+
+void test_the_gate_does_not_open_on_uncertainty() {
+  // The camera has been blind for 4 s, so the speed's own uncertainty is large; then a fit that is good by its numbers but 20 mm off.
+  for (int rules = 0; rules < 2; ++rules) {
+    OdomConfig c = rover_rules();
+    c.gain_rules = rules == 1;
+    Rig r(c);
+    r.use_gyro = true;
+    r.frame(0, 0);
+    r.drive(1.0, 0, 0);
+    r.drive(2.0, 90, 90);
+    r.use_camera = false;
+    r.drive(4.0, 90, 90);
+    fit_frame(&r, 0.0147 + 0.026, 50, 1.0, 0.1);  // 26 mm off in a frame: 0.39 m/s
+    if (rules == 1) check(!(r.out.used & kMeasFloorFwd) && (r.out.gated & kMeasFloorFwd), "the gate does not open as the speed's uncertainty grows", r.out.used, 0);
+    else check(r.out.used & kMeasFloorFwd, "(without the cap it does: the garbage is taken)", r.out.used, kMeasFloorFwd);
+  }
+}
+
+// The wheels are driven, the model's speed is what it is and the camera gives fits of the stated quality with the given forward motion per
+// frame (and noise); the head is still, the gyro quiet. Returns the time STUCK was raised after the drive began, -1 if never.
+double stuck_after(const OdomConfig& c, int inliers, double quality, double rms, double fwd_per_frame, double noise, bool no_motion, double seconds) {
+  Rig r(c);
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.p.stuck = true;
+  for (int i = 0; i < static_cast<int>(seconds / r.dt); ++i) {
+    OdomIn in = r.input(90, 90);
+    in.have_prev = true;
+    in.no_motion = no_motion;
+    in.floor_valid = true;
+    in.floor_fwd_m = fwd_per_frame + noise * r.rng.gauss();
+    in.floor_inliers = inliers;
+    in.floor_quality = quality;
+    in.floor_rms_px = rms;
+    in.floor_calibrated = true;
+    in.gyro_valid = true;
+    in.gyro_turn_rad = 0.0;
+    r.f.step(in, &r.out);
+    r.t += static_cast<std::int64_t>(r.dt * 1e9);
+    if (r.out.flags & kFlagStuck) return (i + 1) * r.dt;
+  }
+  return -1;
+}
+
+void test_stuck_needs_positive_evidence() {
+  const OdomConfig c = rover_rules();
+  // The wheels driven, the model predicting motion, the fits good and still: STUCK, within about a second.
+  const double t_still = stuck_after(c, 55, 1.0, 0.1, 0.0003, 0.0004, false, 4.0);
+  check(t_still > 0.5 && t_still < 1.6, "driven wheels and good fits that show no motion: STUCK", t_still, 1.0);
+  // The front end's own "nothing moved" is evidence too.
+  const double t_nm = stuck_after(c, 0, 0, 0, 0, 0, true, 4.0);
+  check(t_nm > 0.5 && t_nm < 1.6, "so is the front end's no-motion flag", t_nm, 1.0);
+  // Noise: fits of 9 inliers, quality 0.2, 0.3 px, reading 0 +- 3 mm (the old single-frame test calls most of them 'no motion'): the camera
+  // says nothing, so not STUCK.
+  const double t_noise = stuck_after(c, 9, 0.2, 0.3, 0.0, 0.003, false, 6.0);
+  check(t_noise < 0, "driven wheels and a noisy fit: not STUCK", t_noise, -1);
+  // A creep the old rule took for rest: good fits, 2.4 mm a frame (0.035 m/s) with 1.2 mm of noise: about half the frames are under the
+  // single-frame limit (0.04 m/s = 2.7 mm), their mean is not.
+  const double t_creep = stuck_after(c, 55, 1.0, 0.15, 0.0024, 0.0012, false, 6.0);
+  check(t_creep < 0, "good fits that show a creep of 0.035 m/s: not STUCK", t_creep, -1);
+  OdomConfig old = c;
+  old.stuck_min_inliers = 0;
+  const double t_old = stuck_after(old, 55, 1.0, 0.15, 0.0024, 0.0012, false, 6.0);
+  check(t_old > 0, "(the old single-frame rule raises it on that creep)", t_old, 1.0);
+  const double t_old_noise = stuck_after(old, 9, 0.2, 0.3, 0.0, 0.003, false, 6.0);
+  check(t_old_noise > 0, "(and on the noise)", t_old_noise, 1.0);
+}
+
 void test_numerics() {
   // A long noisy drive with turns, gaps and outliers: no NaN, the covariance stays a covariance.
   Rig r;
@@ -819,6 +1015,11 @@ int main() {
   test_stuck();
   test_stuck_needs_all_conditions();
   test_slip();
+  test_gains_do_not_learn_in_a_pivot();
+  test_gains_stay_in_their_band_and_learn_slowly();
+  test_forward_measurement_rules();
+  test_the_gate_does_not_open_on_uncertainty();
+  test_stuck_needs_positive_evidence();
   test_numerics();
   test_no_allocation();
   test_cost();
