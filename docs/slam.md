@@ -186,6 +186,11 @@ Odometry drifts. A pose graph over the stations is corrected by:
 After a correction the grid is redrawn from the stations' arcs and floor traces, which is why the
 stations keep them.
 
+*Status 2026-12-07 (#45, real truth): the matcher judged on 136 real pairs from the printed board's truth (`slam-match-real`): masked, through
+the head's mount, 25 accepted, all headings within 3 deg, claimed sd too small (68 % within 2 sd) until the new 2 deg / 5 deg floor (100 %);
+the mount is needed (`slam_cam_mount = pan`, now used by the station matcher); the 60 degree span rule costs most real pairs but must stay.
+Corrections stay off: the real pairs are all under 16 cm: [2026-12-07-match-real.md](2026-12-07-match-real.md).*
+
 *Status 2026-12-07 (#45): a truth harness (`make match-truth`, opt-in) judges the matcher on the twin: baseline 12 accepted of 96
 pairs, all wrong; after the head-pan model, horizon/self-twin/cells filters and an honest prior sd, 14 accepted, 11 good, 3 wrong,
 sd not yet honest, sonar length only when its margin is 60. Corrections stay off:
