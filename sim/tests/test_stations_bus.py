@@ -329,6 +329,19 @@ def test_kill_restart_new_map(tools, tmp_path):
                 seen.append(dict(at=when, announced=announced, revs=revs, newest=newest, tiles_before=last_tiles_n, map_ids=map_ids))
                 tap.mark("restart-%d" % len(seen))
                 rig.launch([*slam_args, "--continue-map"])
+                # the console's way to see the old map at once: ask for it (a first publication may go out before this client's
+                # subscription has reached the new process, which is how the bus is; the query is answered whenever it comes)
+                p_i = tap.marks[-1][4]
+                t_end = time.monotonic() + 30
+                while time.monotonic() < t_end:
+                    with tap.lock:
+                        up = any("MAP_UNVERIFIED" in p.flags for _, p in tap.poses[p_i:])
+                    if up:
+                        break
+                    time.sleep(0.2)
+                from robo import bus as robo_bus
+                got = tap.bus.request_all(robo_bus.map_tiles_key(ROBOT), pb.MapRequest(), pb.MapTiles, 5.0)
+                seen[-1]["answer"] = [(m.map_id, m.revision, bool(m.full), len(m.tiles)) for m in got]
             while time.monotonic() - t0 < 54:
                 time.sleep(0.05)
             # a start with --new-map beside the saved map: the old one must stay as it is
@@ -381,15 +394,14 @@ def test_kill_restart_new_map(tools, tmp_path):
         # messages still in flight from the killed process may arrive after the mark: the new one's are those whose revision is at
         # least the saved map's (revisions continue)
         saved_rev = int(seen[n - 1]["newest"]["map_revision"]) if seen[n - 1]["newest"] else 0
-        later = [m for _, m in tap.tiles[t_i:] if m.revision >= saved_rev]
-        # (a late message of the killed process may still lead the list, so: a full map of the saved revision or later comes at once)
-        fulls = [m for m in later[:8] if m.full]
-        assert fulls, "after restart %d no full map came at once" % n
-        # it carries the saved map: at least the tiles the map held before
-        assert len(fulls[0].tiles) >= 1 or fulls[0].parts > 1
-        st_later = [m for _, m in tap.stations[s_i:]]
-        assert st_later, "no station graph after restart %d" % n
-        assert len(st_later[0].stations) >= seen[n - 1]["announced"].__len__(), "the graph after restart %d lost stations" % n
+        # the new process answers a MapRequest with the saved map, whole, same id, revision at least the saved one
+        ans = seen[n - 1]["answer"]
+        assert ans and all(a[0] == map_id and a[2] for a in ans), "restart %d: the answer to a map query was %s" % (n, ans)
+        assert max(a[1] for a in ans) >= saved_rev and sum(a[3] for a in ans) >= 1, "restart %d: the answer %s, saved revision %d" % (n, ans, saved_rev)
+        # its own first messages, when this client's subscription was in time, say the same (not asserted: the bus may drop them)
+        st_later = [m for _, m in tap.stations[s_i:] if m.map_id == map_id]
+        if st_later:
+            assert len(st_later[0].stations) >= len(seen[n - 1]["announced"]), "the graph after restart %d lost stations" % n
         flagged = [p for _, p in tap.poses[p_i:] if "MAP_UNVERIFIED" in p.flags]
         assert flagged, "no pose after restart %d carries MAP_UNVERIFIED" % n
         assert all(p.map_id == map_id for _, p in tap.poses[p_i:])
