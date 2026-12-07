@@ -75,11 +75,12 @@
 // POLL PERIOD. Default 4 ms; roverslam's slam_imu_poll_ms sets it, and never above the report interval
 // (10 ms at 100 Hz). 10 ms was tried on the rover on 2026-12-07 to save CPU: it did not save much (530
 // bus transactions a second and 58 % of a core in roverslam, against 757 and 68 % at 4 ms) and the hub
-// reset itself at motor starts, so the default is 4 ms again (docs/2026-12-07-imu-own-bus.md). It was 4 ms
-// while the bus was the hardware one, where an empty poll cost a 4-byte read, 0.4 ms on the wire at
-// 100 kHz, and the stamp was late by 2 ms on average. Measured on the device at 100 Hz, 20 s each (2, 4,
-// 8, 16 ms), the delivered rates and the bus load were the same within the run-to-run noise: the hub's own
-// resets, not the poll period, set the loss.
+// reset itself at motor starts in that run; a later run at 4 ms had a reset too, so the poll period is
+// not shown to be the cause, and 4 ms stays the default as the setting with more clean runs
+// (docs/2026-12-07-imu-own-bus.md). It was 4 ms while the bus was the hardware one, where an empty poll
+// cost a 4-byte read, 0.4 ms on the wire at 100 kHz, and the stamp was late by 2 ms on average. Measured
+// on the device at 100 Hz, 20 s each (2, 4, 8, 16 ms), the delivered rates and the bus load were the
+// same within the run-to-run noise: the hub's own resets, not the poll period, set the loss.
 // On the software bus (i2c-gpio, #43) every wire bit is a busy-wait in the kernel, and the hub batches
 // what accrued between two visits into one packet, so a visit costs the same whether it carries 4 ms of
 // samples or 10: at 10 ms the visits fall from 252 to 100 per second, three transactions each (header,
