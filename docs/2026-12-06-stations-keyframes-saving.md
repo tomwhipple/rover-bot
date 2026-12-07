@@ -44,8 +44,8 @@ Counts, with `slam-replay --stations` over the first segment of each recording (
 | recording | wide scans in it | stations | repeats | stops without a wide sweep |
 |---|---|---|---|---|
 | floor-06-wander50 | 4 | 3 | 1 | 4 of 8 stops |
-| floor-02 | 3 | 1 | 2 | 2 of 5 |
-| floor-03 | 4 | 2 | 2 | 13 of 17 |
+| floor-02 | 3 | 1 | 2 | 1 of 4 |
+| floor-03 | 4 | 2 | 2 | 12 of 16 |
 | twin tour_a | 5 | 4 | 0 | 2 |
 | twin tour_b (4 sweeps) | 4 | 4 | 0 | 2 |
 
