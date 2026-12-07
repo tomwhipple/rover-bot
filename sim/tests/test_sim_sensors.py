@@ -80,6 +80,57 @@ def test_dropouts_are_off_by_default_and_flag_samples_when_on(tmp_path):
     assert 0 < sum(flags) < len(flags)
 
 
+def gap_runs(tmp_path, model, pwm, seconds=3000.0, seed=5):
+    """-> (gap lengths in s, share of the time the gyro is away) of one long driven run; no time is waited for."""
+    f = tmp_path / ("gaps_%s_%s.bin" % (model, pwm))
+    s = rover_twin.SimSensors(str(f), (0, 0, 0), seed=seed, gaps=model)
+    for k in range(int(seconds * 1000)):
+        s.step(k * 0.001, k * 1_000_000, 0.0, 0.0, 0.0, 0.0, pwm)
+    s.close()
+    r = records(f)
+    away, gaps, start = 0.0, [], None
+    for a, b in zip(r, r[1:]):
+        dt = (b[0] - a[0]) / 1e9
+        if a[2]:
+            away += dt
+            start = a[0] if start is None else start
+        elif start is not None:
+            gaps.append((a[0] - start) / 1e9)
+            start = None
+    return gaps, away / (len(r) * 0.010)
+
+
+def test_the_measured_gaps_real(tmp_path):
+    """The statistics of docs/2026-12-07-explorer-gyro-dropouts.md: gap kinds, bursts, half of the driven time away."""
+    gaps, away = gap_runs(tmp_path, "real", 75)
+    assert 0.40 < away < 0.60  # floor-06's worst 16 s: 48 %, floor-04 and -05's: 62 %
+    n = len(gaps)
+    assert n > 1000
+    unit = sum(1 for g in gaps if g < 0.35) / n
+    mid = sum(1 for g in gaps if 0.35 <= g < 1.25) / n
+    long_ = sum(1 for g in gaps if g > 5.0) / n
+    assert 0.60 < unit < 0.78 and 0.08 < mid < 0.22 and 0.06 < long_ < 0.14  # 36, 8, 5 of 52
+    assert 0.25 < min(gaps) and max(gaps) < 6.6
+    # the 6 s ones carry over half of the time away, as in the recordings (56 %)
+    assert 0.45 < sum(g for g in gaps if g > 5.0) / sum(gaps) < 0.70
+
+
+def test_gaps_need_drive_and_the_worst_model_is_worse(tmp_path):
+    assert gap_runs(tmp_path, "real", 0, 300.0)[0] == []  # at rest: none (0 in 360 s of the recordings)
+    assert gap_runs(tmp_path, "real", 40, 300.0)[0] == []
+    low = gap_runs(tmp_path, "real", 52, 1500.0)[1]
+    assert 0.0 < low < 0.15  # the lowest drive of the recordings: 4 % (floor-03)
+    assert gap_runs(tmp_path, "worst", 52, 1500.0)[1] > 0.5  # "worst" does not wait for power
+    assert gap_runs(tmp_path, "worst", 75, 3000.0)[1] > gap_runs(tmp_path, "real", 75, 3000.0)[1] + 0.05
+
+
+def test_the_gap_model_is_repeatable_and_checked(tmp_path):
+    a = gap_runs(tmp_path, "real", 75, 200.0, seed=3)[0]
+    assert a == gap_runs(tmp_path, "real", 75, 200.0, seed=3)[0] and a != gap_runs(tmp_path, "real", 75, 200.0, seed=4)[0]
+    with pytest.raises(ValueError):
+        rover_twin.SimSensors(str(tmp_path / "x.bin"), (0, 0, 0), gaps="mild")
+
+
 @pytest.mark.skipif(not ROVERSLAM.exists(), reason="roverslam is not built")
 @pytest.mark.parametrize("args,conf", [
     (["--sim-sensors", "/nonexistent"], ""),                      # the rover's settings: no twin profile
