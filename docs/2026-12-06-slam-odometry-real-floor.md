@@ -94,6 +94,15 @@ right deadband); the track (a pivot's rate against the wheel speeds gives an eff
 0.18, but the floor scale is uncertain, item 4); the high-PWM pivots; and whether breakaway differs from rolling on a
 straight (reverse started lower than forward by 0.2 V, within the scatter).
 
+**These are one carpet, one session, one battery level.** The left-pivot extra of 0.6 V, the deadband of 1.7 V, the
+0.12 and 0.4 turn weights and the pan constants were fitted to the floor-02 to -06 recordings: one carpet, recorded in one
+session at a pack voltage of about 12.5 V (the volts at the motors are derived from it). They are not known to carry over. What
+would show they do not: a different floor (the left pivot starting at a different PWM, or the straight creep at 52 failing to
+start on one and starting on another), a pack that has sagged (the same PWM then gives fewer volts and the left pivot
+would stop at a command that turned it today), a far-field turn that no longer agrees with the gyro within 5 % (that is what
+the 0.12 rests on), or a floor fit whose turn is not 0.7 of the far field's (what the 0.4 rests on). The `real-*` clips would
+keep passing in all of those cases, since they are cut from the same session.
+
 The twin's values stay where they were (`OdomConfig::twin()`; `slam_odom_profile = twin` in the conf, and the
 twin tests use it), so the twin's bounds hold: `make slam-cv-test` passes. Against the table the test printed before my
 changes, the max errors are the same except `line_hard` 31.0 -> 31.9 mm and `edge_cross` settling 1.74 -> 1.14 s (the clip
@@ -171,8 +180,29 @@ The sweeping twin clips (`line_*_sweep`, 0.3 MB each) are in the twin test.
 1.96, 1.99, 2.29 us after; the maximum 5.0 to 9.0 us before, 7.7 to 12.7 us after. The filter is still plain C++ with no heap and no
 exceptions (nine states, scalar updates, fixed arrays); the front end is 0.8 ms a frame, so the filter is about 0.3 % of it.
 
+## The map, after rebasing onto the live map publisher (#79)
+
+`test_mapper_twin` and `test_map_live` pass, bounds unchanged. The map clips scored with the true pose are identical
+to before (map_a 5.6 % false, 92.7 % axis, 8.8 cm; map_b 18.9 %, 21.7 %, 12.5 cm). With the filter's pose (printed, not bounded) they
+moved, because of the STUCK and hold changes, which the twin profile shares: map_a readings used 143 -> 132, false 18.8 -> 12.5 %,
+p90 13.8 -> 8.8 cm; map_b used 284 -> 281, false 41.2 -> 35.0 %, axis 21.7 -> 47.8 %. `sim/tests/test_map_bus.py` and
+`test_pose_bus.py` pass (one `tour_a` failure in a combined run passed alone and on a rerun). One test edit: `test_map_bus.py`'s
+"at most one revision a second" no longer holds the final batch (roverslam's shutdown flush) to the rate; with this filter the last second
+of readings changes a tile and that batch came 0.5 s after the one before it. That is the shutdown batch the test itself
+waits for, not a violation of the publisher's period; on main the final batch happened to have no change.
+
 ## What I did not do
 
-* A SLIP appears on `floor-06` at 72.1 to 75.3 s (the frames after a one-frame VISION_LOST at 71.6 s) that the old filter did not raise. I have not looked at it.
+* The SLIP on `floor-06` at 72.1 to 75.3 s (new; the old filter dropped the floor fit on panning frames, so it had no evidence
+  to raise it). What the filter saw: from 72.1 s, the end of the 10 s cruise at PWM 74, the model speed was 0.13 to 0.15 m/s
+  (a frame is 9 mm); of the floor fits, half were invalid (no fit) and the valid ones, taken with the head panning 4
+  degrees a frame, read -5.9, -37, -38, -21, -14, +40, -2.5, -0.7, -18 and +6 mm, about -90 mm where the model
+  expected about +150; the gyro read -0.7 to -1.2 deg a frame and the far field agreed (a turn to the right, so the rover was not
+  stationary). The measurements used were the gyro, the far-field turn and the floor turn and forward on the valid
+  frames; the speed estimate fell to 0.10 m/s and the flag stayed through the reverse command from 73.6 s (the fits there
+  read -80 mm of -0.12 m/s expected) until the wheels stopped at 75.1 s. Is it fair? The floor fit is
+  scattered by the pan (6 mm a frame and two readings of -37 and -38 are well past that), so frame by frame it is weak; summed over the
+  stretch it says the rover advanced less than the model, which a rover turning at 12 to 18 degrees a second at the end of an
+  arc on carpet could be doing. I could not tell from the data, there are no lab frames for it, and I changed nothing.
 * `floor-04` is LOST from 34.1 s, as before: the high-PWM pivots lose the camera and the gyro.
 * Every distance claim above that is not the twin's is against the filter's own earlier output, the far field or the sonar.
