@@ -13,6 +13,8 @@
 #ifndef ROVER_SLAM_FRONTIER_HPP
 #define ROVER_SLAM_FRONTIER_HPP
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -38,6 +40,26 @@ struct CellRect {
     return empty() ? 0 : static_cast<std::int64_t>(max_cy) - min_cy + 1;
   }
 };
+
+// A sector of the plane, metres in the grid's frame: the points within r of (x, y) and within half_angle (radians, at
+// most pi: a half_angle of pi or more is the whole disc) of the direction heading. What the explorer has looked at.
+struct Wedge {
+  float x = 0, y = 0, r = 0;
+  float heading = 0;
+  float half_angle = 3.2f;
+};
+
+// Whether the centre of a cell is in a wedge: its distance at most r, its bearing within half_angle of the heading.
+inline bool wedge_has(const Wedge& w, double px, double py) {
+  const double dx = px - w.x, dy = py - w.y;
+  const double d2 = dx * dx + dy * dy;
+  if (d2 > static_cast<double>(w.r) * w.r) return false;
+  if (w.half_angle >= 3.14159265358979) return true;
+  if (d2 == 0) return true;
+  const double c = std::cos(static_cast<double>(w.heading)), s = std::sin(static_cast<double>(w.heading));
+  const double along = dx * c + dy * s, across = -dx * s + dy * c;
+  return std::fabs(std::atan2(across, along)) <= static_cast<double>(w.half_angle);
+}
 
 // What counts as free, as unseen and as worth reporting, for one search.
 struct FrontierParams {
@@ -95,7 +117,11 @@ class FrontierFinder {
   // The frontiers in the rectangle, largest first, and how many were written. -1 when the rectangle is
   // larger than the finder was built for, which leaves the previous results as they were. An empty
   // rectangle writes nothing (0).
-  int find(const TileGrid& grid, CellRect rect, FrontierParams params = FrontierParams()) {
+  // `skip`, n_skip: wedges whose cells are not frontier cells (the explorer's "already looked at from here": a
+  // cell whose centre lies in one is left out, whatever its neighbours; a frontier is then what is left, which may
+  // split it). None by default.
+  int find(const TileGrid& grid, CellRect rect, FrontierParams params = FrontierParams(), const Wedge* skip = nullptr,
+           std::size_t n_skip = 0) {
     // The sizes are 64-bit: a rectangle spanning the range of int must be refused, not wrapped.
     const std::int64_t w64 = rect.width(), h64 = rect.height();
     if (!rect.empty() && (static_cast<std::uint64_t>(w64) > max_w_ || static_cast<std::uint64_t>(h64) > max_h_))
@@ -109,6 +135,7 @@ class FrontierFinder {
     const int free_max = params.free_max, known_min = params.known_min, min_cells = params.min_cells;
     const double cell_m = static_cast<double>(grid.cell_m());
     mark_frontier_cells(grid, rect, w, h, free_max, known_min);
+    for (std::size_t k = 0; k < n_skip; ++k) unmark_wedge(skip[k], rect, w, cell_m);
 
     for (int cy = rect.min_cy; cy <= rect.max_cy; ++cy) {
       for (int cx = rect.min_cx; cx <= rect.max_cx; ++cx) {
@@ -181,6 +208,21 @@ class FrontierFinder {
   // A cell's place in the rectangle's own numbering: rows of w, starting at the rectangle's corner.
   static std::int32_t cell_index(int cx, int cy, CellRect rect, int w) {
     return static_cast<std::int32_t>((cy - rect.min_cy) * w + (cx - rect.min_cx));
+  }
+
+  // Clears the marks of the cells whose centres are in a wedge (only the cells of its bounding box are visited).
+  void unmark_wedge(const Wedge& wd, CellRect rect, int w, double cell_m) {
+    if (!(wd.r > 0)) return;
+    const double r = wd.r;
+    const auto lo = [&](double v) { return static_cast<int>(std::floor((v - r) / cell_m)); };
+    const auto hi = [&](double v) { return static_cast<int>(std::floor((v + r) / cell_m)); };
+    const int x0 = std::max(rect.min_cx, lo(wd.x)), x1 = std::min(rect.max_cx, hi(wd.x));
+    const int y0 = std::max(rect.min_cy, lo(wd.y)), y1 = std::min(rect.max_cy, hi(wd.y));
+    for (int cy = y0; cy <= y1; ++cy) {
+      for (int cx = x0; cx <= x1; ++cx) {
+        if (wedge_has(wd, (cx + 0.5) * cell_m, (cy + 0.5) * cell_m)) marks_[cell_index(cx, cy, rect, w)] = kNotFrontier;
+      }
+    }
   }
 
   // Whether a cell has not been seen: its log-odds is under known_min in absolute value, which a cell

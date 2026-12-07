@@ -1,0 +1,975 @@
+// pi/slam/explorer.hpp: the rover explores a room by itself (docs/slam.md "Exploring", rover-bot#46, first slice):
+// it takes control of the robot as an agent like any other controller, looks at the map, picks the nearest
+// frontier it can reach (grid_planner.hpp), drives a leg on the odometry filter's pose, stops and sweeps the head,
+// and does it again until there is nothing left to see or a limit ends the run; then HOME and RELEASE.
+//
+// PLAIN LOGIC. No bus, no thread and no clock in here: the owner feeds it what arrives (on_pose, on_state,
+// on_control_state, on_event, each with its boot-clock arrival time), calls tick(now, grid) as often as it likes
+// (the service does every 5 ms; an Intent goes out at most every 50 ms), and the Explorer says what it wants sent
+// through an ExploreSink. The tests (test_explorer.cpp) drive it with a kinematic stand-in for the rover and with
+// scripted control messages; explore_service.hpp puts it on roverslam's map thread, where the grid is.
+//
+// CONTROL (docs/interfaces.md section 2; robo-control's runner.py rules, which the Python wander keeps too):
+//   * never takes control unless it is free: a holder, or a latched Stop, ends the run before it starts
+//   * one ACTION_TAKE, once; not granted within take_wait_s (3) ends the run (it never asks twice)
+//   * an Intent every 50 ms for as long as it holds control (the heartbeat; the lease lapses after 3 s)
+//   * a ControlState whose holder is not this controller, a latched Stop, or an Event STOP ends the run AT ONCE: no
+//     Intent is sent after it was seen (a robot that is not ours drops them anyway), no RELEASE (the holder is not
+//     us), nothing is retaken
+//   * a run that ends by itself (done, a limit, the pose lost, the robot unfit) zeroes motion with the head
+//     centred, sends HOME (up to home_wait_s for HOMED), then RELEASE
+//
+// THE RULES THAT KEEP IT SAFE, each with its number in ExploreConfig (docs/2026-12-06-explorer-twin.md lists them):
+//   sonar stop        forward driving stops when the range straight ahead (head within 12 deg of centre) is under
+//                     stop_cm (32) on two Intents in a row; under slow_cm (55) the speed is the creep
+//   creep             the speed is creep_mps (0.06) when the cells ahead on the line (0.15 to 0.45 m) are not known free, while
+//                     SLIP is set, and for the last 0.25 m of a leg; every command is held at or above min_pwm (60, the
+//                     firmware's own creep PWM and above the carpet's stall) per wheel when driving
+//   STUCK             stop, back off for backoff_s (1.2) at backoff_level (0.40), mark a no-go capsule across the path
+//                     (stuck_mark_half_m 0.5 each side, 0.14 m ahead) that the planner treats as occupied for the
+//                     rest of the run, sweep, plan again; more than max_stucks (8) ends the run
+//   map changed       every 0.2 s a leg's remaining path (the body's width, up to 1.2 m ahead) is checked against the
+//                     map as it now is: an occupied cell or a no-go in it abandons the leg (stop, sweep, plan)
+//   LOST, VISION_LOST stop and sweep; with a wall under 80 cm ahead it first backs off (1.2 s, twice at most: a
+//                     camera facing a blank wall has nothing to track); LOST not cleared lost_wait_s (8) after the sweep
+//                     ends the run; VISION_LOST alone not cleared vision_wait_s (3) after it goes on, on the wheels
+//                     and at the creep, for max_blind_legs (4) legs, then ends
+//   pose or State     no pose for 0.4 s or no State for 0.5 s zeroes motion; 5 s of it ends the run
+//   limits            max_run_s (600) of run time and max_path_m (40) of path ends the run; the area is a box (box_*, in
+//                     the map frame, origin where the rover started): nothing outside it is planned
+//   pivots            level between pivot_min_level (0.40) and pivot_cap_level (0.55: the camera loses track above
+//                     about that); stalled 0.8 s with under 3 deg of turn raises the level by 0.05, per direction, up
+//                     to the cap; stalled at the cap for 3 s abandons the leg
+//   aborted legs      6 legs in a row that did not reach their end (range stop, map changed, stalled) end the run
+#ifndef ROVER_SLAM_EXPLORER_HPP
+#define ROVER_SLAM_EXPLORER_HPP
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+
+#include "../vision/grid.hpp"
+#include "explore_wire.hpp"
+#include "frame_result.hpp"
+#include "grid_planner.hpp"
+#include "odometry.hpp"
+
+namespace rover {
+namespace slam {
+
+// What the pose message of one frame says that the explorer needs.
+struct ExplorePose {
+  std::int64_t t_ns = 0;
+  bool valid = false;
+  double x = 0, y = 0, heading = 0;
+  double v = 0, w = 0;
+  double gain_l = 0, gain_r = 0, deadband = 0;
+  std::uint32_t flags = 0;
+};
+
+inline ExplorePose explore_pose_from(const FrameResult& r) {
+  ExplorePose p;
+  p.t_ns = r.t_ns;
+  p.valid = r.odom.valid;
+  p.x = r.odom.x;
+  p.y = r.odom.y;
+  p.heading = r.odom.heading;
+  p.v = r.odom.v;
+  p.w = r.odom.w;
+  p.gain_l = r.odom.gain_l;
+  p.gain_r = r.odom.gain_r;
+  p.deadband = r.odom.deadband;
+  p.flags = r.odom.flags;
+  return p;
+}
+
+// What the Explorer asks to have sent.
+class ExploreSink {
+ public:
+  virtual ~ExploreSink() = default;
+  virtual void take() = 0;
+  virtual void release() = 0;
+  virtual void home() = 0;
+  virtual void intent(double linear, double angular, double pan_deg) = 0;
+  virtual void log(const char* /*line*/) {}
+};
+
+struct ExploreConfig {
+  // Who it is on the bus.
+  char controller_id[32] = "roverslam-explore";
+  char label[32] = "explorer";
+
+  // The run's limits.
+  double max_run_s = 600;
+  double max_path_m = 40;
+  double box_x0 = -3, box_y0 = -3, box_x1 = 3, box_y1 = 3;  // metres in the map frame
+
+  // Legs and speeds.
+  double leg_max_m = 1.0;
+  double cruise_mps = 0.15;
+  double creep_mps = 0.06;
+  double creep_end_m = 0.25;  // the last stretch of a leg is at the creep
+  double min_pwm = 60;
+  double max_pwm = 110;
+  double track_m = 0.18;
+  double pwm_max_firmware = 150;  // linear 1.0 is this PWM (roverd's mix)
+  double pack_default_v = 11.0;
+  double drop_v = 2.6;
+
+  // Pivots.
+  double pivot_level = 0.45;
+  double pivot_min_level = 0.40;
+  double pivot_cap_level = 0.55;
+  double pivot_step = 0.05;
+  double turn_tol_deg = 6;
+  double pivot_check_s = 0.8;
+  double pivot_stall_deg = 3;
+  double pivot_fail_s = 3.0;
+  double pivot_settle_s = 0.35;
+  int pivot_tries = 5;
+  double face_min_deg = 25;  // at a leg's end it faces its frontier when the bearing is further off than this
+
+  // Holding the heading on a leg.
+  double kp_heading = 1.5;     // 1/s
+  double max_turn_rate = 0.5;  // rad/s
+  double k_cross = 1.0;        // rad per metre of cross-track error
+  double max_cross_rad = 0.26;
+  double repivot_deg = 30;     // a heading error this large stops the leg and turns again
+
+  // Safety.
+  double stop_cm = 32;
+  double slow_cm = 55;
+  double pan_centred_deg = 12;
+  double unknown_ahead_near_m = 0.15, unknown_ahead_far_m = 0.45;
+  double backoff_s = 1.2;
+  double backoff_level = 0.40;
+  int max_stucks = 8;
+  double stuck_mark_ahead_m = 0.14, stuck_mark_half_m = 0.5, stuck_mark_r_m = 0.05;
+  double lost_wait_s = 8;
+  int lost_backoffs = 2;                 // lost with a wall under lost_backoff_range_cm ahead: back off (backoff_s) this many times first
+  double lost_backoff_range_cm = 80;
+  double vision_wait_s = 3;              // VISION_LOST (not LOST) still set this long after the sweep: go on, on the wheels, at the creep
+  int max_blind_legs = 4;                // ... for this many legs, then the run ends
+  double corridor_check_s = 0.2, corridor_len_m = 1.2;
+  double pose_stale_s = 0.4, pose_dead_s = 5, state_stale_s = 0.5, unfit_end_s = 5;
+  int max_aborted_legs = 6;
+  double no_progress_s = 4;  // a leg that has gone under 5 cm in this long (and is not STUCK) is abandoned
+
+  // Stations.
+  double settle_s = 0.6;
+  double sweep_half_deg = 70;
+  double sweep_rate_dps = 55;
+  double sweep_hold_s = 0.3;
+  double post_sweep_s = 0.5;  // for the mapper to take the last readings before the plan
+  double look_r_m = 0.8;     // a station's sweep settles frontier cells within this ...
+  double look_beam_deg = 15;  // ... and within the sweep's half-angle plus this (the sonar's beam)
+
+  // Taking and giving up control.
+  double ready_wait_s = 15;
+  double take_wait_s = 3;
+  double home_wait_s = 4;
+  double intent_period_s = 0.05;
+
+  PlanParams plan;
+};
+
+struct ExploreStats {
+  std::uint64_t plans = 0, legs = 0, legs_done = 0, stations = 0, stucks = 0, range_stops = 0, map_abandons = 0,
+                lost_stops = 0, pivot_stalls = 0, no_progress = 0, intents = 0, creep_ticks = 0;
+  std::int64_t plan_ns_sum = 0, plan_ns_max = 0;
+  double path_m = 0;
+};
+
+class Explorer {
+ public:
+  enum class Phase : std::uint8_t {
+    kWaiting, kTaking, kSettle, kSweep, kPost, kPlan, kTurn, kDrive, kBackoff, kFinish, kEnded
+  };
+
+  Explorer(const ExploreConfig& cfg, ExploreSink* sink)
+      : cfg_(cfg), sink_(sink) {
+    const double cell = 0.05;
+    max_cells_ = static_cast<std::size_t>(std::ceil(std::max(cfg_.box_x1 - cfg_.box_x0, cfg_.box_y1 - cfg_.box_y0) / cell)) + 4;
+    planner_.reset(new GridPlanner(max_cells_, max_cells_, 32, 4096));
+    floor_[0] = floor_[1] = cfg_.pivot_min_level;
+  }
+
+  void set_clock(ClockFn c) { clock_ = c; }
+
+  // ---- inputs, each with the time it arrived (the boot clock) ----
+  void on_pose(std::int64_t now, const ExplorePose& p) {
+    if (p.valid && have_pose_ && pose_.valid) {
+      const double d = std::hypot(p.x - pose_.x, p.y - pose_.y);
+      if (d < 0.5) stats_.path_m += d;
+    }
+    pose_ = p;
+    pose_rx_ = now;
+    have_pose_ = true;
+  }
+  void on_state(std::int64_t now, const BusState& s, const explore_wire::StateStatusIn& st) {
+    have_state_ = true;
+    state_rx_ = now;
+    have_range_ = s.have_range && s.range_cm < 390;
+    range_cm_ = s.range_cm;
+    if (s.have_pan) pan_applied_ = s.pan_applied_deg;
+    if (s.pack_v > 5) pack_v_ = s.pack_v;
+    status_ = st;
+  }
+  void on_control_state(std::int64_t now, const explore_wire::ControlStateIn& cs) {
+    have_cs_ = true;
+    cs_ = cs;
+    cs_rx_ = now;
+    cs_new_ = true;
+  }
+  void on_event(std::int64_t, const explore_wire::EventIn& e) {
+    if (std::strcmp(e.code, "STOP") == 0) stop_event_ = true;
+    else if (std::strcmp(e.code, "HOMED") == 0) homed_event_ = true;
+    else if (std::strcmp(e.code, "HOME_TIMEOUT") == 0 || std::strcmp(e.code, "HOME_DENIED") == 0) home_failed_ = true;
+  }
+
+  // ---- what it is doing ----
+  Phase phase() const { return phase_; }
+  bool ended() const { return phase_ == Phase::kEnded; }
+  bool finishing() const { return phase_ == Phase::kFinish; }
+  bool holding() const { return holding_; }
+  bool active() const { return phase_ != Phase::kWaiting && phase_ != Phase::kEnded; }
+  const char* reason() const { return reason_; }
+  bool explored() const { return explored_; }  // ended because nothing reachable was left to see
+  const ExploreStats& stats() const { return stats_; }
+  double elapsed_s(std::int64_t now) const { return started_ ? static_cast<double>(now - t_start_) / 1e9 : 0; }
+  std::size_t nogo_count() const { return n_nogo_; }
+  const NoGo& nogo(std::size_t k) const { return nogo_[k]; }
+  static const char* phase_name(Phase p) {
+    static const char* const n[] = {"waiting", "taking", "settle", "sweep", "post", "plan", "turn", "drive", "backoff", "finish", "ended"};
+    return n[static_cast<int>(p)];
+  }
+  // The last command it computed (what the next Intent carries).
+  double cmd_linear() const { return cmd_lin_; }
+  double cmd_angular() const { return cmd_ang_; }
+  double cmd_pan() const { return cmd_pan_; }
+  // The leg being driven (for the tests and the trace).
+  const Leg& leg() const { return leg_; }
+  const ExplorePose& last_pose() const { return pose_; }
+  double range_cm() const { return have_range_ ? range_cm_ : 0.0; }
+  double pivot_floor(bool left) const { return floor_[left ? 1 : 0]; }
+
+  // Stops it from outside (a signal): the same as a limit.
+  void request_end(std::int64_t now, const char* why) {
+    if (phase_ == Phase::kEnded || phase_ == Phase::kFinish) return;
+    if (phase_ == Phase::kWaiting) {
+      end_now(why);
+      return;
+    }
+    begin_finish(now, why);
+  }
+
+  void tick(std::int64_t now, const TileGrid& grid) {
+    if (phase_ == Phase::kEnded) return;
+    if (!started_) {
+      started_ = true;
+      t_start_ = now;
+    }
+    // ---- control first: a robot that is not ours is not driven ----
+    if (holding_ && phase_ != Phase::kEnded) {
+      if (stop_event_) return end_now("stopped: a Stop was latched");
+      if (cs_new_) {
+        cs_new_ = false;
+        if (std::strcmp(cs_.holder_id, cfg_.controller_id) != 0) {
+          char b[96];
+          std::snprintf(b, sizeof b, "control lost: %s", cs_.holder_id[0] ? cs_.holder_id : "released by someone else");
+          return end_now(b);
+        }
+        if (cs_.stopped) return end_now("stopped: a Stop is latched");
+      }
+    }
+    cs_new_ = false;
+
+    switch (phase_) {
+      case Phase::kWaiting: wait_ready(now); break;
+      case Phase::kTaking: taking(now); break;
+      case Phase::kFinish: finishing_tick(now); break;
+      default: active_tick(now, grid); break;
+    }
+    emit(now);
+  }
+
+ private:
+  static double wrap(double a) {
+    while (a > kPi) a -= 2 * kPi;
+    while (a <= -kPi) a += 2 * kPi;
+    return a;
+  }
+  static double clampd(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
+  double since(std::int64_t now, std::int64_t t) const { return static_cast<double>(now - t) / 1e9; }
+
+  void note(const char* fmt, double a = 0, double b = 0, double c = 0) {
+    char buf[200];
+    std::snprintf(buf, sizeof buf, fmt, a, b, c);
+    sink_->log(buf);
+  }
+
+  void set_cmd(double lin, double ang, double pan) {
+    cmd_lin_ = lin;
+    cmd_ang_ = ang;
+    cmd_pan_ = pan;
+  }
+  void zero() { set_cmd(0, 0, cmd_pan_); }
+
+  // The Intent stream: every intent_period_s while we hold control (or are asking to), nothing otherwise.
+  void emit(std::int64_t now) {
+    if (!holding_ || phase_ == Phase::kEnded) return;
+    if (last_intent_ != 0 && since(now, last_intent_) < cfg_.intent_period_s - 0.004) return;
+    last_intent_ = now;
+    ++stats_.intents;
+    sink_->intent(cmd_lin_, cmd_ang_, cmd_pan_);
+  }
+
+  void end_now(const char* why) {
+    set_cmd(0, 0, 0);
+    holding_ = false;
+    phase_ = Phase::kEnded;
+    std::snprintf(reason_, sizeof reason_, "%s", why);
+    char b[200];
+    std::snprintf(b, sizeof b, "explore: ended: %s", reason_);
+    sink_->log(b);
+  }
+
+  void begin_finish(std::int64_t now, const char* why) {
+    if (!holding_) return end_now(why);
+    std::snprintf(reason_, sizeof reason_, "%s", why);
+    char b[200];
+    std::snprintf(b, sizeof b, "explore: finishing: %s", reason_);
+    sink_->log(b);
+    set_cmd(0, 0, 0);
+    phase_ = Phase::kFinish;
+    t_phase_ = now;
+    fin_step_ = 0;
+  }
+
+  // Zero for 0.3 s with the head centred, HOME (wait for HOMED), RELEASE.
+  void finishing_tick(std::int64_t now) {
+    set_cmd(0, 0, 0);
+    if (fin_step_ == 0) {
+      if (since(now, t_phase_) >= 0.3) {
+        homed_event_ = home_failed_ = false;
+        sink_->home();
+        fin_step_ = 1;
+        t_phase_ = now;
+      }
+    } else if (fin_step_ == 1) {
+      if (homed_event_ || status_.at_home || home_failed_ || since(now, t_phase_) >= cfg_.home_wait_s) {
+        sink_->release();
+        fin_step_ = 2;
+        t_phase_ = now;
+        holding_ = false;
+        // The reason stays as the first thing that ended the run.
+        char b[200];
+        std::snprintf(b, sizeof b, "explore: ended: %s", reason_);
+        sink_->log(b);
+        phase_ = Phase::kEnded;
+      }
+    }
+  }
+
+  // ---- waiting for the robot, then taking control ----
+  bool state_fresh(std::int64_t now) const { return have_state_ && since(now, state_rx_) <= cfg_.state_stale_s; }
+  bool pose_fresh(std::int64_t now) const { return have_pose_ && pose_.valid && since(now, pose_rx_) <= cfg_.pose_stale_s; }
+  bool robot_fit() const { return !status_.no_link && !status_.low_pack && status_.mode_drivable(); }
+
+  void wait_ready(std::int64_t now) {
+    if (have_cs_) {
+      if (cs_.holder_id[0] != '\0') {
+        char b[96];
+        std::snprintf(b, sizeof b, "control is held by %s: it is never taken from a holder", cs_.holder_id);
+        return end_now(b);
+      }
+      if (cs_.stopped) return end_now("a Stop is latched: it is not cleared by an explorer");
+    }
+    if (have_cs_ && state_fresh(now) && robot_fit() && pose_fresh(now) && !(pose_.flags & kFlagLost)) {
+      stop_event_ = false;
+      sink_->take();
+      phase_ = Phase::kTaking;
+      t_phase_ = now;
+      note("explore: take control sent");
+      return;
+    }
+    if (elapsed_s(now) > cfg_.ready_wait_s) {
+      end_now(!have_cs_ ? "no ControlState from the robot" : !state_fresh(now) ? "no State from the robot"
+              : !robot_fit() ? "the robot is not fit to drive" : "no pose from the filter");
+    }
+  }
+
+  void taking(std::int64_t now) {
+    if (cs_.holder_id[0] != '\0' && have_cs_ && cs_rx_ >= t_phase_) {
+      if (std::strcmp(cs_.holder_id, cfg_.controller_id) == 0 && !cs_.stopped) {
+        holding_ = true;
+        note("explore: control granted");
+        last_intent_ = 0;
+        begin_station(now, false);
+        return;
+      }
+      char b[96];
+      std::snprintf(b, sizeof b, "control not granted: held by %s", cs_.holder_id);
+      return end_now(b);
+    }
+    if (since(now, t_phase_) > cfg_.take_wait_s) end_now("control not granted within the time allowed");
+  }
+
+  // ---- the active phases ----
+  bool moving_phase() const { return phase_ == Phase::kTurn || phase_ == Phase::kDrive || phase_ == Phase::kBackoff; }
+
+  void active_tick(std::int64_t now, const TileGrid& grid) {
+    // The robot must be fit and heard from.
+    if (!state_fresh(now) || !robot_fit()) {
+      if (unfit_since_ == 0) unfit_since_ = now;
+      zero();
+      if (since(now, unfit_since_) > cfg_.unfit_end_s) begin_finish(now, "the robot is not fit to drive");
+      return;
+    }
+    unfit_since_ = 0;
+    // Limits.
+    if (elapsed_s(now) > cfg_.max_run_s) return begin_finish(now, "time limit");
+    if (stats_.path_m > cfg_.max_path_m) return begin_finish(now, "distance limit");
+    // The pose, for everything that moves.
+    if (moving_phase() && !pose_fresh(now)) {
+      zero();
+      if (!have_pose_ || since(now, pose_rx_) > cfg_.pose_dead_s) begin_finish(now, "no pose from the filter");
+      return;
+    }
+    if (!(pose_.flags & kFlagVisionLost)) {
+      blind_ = false;
+      blind_legs_ = 0;
+    }
+    if (moving_phase() && !backing_from_lost_ &&
+        ((pose_.flags & kFlagLost) || ((pose_.flags & kFlagVisionLost) && !blind_))) {
+      ++stats_.lost_stops;
+      sink_->log((pose_.flags & kFlagLost) ? "explore: LOST: stop and sweep" : "explore: VISION_LOST: stop and sweep");
+      begin_station(now, true);
+      return;
+    }
+
+    switch (phase_) {
+      case Phase::kSettle: settle(now); break;
+      case Phase::kSweep: sweep(now); break;
+      case Phase::kPost: post(now); break;
+      case Phase::kPlan: plan(now, grid); break;
+      case Phase::kTurn: turn(now); break;
+      case Phase::kDrive: drive(now, grid); break;
+      case Phase::kBackoff: backoff(now); break;
+      default: break;
+    }
+  }
+
+  // ---- stations: stop, settle, sweep the head, give the mapper a moment ----
+  void begin_station(std::int64_t now, bool lost) {
+    phase_ = Phase::kSettle;
+    t_phase_ = now;
+    lost_mode_ = lost;
+    lost_since_ = 0;
+    set_cmd(0, 0, 0);
+    ++stats_.stations;
+  }
+
+  void settle(std::int64_t now) {
+    set_cmd(0, 0, 0);
+    const bool still = std::fabs(pose_.v) < 0.02 && std::fabs(pose_.w) < 0.05;
+    if (since(now, t_phase_) >= cfg_.settle_s && (still || since(now, t_phase_) > 1.5)) {
+      phase_ = Phase::kSweep;
+      t_phase_ = now;
+    }
+  }
+
+  double sweep_duration() const {
+    return (cfg_.sweep_half_deg * 4.0) / cfg_.sweep_rate_dps + cfg_.sweep_hold_s;
+  }
+  // The pan angle t seconds into a sweep: centre to one side, across to the other, back to the centre.
+  double sweep_pan(double t) const {
+    const double h = cfg_.sweep_half_deg, r = cfg_.sweep_rate_dps;
+    const double t1 = h / r, t2 = t1 + 2 * h / r, t3 = t2 + h / r;
+    if (t <= 0) return 0;
+    if (t < t1) return -r * t;
+    if (t < t2) return -h + r * (t - t1);
+    if (t < t3) return h - r * (t - t2);
+    return 0;
+  }
+
+  void sweep(std::int64_t now) {
+    const double t = since(now, t_phase_);
+    set_cmd(0, 0, sweep_pan(t));
+    if (t >= sweep_duration()) {
+      phase_ = Phase::kPost;
+      t_phase_ = now;
+      set_cmd(0, 0, 0);
+    }
+  }
+
+  void post(std::int64_t now) {
+    set_cmd(0, 0, 0);
+    if (since(now, t_phase_) < cfg_.post_sweep_s) return;
+    if (lost_mode_ && (pose_.flags & (kFlagLost | kFlagVisionLost))) {
+      // The camera that has nothing to see (a blank wall a hand away) tracks again from a little further back.
+      if (lost_backoffs_ < cfg_.lost_backoffs && have_range_ && range_cm_ < cfg_.lost_backoff_range_cm) {
+        ++lost_backoffs_;
+        note("explore: lost with a wall %.0f cm ahead: backing off", range_cm_);
+        backing_from_lost_ = true;
+        phase_ = Phase::kBackoff;
+        t_phase_ = now;
+        set_cmd(0, 0, 0);
+        return;
+      }
+      if (lost_since_ == 0) lost_since_ = now;
+      const bool vision_only = !(pose_.flags & kFlagLost);
+      if (vision_only && since(now, lost_since_) > cfg_.vision_wait_s && blind_legs_ < cfg_.max_blind_legs) {
+        // The camera has nothing to track but the wheels still say where it is: a few legs on them, at the creep.
+        blind_ = true;
+        note("explore: VISION_LOST has not cleared: going on at the creep on the wheels (leg %.0f)", static_cast<double>(blind_legs_ + 1));
+        lost_mode_ = false;
+      } else if (since(now, lost_since_) > cfg_.lost_wait_s || (vision_only && blind_legs_ >= cfg_.max_blind_legs)) {
+        begin_finish(now, "the pose is lost");
+        return;
+      } else {
+        return;
+      }
+    }
+    lost_backoffs_ = 0;
+    // What this station looked at is done.
+    {
+      // The sector the sweep covered: frontier cells still in it are what the sonar could not settle from here.
+      Wedge w;
+      w.x = static_cast<float>(pose_.x);
+      w.y = static_cast<float>(pose_.y);
+      w.r = static_cast<float>(cfg_.look_r_m);
+      w.heading = static_cast<float>(pose_.heading);
+      w.half_angle = static_cast<float>((cfg_.sweep_half_deg + cfg_.look_beam_deg) * kPi / 180.0);
+      if (n_ex_ >= kMaxExhausted) {  // full: the oldest goes (not within the time limit at these sizes)
+        std::memmove(exhausted_, exhausted_ + 1, (kMaxExhausted - 1) * sizeof(Wedge));
+        --n_ex_;
+      }
+      exhausted_[n_ex_++] = w;
+      have_target_ = false;
+    }
+    phase_ = Phase::kPlan;
+    t_phase_ = now;
+  }
+
+  // ---- planning ----
+  void plan(std::int64_t now, const TileGrid& grid) {
+    set_cmd(0, 0, 0);
+    if (!pose_fresh(now)) {
+      if (since(now, t_phase_) > cfg_.pose_dead_s) begin_finish(now, "no pose from the filter");
+      return;
+    }
+    if (blind_ && blind_legs_ >= cfg_.max_blind_legs) return begin_finish(now, "the pose is lost (the camera did not recover)");
+    const double cell = grid.cell_m();
+    CellRect rect;
+    rect.min_cx = TileGrid::cell_of(static_cast<float>(cfg_.box_x0), grid.cell_m());
+    rect.min_cy = TileGrid::cell_of(static_cast<float>(cfg_.box_y0), grid.cell_m());
+    rect.max_cx = TileGrid::cell_of(static_cast<float>(cfg_.box_x1), grid.cell_m()) - 1;
+    rect.max_cy = TileGrid::cell_of(static_cast<float>(cfg_.box_y1), grid.cell_m()) - 1;
+    const std::int64_t t0 = clock_ != nullptr ? clock_() : 0;
+    const GridPlanner::Status st = planner_->plan(grid, rect, pose_.x, pose_.y, cfg_.plan, nogo_, n_nogo_, exhausted_, n_ex_);
+    if (clock_ != nullptr) {
+      const std::int64_t dt = clock_() - t0;
+      stats_.plan_ns_sum += dt;
+      if (dt > stats_.plan_ns_max) stats_.plan_ns_max = dt;
+    }
+    ++stats_.plans;
+    if (st == GridPlanner::kNoFrontier || st == GridPlanner::kNoReachable) {
+      explored_ = true;
+      char b[120];
+      std::snprintf(b, sizeof b, "explored: %s (%d frontiers, %d unreachable)",
+                    st == GridPlanner::kNoFrontier ? "no frontier left" : "no reachable frontier left", planner_->frontiers(),
+                    planner_->frontiers_unreachable());
+      return begin_finish(now, b);
+    }
+    if (st != GridPlanner::kOk) {
+      char b[96];
+      std::snprintf(b, sizeof b, "the planner cannot plan (status %d: the rover is outside the box?)", static_cast<int>(st));
+      return begin_finish(now, b);
+    }
+    // The frontier this plan is for: looked at from where the path ends.
+    const Frontier& f = planner_->goal_frontier();
+    target_x_ = (f.near_cx + 0.5) * cell;
+    target_y_ = (f.near_cy + 0.5) * cell;
+    have_target_ = true;
+
+    Leg leg;
+    if (planner_->leg(pose_.x, pose_.y, cfg_.leg_max_m, &leg) && leg.length >= 0.08) {
+      leg_ = leg;
+      leg_sx_ = pose_.x;
+      leg_sy_ = pose_.y;
+      note("explore: leg %.2f m to heading %.0f deg", leg.length, leg.heading * 180.0 / kPi);
+      ++stats_.legs;
+      if (blind_) ++blind_legs_;
+      begin_turn(now, leg.heading, After::kDrive);
+      return;
+    }
+    // Already where the frontier is looked at from: face it and sweep.
+    leg_.last = true;
+    leg_.length = 0;
+    const double bearing = std::atan2(target_y_ - pose_.y, target_x_ - pose_.x);
+    note("explore: looking at the frontier from here, bearing %.0f deg", bearing * 180.0 / kPi);
+    if (std::fabs(wrap(bearing - pose_.heading)) * 180.0 / kPi > cfg_.face_min_deg) {
+      begin_turn(now, bearing, After::kStation);
+    } else {
+      begin_station(now, false);
+    }
+  }
+
+  // ---- pivots ----
+  enum class After : std::uint8_t { kDrive, kStation };
+
+  void begin_turn(std::int64_t now, double heading, After after) {
+    phase_ = Phase::kTurn;
+    t_phase_ = now;
+    turn_target_ = wrap(heading);
+    after_ = after;
+    turn_step_ = 0;
+    turn_tries_ = 0;
+    turn_ref_heading_ = pose_.heading;
+    turn_ref_t_ = now;
+    stalled_at_cap_ = 0;
+    set_cmd(0, 0, 0);
+  }
+
+  void turn(std::int64_t now) {
+    const double err = wrap(turn_target_ - pose_.heading);
+    const double tol = cfg_.turn_tol_deg * kPi / 180.0;
+    if (turn_step_ == 1) {  // settling after a pivot
+      set_cmd(0, 0, 0);
+      if (since(now, t_settle_) < cfg_.pivot_settle_s) return;
+      if (std::fabs(err) <= 1.3 * tol) return turned(now);
+      if (++turn_tries_ > cfg_.pivot_tries) {
+        ++stats_.pivot_stalls;
+        note("explore: the turn did not reach its heading: leg abandoned");
+        return abandon_leg(now);
+      }
+      turn_step_ = 0;
+      turn_ref_heading_ = pose_.heading;
+      turn_ref_t_ = now;
+    }
+    const double coast = std::max(0.7 * tol, std::fabs(pose_.w) * 0.12);
+    if (std::fabs(err) <= coast) {
+      turn_step_ = 1;
+      t_settle_ = now;
+      set_cmd(0, 0, 0);
+      return;
+    }
+    const int dir = err > 0 ? 1 : 0;  // 1 = to the left
+    double level = std::fabs(err) > 20.0 * kPi / 180.0 ? std::max(cfg_.pivot_level, floor_[dir]) : floor_[dir];
+    level = std::min(level, cfg_.pivot_cap_level);
+    // Stalled? (no turn in a check's time: raise the level, per direction, up to the cap)
+    if (since(now, turn_ref_t_) >= cfg_.pivot_check_s) {
+      if (std::fabs(wrap(pose_.heading - turn_ref_heading_)) < cfg_.pivot_stall_deg * kPi / 180.0) {
+        if (floor_[dir] + 1e-9 < cfg_.pivot_cap_level) {
+          floor_[dir] = std::min(cfg_.pivot_cap_level, floor_[dir] + cfg_.pivot_step);
+          level = std::min(std::max(level, floor_[dir]), cfg_.pivot_cap_level);
+          note("explore: pivot stalled: level %.2f", floor_[dir]);
+        } else {
+          stalled_at_cap_ += cfg_.pivot_check_s;
+          if (stalled_at_cap_ >= cfg_.pivot_fail_s) {
+            ++stats_.pivot_stalls;
+            note("explore: pivot stalled at the cap: leg abandoned");
+            return abandon_leg(now);
+          }
+        }
+      }
+      turn_ref_heading_ = pose_.heading;
+      turn_ref_t_ = now;
+    }
+    set_cmd(0, err > 0 ? level : -level, 0);
+  }
+
+  void turned(std::int64_t now) {
+    set_cmd(0, 0, 0);
+    switch (after_) {
+      case After::kDrive: begin_drive(now); break;
+      case After::kStation: begin_station(now, false); break;
+    }
+  }
+
+  // ---- driving a leg ----
+  void begin_drive(std::int64_t now) {
+    phase_ = Phase::kDrive;
+    t_phase_ = now;
+    drive_ref_t_ = now;
+    drive_ref_prog_ = 0;
+    corridor_t_ = now;
+    stop_count_ = 0;
+    leg_hdg_ = std::atan2(leg_.y - leg_sy_, leg_.x - leg_sx_);
+    leg_len_ = std::hypot(leg_.x - leg_sx_, leg_.y - leg_sy_);
+    set_cmd(0, 0, 0);
+  }
+
+  // The speed asked for, as a command: each wheel's speed over its gain, plus the deadband, as volts, as PWM, held
+  // inside [min_pwm, max_pwm], then mixed back into linear and angular the way roverd mixes them.
+  void drive_command(double v, double omega) {
+    const double volts_per_pwm = (std::max(pack_v_, 6.0) - cfg_.drop_v) / 255.0;
+    const double gl = pose_.gain_l > 0.005 ? pose_.gain_l : 0.07, gr = pose_.gain_r > 0.005 ? pose_.gain_r : 0.07;
+    const double db = pose_.deadband > 0 ? pose_.deadband : 1.7;
+    const double vl = v - omega * cfg_.track_m / 2, vr = v + omega * cfg_.track_m / 2;
+    auto pwm = [&](double vw, double gain) {
+      if (vw <= 0) return cfg_.min_pwm;
+      return clampd((vw / gain + db) / volts_per_pwm, cfg_.min_pwm, cfg_.max_pwm);
+    };
+    const double pl = pwm(vl, gl), pr = pwm(vr, gr);
+    set_cmd((pl + pr) / (2 * cfg_.pwm_max_firmware), (pr - pl) / (2 * cfg_.pwm_max_firmware), 0);
+  }
+
+  // Whether a point is inside a no-go capsule.
+  bool in_nogo(double x, double y) const {
+    for (std::size_t k = 0; k < n_nogo_; ++k) {
+      const NoGo& g = nogo_[k];
+      const double dx = static_cast<double>(g.bx) - g.ax, dy = static_cast<double>(g.by) - g.ay;
+      const double l2 = dx * dx + dy * dy;
+      const double px = x - g.ax, py = y - g.ay;
+      double t = l2 > 0 ? (px * dx + py * dy) / l2 : 0;
+      t = clampd(t, 0, 1);
+      const double ex = px - t * dx, ey = py - t * dy;
+      if (ex * ex + ey * ey <= static_cast<double>(g.r) * g.r) return true;
+    }
+    return false;
+  }
+
+  // The map under the rest of the leg: an occupied cell or a no-go within the body's width, up to corridor_len_m.
+  bool corridor_blocked(const TileGrid& grid, double from_x, double from_y, double hdg, double len) const {
+    const double step = 0.025;
+    const double ux = std::cos(hdg), uy = std::sin(hdg);
+    const double lat[3] = {-cfg_.plan.body_radius_m, 0.0, cfg_.plan.body_radius_m};
+    for (double s = 0; s <= len; s += step) {
+      for (const double off : lat) {
+        const double x = from_x + ux * s - uy * off, y = from_y + uy * s + ux * off;
+        const int cx = TileGrid::cell_of(static_cast<float>(x), grid.cell_m()), cy = TileGrid::cell_of(static_cast<float>(y), grid.cell_m());
+        if (grid.get(cx, cy) >= cfg_.plan.occupied_min) return true;
+        if (in_nogo(x, y)) return true;
+      }
+    }
+    return false;
+  }
+
+  // Cells ahead on the line, from near to far, that are not known free.
+  bool unknown_ahead(const TileGrid& grid) const {
+    for (double s = cfg_.unknown_ahead_near_m; s <= cfg_.unknown_ahead_far_m + 1e-9; s += 0.05) {
+      const double x = pose_.x + std::cos(pose_.heading) * s, y = pose_.y + std::sin(pose_.heading) * s;
+      const int cx = TileGrid::cell_of(static_cast<float>(x), grid.cell_m()), cy = TileGrid::cell_of(static_cast<float>(y), grid.cell_m());
+      if (grid.get(cx, cy) > cfg_.plan.free_max) return true;
+    }
+    return false;
+  }
+
+  void drive(std::int64_t now, const TileGrid& grid) {
+    // STUCK: back off, mark, sweep.
+    if (pose_.flags & kFlagStuck) {
+      ++stats_.stucks;
+      mark_stuck();
+      note("explore: STUCK: backing off and marking the way ahead (stuck %.0f)", static_cast<double>(stats_.stucks));
+      if (stats_.stucks > static_cast<std::uint64_t>(cfg_.max_stucks)) return begin_finish(now, "stuck too often");
+      phase_ = Phase::kBackoff;
+      t_phase_ = now;
+      set_cmd(0, 0, 0);
+      return;
+    }
+    const double ux = std::cos(leg_hdg_), uy = std::sin(leg_hdg_);
+    const double px = pose_.x - leg_sx_, py = pose_.y - leg_sy_;
+    const double along = px * ux + py * uy;
+    const double cross = ux * py - uy * px;  // left of the line is positive
+    const double remaining = leg_len_ - along;
+
+    // Arrived.
+    if (remaining <= 0.03) return leg_done(now);
+
+    // Pointing the wrong way: turn again.
+    if (std::fabs(wrap(leg_hdg_ - pose_.heading)) > cfg_.repivot_deg * kPi / 180.0) {
+      note("explore: heading error over %.0f deg: turning again", cfg_.repivot_deg);
+      begin_turn(now, leg_hdg_, After::kDrive);
+      return;
+    }
+
+    // The map changed under the leg.
+    if (since(now, corridor_t_) >= cfg_.corridor_check_s) {
+      corridor_t_ = now;
+      const double len = std::min(remaining + 0.05, cfg_.corridor_len_m);
+      if (corridor_blocked(grid, pose_.x, pose_.y, leg_hdg_, len)) {
+        ++stats_.map_abandons;
+        note("explore: the map changed under the leg: abandoned");
+        return abandon_leg(now);
+      }
+    }
+
+    // Sonar stop (head centred and a reading).
+    const bool centred = std::fabs(pan_applied_) <= cfg_.pan_centred_deg;
+    const bool have_range = centred && have_range_ && state_fresh(now);
+    if (have_range && range_cm_ < cfg_.stop_cm) {
+      if (++stop_count_ >= 2) {
+        ++stats_.range_stops;
+        note("explore: range %.0f cm: stopped, backing off and marking it", range_cm_);
+        mark_range();
+        phase_ = Phase::kBackoff;
+        t_phase_ = now;
+        set_cmd(0, 0, 0);
+        return;
+      }
+    } else {
+      stop_count_ = 0;
+    }
+
+    // No progress.
+    if (since(now, drive_ref_t_) >= cfg_.no_progress_s) {
+      if (along - drive_ref_prog_ < 0.05) {
+        ++stats_.no_progress;
+        note("explore: no progress: leg abandoned");
+        return abandon_leg(now);
+      }
+      drive_ref_t_ = now;
+      drive_ref_prog_ = along;
+    }
+
+    // Speed.
+    double v = cfg_.cruise_mps;
+    bool creep = false;
+    if (have_range && range_cm_ < cfg_.slow_cm) creep = true;
+    if (unknown_ahead(grid)) creep = true;
+    if (pose_.flags & kFlagSlip) creep = true;
+    if (blind_) creep = true;
+    if (remaining < cfg_.creep_end_m) creep = true;
+    if (creep) {
+      v = cfg_.creep_mps;
+      ++stats_.creep_ticks;
+    }
+    // Heading hold: toward the line, by the pose.
+    const double aim = leg_hdg_ - clampd(cfg_.k_cross * cross, -cfg_.max_cross_rad, cfg_.max_cross_rad);
+    const double omega = clampd(cfg_.kp_heading * wrap(aim - pose_.heading), -cfg_.max_turn_rate, cfg_.max_turn_rate);
+    drive_command(v, omega);
+  }
+
+  void leg_done(std::int64_t now) {
+    ++stats_.legs_done;
+    aborted_in_row_ = 0;
+    set_cmd(0, 0, 0);
+    if (leg_.last && have_target_) {
+      const double bearing = std::atan2(target_y_ - pose_.y, target_x_ - pose_.x);
+      if (std::fabs(wrap(bearing - pose_.heading)) * 180.0 / kPi > cfg_.face_min_deg) {
+        begin_turn(now, bearing, After::kStation);
+        return;
+      }
+    }
+    begin_station(now, false);
+  }
+
+  void abandon_leg(std::int64_t now) {
+    have_target_ = false;  // not looked at: it may be asked for again
+    if (++aborted_in_row_ >= cfg_.max_aborted_legs) return begin_finish(now, "no leg could be driven");
+    begin_station(now, false);
+  }
+
+  void mark_stuck() {
+    const double ux = std::cos(pose_.heading), uy = std::sin(pose_.heading);
+    const double cx = pose_.x + ux * cfg_.stuck_mark_ahead_m, cy = pose_.y + uy * cfg_.stuck_mark_ahead_m;
+    NoGo g;
+    g.ax = static_cast<float>(cx - uy * cfg_.stuck_mark_half_m);
+    g.ay = static_cast<float>(cy + ux * cfg_.stuck_mark_half_m);
+    g.bx = static_cast<float>(cx + uy * cfg_.stuck_mark_half_m);
+    g.by = static_cast<float>(cy - ux * cfg_.stuck_mark_half_m);
+    g.r = static_cast<float>(cfg_.stuck_mark_r_m);
+    if (n_nogo_ < kMaxNoGo) nogo_[n_nogo_++] = g;
+    have_target_ = false;
+  }
+
+  // What the sonar stopped at: a capsule across the line, at the reading (the sonar is 0.135 m ahead of the axle).
+  void mark_range() {
+    const double ux = std::cos(pose_.heading), uy = std::sin(pose_.heading);
+    const double d = range_cm_ / 100.0 + 0.135 + 0.04;
+    const double cx = pose_.x + ux * d, cy = pose_.y + uy * d;
+    NoGo g;
+    g.ax = static_cast<float>(cx - uy * 0.15);
+    g.ay = static_cast<float>(cy + ux * 0.15);
+    g.bx = static_cast<float>(cx + uy * 0.15);
+    g.by = static_cast<float>(cy - ux * 0.15);
+    g.r = static_cast<float>(cfg_.stuck_mark_r_m);
+    if (n_nogo_ < kMaxNoGo) nogo_[n_nogo_++] = g;
+    have_target_ = false;
+  }
+
+  void backoff(std::int64_t now) {
+    set_cmd(-cfg_.backoff_level, 0, 0);
+    if (since(now, t_phase_) >= cfg_.backoff_s) {
+      set_cmd(0, 0, 0);
+      if (backing_from_lost_) {  // not a leg that failed: look again from here
+        backing_from_lost_ = false;
+        return begin_station(now, true);
+      }
+      ++aborted_in_row_;
+      if (aborted_in_row_ >= cfg_.max_aborted_legs) return begin_finish(now, "no leg could be driven");
+      begin_station(now, false);
+    }
+  }
+
+  static constexpr std::size_t kMaxNoGo = 64, kMaxExhausted = 128;
+
+  ExploreConfig cfg_;
+  ExploreSink* sink_;
+  ClockFn clock_ = nullptr;
+  std::unique_ptr<GridPlanner> planner_;
+  std::size_t max_cells_ = 0;
+
+  // inputs
+  ExplorePose pose_;
+  bool have_pose_ = false;
+  std::int64_t pose_rx_ = 0;
+  bool have_state_ = false;
+  std::int64_t state_rx_ = 0;
+  bool have_range_ = false;
+  double range_cm_ = 0;
+  double pan_applied_ = 0;
+  double pack_v_ = 11.0;
+  explore_wire::StateStatusIn status_;
+  bool have_cs_ = false, cs_new_ = false;
+  explore_wire::ControlStateIn cs_;
+  std::int64_t cs_rx_ = 0;
+  bool stop_event_ = false, homed_event_ = false, home_failed_ = false;
+
+  // run
+  Phase phase_ = Phase::kWaiting;
+  bool started_ = false, holding_ = false, explored_ = false;
+  std::int64_t t_start_ = 0, t_phase_ = 0, last_intent_ = 0, unfit_since_ = 0, lost_since_ = 0;
+  char reason_[160] = "";
+  int fin_step_ = 0;
+  bool lost_mode_ = false;
+  bool blind_ = false;
+  int blind_legs_ = 0;
+  int lost_backoffs_ = 0;
+  bool backing_from_lost_ = false;
+  double cmd_lin_ = 0, cmd_ang_ = 0, cmd_pan_ = 0;
+  ExploreStats stats_;
+
+  // the plan
+  NoGo nogo_[kMaxNoGo];
+  std::size_t n_nogo_ = 0;
+  Wedge exhausted_[kMaxExhausted];
+  std::size_t n_ex_ = 0;
+  bool have_target_ = false;
+  double target_x_ = 0, target_y_ = 0;
+  Leg leg_;
+  double leg_sx_ = 0, leg_sy_ = 0, leg_hdg_ = 0, leg_len_ = 0;
+  int aborted_in_row_ = 0;
+
+  // turning
+  double turn_target_ = 0, turn_ref_heading_ = 0, stalled_at_cap_ = 0;
+  std::int64_t turn_ref_t_ = 0, t_settle_ = 0;
+  int turn_step_ = 0, turn_tries_ = 0;
+  After after_ = After::kDrive;
+  double floor_[2];  // the pivot level each direction needed: [0] right, [1] left
+
+  // driving
+  std::int64_t drive_ref_t_ = 0, corridor_t_ = 0;
+  double drive_ref_prog_ = 0;
+  int stop_count_ = 0;
+};
+
+}  // namespace slam
+}  // namespace rover
+
+#endif  // ROVER_SLAM_EXPLORER_HPP

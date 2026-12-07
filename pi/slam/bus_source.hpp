@@ -46,12 +46,19 @@ class ZenohBus {
   // congestion, as robo-control's bus_env.hpp says for that topic).
   // With `publish_map` it declares the publisher of robot/<id>/map/tiles (reliable, dropped on congestion) and a
   // queryable on the same key, which answers a MapRequest with the whole map (take_map_query, reply_map).
+  // With `publish_control` it declares the publishers of robot/<id>/control/request, cmd/intent and cmd/home, for
+  // the explorer (explore_service.hpp), which holds control as an agent; they are the topics' own QoS.
   bool open(const std::string& robot_id, BusIngest* ingest, const std::string& connect, std::string* err,
-            bool publish_pose = false, bool publish_map = false) {
+            bool publish_pose = false, bool publish_map = false, bool publish_control = false) {
     try {
       if (!connect.empty()) ::setenv("ROBO_ZENOH_CONNECT", connect.c_str(), 0);
       session_.emplace(robo::bus::open_session_from_env());
       if (publish_pose) pose_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, robo::bus::TOPIC_POSE));
+      if (publish_control) {
+        ctl_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, "control/request"));
+        intent_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, "cmd/intent"));
+        home_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, "cmd/home"));
+      }
       if (publish_map) {
         map_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, robo::bus::TOPIC_MAP_TILES));
         // The callback runs on zenoh's thread: it only keeps a handle on the query (the answer is made on the bus
@@ -101,6 +108,17 @@ class ZenohBus {
     return err == 0;
   }
 
+  // One control message of the explorer (already serialised): which = 1 control/request, 3 intent, 4 home (the
+  // ExploreOutKind numbers; 2 is a release, also a control/request). From the bus thread only.
+  bool put_control(int which, const unsigned char* data, std::size_t len) {
+    std::optional<zenoh::Publisher>& pub = (which == 3) ? intent_pub_ : (which == 4) ? home_pub_ : ctl_pub_;
+    if (!pub) return false;
+    zenoh::ZResult err = 0;
+    pub->put(zenoh::Bytes(std::string_view(reinterpret_cast<const char*>(data), len)),
+             zenoh::Publisher::PutOptions::create_default(), &err);
+    return err == 0;
+  }
+
   // One MapTiles (already serialised) on robot/<id>/map/tiles. From the bus thread only.
   bool put_map(const unsigned char* data, std::size_t len) {
     if (!map_pub_) return false;
@@ -141,6 +159,9 @@ class ZenohBus {
     }
     pose_pub_.reset();
     map_pub_.reset();
+    ctl_pub_.reset();
+    intent_pub_.reset();
+    home_pub_.reset();
     session_.reset();
   }
 
@@ -149,6 +170,7 @@ class ZenohBus {
   std::optional<zenoh::Session> session_;
   std::optional<zenoh::Publisher> pose_pub_;
   std::optional<zenoh::Publisher> map_pub_;
+  std::optional<zenoh::Publisher> ctl_pub_, intent_pub_, home_pub_;
   std::optional<zenoh::Queryable<void>> map_query_;
   std::mutex query_mu_;
   std::deque<zenoh::Query> queries_;

@@ -1,0 +1,464 @@
+// pi/slam/grid_planner.hpp: where the explorer goes next, planned over the occupancy grid (pi/vision/grid.hpp):
+// the cheapest path from the rover to a spot from which a frontier (frontier.hpp) can be looked at, for a body
+// of a stated radius, and the first leg of it. Plain C++: every array is allocated in the constructor for the
+// largest rectangle the planner will be asked about; plan() and leg() allocate nothing, throw nothing and read
+// no clock. Tested against a brute-force reference on random grids (test_planner_accept.cpp) and by
+// test_planner.cpp.
+//
+// THE RULES (docs/slam.md "Exploring"; every number is a PlanParams field, the defaults are the rover's):
+//   occupied    a cell at or above occupied_min (8) log-odds, or inside a no-go capsule the caller gives (what a
+//               STUCK marked: the sonar cannot see it)
+//   free        a cell at or below free_max (-8): the only cells the rover drives through (an unknown cell, and one
+//               the map is not sure of, is not driven through)
+//   kept clear  a driven cell is more than body_radius + margin (0.10 + 0.08 m) from the centre of every
+//               occupied cell, and no unknown cell lies within unknown_near (0.10 m, the body's footprint) of it;
+//               cells outside the rectangle count as unknown
+//   preferred   a cell within a further soft_extra (0.10 m) of an occupied cell costs soft_penalty (12) more
+//   under it    the floor within self_free (0.15 m) of the rover is free, unless occupied: it is standing there
+//   a way out   the rover may start inside the cleared distance of an occupied cell (it was put down there, or
+//               it backed away from a STUCK): a step may go to a free cell outside the body's own radius of any
+//               occupied cell, whatever its clearance, as long as it is farther from the occupied cells than the
+//               cell it leaves (distances to the occupied cells count up to the preferred ring, and no further)
+//   steps      the eight neighbours, 10 a straight step and 14 a diagonal one; a diagonal step does not pass
+//               between two occupied cells' corners (neither of its two side cells is occupied)
+//   where to    a frontier is looked at from a reachable cell within approach_max (0.60 m) of the frontier's cell
+//               nearest its centroid; the planner takes the frontier and the cell with the least
+//               path cost + approach_weight (14) per cell of distance from the frontier cell (the distance in tenths
+//               of a cell, rounded, times the weight, over 10, whole numbers), ties to the larger
+//               frontier and then the smaller cell; frontier cells inside a `looked` wedge (the sector a station
+//               swept, frontier.hpp Wedge) are not frontier cells
+//   a leg       the furthest cell of the path, within leg_max metres of the rover, that the rover can drive to in a
+//               straight line over cells that are all driven-through cells
+#ifndef ROVER_SLAM_GRID_PLANNER_HPP
+#define ROVER_SLAM_GRID_PLANNER_HPP
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+
+#include "../vision/grid.hpp"
+#include "frontier.hpp"
+
+namespace rover {
+namespace slam {
+
+struct PlanParams {
+  int occupied_min = 8;
+  int free_max = -8;
+  int known_min = 8;            // |log-odds| under this is unknown: the mapper's own free_at, so no halo of "uncertain"
+                                // cells hides the edge of what has been seen from the frontier finder
+  int frontier_free_max = -8;   // a frontier cell is free floor at or below this (the mapper's free_at)
+  int min_frontier_cells = 4;
+  double body_radius_m = 0.10;
+  double margin_m = 0.08;
+  double soft_extra_m = 0.10;
+  double unknown_near_m = 0.10;
+  double self_free_m = 0.15;    // the floor within this of the rover is free (it is standing on it), unless occupied
+  int soft_penalty = 12;
+  double approach_max_m = 0.60;
+  int approach_weight = 14;
+};
+
+// A capsule: the segment A to B, thickened by r (metres, the grid's frame).
+struct NoGo {
+  float ax = 0, ay = 0, bx = 0, by = 0, r = 0;
+};
+struct Leg {
+  double x = 0, y = 0;     // where it ends (a cell's centre)
+  double heading = 0;      // radians, from the rover's position to there
+  double length = 0;       // metres
+  bool last = false;       // the end of the path: the cell the frontier is looked at from
+};
+
+class GridPlanner {
+ public:
+  enum Status { kOk = 0, kNoFrontier = 1, kNoReachable = 2, kStartOutside = 3, kTooLarge = 4 };
+
+  static constexpr std::int32_t kInf = 0x7fffffff;
+
+  GridPlanner(std::size_t max_w, std::size_t max_h, std::size_t max_frontiers = 32, std::size_t max_path = 4096)
+      : max_w_(max_w), max_h_(max_h), max_path_(max_path), finder_(max_w, max_h, max_frontiers) {
+    const std::size_t n = (max_w_ == 0 || max_h_ == 0) ? 1 : max_w_ * max_h_;
+    cls_.reset(new std::uint8_t[n]);
+    d2_.reset(new std::uint16_t[n]);
+    near_unknown_.reset(new std::uint8_t[n]);
+    cost_.reset(new std::int32_t[n]);
+    parent_.reset(new std::int32_t[n]);
+    heap_.reset(new std::int32_t[n]);
+    pos_.reset(new std::int32_t[n]);
+    path_.reset(new std::int32_t[max_path_ == 0 ? 1 : max_path_]);
+  }
+
+  GridPlanner(const GridPlanner&) = delete;
+  GridPlanner& operator=(const GridPlanner&) = delete;
+
+  // Plans from (sx, sy) metres over `rect` (cells, both ends included). The rectangle must be no larger than
+  // the planner was built for (kTooLarge) and hold the rover's cell (kStartOutside).
+  Status plan(const TileGrid& grid, CellRect rect, double sx, double sy, const PlanParams& p, const NoGo* nogo,
+              std::size_t n_nogo, const Wedge* looked, std::size_t n_looked) {
+    n_path_ = 0;
+    reachable_ = 0;
+    frontiers_ = frontiers_unreachable_ = 0;
+    goal_cost_ = kInf;
+    have_goal_ = false;
+    if (rect.empty()) return kStartOutside;
+    if (static_cast<std::uint64_t>(rect.width()) > max_w_ || static_cast<std::uint64_t>(rect.height()) > max_h_) return kTooLarge;
+    rect_ = rect;
+    w_ = static_cast<int>(rect.width());
+    h_ = static_cast<int>(rect.height());
+    cell_m_ = grid.cell_m();
+    p_ = p;
+    const int scx = TileGrid::cell_of(static_cast<float>(sx), grid.cell_m());
+    const int scy = TileGrid::cell_of(static_cast<float>(sy), grid.cell_m());
+    if (!inside(scx, scy)) return kStartOutside;
+    start_ = index(scx, scy);
+
+    classify(grid, nogo, n_nogo, sx, sy);
+    distances();
+    shortest_paths();
+
+    // The frontiers, and the best cell to look at each from.
+    FrontierParams fp;
+    fp.free_max = p.frontier_free_max;
+    fp.known_min = p.known_min;
+    fp.min_cells = p.min_frontier_cells;
+    const int nf = finder_.find(grid, rect, fp, looked, n_looked);
+    frontiers_ = nf > 0 ? nf : 0;
+    const double approach_c = p.approach_max_m / cell_m_;
+    const int win = static_cast<int>(std::ceil(approach_c));
+    std::int64_t best_total = -1;
+    int best_cells = 0;
+    std::int32_t best_cell = -1;
+    int best_frontier = -1;
+    for (int k = 0; k < frontiers_; ++k) {
+      const Frontier& f = finder_.at(static_cast<std::size_t>(k));
+      bool any = false;
+      const int x0 = std::max(rect.min_cx, f.near_cx - win), x1 = std::min(rect.max_cx, f.near_cx + win);
+      const int y0 = std::max(rect.min_cy, f.near_cy - win), y1 = std::min(rect.max_cy, f.near_cy + win);
+      for (int cy = y0; cy <= y1; ++cy) {
+        for (int cx = x0; cx <= x1; ++cx) {
+          const std::int32_t c = index(cx, cy);
+          if (cost_[c] == kInf) continue;
+          const double dx = cx - f.near_cx, dy = cy - f.near_cy;
+          const double dist = std::sqrt(dx * dx + dy * dy);
+          if (dist > approach_c) continue;
+          any = true;
+          const std::int64_t total = cost_[c] + static_cast<std::int64_t>(p.approach_weight) * std::llround(dist * 10.0) / 10;
+          if (best_total < 0 || total < best_total || (total == best_total && (f.cells > best_cells || (f.cells == best_cells && c < best_cell)))) {
+            best_total = total;
+            best_cells = f.cells;
+            best_cell = c;
+            best_frontier = k;
+          }
+        }
+      }
+      if (!any) ++frontiers_unreachable_;
+    }
+    if (best_frontier < 0) return frontiers_ == 0 ? kNoFrontier : kNoReachable;
+    have_goal_ = true;
+    goal_ = best_cell;
+    goal_frontier_ = best_frontier;
+    goal_cost_ = cost_[best_cell];
+    goal_total_ = best_total;
+    // The path, goal back to the rover, then turned round.
+    std::size_t n = 0;
+    for (std::int32_t c = best_cell; c >= 0; c = parent_[c]) {
+      if (n >= max_path_) {
+        n_path_ = 0;
+        have_goal_ = false;
+        return kTooLarge;
+      }
+      path_[n++] = c;
+    }
+    std::reverse(path_.get(), path_.get() + n);
+    n_path_ = n;
+    return kOk;
+  }
+
+  // ---- what plan() found ----
+  bool have_goal() const { return have_goal_; }
+  int goal_cx() const { return rect_.min_cx + goal_ % w_; }
+  int goal_cy() const { return rect_.min_cy + goal_ / w_; }
+  std::int32_t goal_cost() const { return goal_cost_; }
+  std::int64_t goal_total() const { return goal_total_; }
+  const Frontier& goal_frontier() const { return finder_.at(static_cast<std::size_t>(goal_frontier_)); }
+  std::size_t path_size() const { return n_path_; }
+  void path_cell(std::size_t k, int* cx, int* cy) const {
+    *cx = rect_.min_cx + path_[k] % w_;
+    *cy = rect_.min_cy + path_[k] / w_;
+  }
+  // The path cost to a cell (kInf when it cannot be reached, or is outside the rectangle).
+  std::int32_t cost_at(int cx, int cy) const { return inside(cx, cy) ? cost_[index(cx, cy)] : kInf; }
+  std::size_t reachable() const { return reachable_; }
+  int frontiers() const { return frontiers_; }
+  int frontiers_unreachable() const { return frontiers_unreachable_; }
+  const FrontierFinder& finder() const { return finder_; }
+  // Whether a cell is one the rover may drive through (the rules above), after the last plan().
+  bool passable_at(int cx, int cy) const { return inside(cx, cy) && passable(index(cx, cy)); }
+  bool occupied_at(int cx, int cy) const { return inside(cx, cy) && cls_[index(cx, cy)] == kOcc; }
+
+  // The first leg of the path from (sx, sy): the furthest cell of the path within leg_max_m, straight on over
+  // driven-through cells. False when the path is empty or has no step.
+  bool leg(double sx, double sy, double leg_max_m, Leg* out) const {
+    if (!have_goal_ || n_path_ < 2) return false;
+    std::size_t best = 1;
+    for (std::size_t k = 1; k < n_path_; ++k) {
+      int cx, cy;
+      path_cell(k, &cx, &cy);
+      const double tx = (cx + 0.5) * cell_m_, ty = (cy + 0.5) * cell_m_;
+      const double len = std::hypot(tx - sx, ty - sy);
+      if (k > 1 && len > leg_max_m) break;
+      if (k > 1 && !chord_passable(path_[0], path_[k])) break;
+      best = k;
+    }
+    int cx, cy;
+    path_cell(best, &cx, &cy);
+    out->x = (cx + 0.5) * cell_m_;
+    out->y = (cy + 0.5) * cell_m_;
+    out->heading = std::atan2(out->y - sy, out->x - sx);
+    out->length = std::hypot(out->x - sx, out->y - sy);
+    out->last = best + 1 == n_path_;
+    return true;
+  }
+
+ private:
+  static constexpr std::uint8_t kFree = 0, kOcc = 1, kUnknown = 2, kUncertain = 3;
+  static constexpr int kDx[8] = {1, 0, -1, 0, 1, 1, -1, -1};
+  static constexpr int kDy[8] = {0, 1, 0, -1, 1, -1, 1, -1};
+
+  bool inside(int cx, int cy) const { return cx >= rect_.min_cx && cx <= rect_.max_cx && cy >= rect_.min_cy && cy <= rect_.max_cy; }
+  std::int32_t index(int cx, int cy) const { return static_cast<std::int32_t>((cy - rect_.min_cy) * w_ + (cx - rect_.min_cx)); }
+
+  // The largest integer squared distance, in cells, that is under r metres.
+  int lim2(double r_m) const {
+    const double rc = r_m / cell_m_;
+    return static_cast<int>(std::ceil(rc * rc)) - 1;
+  }
+
+  void classify(const TileGrid& grid, const NoGo* nogo, std::size_t n_nogo, double sx, double sy) {
+    const double self2 = p_.self_free_m * p_.self_free_m;
+    for (int cy = rect_.min_cy; cy <= rect_.max_cy; ++cy) {
+      for (int cx = rect_.min_cx; cx <= rect_.max_cx; ++cx) {
+        const int v = grid.get(cx, cy);
+        std::uint8_t c;
+        if (v >= p_.occupied_min) c = kOcc;
+        else if (v <= p_.free_max) c = kFree;
+        else if (v < p_.known_min && v > -p_.known_min) c = kUnknown;
+        else c = kUncertain;
+        if (c != kOcc) {  // the floor under the rover is free: it is standing on it
+          const double dx = (cx + 0.5) * cell_m_ - sx, dy = (cy + 0.5) * cell_m_ - sy;
+          if (dx * dx + dy * dy <= self2) c = kFree;
+        }
+        cls_[index(cx, cy)] = c;
+      }
+    }
+    for (std::size_t k = 0; k < n_nogo; ++k) {
+      const NoGo& g = nogo[k];
+      const double r = g.r;
+      const int x0 = std::max(rect_.min_cx, TileGrid::cell_of(std::fmin(g.ax, g.bx) - g.r, grid.cell_m()));
+      const int x1 = std::min(rect_.max_cx, TileGrid::cell_of(std::fmax(g.ax, g.bx) + g.r, grid.cell_m()));
+      const int y0 = std::max(rect_.min_cy, TileGrid::cell_of(std::fmin(g.ay, g.by) - g.r, grid.cell_m()));
+      const int y1 = std::min(rect_.max_cy, TileGrid::cell_of(std::fmax(g.ay, g.by) + g.r, grid.cell_m()));
+      const double dx = static_cast<double>(g.bx) - g.ax, dy = static_cast<double>(g.by) - g.ay;
+      const double l2 = dx * dx + dy * dy;
+      for (int cy = y0; cy <= y1; ++cy) {
+        for (int cx = x0; cx <= x1; ++cx) {
+          const double px = (cx + 0.5) * cell_m_ - g.ax, py = (cy + 0.5) * cell_m_ - g.ay;
+          double t = l2 > 0 ? (px * dx + py * dy) / l2 : 0;
+          t = t < 0 ? 0 : (t > 1 ? 1 : t);
+          const double ex = px - t * dx, ey = py - t * dy;
+          if (ex * ex + ey * ey <= r * r) cls_[index(cx, cy)] = kOcc;
+        }
+      }
+    }
+  }
+
+  // d2_: the squared distance, in cells, to the nearest occupied cell, up to the soft ring (above it: the cap);
+  // near_unknown_: an unknown cell, or the rectangle's edge, within unknown_near.
+  void distances() {
+    const int hard2 = lim2(p_.body_radius_m + p_.margin_m);
+    soft2_ = lim2(p_.body_radius_m + p_.margin_m + p_.soft_extra_m);
+    hard2_ = hard2;
+    body2_ = lim2(p_.body_radius_m);
+    cap_ = static_cast<std::uint16_t>(soft2_ + 1);
+    const int n = w_ * h_;
+    for (int i = 0; i < n; ++i) d2_[i] = cap_;
+    int rad = 0;
+    while ((rad + 1) * (rad + 1) <= soft2_) ++rad;
+    for (int cy = rect_.min_cy; cy <= rect_.max_cy; ++cy) {
+      for (int cx = rect_.min_cx; cx <= rect_.max_cx; ++cx) {
+        if (cls_[index(cx, cy)] != kOcc) continue;
+        for (int dy = -rad; dy <= rad; ++dy) {
+          for (int dx = -rad; dx <= rad; ++dx) {
+            const int d = dx * dx + dy * dy;
+            if (d > soft2_) continue;
+            if (!inside(cx + dx, cy + dy)) continue;
+            std::uint16_t& m = d2_[index(cx + dx, cy + dy)];
+            if (d < m) m = static_cast<std::uint16_t>(d);
+          }
+        }
+      }
+    }
+    const int un2 = lim2(p_.unknown_near_m);
+    int ur = 0;
+    while ((ur + 1) * (ur + 1) <= un2) ++ur;
+    for (int cy = rect_.min_cy; cy <= rect_.max_cy; ++cy) {
+      for (int cx = rect_.min_cx; cx <= rect_.max_cx; ++cx) {
+        bool near = false;
+        for (int dy = -ur; dy <= ur && !near; ++dy) {
+          for (int dx = -ur; dx <= ur; ++dx) {
+            if (dx * dx + dy * dy > un2) continue;
+            if (!inside(cx + dx, cy + dy) || cls_[index(cx + dx, cy + dy)] == kUnknown) {
+              near = true;
+              break;
+            }
+          }
+        }
+        near_unknown_[index(cx, cy)] = near ? 1 : 0;
+      }
+    }
+  }
+
+  bool passable(std::int32_t c) const { return cls_[c] == kFree && d2_[c] > hard2_ && near_unknown_[c] == 0; }
+  bool escape(std::int32_t c) const { return cls_[c] == kFree && d2_[c] > body2_; }
+
+  // Whether the step a -> b (neighbours, b = a + (dx, dy)) is allowed.
+  bool allowed(std::int32_t a, std::int32_t b, int dx, int dy) const {
+    if (cls_[b] == kOcc) return false;
+    if (!(passable(b) || (escape(b) && d2_[b] > d2_[a]))) return false;
+    if (dx != 0 && dy != 0) {
+      if (cls_[a + dx] == kOcc || cls_[a + dy * w_] == kOcc) return false;
+    }
+    return true;
+  }
+
+  // ---- Dijkstra over the cells, an indexed binary heap ----
+  void heap_up(std::int32_t i) {
+    const std::int32_t c = heap_[i];
+    while (i > 0) {
+      const std::int32_t up = (i - 1) / 2;
+      if (cost_[heap_[up]] <= cost_[c]) break;
+      heap_[i] = heap_[up];
+      pos_[heap_[i]] = i;
+      i = up;
+    }
+    heap_[i] = c;
+    pos_[c] = i;
+  }
+  void heap_down(std::int32_t i) {
+    const std::int32_t c = heap_[i];
+    for (;;) {
+      std::int32_t k = 2 * i + 1;
+      if (k >= heap_n_) break;
+      if (k + 1 < heap_n_ && cost_[heap_[k + 1]] < cost_[heap_[k]]) ++k;
+      if (cost_[heap_[k]] >= cost_[c]) break;
+      heap_[i] = heap_[k];
+      pos_[heap_[i]] = i;
+      i = k;
+    }
+    heap_[i] = c;
+    pos_[c] = i;
+  }
+
+  void shortest_paths() {
+    const int n = w_ * h_;
+    for (int i = 0; i < n; ++i) {
+      cost_[i] = kInf;
+      parent_[i] = -1;
+      pos_[i] = -1;
+    }
+    heap_n_ = 0;
+    cost_[start_] = 0;
+    heap_[heap_n_++] = start_;
+    pos_[start_] = 0;
+    while (heap_n_ > 0) {
+      const std::int32_t a = heap_[0];
+      pos_[a] = -2;  // settled
+      heap_[0] = heap_[--heap_n_];
+      if (heap_n_ > 0) {
+        pos_[heap_[0]] = 0;
+        heap_down(0);
+      }
+      ++reachable_;
+      const int ax = a % w_, ay = a / w_;
+      for (int k = 0; k < 8; ++k) {
+        const int bx = ax + kDx[k], by = ay + kDy[k];
+        if (bx < 0 || bx >= w_ || by < 0 || by >= h_) continue;
+        const std::int32_t b = by * w_ + bx;
+        if (pos_[b] == -2) continue;
+        if (!allowed(a, b, kDx[k], kDy[k])) continue;
+        std::int32_t step = (kDx[k] != 0 && kDy[k] != 0) ? 14 : 10;
+        if (d2_[b] <= soft2_) step += p_.soft_penalty;
+        const std::int32_t nc = cost_[a] + step;
+        if (nc < cost_[b]) {
+          cost_[b] = nc;
+          parent_[b] = a;
+          if (pos_[b] == -1) {
+            heap_[heap_n_] = b;
+            pos_[b] = heap_n_++;
+          }
+          heap_up(pos_[b]);
+        }
+      }
+    }
+  }
+
+  // Whether the straight line between two cells passes only through driven-through cells (the cells a
+  // Bresenham line visits, and the ones either side of a diagonal step).
+  bool chord_passable(std::int32_t a, std::int32_t b) const {
+    int x = a % w_, y = a / w_;
+    const int x1 = b % w_, y1 = b / w_;
+    const int dx = std::abs(x1 - x), dy = -std::abs(y1 - y);
+    const int sx = x < x1 ? 1 : -1, sy = y < y1 ? 1 : -1;
+    int err = dx + dy;
+    std::uint16_t prev = d2_[a];  // the rover's own cell may be inside the cleared distance: it is left, never checked
+    for (;;) {
+      if (x == x1 && y == y1) return true;
+      const int e2 = 2 * err;
+      int nx = x, ny = y;
+      if (e2 >= dy) {
+        err += dy;
+        nx += sx;
+      }
+      if (e2 <= dx) {
+        err += dx;
+        ny += sy;
+      }
+      if (nx != x && ny != y && (cls_[y * w_ + nx] == kOcc || cls_[ny * w_ + x] == kOcc)) return false;
+      const std::int32_t c = ny * w_ + nx;
+      if (!(passable(c) || (escape(c) && d2_[c] >= prev))) return false;
+      prev = d2_[c];
+      x = nx;
+      y = ny;
+    }
+  }
+
+  std::size_t max_w_, max_h_, max_path_;
+  FrontierFinder finder_;
+  std::unique_ptr<std::uint8_t[]> cls_;
+  std::unique_ptr<std::uint16_t[]> d2_;
+  std::unique_ptr<std::uint8_t[]> near_unknown_;
+  std::unique_ptr<std::int32_t[]> cost_, parent_, heap_, pos_, path_;
+
+  CellRect rect_;
+  int w_ = 0, h_ = 0;
+  float cell_m_ = 0.05f;
+  PlanParams p_;
+  std::int32_t start_ = 0;
+  int hard2_ = 0, soft2_ = 0, body2_ = 0;
+  std::uint16_t cap_ = 0;
+  std::int32_t heap_n_ = 0;
+  std::size_t n_path_ = 0, reachable_ = 0;
+  int frontiers_ = 0, frontiers_unreachable_ = 0;
+  bool have_goal_ = false;
+  std::int32_t goal_ = 0, goal_cost_ = kInf;
+  std::int64_t goal_total_ = 0;
+  int goal_frontier_ = 0;
+};
+
+}  // namespace slam
+}  // namespace rover
+
+#endif  // ROVER_SLAM_GRID_PLANNER_HPP

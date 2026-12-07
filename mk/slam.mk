@@ -95,7 +95,23 @@ build/test/test_map_store_accept: pi/slam/test_map_store_accept.cpp pi/slam/map_
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< -ldl && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish
+# The explorer's control messages (no protobuf, zenoh or OpenCV). `--emit` and `--decode` are what
+# sim/tests/test_explore_wire.py checks against robo-control's Python classes; sim-test builds it first.
+build/test/test_explore_wire: pi/slam/test_explore_wire.cpp pi/slam/explore_wire.hpp $(SLAM_HEADERS)
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+# The explorer's planner against a brute-force reference on random grids (no protobuf, zenoh or OpenCV).
+build/test/test_planner_accept: pi/slam/test_planner_accept.cpp pi/slam/grid_planner.hpp pi/slam/frontier.hpp pi/vision/grid.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+# The explorer on scripted control messages and a kinematic stand-in for the rover in a room (simulated time only).
+build/test/test_explorer: pi/slam/test_explorer.cpp pi/slam/explorer.hpp pi/slam/explore_wire.hpp pi/slam/grid_planner.hpp pi/slam/frontier.hpp pi/vision/grid.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+SLAM_TESTS := build/test/test_explorer build/test/test_planner_acceptbuild/test/test_explore_wirebuild/test/test_spsc_ringbuild/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish
 
 # The map's messages, their publisher and the mapper's stage (no protobuf, zenoh or OpenCV). `--emit` and
 # `--decode-requests` are what sim/tests/test_map_wire.py checks against robo-control's Python classes; sim-test builds it first.
