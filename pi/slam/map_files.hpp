@@ -6,6 +6,7 @@
 //                     header (little-endian, as the Pi and the lab server are): "RMT1", int32 tx, int32 ty,
 //                     the revision as two uint32 (low, high), float cell_m, uint32 cells per side (64); then the 4096 cells as signed
 //                     bytes, row-major with x fastest, the tile's cell (0,0) at x = tx * 64 * cell_m.
+//                     This is the viewer's live feed, not the map's saved copy: that is pi/slam/map_store.hpp.
 //   write_map_images  DIR/map.png (grey, one pixel per cell, +x to the right and +y up, unknown mid-grey, free
 //                     lighter, occupied darker) and DIR/path.png (the same in colour with the path drawn: the
 //                     start green, the end blue, the line red), both cropped to what the map holds.

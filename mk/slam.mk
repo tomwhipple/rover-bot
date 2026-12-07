@@ -71,8 +71,6 @@ build/test/test_mapper: pi/slam/test_mapper.cpp $(SLAM_HEADERS)
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept
-
 # The frontier finder: its own test, and an acceptance test written from the definitions alone (a brute-force
 # reference on random maps and edge cases).
 build/test/test_frontier: pi/slam/test_frontier.cpp $(SLAM_HEADERS) pi/vision/grid.hpp
@@ -82,6 +80,18 @@ build/test/test_frontier: pi/slam/test_frontier.cpp $(SLAM_HEADERS) pi/vision/gr
 build/test/test_frontier_accept: pi/slam/test_frontier_accept.cpp $(SLAM_HEADERS) pi/vision/grid.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+build/test/test_map_store:pi/slam/test_map_store.cpp pi/slam/map_store.hpp pi/vision/grid.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+# The acceptance check of the store (crashes, bit flips, fuzz, fsync order); it replaces fsync, rename, link and
+# unlink in its own executable to log their order, and needs dlsym (-ldl on a glibc before 2.34).
+build/test/test_map_store_accept: pi/slam/test_map_store_accept.cpp pi/slam/map_store.hpp pi/vision/grid.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< -ldl && mv -f $@.tmp$$$$ $@
+
+SLAM_TESTS := build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_map_store build/test/test_map_store_accept
 
 # The tests and tools that need OpenCV (the front end, the replay tool): CMake, in roverslam's build
 # directory, run here. Skipped with a message until `make opencv` has built the prefix.

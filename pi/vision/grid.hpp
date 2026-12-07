@@ -109,6 +109,43 @@ class TileGrid {
     }
   }
 
+  // Calls f(tx, ty, cells) for every tile in use, in whatever order the table holds them; cells points
+  // at the tile's 4096 bytes, row-major with x fastest, and stays valid for the duration of the call.
+  template <class F>
+  void for_each_tile(F&& f) const {
+    for (std::size_t i = 0; i < table_size_; ++i) {
+      const Entry& e = table_[i];
+      if (e.slot >= 0) f(e.tx, e.ty, &tiles_[static_cast<std::size_t>(e.slot) * kTileCells]);
+    }
+  }
+
+  // Puts a whole tile back: the tile at (tx, ty) becomes the 4096 bytes at cells, row-major with x
+  // fastest. Returns false when the grid is full (counted in refused()), or when a tile at (tx, ty) is
+  // already in place: a duplicate put-back is refused, so a loader can skip and count it. The placed
+  // tile is stamped with revision, as a saved map recorded it; restore_revision() brings the grid's
+  // counter up to it, so that no tile is newer than the grid.
+  bool load_tile(int tx, int ty, const std::int8_t* cells, std::uint64_t revision) {
+    const std::size_t i = find(tx, ty);
+    if (table_[i].slot >= 0) return false;  // already in place
+    if (tiles_used_ >= max_tiles_) {
+      ++refused_;
+      return false;
+    }
+    const int slot = static_cast<int>(tiles_used_++);
+    table_[i].slot = slot;
+    table_[i].tx = tx;
+    table_[i].ty = ty;
+    table_[i].revision = revision;
+    std::memcpy(&tiles_[static_cast<std::size_t>(slot) * kTileCells], cells, kTileCells);
+    return true;
+  }
+
+  // Raises the revision counter to rev (never lowers it): for a loader, after load_tile() stamped
+  // tiles with the revisions a saved map recorded.
+  void restore_revision(std::uint64_t rev) {
+    if (rev > revision_) revision_ = rev;
+  }
+
   // One sonar reading from (x_m, y_m): a wide cone of half-width half_width_rad about bearing_rad,
   // reaching range_m. Cells nearer than range_m - cell_m are freed, and cells within half a cell of
   // range_m are marked occupied, but only when range_m is below the sensor's limit max_range_m (a
