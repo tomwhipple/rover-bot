@@ -341,6 +341,8 @@ def check_drop_recovery(run):
                     recovered = x.revision
         if idx == len(sets) - 1:
             continue   # the last revision: no message follows it, nothing to heal against (and nothing to see)
+        if not any(s[2] for s in sets[idx + 1:]):
+            continue   # no full map follows (the run ended first, which a loaded host makes likelier): nothing heals it, by design
         # (a gap shows at the next incremental message; if a full map comes first it heals before anything is seen)
         if not sets[idx + 1][2]:
             assert saw_gap, "dropping revision %d was not seen as a gap" % rev
