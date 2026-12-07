@@ -106,6 +106,18 @@ The camera's per-frame path is untouched: the command goes to the explore ring f
 (where the explorer already ran). The drive tick allocates nothing: the run's `Explorer` and planner arrays are made at the start
 (once a run), the status is encoded into fixed buffers (`std::string` is used only on the save and new-map paths).
 
+## With the breakaway controller and the layers (#95)
+
+Each run makes a fresh `Explorer`, so the service hands it what #95 gave a single, long-lived one: the layers (`set_layers`, read by the
+planner), the stuck-mark sink (a STUCK or blocked leg marks the mapper's stuck layer) and the breakaway floors. The floors live in the
+service (`floors()`): they start from the map's (or the last saved ones, `ExploreParts::floors`), are copied out of the running Explorer
+at every tick, and so outlive it: a second run from the console starts from what the first learned, and the keeper saves them with the
+map after a run has ended. A console-started run drives through the breakaway controller exactly as `--explore` does (the same code).
+A stop request, a person's TAKE or a Stop ends the run as before; the Explorer's own command goes to zero (which resets the controller's
+level) and the next run's controller is new. A leg ended by `blocked()` is not a run end: it is a stuck (the phase `backoff`, so the
+status's activity is "backing off"), and only when stucks pass the limit does the run end with "stuck too often", which the status
+reports as `END_BLOCKED` as before.
+
 ## Not proved
 
 The real console window, the real rover, a run that ends "done" with the console's start in a lived world (the twin without a gyro
