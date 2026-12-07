@@ -187,7 +187,9 @@ rays, RANSAC, refusals), `station_match.hpp` (descriptor matching, screening, pa
 sonar veto), `pose_graph.hpp` (robust station graph solve), the `slam-match` replay tool, and the numbers on the five
 real recordings. Not built: the corrector (applying a solve to the live pose, path, grid), the redraw, publishing match
 edges, starting on a saved map and joining, the twin evidence. See
-[2026-12-06-station-matching.md](2026-12-06-station-matching.md).*
+[2026-12-06-station-matching.md](2026-12-06-station-matching.md). The camera's pitch and roll (the first matching run's
+wrong-tilt signature) are estimated from the matches: roll +1 degree, pitch 0 +- 4, so the floor follower's 1 m cap
+stays: [2026-12-06-mount-calibration.md](2026-12-06-mount-calibration.md).*
 
 **Starting on a saved map.** At start the rover sweeps once and matches the station against the
 saved ones. A match places it on the old map and the session extends it; no match starts a new

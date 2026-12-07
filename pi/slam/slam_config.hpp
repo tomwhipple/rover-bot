@@ -19,6 +19,7 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
   c.camera.full_width = std::stoi(conf.at("stream_width"));
   c.camera.height_m = std::stod(conf.at("slam_cam_height_mm")) / 1000.0;
   c.camera.tilt_deg = std::stod(conf.at("slam_cam_tilt_decideg")) / 10.0;
+  c.camera.roll_deg = std::stod(conf.at("slam_cam_roll_decideg")) / 10.0;
   c.camera.calibrated = conf.at("slam_cam_calibrated") == "1";
   c.gyro_sign = std::stod(conf.at("slam_gyro_sign"));
   c.pan_sign = std::stod(conf.at("slam_pan_sign"));
