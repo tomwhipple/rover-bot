@@ -19,6 +19,7 @@
 #include "replay.hpp"
 #include "station_feed.hpp"
 #include "keyframe_collect.hpp"
+#include "mount_calibration.hpp"
 #include "orb_describer.hpp"
 #include "map_files.hpp"
 #include "../vision/cv.hpp"
@@ -46,7 +47,9 @@ const char* kUsage =
     "  --pictures DIR       write side-by-side keyframe pictures with the inlier matches for the best N and the N most doubtful pairs\n"
     "  --picture-pairs N    how many of each (default 3)\n"
     "  --bench              time the matcher (screen, one pair, a station against 100) and compare with OpenCV's BFMatcher\n"
-    "  --all                print every pair, not only those with some matches\n";
+    "  --all                print every pair, not only those with some matches\n"
+    "  --calibrate-mount    estimate the camera's pitch and roll from all the pairs (grid, RANSAC inliers), then match with them\n"
+    "  --tilt-deg D, --roll-deg D   the mount's pitch (down positive) and roll to match with (default 0)\n";
 
 bool draw_pair(GreyDecoder* dec, const Named& A, const Named& B, const PairMatch& pm, const std::string& path, bool inliers_only) {
   // the keyframe pair with the most inliers
@@ -124,7 +127,8 @@ int main(int argc, char** argv) {
   std::string conf_path, pic_dir;
   int pic_n = 3;
   bool bench = false, all = false;
-  double tilt_deg = 0, focal = 632.0;
+  double tilt_deg = 0, roll_deg = 0, focal = 632.0;
+  bool calibrate = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--conf" && i + 1 < argc) conf_path = argv[++i];
@@ -133,6 +137,8 @@ int main(int argc, char** argv) {
     else if (a == "--bench") bench = true;
     else if (a == "--all") all = true;
     else if (a == "--tilt-deg" && i + 1 < argc) tilt_deg = std::atof(argv[++i]);
+    else if (a == "--roll-deg" && i + 1 < argc) roll_deg = std::atof(argv[++i]);
+    else if (a == "--calibrate-mount") calibrate = true;
     else if (a == "--focal" && i + 1 < argc) focal = std::atof(argv[++i]);
     else if (!a.empty() && a[0] != '-') recs.push_back(a);
     else {
@@ -165,6 +171,7 @@ int main(int argc, char** argv) {
   }
   StationMatchParams mp;
   mp.cam.tilt_rad = tilt_deg * 3.14159265358979323846 / 180.0;
+  mp.cam.roll_rad = roll_deg * 3.14159265358979323846 / 180.0;
   mp.cam.f = focal;
   std::vector<Named> all_st;
   for (const std::string& dir : recs) {
@@ -210,6 +217,32 @@ int main(int argc, char** argv) {
   }
 
   MatchScratch sc;
+  if (calibrate) {
+    // The mount's pitch and roll from every pair's pooled matches (the pooling does not depend on the mount).
+    std::vector<std::vector<PixelMatch>> pools;
+    std::vector<std::pair<std::size_t, std::size_t>> who;
+    for (std::size_t i = 0; i < all_st.size(); ++i)
+      for (std::size_t j = i + 1; j < all_st.size(); ++j) {
+        PairMatch pm = match_pair(all_st[i].cs.rec, all_st[j].cs.rec, mp, &sc, false, 0, 0, 0);
+        pools.push_back(std::move(pm.pix));
+        who.emplace_back(i, j);
+      }
+    const auto t0 = std::chrono::steady_clock::now();
+    const MountEstimate me = estimate_mount(pools, mp);
+    std::printf("\nmount calibration over %d pairs (%.1f s): pitch %.1f deg (sd %.1f), roll %.1f deg (sd %.1f); score %d at the best cell, %d at (0, 0)\n", me.pairs,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), me.pitch_deg, me.pitch_sd_deg, me.roll_deg, me.roll_sd_deg, me.score_best,
+                me.score_zero);
+    for (const MountEstimate::PerPair& pp : me.per_pair)
+      std::printf("  %-22s %-22s matches %3d: best (pitch %+.0f, roll %+.0f) %3d inliers, at (0, 0) %3d\n", all_st[who[static_cast<std::size_t>(pp.index)].first].name.c_str(),
+                  all_st[who[static_cast<std::size_t>(pp.index)].second].name.c_str(), pp.n_matches, pp.pitch_deg, pp.roll_deg, pp.best, pp.at_zero);
+    std::printf("  profile along pitch at roll %.0f:", me.roll_deg);
+    for (std::size_t k = 0; k < me.profile_score.size(); ++k) std::printf(" %+.0f:%d", me.profile_pitch_deg[k], me.profile_score[k]);
+    std::printf("\n");
+    if (me.ok) {
+      mp.cam.tilt_rad = me.pitch_deg * 3.14159265358979323846 / 180.0;
+      mp.cam.roll_rad = me.roll_deg * 3.14159265358979323846 / 180.0;
+    }
+  }
   struct Row {
     std::size_t i = 0, j = 0;
     PairMatch pm;
