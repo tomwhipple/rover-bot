@@ -237,8 +237,10 @@ def check_schema_rules(run):
             if not full:   # (a full map repeated while the map is idle carries the time of the last change, however old)
                 ages = [(m.header.seq, m.revision, m.full, round((m.header.source_time_ns - m.stamp_ns) / 1e9, 2)) for m in run.messages()]
                 assert p.header.source_time_ns - p.stamp_ns < 5e9, "a change stamped more than 5 s before its message: %s" % ages
-            assert list(p.layers) == [spec], "the layer is not robo-control's occupancy spec"
-            assert all(t.layer == "occupancy" and len(t.cells) == 4096 for t in p.tiles)
+            # (the surface and stuck layers ride beside occupancy: test_layers_bus.py; an incremental describes the layers its tiles use)
+            assert not (full or any(t.layer == "occupancy" for t in p.tiles)) or spec in list(p.layers), "the occupancy layer is not robo-control's occupancy spec"
+            assert {t.layer for t in p.tiles} <= {s.name for s in p.layers} and all(len(t.cells) == 4096 for t in p.tiles)
+            assert all(slam.layer_spec(s.name) == s for s in p.layers), "a layer spec that is not robo-control's"
             assert len(p.tiles) <= 7
         if full:
             assert base == 0

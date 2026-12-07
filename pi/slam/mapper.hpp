@@ -215,6 +215,16 @@ class MapSink {
   virtual void on_tile(int tx, int ty, std::uint64_t revision, const std::int8_t* cells) = 0;
   // After the tiles of one publish: the map's revision and the extent of its tiles.
   virtual void on_published(std::uint64_t revision, const MapBounds& bounds) = 0;
+  // A tile of the surface (layer 1) or the stuck layer (layer 2) that changed since the last publish (all of them in the first),
+  // with the layer grid's own tile revision; the cells are the saved bytes (docs/2026-12-07-layers-on-the-bus.md). A sink that does
+  // not draw the layers ignores them. Called between on_tile and on_published, so `revision` there counts them.
+  virtual void on_layer_tile(int layer, int tx, int ty, std::uint64_t revision, const std::int8_t* cells) {
+    (void)layer;
+    (void)tx;
+    (void)ty;
+    (void)revision;
+    (void)cells;
+  }
 };
 
 struct MapStats {
@@ -281,6 +291,7 @@ class Mapper {
   // A leg ended STUCK or blocked with the body's front at (x, y) facing `heading` (the map's frame): marks the strip ahead.
   void mark_stuck(double x, double y, double heading) {
     if (!stuck_) return;
+    stuck_->begin_revision();  // the tiles it writes are stamped newer than the last publish (the bus sends what changed)
     if (stamp_stuck(*stuck_, x, y, heading, cfg_.body, cfg_.stuck_depth_m, cfg_.stuck_delta) > 0) ++stats_.stuck_marks;
   }
   // A saved map's layers (null: none): its cells become this run's; the stuck marks are halved (a mark is a guess about an obstacle
@@ -295,7 +306,16 @@ class Mapper {
         for (std::size_t i = 0; i < TileGrid::kTileCells; ++i) half[i] = static_cast<std::int8_t>(cells[i] > 0 ? (cells[i] + 1) / 2 : 0);
         ok = stuck_->load_tile(tx, ty, half, stuck->tile_revision(tx, ty)) && ok;
       });
+    // the loaded tiles carry the revisions of the run that made them: the counters go up to them, so a tile written now is newer
+    if (surface_ && surface != nullptr) surface_->restore_revision(surface->revision());
+    if (stuck_ && stuck != nullptr) stuck_->restore_revision(stuck->revision());
     return ok;
+  }
+
+  // The map's revision as the bus has it: one counter for the occupancy grid and both layers (each only goes up, so the sum does, and
+  // it rises with every change in any of them; with no layer written it is the occupancy grid's own revision).
+  std::uint64_t map_revision() const {
+    return grid_.revision() + (surface_ ? surface_->revision() : 0) + (stuck_ ? stuck_->revision() : 0);
   }
 
   // One State: its time on the boot clock, and the pan angle and the range it carried (either may be absent).
@@ -352,11 +372,26 @@ class Mapper {
       sink_->on_tile(tx, ty, grid_.tile_revision(tx, ty), cells);
     });
     published_rev_ = grid_.revision();
-    sink_->on_published(published_rev_, bounds_);
+    // The layers, the same way: every tile in the first publish (a loaded layer's tiles carry old revisions), then the changed ones.
+    for (int k = 0; k < 2; ++k) {
+      const TileGrid* g = k == 0 ? surface_.get() : stuck_.get();
+      if (g == nullptr) continue;
+      if (!layers_published_) {
+        g->for_each_tile([&](int tx, int ty, const std::int8_t* cells) { sink_->on_layer_tile(k + 1, tx, ty, g->tile_revision(tx, ty), cells); });
+      } else {
+        g->for_each_changed_since(layer_published_rev_[k], [&](int tx, int ty, const std::int8_t* cells) {
+          sink_->on_layer_tile(k + 1, tx, ty, g->tile_revision(tx, ty), cells);
+        });
+      }
+      layer_published_rev_[k] = g->revision();
+    }
+    layers_published_ = true;
+    published_wire_rev_ = map_revision();
+    sink_->on_published(published_wire_rev_, bounds_);
   }
 
-  // The map revision the last publish() brought a sink up to (0 before the first).
-  std::uint64_t published_revision() const { return published_rev_; }
+  // The map revision (map_revision()) the last publish() brought a sink up to (0 before the first).
+  std::uint64_t published_revision() const { return published_wire_rev_; }
 
   const TileGrid& grid() const { return grid_; }
   const MapBounds& bounds() const { return bounds_; }
@@ -442,8 +477,12 @@ class Mapper {
       return;
     }
     const std::int8_t q = quantise_gain(static_cast<float>(0.5 * (p.gain_l + p.gain_r)), cfg_.gain_lo, cfg_.gain_hi);
+    if (q != 0) surface_->begin_revision();  // the bus sends the tiles stamped newer than its last publish
     if (stamp_surface(*surface_, p.x, p.y, p.heading, cfg_.body, q, cfg_.surface_shift) > 0) ++stats_.surface_stamps;
-    if (stuck_ && p.v > 0) unstamp_stuck(*stuck_, p.x, p.y, p.heading, cfg_.body, cfg_.stuck_clear);
+    if (stuck_ && p.v > 0 && stuck_->tiles() > 0) {
+      stuck_->begin_revision();
+      unstamp_stuck(*stuck_, p.x, p.y, p.heading, cfg_.body, cfg_.stuck_clear);
+    }
   }
 
   static constexpr int kMaxRun = 160;  // 8 s of readings; a longer run is closed unplaced
@@ -1013,7 +1052,10 @@ class Mapper {
   double near_r_ = 0, near_pan_ = 0;  // the nearest range of the last jump_dt (the jump rule's near object)
   std::int64_t near_t_ = 0;
   MapBounds bounds_;
-  std::uint64_t published_rev_ = 0;
+  std::uint64_t published_rev_ = 0;  // the occupancy grid's revision at the last publish
+  std::uint64_t layer_published_rev_[2] = {0, 0};
+  std::uint64_t published_wire_rev_ = 0;
+  bool layers_published_ = false;
   MapSink* sink_ = nullptr;
   MapClockFn clock_ = nullptr;
   MapStats stats_;

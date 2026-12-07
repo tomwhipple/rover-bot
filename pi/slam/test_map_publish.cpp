@@ -88,6 +88,7 @@ void fill_pattern(std::int8_t* cells, unsigned a, unsigned b) {
 struct EmitTile {
   int tx, ty;
   unsigned a, b;
+  int layer = 0;
 };
 struct EmitCase {
   MapStamp st;
@@ -103,6 +104,7 @@ void emit(const EmitCase& c) {
     views[i].tx = c.tiles[i].tx;
     views[i].ty = c.tiles[i].ty;
     views[i].cells = cells[i].data();
+    views[i].layer = c.tiles[i].layer;
   }
   MapStamp st = c.st;
   st.map_id = c.map_id.c_str();
@@ -112,8 +114,8 @@ void emit(const EmitCase& c) {
               static_cast<unsigned long long>(st.seq), static_cast<unsigned long long>(st.stamp_ns), c.map_id.empty() ? "-" : c.map_id.c_str(),
               static_cast<unsigned long long>(st.revision), static_cast<unsigned long long>(st.base_revision), st.full ? 1 : 0,
               static_cast<double>(st.cell_m), st.part, st.parts, c.tiles.size());
-  for (const EmitTile& t : c.tiles) std::printf(" %d:%d:%u:%u", t.tx, t.ty, t.a, t.b);
-  std::printf(" ");
+  for (const EmitTile& t : c.tiles) std::printf(" %d:%d:%u:%u:%d", t.tx, t.ty, t.a, t.b, t.layer);
+  std::printf(" mask:%u ", st.layer_mask);
   for (std::size_t k = 0; k < n; ++k) std::printf("%02x", buf[k]);
   std::printf("\n");
 }
@@ -179,6 +181,38 @@ std::vector<EmitCase> emit_cases() {
     c.tiles = {{3, 4, 5, 6}};
     out.push_back(c);
   }
+  {  // the layers: a full map of all three, with tiles of each
+    EmitCase c;
+    c.st.source_time_ns = 1796000000123456789ULL;
+    c.st.synced = true;
+    c.st.seq = 4;
+    c.st.stamp_ns = 1796000000100000000ULL;
+    c.map_id = "map-20261207-090000";
+    c.st.revision = 41;
+    c.st.full = true;
+    c.st.layer_mask = kAllLayers;
+    c.tiles = {{0, 0, 3, 5, 0}, {0, 0, 9, 1, 1}, {-1, 2, 7, 7, 2}, {1, -1, 255, 2, 1}};
+    out.push_back(c);
+  }
+  {  // a full map of all three layers and no tile; one of two layers; an incremental of the surface only; one of stuck and occupancy
+    EmitCase c;
+    c.st.source_time_ns = 2;
+    c.st.full = true;
+    c.st.layer_mask = kAllLayers;
+    out.push_back(c);
+    c.st.layer_mask = kLayerSurface | kLayerStuck;
+    c.tiles = {{5, 5, 1, 2, 1}, {5, 5, 2, 3, 2}};
+    out.push_back(c);
+    EmitCase d;
+    d.st.source_time_ns = 3;
+    d.st.revision = 50;
+    d.st.base_revision = 41;
+    d.st.layer_mask = kAllLayers;  // an incremental describes only what its tiles use
+    d.tiles = {{0, 0, 4, 4, 1}, {1, 0, 5, 5, 1}};
+    out.push_back(d);
+    d.tiles = {{0, 0, 4, 4, 2}, {1, 0, 5, 5, 0}};
+    out.push_back(d);
+  }
   Lcg g{12345};
   for (int k = 0; k < 120; ++k) {
     EmitCase c;
@@ -216,7 +250,7 @@ int decode_requests() {
       std::puts("bad");
       continue;
     }
-    std::printf("ok %s %d %d %d\n", r.map_id_len == 0 ? "-" : r.map_id, r.layers_listed ? 1 : 0, r.wants_occupancy ? 1 : 0, r.map_id_too_long ? 1 : 0);
+    std::printf("ok %s %d %d %d %u\n", r.map_id_len == 0 ? "-" : r.map_id, r.layers_listed ? 1 : 0, r.wants_occupancy ? 1 : 0, r.map_id_too_long ? 1 : 0, r.layer_mask);
   }
   return 0;
 }
@@ -575,6 +609,167 @@ void test_worker() {
   check(w3.stats().batches == 1 && w3.mapper().grid().revision() == w3.mapper().published_revision(), "finish() publishes what is left");
 }
 
+// The surface and stuck layers on the bus (docs/2026-12-07-layers-on-the-bus.md): the worker publishes them with the mapper's own batch rule, the
+// publisher converts the saved byte to the wire's, one revision counter serves every layer, a request can name layers, and nothing allocates.
+PoseIn lane_pose(std::int64_t t_ns, double x, double gain) {
+  PoseIn p;
+  p.t_ns = t_ns;
+  p.valid = true;
+  p.x = x;
+  p.v = 0.1;
+  p.driven = true;
+  p.gain_l = p.gain_r = gain;
+  p.sigma_gain = 0.01;
+  p.var_h = 1e-4;
+  return p;
+}
+
+void test_layers() {
+  const std::int64_t period = 1000000000;
+  MapConfig cfg = plain_cfg();
+  MapWorker w(cfg, 4096, period);
+  MapPublisher pub("map-test", cfg.max_tiles, 60000000000LL, cfg.cell_m);
+  pub.set_layers(kAllLayers, cfg.gain_lo, cfg.gain_hi);
+  MapConsumer cons;
+  const auto put = [&](const unsigned char* d, std::size_t n) { cons.on_message(d, n); return true; };
+  Mapper* mp = w.mapper_for_feed();
+  std::int64_t t = 1000000000;
+  const std::int64_t wall0 = 1796000000000000000LL;
+  // a drive at gain 0.12 over x 0..1, and a stuck mark ahead of it: both layers have tiles, occupancy has none
+  for (int k = 0; k <= 50; ++k) mp->on_pose(lane_pose(t += 66000000, 0.02 * k, 0.12));
+  mp->mark_stuck(1.0, 0.0, 0.0);
+  w.step(t, true);
+  check(w.stats().batches == 1, "the layers' change makes a batch although occupancy has no tile", static_cast<double>(w.stats().batches), 1);
+  check(pub.poll(w.tiles(), put, true, t, wall0), "the publisher sent it");
+  check(cons.got.size() == 1 && cons.got[0].full && cons.got[0].base_revision == 0, "the first message is a full map");
+  if (cons.got.size() == 1) {
+    const DecodedMap& g = cons.got[0];
+    check(g.layers.size() == 3 && g.layers[0].name == "occupancy" && g.layers[1].name == "surface_gain" && g.layers[2].name == "stuck", "a full map describes all three layers");
+    if (g.layers.size() == 3) {
+      check(g.layers[0].type == 1 && g.layers[0].scale == 0.1f && g.layers[0].unit == "log-odds", "occupancy: int8, 0.1, log-odds");
+      check(g.layers[1].type == 2 && g.layers[1].scale == 0.01f && g.layers[1].unit == "m/s/V", "surface_gain: uint8, 0.01, m/s/V");
+      check(g.layers[2].type == 2 && g.layers[2].scale == 1.0f && g.layers[2].unit.empty(), "stuck: uint8, 1, no unit");
+    }
+    check(g.revision == w.mapper().published_revision() && g.revision == w.mapper().map_revision(), "the revision is the map's, all layers", static_cast<double>(g.revision),
+          static_cast<double>(w.mapper().map_revision()));
+  }
+  check(cons.tiles.empty() && !cons.layer_tiles.empty(), "no occupancy tile, tiles of the other layers");
+  // the surface bytes: the saved byte as gain / 0.01 (0.12 m/s/V is 12), the stuck bytes as 1
+  const TileGrid* sf = mp->surface_grid();
+  const TileGrid* sk = mp->stuck_grid();
+  std::size_t surf_cells = 0, surf_bad = 0, stuck_cells = 0, stuck_bad = 0;
+  sf->for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
+    const auto it = cons.layer_tiles.find({"surface_gain", {tx, ty}});
+    if (it == cons.layer_tiles.end()) {
+      ++surf_bad;
+      return;
+    }
+    for (std::size_t i = 0; i < kMapTileCells; ++i) {
+      if (cells[i] > 0) ++surf_cells;
+      const int want = cells[i] > 0 ? static_cast<int>(std::lround((static_cast<double>(cfg.gain_lo) + (cells[i] - 1) / 126.0 * static_cast<double>(cfg.gain_hi - cfg.gain_lo)) / 0.01)) : 0;
+      if (static_cast<int>(static_cast<std::uint8_t>(it->second[i])) != want) ++surf_bad;
+    }
+  });
+  sk->for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
+    const auto it = cons.layer_tiles.find({"stuck", {tx, ty}});
+    if (it == cons.layer_tiles.end()) {
+      ++stuck_bad;
+      return;
+    }
+    for (std::size_t i = 0; i < kMapTileCells; ++i) {
+      if (cells[i] > 0) ++stuck_cells;
+      if (it->second[i] != (cells[i] > 0 ? 1 : 0)) ++stuck_bad;
+    }
+  });
+  check(surf_cells > 50 && surf_bad == 0, "the surface tiles carry gain / 0.01 for every known cell", static_cast<double>(surf_cells), 50);
+  check(stuck_cells > 0 && stuck_bad == 0, "the stuck tiles carry 1 for every mark", static_cast<double>(stuck_bad), 0);
+  {  // the gain 0.12 is byte 1 + 0.10/0.18 * 126 = 71 in the grid and 12 on the wire
+    const int c0 = TileGrid::cell_of(0.5f, cfg.cell_m), cy0 = TileGrid::cell_of(0.0f, cfg.cell_m);
+    const auto it = cons.layer_tiles.find({"surface_gain", {TileGrid::tile_of(c0), TileGrid::tile_of(cy0)}});
+    check(it != cons.layer_tiles.end() && it->second[static_cast<std::size_t>(TileGrid::in_tile(cy0)) * 64 + static_cast<std::size_t>(TileGrid::in_tile(c0))] == 12,
+          "a cell at gain 0.12 is 12 on the wire");
+  }
+  // one more second: only the surface changes (a further healthy stretch): an incremental of one layer, base = the last revision
+  const std::uint64_t rev1 = cons.revision;
+  cons.got.clear();
+  for (int k = 0; k <= 10; ++k) mp->on_pose(lane_pose(t += 66000000, 0.5 + 0.02 * k, 0.08));
+  w.step(t + period, true);
+  pub.poll(w.tiles(), put, true, t + period, wall0 + period);
+  check(cons.got.size() == 1 && !cons.got[0].full && cons.got[0].base_revision == rev1 && cons.got[0].revision > rev1, "an incremental follows the last revision, no gap");
+  if (cons.got.size() == 1) {
+    bool only_surface = !cons.got[0].tiles.empty();
+    for (const DecodedTile& dt : cons.got[0].tiles) only_surface = only_surface && dt.layer == "surface_gain";
+    check(only_surface, "it carries surface tiles only (the layers that changed)");
+    check(cons.got[0].layers.size() == 1 && cons.got[0].layers[0].name == "surface_gain", "and describes the layers it uses");
+  }
+  check(!cons.needs_full, "the consumer saw no gap");
+  // requests: the layers named are the ones in the answer; "seen" is not a layer here
+  {
+    std::vector<unsigned char> req = {0x1a, 5, 's', 't', 'u', 'c', 'k'};
+    MapConsumer a;
+    check(pub.answer(req.data(), req.size(), [&](const unsigned char* d, std::size_t n) { a.on_message(d, n); return true; }, true, t + 3 * period, wall0 + 3 * period) ==
+              MapAnswer::kAnswered,
+          "a request for stuck is answered");
+    bool only_stuck = !a.layer_tiles.empty() && a.tiles.empty();
+    for (const auto& kv : a.layer_tiles) only_stuck = only_stuck && kv.first.first == "stuck";
+    check(only_stuck && a.got.size() == 1 && a.got[0].layers.size() == 1 && a.got[0].full, "...with the stuck layer's tiles only");
+    std::vector<unsigned char> both = {0x1a, 12, 's', 'u', 'r', 'f', 'a', 'c', 'e', '_', 'g', 'a', 'i', 'n', 0x1a, 5, 's', 't', 'u', 'c', 'k'};
+    MapConsumer b;
+    check(pub.answer(both.data(), both.size(), [&](const unsigned char* d, std::size_t n) { b.on_message(d, n); return true; }, true, t + 5 * period, wall0 + 5 * period) ==
+              MapAnswer::kAnswered,
+          "a request for both layers is answered");
+    check(b.tiles.empty() && b.layer_tiles.size() == cons.layer_tiles.size(), "...with both layers' tiles", static_cast<double>(b.layer_tiles.size()),
+          static_cast<double>(cons.layer_tiles.size()));
+    MapConsumer all;
+    check(pub.answer(nullptr, 0, [&](const unsigned char* d, std::size_t n) { all.on_message(d, n); return true; }, true, t + 7 * period, wall0 + 7 * period) == MapAnswer::kAnswered &&
+              all.layer_tiles == cons.layer_tiles && all.tiles == cons.tiles && all.revision == cons.revision,
+          "an empty request answers with every layer, equal to what the listener holds");
+    std::vector<unsigned char> seen = {0x1a, 4, 's', 'e', 'e', 'n'};
+    check(pub.answer(seen.data(), seen.size(), [&](const unsigned char*, std::size_t) { return true; }, true, t + 9 * period, wall0 + 9 * period) == MapAnswer::kNoSuchLayer,
+          "a request for a layer there is not is not answered");
+    MapPublisher occ_only("map-test", cfg.max_tiles, 60000000000LL, cfg.cell_m);  // a robot without the layers refuses them
+    std::vector<unsigned char> sg = {0x1a, 12, 's', 'u', 'r', 'f', 'a', 'c', 'e', '_', 'g', 'a', 'i', 'n'};
+    check(occ_only.answer(sg.data(), sg.size(), [&](const unsigned char*, std::size_t) { return true; }, true, t, wall0) == MapAnswer::kNoSuchLayer, "...and so is a layer this map does not have");
+  }
+  // the largest full message with the three layer specs: 7 tiles, a 64-byte id
+  {
+    std::vector<std::int8_t> c(kMapTileCells, 100);
+    TileView v[kTilesPerPart];
+    for (std::size_t i = 0; i < kTilesPerPart; ++i) {
+      v[i].tx = -1000000 * static_cast<int>(i);
+      v[i].ty = 1000000 * static_cast<int>(i);
+      v[i].cells = c.data();
+      v[i].layer = static_cast<int>(i % 3);
+    }
+    MapStamp st;
+    const std::string id(kMaxMapIdBytes, 'm');
+    st.map_id = id.c_str();
+    st.full = true;
+    st.layer_mask = kAllLayers;
+    st.revision = st.seq = st.source_time_ns = st.stamp_ns = 18446744073709551615ULL;
+    std::vector<unsigned char> buf(kMaxMapMessageBytes);
+    const std::size_t n = encode_map_tiles(st, v, kTilesPerPart, buf.data(), buf.size());
+    check(n > 0 && n < kMaxMapMessageBytes, "7 tiles and three layer specs fit 32 KiB", static_cast<double>(n), static_cast<double>(kMaxMapMessageBytes));
+    std::printf("largest layered message: %zu bytes (7 tiles, 3 layer specs, 64-byte id)\n", n);
+  }
+  // nothing allocates when the layers are published and put on the bus
+  {
+    MapWorker w2(cfg, 4096, period);
+    MapPublisher pub2("map-test", cfg.max_tiles, 60000000000LL, cfg.cell_m);
+    pub2.set_layers(kAllLayers, cfg.gain_lo, cfg.gain_hi);
+    Mapper* m2 = w2.mapper_for_feed();
+    std::int64_t t2 = 1000000000;
+    for (int k = 0; k <= 50; ++k) m2->on_pose(lane_pose(t2 += 66000000, 0.02 * k, 0.12));
+    m2->mark_stuck(1.0, 0.0, 0.0);
+    g_allocs = 0;
+    g_count = true;
+    w2.step(t2, true);
+    pub2.poll(w2.tiles(), [&](const unsigned char*, std::size_t) { return true; }, true, t2, wall0);
+    g_count = false;
+    check(g_allocs == 0, "publishing the layers allocates nothing", static_cast<double>(g_allocs), 0);
+  }
+}
+
 // The three threads as they run in roverslam: events in (rs-core's part), the worker (rs-map), the publisher (rs-bus).
 void test_threads() {
   MapWorker w(plain_cfg(), 8192, 5000000);
@@ -674,6 +869,7 @@ int main(int argc, char** argv) {
   test_request_reader();
   test_publisher();
   test_worker();
+  test_layers();
   test_threads();
   if (failures != 0) {
     std::fprintf(stderr, "test_map_publish: %d failures\n", failures);

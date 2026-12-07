@@ -74,8 +74,9 @@ struct MapEvent {  // NOLINT(clang-analyzer-optin.performance.Padding)
 struct MapTileMsg {  // NOLINT(clang-analyzer-optin.performance.Padding)
   enum Kind : std::uint8_t { kTile = 1, kEnd = 2 };
   std::uint8_t kind = 0;
+  std::uint8_t layer = 0;              // tile: 0 occupancy, 1 surface, 2 stuck (the saved bytes of each; the publisher converts them)
   std::int32_t tx = 0, ty = 0;
-  std::uint64_t revision = 0;          // tile: the revision it changed in. end: the map's revision after this batch
+  std::uint64_t revision = 0;          // tile: the MAP revision of the batch it changed in (one counter for every layer). end: the same, after this batch
   std::int64_t change_boot_ns = 0;     // end: boot time of the newest event that changed the map in this batch
   std::uint32_t tiles = 0;             // end: how many tiles the batch holds
   std::uint8_t redraw = 0;             // end: the grid was redrawn since the last batch (a corrected map): send it whole
@@ -146,7 +147,7 @@ struct MapWorkerStats {
 class MapWorker : private MapSink {
  public:
   MapWorker(const MapConfig& cfg, std::size_t event_capacity = 2048, std::int64_t publish_period_ns = 1000000000)
-      : mapper_(cfg), events_(event_capacity), tiles_(cfg.max_tiles + 8), period_ns_(publish_period_ns) {
+      : mapper_(cfg), events_(event_capacity), tiles_(cfg.max_tiles * (cfg.surface_layers ? 3 : 1) + 8), period_ns_(publish_period_ns) {
     mapper_.set_sink(this);
   }
 
@@ -180,7 +181,7 @@ class MapWorker : private MapSink {
       any = true;
       ++stats_.events;
       last_event_ns_ = e->t_ns;
-      const std::uint64_t used = mapper_.grid().revision();
+      const std::uint64_t used = mapper_.map_revision();
       if (e->is_pose) {
         PoseIn p = e->pose;  // the filter's
         if (origin_.on) {
@@ -207,7 +208,7 @@ class MapWorker : private MapSink {
         mapper_.on_state(e->t_ns, e->have_pan, static_cast<double>(e->pan_deg), e->have_range, static_cast<double>(e->range_cm));
         if (det_) det_->on_state(e->t_ns, e->have_pan, static_cast<double>(e->pan_deg), e->have_range, static_cast<double>(e->range_cm));
       }
-      if (mapper_.grid().revision() != used) newest_change_ns_ = e->t_ns;  // the grid's own revision: what a tile saw
+      if (mapper_.map_revision() != used) newest_change_ns_ = e->t_ns;  // the map's revision (the grids' own): what a tile saw
       events_.pop();
       if (det_ && det_->pending() != nullptr) {
         station_done(*det_->pending());
@@ -225,9 +226,9 @@ class MapWorker : private MapSink {
   // The input has ended: the mapper puts on the map what the last pose allows, and the last batch goes out.
   void finish(std::int64_t now_ns, bool publish_on) {
     step(now_ns, false);
-    const std::uint64_t before = mapper_.grid().revision();
+    const std::uint64_t before = mapper_.map_revision();
     mapper_.finish();
-    if (mapper_.grid().revision() != before) newest_change_ns_ = last_event_ns_;  // what the last pose allowed: as new as the last event
+    if (mapper_.map_revision() != before) newest_change_ns_ = last_event_ns_;  // what the last pose allowed: as new as the last event
     if (det_) {
       det_->finish(last_event_ns_);
       if (det_->pending() != nullptr) {
@@ -289,8 +290,10 @@ class MapWorker : private MapSink {
 
   // The changed tiles as a batch, when the map has changed since the last one and the ring has room.
   bool publish_if_changed(std::int64_t now_ns) {
-    if (mapper_.grid().revision() == mapper_.published_revision()) return false;
-    const std::size_t need = mapper_.grid().tiles() + 1;
+    if (mapper_.map_revision() == mapper_.published_revision()) return false;
+    const std::size_t need = mapper_.grid().tiles() + (mapper_.surface_grid() != nullptr ? mapper_.surface_grid()->tiles() : 0) +
+                             (mapper_.stuck_grid() != nullptr ? mapper_.stuck_grid()->tiles() : 0) + 1;
+    cur_rev_ = mapper_.map_revision();  // what every tile of this batch is stamped with (the mirror sends tiles newer than its last message)
     if (tiles_.capacity() - tiles_.size() < need) {
       ++stats_.deferred;
       return false;
@@ -309,16 +312,23 @@ class MapWorker : private MapSink {
     return true;
   }
 
-  void on_tile(int tx, int ty, std::uint64_t revision, const std::int8_t* cells) override {
+  void on_tile(int tx, int ty, std::uint64_t revision, const std::int8_t* cells) override { put_tile(0, tx, ty, revision, cells); }
+  void on_layer_tile(int layer, int tx, int ty, std::uint64_t revision, const std::int8_t* cells) override {
+    put_tile(static_cast<std::uint8_t>(layer), tx, ty, revision, cells);
+  }
+
+  void put_tile(std::uint8_t layer, int tx, int ty, std::uint64_t grid_revision, const std::int8_t* cells) {
+    (void)grid_revision;  // each grid counts for itself; the batch's map revision is what the bus keeps
     MapTileMsg* m = tiles_.claim();
     if (m == nullptr) {
       ++stats_.tile_drops;
       return;
     }
     m->kind = MapTileMsg::kTile;
+    m->layer = layer;
     m->tx = tx;
     m->ty = ty;
-    m->revision = revision;
+    m->revision = cur_rev_;
     std::memcpy(m->cells, cells, sizeof m->cells);
     tiles_.publish();
     ++batch_tiles_;
@@ -361,6 +371,7 @@ class MapWorker : private MapSink {
   std::int64_t newest_change_ns_ = 0;
   std::int64_t last_event_ns_ = 0;
   std::uint32_t batch_tiles_ = 0;
+  std::uint64_t cur_rev_ = 0;
   MapWorkerStats stats_;
 };
 

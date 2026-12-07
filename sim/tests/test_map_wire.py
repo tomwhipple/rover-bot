@@ -34,6 +34,9 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 BIN = pathlib.Path(os.environ.get("MAP_PUBLISH_BIN", REPO / "build/test/test_map_publish"))
 
 
+LAYER_NAMES = ("occupancy", "surface_gain", "stuck")
+
+
 def pattern(a, b):
     return bytes(((i * a + b) & 0xFF) for i in range(4096))
 
@@ -46,10 +49,15 @@ def expected(tokens):
     cell_m = float.fromhex(next(t))
     part, parts, n = int(next(t)), int(next(t)), int(next(t))
     tiles = []
+    used = set()
     for _ in range(n):
-        tx, ty, a, b = (int(x) for x in next(t).split(":"))
-        tiles.append(pb.MapTile(tx=tx, ty=ty, layer="occupancy", cells=pattern(a, b)))
-    layers = [slam.layer_spec("occupancy")] if (full or n) else []
+        tx, ty, a, b, layer = (int(x) for x in next(t).split(":"))
+        tiles.append(pb.MapTile(tx=tx, ty=ty, layer=LAYER_NAMES[layer], cells=pattern(a, b)))
+        used.add(layer)
+    mask = int(next(t).split(":")[1])
+    # a full message describes every layer there is (the mask), an incremental one the layers its tiles use
+    described = used | ({k for k in range(3) if mask >> k & 1} if full else set())
+    layers = [slam.layer_spec(LAYER_NAMES[k]) for k in sorted(described)]
     return pb.MapTiles(header=pb.Header(source_time_ns=source_time, synced=bool(synced), seq=seq),
                        map_id="" if map_id == "-" else map_id, revision=revision, base_revision=base, full=bool(full),
                        cell_m=cell_m, tile_cells=64, compression=pb.TILE_NONE, layers=layers, tiles=tiles,
@@ -95,16 +103,37 @@ def test_a_message_of_every_kind_is_in_the_cases(cases):
     assert all(m.compression == pb.TILE_NONE and m.tile_cells == 64 for m in parsed)
     assert max(len(bytes.fromhex(r[-1])) for r in cases) < 32 * 1024
     spec = slam.layer_spec("occupancy")
-    assert all(list(m.layers) == [spec] for m in parsed if m.full or m.tiles)
+    assert all(list(m.layers) == [spec] for m in parsed if (m.full or m.tiles) and all(t.layer == "occupancy" for t in m.tiles)
+               and len(m.layers) == 1 and m.layers[0].name == "occupancy")
+    # the layers: a full map of all three, one of two, an incremental of the surface only, one of stuck and occupancy
+    names = [[s.name for s in m.layers] for m in parsed]
+    assert ["occupancy", "surface_gain", "stuck"] in names
+    assert ["surface_gain", "stuck"] in names
+    assert any(m.layers and [s.name for s in m.layers] == ["surface_gain"] and not m.full for m in parsed)
+    assert any([s.name for s in m.layers] == ["occupancy", "stuck"] and not m.full for m in parsed)
+    assert all({t.layer for t in m.tiles} <= {s.name for s in m.layers} for m in parsed)
 
 
 def test_the_tiles_decode_with_the_librarys_own_decoder(cases):
-    row = next(r for r in cases if "-64:63:7:7" in r)
+    row = next(r for r in cases if any(t.startswith("-64:63:7:7:") for t in r))
     m = pb.MapTiles()
     m.ParseFromString(bytes.fromhex(row[-1]))
     for t in m.tiles:
         arr = slam.decode_cells(t.cells, m.layers[0], m.compression, m.tile_cells)
         assert arr.shape == (64, 64) and arr.dtype.str == "|i1"
+
+
+def test_the_layers_tiles_decode_by_their_own_spec(cases):
+    seen = set()
+    for row in cases:
+        m = pb.MapTiles()
+        m.ParseFromString(bytes.fromhex(row[-1]))
+        specs = {s.name: s for s in m.layers}
+        for t in m.tiles:
+            arr = slam.decode_cells(t.cells, specs[t.layer], m.compression, m.tile_cells)
+            assert arr.shape == (64, 64) and arr.dtype.str == ("|i1" if t.layer == "occupancy" else "|u1")
+            seen.add(t.layer)
+    assert seen == {"occupancy", "surface_gain", "stuck"}
 
 
 def test_requests_are_read_as_the_client_means_them():
@@ -128,6 +157,8 @@ def test_requests_are_read_as_the_client_means_them():
         assert fields[2] == str(int(bool(r.layers)))
         assert fields[3] == str(int(not r.layers or "occupancy" in r.layers))
         assert fields[4] == str(int(len(r.map_id) > 64))
+        bits = {"occupancy": 1, "surface_gain": 2, "stuck": 4}
+        assert fields[5] == str(sum(bits.get(n, 0) for n in set(r.layers)) if r.layers else 7)
 
 
 def test_junk_is_not_a_request():
