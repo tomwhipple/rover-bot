@@ -182,7 +182,9 @@ inline SweepVerdict check_match(const SweepSet& A, const SweepSet& B, double del
   hi = std::min(hi, p.lambda_hi);
   double best_score = -1e18;
   std::vector<std::pair<double, double>> scan;  // (length, score) where enough points were judged
-  for (double lam = lo; lam <= hi + 1e-9; lam += p.lambda_step) {
+  const int n_lam = hi + 1e-9 >= lo ? static_cast<int>(std::floor((hi + 1e-9 - lo) / p.lambda_step)) + 1 : 0;
+  for (int li = 0; li < n_lam; ++li) {
+    const double lam = lo + li * p.lambda_step;
     int s = 0, w = 0;
     sweep_tally(A, B, delta, alpha, lam, p, &s, &w);
     const double score = s - 2.0 * w;

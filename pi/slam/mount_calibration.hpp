@@ -116,8 +116,9 @@ inline MountEstimate estimate_mount(const std::vector<std::vector<PixelMatch>>& 
   const std::size_t bc = argmax_of(all, &bs);
   e.ok = true;
   e.score_best = bs;
-  e.pitch_deg = g.pitch_lo_deg + static_cast<double>(bc / static_cast<std::size_t>(nr)) * g.pitch_step_deg;
-  e.roll_deg = g.roll_lo_deg + static_cast<double>(bc % static_cast<std::size_t>(nr)) * g.roll_step_deg;
+  const std::size_t b_row = bc / static_cast<std::size_t>(nr), b_col = bc % static_cast<std::size_t>(nr);
+  e.pitch_deg = g.pitch_lo_deg + static_cast<double>(b_row) * g.pitch_step_deg;
+  e.roll_deg = g.roll_lo_deg + static_cast<double>(b_col) * g.roll_step_deg;
   {
     const std::size_t z = cell_of(0, 0);
     long s = 0;
@@ -137,8 +138,9 @@ inline MountEstimate estimate_mount(const std::vector<std::vector<PixelMatch>>& 
       }
     pp.best = b;
     pp.at_zero = score[u][cell_of(0, 0)];
-    pp.pitch_deg = g.pitch_lo_deg + static_cast<double>(c / static_cast<std::size_t>(nr)) * g.pitch_step_deg;
-    pp.roll_deg = g.roll_lo_deg + static_cast<double>(c % static_cast<std::size_t>(nr)) * g.roll_step_deg;
+    const std::size_t c_row = c / static_cast<std::size_t>(nr), c_col = c % static_cast<std::size_t>(nr);
+    pp.pitch_deg = g.pitch_lo_deg + static_cast<double>(c_row) * g.pitch_step_deg;
+    pp.roll_deg = g.roll_lo_deg + static_cast<double>(c_col) * g.roll_step_deg;
     e.per_pair.push_back(pp);
   }
   // bootstrap over the pairs
@@ -155,8 +157,9 @@ inline MountEstimate estimate_mount(const std::vector<std::vector<PixelMatch>>& 
       std::vector<std::size_t> m(use.size());
       for (std::size_t& x : m) x = below(use.size());
       const std::size_t c = argmax_of(m, nullptr);
-      const double pd = g.pitch_lo_deg + static_cast<double>(c / static_cast<std::size_t>(nr)) * g.pitch_step_deg;
-      const double rd = g.roll_lo_deg + static_cast<double>(c % static_cast<std::size_t>(nr)) * g.roll_step_deg;
+      const std::size_t c_row = c / static_cast<std::size_t>(nr), c_col = c % static_cast<std::size_t>(nr);
+      const double pd = g.pitch_lo_deg + static_cast<double>(c_row) * g.pitch_step_deg;
+      const double rd = g.roll_lo_deg + static_cast<double>(c_col) * g.roll_step_deg;
       sp += pd;
       spp += pd * pd;
       sr += rd;
