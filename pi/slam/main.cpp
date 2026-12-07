@@ -97,6 +97,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   std::string maps_dir;     // where maps are saved ("" = nowhere)
   bool continue_map = false;  // go on with a saved map (--map-id names it, else the newest) instead of a new one
   bool map_id_given = false;
+  bool corrections = false; // match each new station against the old ones and correct the map (live_correction.hpp; needs keyframes)
   int http_port = 8081;     // 0 = no HTTP
   std::string keyframe_host;  // the host in each keyframe's URL ("" = <hostname>.local)
   bool require_bus = false; // exit 1 when the bus session cannot be opened (the service: systemd then restarts it)
@@ -154,6 +155,9 @@ const char* const kUsage =
     "                      rover to be where that map last had it: nothing checks (matching is to come), so use it only when the rover was not\n"
     "                      moved while roverslam was down. Every pose then carries the flag MAP_UNVERIFIED.\n"
     "  --maps-dir DIR      where maps are saved (default slam_maps_dir, /var/lib/rover/maps)\n"
+    "  --corrections       match each new station against the earlier ones (keyframes' ORB features, the sonar sweeps as a veto), solve the\n"
+    "                      station graph, redraw the grid from the stations' sweeps and move map_pose (live_correction.hpp; needs keyframes;\n"
+    "                      default: off; --no-corrections says so)\n"
     "  --no-save           save nothing (stations are still found and announced, no keyframes are kept)\n"
     "  --no-keep           no stations, no keyframes, no saved map\n"
     "  --no-keyframes      stations and the saved map, but no keyframes (no ORB, no HTTP)\n"
@@ -249,6 +253,10 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       o->continue_map = false;
     } else if (a == "--continue-map") {
       o->continue_map = true;
+    } else if (a == "--corrections") {
+      o->corrections = true;
+    } else if (a == "--no-corrections") {
+      o->corrections = false;
     } else if (a == "--no-save") {
       o->maps_dir.clear();
     } else if (a == "--no-keep") {
@@ -669,6 +677,19 @@ int main(int argc, char** argv) {
   }
   parts.keep.describer = describer.get();
   parts.keep.decoder = keep_decoder;
+  // The corrector (--corrections): the matcher looks through the camera the core's own settings describe, the sonar veto and the graph use
+  // the head's place the mapper uses.
+  parts.keep.live.enabled = o.corrections && keep_on && describer != nullptr;
+  if (o.corrections && !parts.keep.live.enabled) std::fputs("roverslam: warning: --corrections needs the keyframes (the maps' directory, the HTTP port, OpenCV and a JPEG decoder): no corrections\n", stderr);
+  {
+    StationMatchParams& mp = parts.keep.live.corr.match;
+    mp.cam.f = parts.core.camera.focal_px_full;
+    mp.cam_width = parts.core.camera.full_width;
+    mp.cam.tilt_rad = parts.core.camera.tilt_deg * kPi / 180.0;
+    mp.cam.roll_rad = parts.core.camera.roll_deg * kPi / 180.0;
+    mp.sweep.head_ahead_m = parts.map.config.head_ahead_m;
+    parts.keep.live.corr.solve.head_ahead_m = parts.map.config.head_ahead_m;
+  }
   // The camera's floor (--floor): rs-map's own colour decoder; off unless asked (docs/2026-12-06-floor-follower.md says why).
   GreyDecoder* floor_decoder = nullptr;
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
@@ -760,6 +781,7 @@ int main(int argc, char** argv) {
                                        parts.map.config.cell_m));
       }
       pose.set_origin(origin, have_loaded);
+      if (map_on) pose.set_shared_frame(slam.shared_frame());  // the same origin to begin with; a correction changes it
       std::unique_ptr<StationPublisher> stn_pub;
       if (keep_on && slam.keep_msgs() != nullptr) {
         CameraMsg cam;
@@ -1012,6 +1034,27 @@ int main(int argc, char** argv) {
     kv.emplace_back("map_save_bytes_last", num(k.save_bytes_last));
     kv.emplace_back("keyframe_frames_dropped", num(k.frames_too_big));
     if (!slam.keeper()->last_error().empty()) kv.emplace_back("map_save_error", slam.keeper()->last_error());
+    if (o.corrections) {
+      const LiveCorrector* lc = slam.keeper()->live();
+      kv.emplace_back("corrections_on", lc != nullptr ? "1" : "0");
+      kv.emplace_back("corrections", num(k.corrections));
+      kv.emplace_back("correction_redraw_failures", num(k.redraw_failures));
+      kv.emplace_back("correction_announce_dropped", num(k.announce_dropped));
+      if (lc != nullptr) {
+        const LiveCorrector::Stats& cs = lc->stats();
+        kv.emplace_back("correction_stations", num(cs.stations));
+        kv.emplace_back("correction_candidates", num(cs.candidates));
+        kv.emplace_back("correction_pair_matches", num(cs.matched));
+        kv.emplace_back("correction_pair_refused", num(cs.pair_refused));
+        kv.emplace_back("correction_edges", num(cs.edges));
+        kv.emplace_back("correction_edges_rejected_now", num(cs.rejected));
+        kv.emplace_back("correction_agree_refused", num(cs.agree_refused));
+        kv.emplace_back("correction_solves", num(cs.solves));
+        kv.emplace_back("correction_redraws", num(cs.redraws));
+        const Pose2 c = lc->correction();
+        kv.emplace_back("correction_c", std::to_string(c.x) + " " + std::to_string(c.y) + " " + std::to_string(c.h));
+      }
+    }
   }
   if (http) {
     const HttpStats& h = http->stats();

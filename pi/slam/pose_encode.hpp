@@ -59,6 +59,9 @@ struct PoseStamp {
   // the rover is where the saved map was left.
   FrameOrigin origin;
   bool unverified = false;
+  // The map was corrected a moment ago (live_correction.hpp): map_pose may have jumped. Flag "MAP_CORRECTED", for a few seconds
+  // (the schema's map_pose says it can jump; this says when).
+  bool corrected = false;
 };
 
 // PoseState: the worst of the flags.
@@ -133,6 +136,7 @@ inline std::size_t encode_pose(const OdomOut& o, const PoseStamp& st, unsigned c
     if (o.flags & f.bit) w.string_always(kPoseFlags, f.name, std::strlen(f.name));
   }
   if (st.unverified) w.string_always(kPoseFlags, "MAP_UNVERIFIED", 14);
+  if (st.corrected) w.string_always(kPoseFlags, "MAP_CORRECTED", 13);
   if (o.used & kCameraMeasurements) w.string_always(kPoseSources, "camera", 6);
   if (o.used & kMeasGyro) w.string_always(kPoseSources, "imu", 3);
   if (o.used & kMeasSonar) w.string_always(kPoseSources, "sonar", 5);

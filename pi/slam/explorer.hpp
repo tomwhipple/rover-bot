@@ -182,7 +182,7 @@ struct ExploreConfig {
 
 struct ExploreStats {
   std::uint64_t plans = 0, legs = 0, legs_done = 0, stations = 0, stucks = 0, range_stops = 0, map_abandons = 0,
-                lost_stops = 0, pivot_stalls = 0, no_progress = 0, intents = 0, creep_ticks = 0;
+                lost_stops = 0, pivot_stalls = 0, no_progress = 0, intents = 0, creep_ticks = 0, frame_changes = 0, frame_replans = 0;
   std::int64_t plan_ns_sum = 0, plan_ns_max = 0;
   double path_m = 0;
 };
@@ -212,6 +212,18 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     pose_ = p;
     pose_rx_ = now;
     have_pose_ = true;
+  }
+  // The map's frame moved under the rover (a correction: live_correction.hpp; the poses from now on are in the corrected frame). A turn
+  // or a leg in flight was planned in the old one: it is given up and planned again from where the rover is, in the new frame.
+  void on_frame_change(std::int64_t now) {
+    ++stats_.frame_changes;
+    if (phase_ == Phase::kTurn || phase_ == Phase::kDrive) {
+      ++stats_.frame_replans;
+      phase_ = Phase::kPlan;
+      t_phase_ = now;
+      have_target_ = false;
+      set_cmd(0, 0, 0);
+    }
   }
   void on_state(std::int64_t now, const BusState& s, const explore_wire::StateStatusIn& st) {
     have_state_ = true;

@@ -64,7 +64,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <utility>
+#include <vector>
 
 #include "../vision/grid.hpp"
 #include "body_inputs.hpp"
@@ -318,6 +320,57 @@ class Mapper {
     grid_.restore_revision(src.revision());
     return ok;
   }
+  // A REDRAW (the stations' poses were corrected: corrector.hpp, live_correction.hpp). `fresh` is a mapper of the same
+  // configuration (camera floor off) that was given the stations' sweeps at their corrected poses. Every cell this map has
+  // becomes what `fresh` has, in ONE new revision: tiles `fresh` does not have are zeroed (kept, not dropped: the bus
+  // consumers' copies are tiles that are never removed), tiles it has are copied, all stamped changed. What the live input had
+  // pending (poses, States, the run being followed, frames waiting) is dropped: it was in the old frame. The camera layer's
+  // own marks are not kept anywhere per station, so they are cleared with the rest (the layer's learned colour model stays).
+  // False when `fresh` needs more tiles than are left.
+  bool adopt_redraw(const Mapper& fresh) {
+    if (fresh.grid_.cell_m() != grid_.cell_m()) return false;
+    grid_.begin_revision();
+    const auto zero_all = [](TileGrid* g) {
+      std::vector<std::pair<int, int>> keys;
+      g->for_each_tile([&](int tx, int ty, const std::int8_t*) { keys.emplace_back(tx, ty); });
+      for (const auto& k : keys) {
+        std::memset(g->tile_cells(k.first, k.second), 0, TileGrid::kTileCells);
+        g->mark_changed(k.first, k.second);
+      }
+    };
+    zero_all(&grid_);
+    if (sonar_) zero_all(sonar_.get());
+    bool ok = true;
+    fresh.grid_.for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
+      std::int8_t* d = grid_.tile_cells(tx, ty);
+      if (d == nullptr) {
+        ok = false;
+        return;
+      }
+      std::memcpy(d, cells, TileGrid::kTileCells);
+      grid_.mark_changed(tx, ty);
+      if (sonar_) {
+        std::int8_t* s = sonar_->tile_cells(tx, ty);
+        if (s != nullptr) {
+          std::memcpy(s, cells, TileGrid::kTileCells);
+          sonar_->mark_changed(tx, ty);
+        }
+      }
+      note_tile(tx, ty);
+    });
+    poses_.reset();
+    states_.reset();
+    done_ = pushed_;
+    run_n_ = 0;
+    run_dir_ = 0;
+    run_start_real_ = false;
+    have_prev_ = false;
+    fp_n_ = 0;
+    ++redraws_;
+    return ok;
+  }
+  std::uint64_t redraws() const { return redraws_; }
+
   const MapStats& stats() const { return stats_; }
   const MapConfig& config() const { return cfg_; }
 
@@ -875,6 +928,7 @@ class Mapper {
   TileGrid grid_;
   TimeRing<PoseIn> poses_;
   TimeRing<Sample> states_;
+  std::uint64_t redraws_ = 0;
   std::uint64_t pushed_ = 0, done_ = 0;  // States kept in the ring so far, and how many of them are dealt with
   double lsin_[MapConfig::kMaxLayers] = {0, 0, 0, 0, 0};
   double lcos_[MapConfig::kMaxLayers] = {1, 1, 1, 1, 1};

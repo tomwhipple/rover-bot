@@ -46,6 +46,7 @@ class TimeRing {
   }
 
   std::size_t size() const { return n_; }
+  void reset() { start_ = n_ = 0; }  // empty (the refused count stays)
   std::uint64_t refused() const { return refused_; }
   std::int64_t time(std::size_t k) const { return t_[(start_ + k) % t_.size()]; }  // k = 0 is the oldest
   const T& value(std::size_t k) const { return v_[(start_ + k) % t_.size()]; }

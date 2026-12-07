@@ -27,6 +27,7 @@
 #include "frame_origin.hpp"
 #include "frame_source.hpp"
 #include "keyframe.hpp"
+#include "live_correction.hpp"
 #include "map_dir.hpp"
 #include "map_service.hpp"
 #include "spsc_ring.hpp"
@@ -56,6 +57,7 @@ struct KeeperStats {
   std::int64_t save_ns_sum = 0, save_ns_max = 0;           // a revision's commit
   std::uint64_t features_sum = 0, jpeg_bytes_sum = 0, save_bytes_last = 0;
   std::int64_t last_save_ns = 0;
+  std::uint64_t corrections = 0, matches = 0, redraw_failures = 0, announce_dropped = 0;  // the corrector's (live_correction.hpp)
 };
 
 class Keeper : public StationHandler {
@@ -80,6 +82,10 @@ class Keeper : public StationHandler {
       return false;
     }
     open_ = true;
+    if (live_ && loaded != nullptr && !loaded->info.stations.empty() && !live_->restore(*loaded, md_.path())) {
+      live_.reset();
+      std::fputs("roverslam: warning: the saved map's stations cannot be read back for matching: this run makes no corrections\n", stderr);
+    }
     return true;
   }
 
@@ -119,7 +125,7 @@ class Keeper : public StationHandler {
   }
 
   // StationHandler: a station is complete (rs-map).
-  void on_station(const Station& st_in, const Mapper& mapper, const PoseIn& last_pose, bool have_last) override {
+  void on_station(const Station& st_in, Mapper& mapper, const PoseIn& last_pose, bool have_last) override {
     const std::int64_t t0 = boot_ns();
     drain_frames();
     drain_imu();
@@ -136,6 +142,7 @@ class Keeper : public StationHandler {
     row.t_stop_boot_ns = st.t_stop_ns;
     row.stamp_wall_ns = wall - (boot - st.t_stop_ns);
     std::vector<KeyframeRow> kfs;
+    std::vector<KeyframeFeat> feats;
     if (open_ && decoder_ != nullptr && describer_ != nullptr) {
       FrameInfo infos[kHistory];
       std::size_t idx[kHistory];
@@ -194,7 +201,43 @@ class Keeper : public StationHandler {
         st.keyframe_ids[st.n_keyframes++] = k.id;
         row.keyframe_ids.push_back(k.id);
         kfs.push_back(k);
+        if (live_) {
+          KeyframeFeat kf;
+          kf.pan_rad = picks[p].pan_deg * 3.14159265358979323846 / 180.0;
+          kf.att_valid = k.att_valid;
+          kf.att_pitch_rad = k.att_pitch_rad;
+          kf.att_roll_rad = k.att_roll_rad;
+          kf.width = fs.width;
+          kf.height = fs.height;
+          kf.pts = fs.points;
+          kf.desc = fs.descriptors;
+          feats.push_back(std::move(kf));
+        }
       }
+    }
+    // The corrector (live_correction.hpp): this station is a node of the graph, matched against the ones before it. The station's
+    // own pose (st) stays the odometry frame's, as the object on disk has it; the row, the announcement and the saved revision
+    // carry the map frame's.
+    LiveCorrector::Result cr;
+    bool corrected = false;
+    if (live_) {
+      cr = live_->add_station(st, std::move(feats));
+      const Pose2 mp = live_->corrector().map_pose_of(cr.node);
+      row.x = mp.x;
+      row.y = mp.y;
+      row.heading = mp.h;
+      row.has_odom = true;
+      row.odom_x = st.x;
+      row.odom_y = st.y;
+      row.odom_h = st.heading;
+      if (cr.node > 0)
+        for (int c = 0; c < 9; ++c) row.leg_cov[c] = live_->corrector().leg_cov_of(cr.node)[c];
+      corrected = cr.rep.correction_changed;
+      if (cr.node > 0)
+        std::fprintf(stderr, "roverslam: station %u: %d candidates, %d matched, %d refused by the pair match, %d refused as repeated structure, %d edges, %d rejected by the graph; max move %.3f m %.1f deg%s%s%s%s\n", st.id,
+                     cr.rep.candidates, cr.rep.matched, cr.rep.refused, cr.rep.agree_refused, cr.rep.edges_added, cr.rep.edges_rejected, cr.rep.max_move_m,
+                     cr.rep.max_turn_rad * 180.0 / 3.14159265358979323846, cr.redraw ? ", redraw" : "", corrected ? ", C changed" : "",
+                     cr.rep.why[0] != '\0' ? ", first refusal: " : "", cr.rep.why);
     }
     bool durable = true;
     if (open_) {
@@ -204,12 +247,41 @@ class Keeper : public StationHandler {
         last_error_ = md_.error();
       }
     }
+    if (live_ && !durable) live_.reset();  // the station is not kept: the graph would have a node the map does not
     if (durable) {
       info_.stations.push_back(row);
       for (const KeyframeRow& k : kfs) info_.keyframes.push_back(k);
       next_station_ = std::max(next_station_, st.id + 1);
+      if (live_) {
+        bool redrawn = false;
+        if (cr.redraw) {
+          redrawn = live_->redraw(&mapper);
+          if (!redrawn) {
+            ++stats_.redraw_failures;
+            last_error_ = "the redrawn map did not fit the tiles";
+          }
+        }
+        for (const int k : cr.rep.moved) {  // the rows and the map frame's poses of the stations the solve moved
+          if (static_cast<std::size_t>(k) >= info_.stations.size()) continue;
+          const Pose2 mp = live_->corrector().map_pose_of(k);
+          info_.stations[static_cast<std::size_t>(k)].x = mp.x;
+          info_.stations[static_cast<std::size_t>(k)].y = mp.y;
+          info_.stations[static_cast<std::size_t>(k)].heading = mp.h;
+        }
+        if (corrected || redrawn) {
+          const Pose2 c = live_->correction();
+          pend_c_[0] = c.x;
+          pend_c_[1] = c.y;
+          pend_c_[2] = c.h;
+          pend_redrawn_ = redrawn;
+          pend_ = true;
+          ++stats_.corrections;
+        }
+        stats_.matches += static_cast<std::uint64_t>(cr.rep.edges_added);
+      }
       if (open_) commit(mapper, last_pose, have_last, false);
       queue_announcements(st, row, kfs, mapper.grid().revision());
+      if (live_ && (corrected || !cr.rep.moved.empty())) queue_correction(cr.rep, mapper.grid().revision());
     }
     const std::int64_t dt = boot_ns() - t0;
     stats_.station_ns_sum += dt;
@@ -226,6 +298,22 @@ class Keeper : public StationHandler {
   }
 
   const std::string& last_error() const { return last_error_; }
+
+  // The corrector (live_correction.hpp), or null. Set before start(); start() puts the saved map's graph into it (and drops it when it
+  // cannot: this run then has no corrections).
+  void set_live(std::unique_ptr<LiveCorrector> l) { live_ = std::move(l); }
+  const LiveCorrector* live() const { return live_.get(); }
+
+  // StationHandler: the correction when it changed (read once by the map worker after on_station).
+  bool take_correction(double* cx, double* cy, double* ch, bool* redrawn) override {
+    if (!pend_) return false;
+    *cx = pend_c_[0];
+    *cy = pend_c_[1];
+    *ch = pend_c_[2];
+    *redrawn = pend_redrawn_;
+    pend_ = false;
+    return true;
+  }
 
  private:
   static void copy_slot(KeyFrameSlot* d, const KeyFrameSlot& s) {
@@ -266,6 +354,61 @@ class Keeper : public StationHandler {
     for (std::uint32_t k = 0; k < st.n_keyframes; ++k) m->station.keyframe_ids[k] = st.keyframe_ids[k];
     m->station.var_x = static_cast<float>(st.cov[0]);
     m->station.var_y = static_cast<float>(st.cov[4]);
+    if (live_ && live_->corrector().size() >= 2 && live_->corrector().size() == info_.stations.size()) {
+      // the measured leg from the station before (the poses above are corrected: an edge made from them would say what the graph decided)
+      const int n = static_cast<int>(live_->corrector().size()) - 1;
+      const Pose2 leg = between(live_->corrector().odom_pose_of(n - 1), live_->corrector().odom_pose_of(n));
+      const double* lc = live_->corrector().leg_cov_of(n);
+      m->station.has_odo = true;
+      m->station.odo_x = static_cast<float>(leg.x);
+      m->station.odo_y = static_cast<float>(leg.y);
+      m->station.odo_yaw = static_cast<float>(leg.h);
+      m->station.odo_sigma = static_cast<float>(std::sqrt(std::max(lc[0] + lc[4], 1e-4)));
+    }
+    out_->publish();
+  }
+
+  // After a correction: the stations that moved, the match edges as they stand, and the signal that the graph is to go out now.
+  void queue_correction(const CorrectionReport& rep, std::uint64_t revision) {
+    const Corrector& c = live_->corrector();
+    std::size_t edges = 0;
+    for (const graph::Edge& e : c.graph().edges())
+      if (e.kind == graph::Edge::kMatch && !e.rejected) ++edges;
+    const std::size_t need = rep.moved.size() + edges + 2;
+    if (out_->capacity() - out_->size() < need) {  // not enough room: the bus thread's table keeps its older poses until the next correction
+      ++stats_.announce_dropped;
+      return;
+    }
+    for (const int k : rep.moved) {
+      if (static_cast<std::size_t>(k) + 1 == c.size()) continue;  // the new station was announced with its corrected pose
+      KeepMsg* m = out_->claim();
+      const Pose2 mp = c.map_pose_of(k);
+      m->kind = KeepMsg::kPose;
+      m->kf_station = c.graph().nodes()[static_cast<std::size_t>(k)].id;
+      m->x = static_cast<float>(mp.x);
+      m->y = static_cast<float>(mp.y);
+      m->yaw = static_cast<float>(mp.h);
+      out_->publish();
+    }
+    KeepMsg* m = out_->claim();
+    m->kind = KeepMsg::kMatchesBegin;
+    out_->publish();
+    for (const graph::Edge& e : c.graph().edges()) {
+      if (e.kind != graph::Edge::kMatch || e.rejected) continue;
+      const Pose2 rel = between(c.map_pose_of(e.i), c.map_pose_of(e.j));
+      m = out_->claim();
+      m->kind = KeepMsg::kMatch;
+      m->edge.from = c.graph().nodes()[static_cast<std::size_t>(e.i)].id;
+      m->edge.to = c.graph().nodes()[static_cast<std::size_t>(e.j)].id;
+      m->edge.x = static_cast<float>(rel.x);
+      m->edge.y = static_cast<float>(rel.y);
+      m->edge.yaw = static_cast<float>(rel.h);
+      m->edge.sigma = e.has_dir ? 0.3f : 1.0f;
+      out_->publish();
+    }
+    m = out_->claim();
+    m->kind = KeepMsg::kCommit;
+    m->map_revision = revision;
     out_->publish();
   }
 
@@ -276,6 +419,28 @@ class Keeper : public StationHandler {
     mapper.grid().for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
       refs.push_back(MapStore::TileRef{tx, ty, mapper.grid().tile_revision(tx, ty), cells});
     });
+    if (live_) {  // the graph: its match edges and the correction (the stations' rows carry the poses and the odometry's)
+      const Pose2 c = live_->correction();
+      info_.has_correction = true;
+      info_.corr_x = c.x;
+      info_.corr_y = c.y;
+      info_.corr_h = c.h;
+      info_.matches.clear();
+      for (const graph::Edge& e : live_->corrector().graph().edges()) {
+        if (e.kind != graph::Edge::kMatch) continue;
+        MatchRow m;
+        m.i = static_cast<std::uint32_t>(e.i);
+        m.j = static_cast<std::uint32_t>(e.j);
+        m.delta = e.delta;
+        m.sd_delta = e.sd_delta;
+        m.has_dir = e.has_dir;
+        m.alpha = e.alpha;
+        m.sd_alpha = e.sd_alpha;
+        m.tag = e.tag;
+        m.rejected = e.rejected;
+        info_.matches.push_back(m);
+      }
+    }
     info_.seq = next_seq_;
     info_.map_revision = mapper.grid().revision();
     info_.saved_wall_ns = wall_ns();
@@ -326,6 +491,9 @@ class Keeper : public StationHandler {
   std::vector<unsigned char> grey_;
   MapDir md_;
   RevisionInfo info_;
+  std::unique_ptr<LiveCorrector> live_;
+  double pend_c_[3] = {0, 0, 0};
+  bool pend_ = false, pend_redrawn_ = false;
   bool open_ = false, saved_once_ = false;
   std::uint64_t next_seq_ = 1, saved_revision_ = 0;
   std::uint32_t next_station_ = 0, next_kf_ = 0;

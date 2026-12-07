@@ -78,6 +78,18 @@ struct StationRow {
   std::int64_t t_stop_boot_ns = 0;
   std::int64_t stamp_wall_ns = 0;  // UTC, when the rover stopped there
   std::vector<std::uint32_t> keyframe_ids;
+  // The corrector's side (corrector.hpp), kept so that a restart keeps the graph: the pose in the odometry frame (what the odometry
+  // edges are made from; x, y, heading above are the map frame's, corrected) and the covariance of the leg from the station before.
+  bool has_odom = false;
+  double odom_x = 0, odom_y = 0, odom_h = 0;
+  double leg_cov[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+};
+
+// A match edge of the station graph, by position in the manifest's station list (corrector.hpp: sd already inflated).
+struct MatchRow {
+  std::uint32_t i = 0, j = 0, tag = 0;
+  double delta = 0, sd_delta = 0, alpha = 0, sd_alpha = 0;
+  bool has_dir = false, rejected = false;
 };
 
 struct KeyframeRow {
@@ -106,6 +118,9 @@ struct RevisionInfo {
   std::uint32_t tile_count = 0;
   std::vector<StationRow> stations;
   std::vector<KeyframeRow> keyframes;
+  bool has_correction = false;                 // the correction C (map = C o odometry frame) and the match edges
+  double corr_x = 0, corr_y = 0, corr_h = 0;
+  std::vector<MatchRow> matches;
 };
 
 // A map read back: the newest revision that checked out.
@@ -474,6 +489,16 @@ class MapDir {
       for (const std::uint32_t k : s.keyframe_ids) add(" %u", static_cast<unsigned>(k));
       t += "\n";
     }
+    for (const StationRow& s : r.stations) {
+      if (!s.has_odom) continue;
+      add("odom %u %.17g %.17g %.17g", static_cast<unsigned>(s.id), s.odom_x, s.odom_y, s.odom_h);
+      for (int k = 0; k < 9; ++k) add(" %.17g", s.leg_cov[k]);
+      t += "\n";
+    }
+    if (r.has_correction) add("correction %.17g %.17g %.17g\n", r.corr_x, r.corr_y, r.corr_h);
+    for (const MatchRow& m : r.matches)
+      add("match %u %u %.17g %.17g %d %.17g %.17g %u %d\n", static_cast<unsigned>(m.i), static_cast<unsigned>(m.j), m.delta, m.sd_delta, m.has_dir ? 1 : 0, m.alpha, m.sd_alpha,
+          static_cast<unsigned>(m.tag), m.rejected ? 1 : 0);
     for (const KeyframeRow& k : r.keyframes) {
       add("keyframe %u %u %.17g %.17g %.17g %.17g %lld %u %u %u %d %.9g %.9g\n", static_cast<unsigned>(k.id), static_cast<unsigned>(k.station_id), k.pan_deg, k.x, k.y,
           k.heading, static_cast<long long>(k.capture_wall_ns), static_cast<unsigned>(k.jpeg_size), static_cast<unsigned>(k.jpeg_crc),
@@ -582,6 +607,46 @@ inline bool parse_manifest(const std::vector<unsigned char>& bytes, RevisionInfo
       st.t_stop_boot_ns = t_stop;
       st.stamp_wall_ns = stamp;
       r.stations.push_back(st);
+    } else if (k == "odom") {
+      unsigned id = 0;
+      double v[12];
+      int n = 0;
+      if (std::sscanf(s, "%u%n", &id, &n) != 1) {
+        *why = "an odom line is wrong";
+        return false;
+      }
+      s += n;
+      for (double& d : v) {
+        if (std::sscanf(s, "%lf%n", &d, &n) != 1) {
+          *why = "an odom line is wrong";
+          return false;
+        }
+        s += n;
+      }
+      for (StationRow& st : r.stations)
+        if (st.id == id) {
+          st.has_odom = true;
+          st.odom_x = v[0];
+          st.odom_y = v[1];
+          st.odom_h = v[2];
+          for (int c = 0; c < 9; ++c) st.leg_cov[c] = v[3 + c];
+        }
+    } else if (k == "correction") {
+      r.has_correction = std::sscanf(s, "%lf %lf %lf", &r.corr_x, &r.corr_y, &r.corr_h) == 3;
+    } else if (k == "match") {
+      MatchRow m;
+      unsigned i = 0, j = 0, tag = 0;
+      int dir = 0, rej = 0;
+      if (std::sscanf(s, "%u %u %lf %lf %d %lf %lf %u %d", &i, &j, &m.delta, &m.sd_delta, &dir, &m.alpha, &m.sd_alpha, &tag, &rej) != 9) {
+        *why = "a match line is wrong";
+        return false;
+      }
+      m.i = i;
+      m.j = j;
+      m.tag = tag;
+      m.has_dir = dir != 0;
+      m.rejected = rej != 0;
+      r.matches.push_back(m);
     } else if (k == "keyframe") {
       KeyframeRow kf;
       unsigned id = 0, sid = 0, size = 0, crc = 0, nf = 0;

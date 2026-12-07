@@ -459,6 +459,7 @@ def main():
     ap.add_argument("--sensors", action="store_true", help="the twin's simulated gyro (needs slam_odom_profile=twin: it is set)")
     ap.add_argument("--service", action="store_true",
                     help="run roverslam as the service does (no recording, the bus required) instead of recording")
+    ap.add_argument("--slam-arg", action="append", default=[], help="an argument for roverslam (repeat; a value is another --slam-arg), e.g. --slam-arg=--maps-dir")
     args = ap.parse_args()
     if args.list:
         for k, v in SCENARIOS.items():
@@ -469,7 +470,7 @@ def main():
     run_scenario(args.scenario, args.outdir, roverd=args.roverd, roverslam=args.roverslam, lib=args.lib,
                  jpeg_quality=args.jpeg_quality, jpeg_gray=args.jpeg_gray, wheel_mismatch=args.wheel_mismatch,
                  pan_noise=args.pan_noise, service=args.service, slam_conf=TWIN_CAMERA if args.sensors else None,
-                 sensors=args.sensors)
+                 sensors=args.sensors, slam_args=tuple(args.slam_arg))
     return 0
 
 

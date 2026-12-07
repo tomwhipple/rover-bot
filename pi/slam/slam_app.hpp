@@ -36,6 +36,7 @@
 #include "explore_service.hpp"
 #include "floor_feed.hpp"
 #include "frame_source.hpp"
+#include "live_correction.hpp"
 #include "messages.hpp"
 #include "map_publisher.hpp"
 #include "map_service.hpp"
@@ -234,6 +235,7 @@ struct KeepParts {
   const LoadedMap* loaded = nullptr;    // the saved map this run goes on with (a new map: null)
   FrameOrigin origin;                   // where the filter's frame is in that map
   std::size_t frame_ring = 64;          // frames waiting for rs-map
+  LiveCorrectionConfig live;            // the corrector at each station (live_correction.hpp); needs keyframes and a maps directory
 };
 
 struct Parts {
@@ -287,6 +289,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       keeper_.reset(new Keeper(parts.keep.keeper, parts.keep.decoder, parts.keep.describer, keep_frames_.get(), keep_msgs_.get()));
       keep_imu_.reset(new SpscRing<ImuMsg>(1024));  // the accelerometer's samples, for the keyframes' attitude (100 Hz: 10 s of room)
       keeper_->set_imu_ring(keep_imu_.get());
+      if (parts.keep.live.enabled && parts.keep.describer != nullptr && parts.keep.decoder != nullptr && !parts.keep.keeper.root.empty())
+        keeper_->set_live(std::unique_ptr<LiveCorrector>(new LiveCorrector(parts.keep.live, parts.map.config)));
     }
   }
 
@@ -301,6 +305,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       return false;
     }
     map_->set_origin(parts_.keep.origin);
+    shared_frame_.store(parts_.keep.origin, 0);
+    map_->set_frame_sink([](void* c, const FrameOrigin& f, std::int64_t t) { static_cast<SharedFrame*>(c)->store(f, t); }, &shared_frame_);
     if (!keeper_) return true;
     if (!keeper_->start(lm, err)) {
       // The maps' directory cannot be used: the run goes on, finds and announces stations, and saves nothing (*err says why).
@@ -318,6 +324,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return true;
   }
 
+  // The filter's frame in the map's as corrections change it: the bus thread's PosePublisher reads it for every pose.
+  const SharedFrame* shared_frame() const { return &shared_frame_; }
   Keeper* keeper() { return keeper_.get(); }
   const Keeper* keeper() const { return keeper_.get(); }
   // The keeper's announcements for the bus thread's StationPublisher (one consumer), or null.
@@ -757,6 +765,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const bool publish = parts_.map.publish;
     if (explore_) explore_->set_clock(&boot_ns);  // the cost of a plan
     if (floor_feed_) floor_feed_->set_clock(&boot_ns);
+    if (explore_) explore_->set_frame(map_->total_frame(), false);
     for (;;) {
       const bool done = core_done_.load(std::memory_order_acquire);
       if (keeper_) {
@@ -766,6 +775,10 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       // The camera's frames first: the mapper keeps their cells until the frame's pose has come (the events below).
       bool any = floor_feed_ && floor_feed_->drain(floor_ring_.get());
       any = map_->step(boot_ns(), publish) || any;
+      {
+        FrameOrigin changed;
+        if (map_->take_frame_change(&changed) && explore_) explore_->set_frame(changed, true);
+      }
       // The explorer, if it is on, looks at the map this thread has just brought up to date.
       if (explore_ && !done) any = explore_->step(boot_ns(), map_->mapper().grid()) || any;
       if (done && !any) break;
@@ -810,6 +823,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::unique_ptr<FloorFeed> floor_feed_;                // due() on the frame thread, the rest on rs-map
   std::unique_ptr<SpscRing<KeyFrameSlot>> keep_frames_;
   std::unique_ptr<SpscRing<KeepMsg>> keep_msgs_;
+  SharedFrame shared_frame_;
   std::unique_ptr<SpscRing<ImuMsg>> keep_imu_;  // declared before keeper_: the keeper holds a pointer to it
   std::unique_ptr<Keeper> keeper_;
   FrameSource source_;
