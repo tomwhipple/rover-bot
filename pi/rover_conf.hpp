@@ -57,6 +57,7 @@ inline Conf defaults() {
           {"slam_pan_sign", "1"},            // 1 or -1: a rising pan angle times this is a turn of the head to the left
           {"slam_gyro_gap_ms", "50"},        // no gyro integration across a gap between samples longer than this
           {"slam_pan_lag_ms", "48"},         // the image shows a pan angle this long after State reported it (the camera's time against the bus's); may be negative. 44 (one sweep, stand), 50 to 52 (floor-03's 15 sweeps): 48
+          {"slam_pan_tau_ms", "0"},          // the head trails its command by a first-order lag of this time constant, on top of slam_pan_lag_ms (keyframes' pan; 0: it does not; the real head, a delay of 44 to 52 ms; the twin's, 200)
           {"slam_cv_threads", "2"},          // OpenCV's threads (0 = the calling thread alone), at most 4
           // roverslam's odometry filter (pi/slam/odometry.hpp). The geometry is nominal, not measured on the rover.
           {"slam_wheel_lag_ms", "44"},       // the PWM that State reports at t acts at t + this (the pan's measured lag, 2026-12-06); 0..500
@@ -135,6 +136,7 @@ inline Conf read(const char* prog) {
     if (ok && (key == "slam_gyro_sign" || key == "slam_pan_sign")) ok = val == "1" || val == "-1";
     if (ok && key == "slam_gyro_gap_ms") ok = std::stoi(val) >= 10 && std::stoi(val) <= 1000;
     if (ok && key == "slam_pan_lag_ms") ok = std::abs(std::stoi(val)) <= 500;
+    if (ok && key == "slam_pan_tau_ms") ok = std::stoi(val) <= 1000;
     if (ok && key == "slam_cv_threads") ok = std::stoi(val) <= 4;
     if (ok && key == "slam_wheel_lag_ms") ok = std::stoi(val) <= 500;
     if (ok && key == "slam_track_mm") ok = std::stoi(val) >= 50 && std::stoi(val) <= 500;

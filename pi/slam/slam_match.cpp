@@ -43,6 +43,32 @@ struct Named {
 
 double deg(double r) { return r * 180.0 / 3.14159265358979323846; }
 
+// How many of a pair's pooled matches the TRUE placement explains (the matcher's own gate, depths in front of both cameras), and the
+// rms Sampson distance (mrad) of those: whether the truth was among the answers the pooled matches allowed.
+void count_at_truth(const StationMatchParams& mp, const PairMatch& pm, double delta, double alpha, int* n, double* rms_mrad, int only_ka = -1, int only_kb = -1,
+                    double dpan_a = 0, double dpan_b = 0) {
+  *n = 0;
+  double ss = 0;
+  for (std::size_t pi_ = 0; pi_ < pm.pix.size(); ++pi_) {
+    const PixelMatch& px = pm.pix[pi_];
+    if (only_ka >= 0 && (pm.origin[pi_].ka != only_ka || pm.origin[pi_].kb != only_kb)) continue;
+    geom::CameraIntrinsics ca = scaled_cam(mp, px.wa, px.ha), cb = scaled_cam(mp, px.wb, px.hb);
+    ca.body_pitch_rad = px.pitch_a;
+    ca.body_roll_rad = px.roll_a;
+    cb.body_pitch_rad = px.pitch_b;
+    cb.body_roll_rad = px.roll_b;
+    geom::RayMatch m;
+    m.a = geom::ray_from_pixel(ca, px.ua, px.va, px.pan_a + dpan_a);
+    m.b = geom::ray_from_pixel(cb, px.ub, px.vb, px.pan_b + dpan_b);
+    const geom::detail::Eval e = geom::detail::eval(m, delta, alpha);
+    if (std::fabs(e.d) < mp.two_view.inlier_rad && e.depth_a > 0 && e.depth_b > 0) {
+      ++*n;
+      ss += e.d * e.d;
+    }
+  }
+  *rms_mrad = *n > 0 ? 1000.0 * std::sqrt(ss / *n) : 0.0;
+}
+
 const char* kUsage =
     "usage: slam-match [--conf FILE] [--pictures DIR] [--picture-pairs N] [--bench] [--all] REC_DIR...\n"
     "  --pictures DIR       write side-by-side keyframe pictures with the inlier matches for the best N and the N most doubtful pairs\n"
@@ -55,16 +81,27 @@ const char* kUsage =
     "  --truth CSV          the twin's truth log of the (single) recording: every pair's row also gets the true relative pose\n"
     "  --tsv FILE           write one row per station pair (all of them) to FILE, with the truth columns when --truth is given;\n"
     "                       FILE.kf gets one row per keyframe with its pan against the true pan (needs --truth)\n"
-    "  --label TEXT         the run's name in the first column of the rows (default: the recording's)\n";
+    "  --knob NAME=VALUE    (repeat) a matcher parameter for this run: min_leverage, self_twin_factor, self_twin_slack, inlier_rad, max_dist, ratio\n"
+    "  --true-pans          (with --truth) stamp every keyframe with the head's true pan at its frame: separates the pan's share of the errors\n"
+    "  --scan I:J           the sonar comparison of stations I and J (indices in the order printed, from 0) at every length, at the matcher's heading and\n"
+    "                       direction; --scan-delta D / --scan-alpha A (degrees) put others in\n"
+    "  --selfcheck       the rotation left between the keyframes of one station after their pans (the ray model's own test)\n"
+    "  --pair I:J          (repeat) draw the two best keyframe pairs of stations I and J into --pictures, whatever the verdict\n"
+    "  --label TEXT        the run's name in the first column of the rows (default: the recording's)\n";
 
-bool draw_pair(GreyDecoder* dec, const Named& A, const Named& B, const PairMatch& pm, const std::string& path, bool inliers_only) {
-  // the keyframe pair with the most inliers
+bool draw_pair(GreyDecoder* dec, const Named& A, const Named& B, const PairMatch& pm, const std::string& path, bool inliers_only, std::size_t rank = 0) {
+  // the keyframe pair with the most inliers (rank 0), or the next most (rank 1, ...)
   int best = -1, bi = -1;
-  for (std::size_t i = 0; i < pm.used.size(); ++i)
-    if (pm.used[i].inliers > bi) {
-      bi = pm.used[i].inliers;
-      best = static_cast<int>(i);
+  {
+    std::vector<int> ord(pm.used.size());
+    for (std::size_t i = 0; i < ord.size(); ++i) ord[i] = static_cast<int>(i);
+    std::stable_sort(ord.begin(), ord.end(), [&](int x, int y) { return pm.used[static_cast<std::size_t>(x)].inliers > pm.used[static_cast<std::size_t>(y)].inliers; });
+    if (rank < ord.size()) {
+      best = ord[rank];
+      bi = pm.used[static_cast<std::size_t>(best)].inliers;
     }
+  }
+  if (best >= 0 && bi <= 0 && rank == 0) best = -1;
   if (best < 0) {
     // no inliers at all: the pair with the most matches
     for (std::size_t i = 0; i < pm.used.size(); ++i)
@@ -137,6 +174,11 @@ int main(int argc, char** argv) {
   bool calibrate = false;
   double att_pitch = 0, att_roll = 0;
   std::string truth_path, tsv_path, label;
+  std::vector<std::pair<int, int>> want_pairs;
+  bool selfcheck = false, true_pans = false, scan_alpha_set = false, scan_delta_set = false;
+  double scan_alpha_deg = 0, scan_delta_deg = 0;
+  std::vector<std::pair<int, int>> scan_pairs;
+  std::vector<std::pair<std::string, double>> knobs;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--truth" && i + 1 < argc) {
@@ -149,6 +191,52 @@ int main(int argc, char** argv) {
     }
     if (a == "--label" && i + 1 < argc) {
       label = argv[++i];
+      continue;
+    }
+    if (a == "--knob" && i + 1 < argc) {
+      const std::string kv = argv[++i];
+      const std::size_t eq = kv.find('=');
+      if (eq == std::string::npos) {
+        std::fputs(kUsage, stderr);
+        return 2;
+      }
+      knobs.emplace_back(kv.substr(0, eq), std::atof(kv.c_str() + eq + 1));
+      continue;
+    }
+    if (a == "--selfcheck") {
+      selfcheck = true;
+      continue;
+    }
+    if (a == "--scan" && i + 1 < argc) {
+      int si = -1, sj = -1;
+      if (std::sscanf(argv[++i], "%d:%d", &si, &sj) != 2) {
+        std::fputs(kUsage, stderr);
+        return 2;
+      }
+      scan_pairs.emplace_back(si, sj);
+      continue;
+    }
+    if (a == "--scan-alpha" && i + 1 < argc) {
+      scan_alpha_deg = std::atof(argv[++i]);
+      scan_alpha_set = true;
+      continue;
+    }
+    if (a == "--scan-delta" && i + 1 < argc) {
+      scan_delta_deg = std::atof(argv[++i]);
+      scan_delta_set = true;
+      continue;
+    }
+    if (a == "--true-pans") {
+      true_pans = true;
+      continue;
+    }
+    if (a == "--pair" && i + 1 < argc) {  // I:J, station numbers of the (single) recording: its two best keyframe pairs drawn into --pictures
+      int pi_ = -1, pj_ = -1;
+      if (std::sscanf(argv[++i], "%d:%d", &pi_, &pj_) != 2) {
+        std::fputs(kUsage, stderr);
+        return 2;
+      }
+      want_pairs.emplace_back(pi_, pj_);
       continue;
     }
     if (a == "--conf" && i + 1 < argc) conf_path = argv[++i];
@@ -197,6 +285,25 @@ int main(int argc, char** argv) {
   mp.cam.f = focal;
   mp.att_pitch_scale = att_pitch;
   mp.att_roll_scale = att_roll;
+  for (const std::pair<std::string, double>& kv : knobs) {  // --knob NAME=VALUE: a matcher parameter for one run (the table's A/B tests)
+    const std::string& k = kv.first;
+    const double v = kv.second;
+    if (k == "min_leverage") mp.two_view.min_leverage = v;
+    else if (k == "self_twin_factor") mp.self_twin_factor = v;
+    else if (k == "self_twin_slack") mp.self_twin_slack = v;
+    else if (k == "inlier_rad") mp.two_view.inlier_rad = v;
+    else if (k == "min_az_span_deg") mp.two_view.min_az_span_deg = v;
+    else if (k == "min_inliers") mp.two_view.min_inliers = static_cast<int>(v);
+    else if (k == "min_iterations") mp.two_view.min_iterations = static_cast<int>(v);
+    else if (k == "min_inlier_cells") mp.min_inlier_cells = static_cast<int>(v);
+    else if (k == "max_sd_delta_deg") mp.two_view.max_sd_delta_deg = v;
+    else if (k == "max_dist") mp.desc.max_dist = static_cast<int>(v);
+    else if (k == "ratio") mp.desc.ratio = v;
+    else {
+      std::fprintf(stderr, "slam-match: unknown --knob %s\n", k.c_str());
+      return 2;
+    }
+  }
   std::vector<Named> all_st;
   for (const std::string& dir : recs) {
     ReplayOptions opt;
@@ -208,6 +315,9 @@ int main(int argc, char** argv) {
     std::unique_ptr<KeyframeDescriber> describer = make_orb_describer(500);
     KeyframeRule rule;
     rule.pan_lag_ns = map_config_from(opt.core).pan_lag_ns;
+    rule.pan_tau_ns = static_cast<std::int64_t>(std::stoi(conf.at("slam_pan_tau_ms"))) * 1000000LL;
+    mp.sweep.pan_lag_ns = rule.pan_lag_ns;
+    mp.sweep.pan_tau_ns = rule.pan_tau_ns;
     KeyframeCollector collector(dec, describer.get(), rule, mp);
     TeeSink tee(nullptr, nullptr);
     StationFeed feed(sc, &tee, nullptr);
@@ -296,6 +406,10 @@ int main(int argc, char** argv) {
   if (have_truth)
     for (std::size_t i = 0; i < all_st.size(); ++i)  // the body is at rest from t_stop to t_end: the middle
       st_truth[i] = truth.at(all_st[i].cs.station.t_stop_ns + (all_st[i].cs.station.t_end_ns - all_st[i].cs.station.t_stop_ns) / 2);
+  if (true_pans && have_truth) {  // the diagnostic: every keyframe stamped with the head's TRUE pan at the frame's time
+    for (Named& n : all_st)
+      for (std::size_t k = 0; k < n.cs.t_ns.size(); ++k) n.cs.rec.kf[k].pan_rad = truth.at(n.cs.t_ns[k]).pan_deg * 3.14159265358979323846 / 180.0;
+  }
   if (!tsv_path.empty()) {
     tsv = std::fopen(tsv_path.c_str(), "w");
     if (tsv == nullptr) {
@@ -304,7 +418,7 @@ int main(int argc, char** argv) {
     }
     std::fputs("run\tA\tB\ttrue_delta\ttrue_alpha\ttrue_len\ttrue_dx\ttrue_dy\todo_delta\todo_dx\todo_dy\tverdict\twhy\test_delta\tsd_delta\test_alpha\tsd_alpha\t"
                "err_delta\terr_delta_sd\terr_alpha\terr_alpha_sd\traw\tunique\tinliers\taz_span\trot_fraction\tsecond_inl\t"
-               "sonar_conclusive\tsonar_viol\tsonar_violated\tsonar_judged\tsonar_len\tsonar_peak\tsonar_supported\n",
+               "sonar_conclusive\tsonar_viol\tsonar_violated\tsonar_judged\tsonar_len\tsonar_peak\tsonar_supported\ttruth_inl\ttruth_rms_mrad\tcells\n",
                tsv);
     if (have_truth) {
       kftsv = std::fopen((tsv_path + ".kf").c_str(), "w");
@@ -385,8 +499,11 @@ int main(int argc, char** argv) {
         std::fprintf(tsv, "%.2f\t%.2f\t%.1f\t%.1f\t%.2f\t%.2f\t%.1f\t%.1f\t", pm.tv.n_inliers > 0 ? deg(pm.tv.delta) : nan, deg(pm.tv.sd_delta), tr ? deg(pm.tv.alpha) : nan,
                      tr ? deg(pm.tv.sd_alpha) : nan, ed, eds, ea, eas);
         std::fprintf(tsv, "%d\t%d\t%d\t%.1f\t%.2f\t%d\t", pm.raw_matches, pm.unique_matches, pm.tv.n_inliers, pm.tv.az_span_deg, pm.tv.rot_fraction, pm.tv.second_inliers);
-        std::fprintf(tsv, "%d\t%.3f\t%d\t%d\t%.2f\t%.1f\t%d\n", pm.sweep.conclusive ? 1 : 0, pm.sweep.violation, pm.sweep.violated, pm.sweep.judged_at_best, pm.sweep.lambda,
-                     pm.sweep.peak_margin, pm.sweep.supported);
+        int tn = 0;
+        double trms = 0;
+        if (have_truth) count_at_truth(mp, pm, tp.delta, tp.cam_alpha, &tn, &trms);
+        std::fprintf(tsv, "%d\t%.3f\t%d\t%d\t%.2f\t%.1f\t%d\t%d\t%.2f\t%d\n", pm.sweep.conclusive ? 1 : 0, pm.sweep.violation, pm.sweep.violated, pm.sweep.judged_at_best, pm.sweep.lambda,
+                     pm.sweep.peak_margin, pm.sweep.supported, tn, trms, pm.inlier_cells);
       }
       if (same && (all || pm.raw_matches >= 12)) {
         const SweepVerdict at_odo = check_pose(A.cs.rec.sweep, B.cs.rec.sweep, odo_delta, odx, ody, mp.sweep);
@@ -397,7 +514,136 @@ int main(int argc, char** argv) {
     }
   }
   if (tsv != nullptr) std::fclose(tsv);
-  if (!pic_dir.empty()) {
+  for (const std::pair<int, int>& sp : scan_pairs) {  // --scan I:J: the sonar comparison at every length, at the matcher's heading (and direction), and at the given one
+    if (sp.first < 0 || sp.second < 0 || static_cast<std::size_t>(sp.first) >= all_st.size() || static_cast<std::size_t>(sp.second) >= all_st.size()) continue;
+    const Row* row = nullptr;
+    for (const Row& r : rows)
+      if (static_cast<int>(r.i) == sp.first && static_cast<int>(r.j) == sp.second) row = &r;
+    if (row == nullptr) continue;
+    const StationRec& A = all_st[row->i].cs.rec;
+    const StationRec& B = all_st[row->j].cs.rec;
+    double delta = row->pm.tv.delta, alpha = row->pm.tv.translation ? row->pm.tv.alpha : 0.0;
+    if (scan_alpha_set) alpha = scan_alpha_deg * 3.14159265358979323846 / 180.0;
+    if (scan_delta_set) delta = scan_delta_deg * 3.14159265358979323846 / 180.0;
+    std::printf("\nsonar scan %s -> %s at delta %+.1f deg, direction %+.1f deg (supported / violated / score = supported - 2 violated):\n", all_st[row->i].name.c_str(),
+                all_st[row->j].name.c_str(), deg(delta), deg(alpha));
+    for (double lam = 0.05; lam <= 3.0 + 1e-9; lam += 0.1) {
+      int s = 0, w = 0;
+      sweep_tally(A.sweep, B.sweep, delta, alpha, lam, mp.sweep, &s, &w);
+      std::printf("  %.2f m: %3d / %3d / %4d%s\n", lam, s, w, s - 2 * w, (s + w >= mp.sweep.min_points) ? "" : "  (too few judged)");
+    }
+  }
+  if (selfcheck) {
+    // Within one station nothing moves but the head: two keyframes of a station are a pure rotation (the camera sits a few cm ahead of the
+    // pan axis). The rotation the matches say between the keyframes, once the stamped pans are put in, is the pan error plus whatever else the
+    // model gets wrong (the focal length, the optical axis): the cleanest test of the ray model there is.
+    std::printf("\nselfcheck: the rotation left between two keyframes of one station after their stamped pans (0 = the rays agree)\n");
+    std::vector<double> allres;
+    for (std::size_t i = 0; i < all_st.size(); ++i) {
+      const StationRec& rec = all_st[i].cs.rec;
+      for (std::size_t a = 0; a < rec.kf.size(); ++a)
+        for (std::size_t b = a + 1; b < rec.kf.size(); ++b) {
+          const KeyframeFeat& ka = rec.kf[a];
+          const KeyframeFeat& kb = rec.kf[b];
+          std::vector<DescMatch> dm;
+          match_descriptors(ka.desc.data(), static_cast<int>(ka.pts.size()), kb.desc.data(), static_cast<int>(kb.pts.size()), mp.desc, &sc, &dm);
+          if (dm.size() < 12) continue;
+          std::vector<geom::RayMatch> rm;
+          const geom::CameraIntrinsics ca = keyframe_cam(mp, ka), cb = keyframe_cam(mp, kb);
+          for (const DescMatch& m : dm) {
+            geom::RayMatch q;
+            q.a = geom::ray_from_pixel(ca, ka.pts[static_cast<std::size_t>(m.q)].x, ka.pts[static_cast<std::size_t>(m.q)].y, ka.pan_rad);
+            q.b = geom::ray_from_pixel(cb, kb.pts[static_cast<std::size_t>(m.t)].x, kb.pts[static_cast<std::size_t>(m.t)].y, kb.pan_rad);
+            rm.push_back(q);
+          }
+          double d = 0;
+          const int n = geom::detail::rotation_inliers(rm, mp.two_view.inlier_rad * 1.5, &d);
+          double tpa = std::nan(""), tpb = std::nan("");
+          if (have_truth) {
+            tpa = truth.at(all_st[i].cs.t_ns[a]).pan_deg;
+            tpb = truth.at(all_st[i].cs.t_ns[b]).pan_deg;
+          }
+          std::printf("  %-8s kf %zu (pan %+5.1f, true %+5.1f) / kf %zu (pan %+5.1f, true %+5.1f): %3zu matches, %3d consistent with one rotation of %+6.2f deg (pan error difference %+5.2f)\n",
+                      all_st[i].name.c_str(), a, deg(ka.pan_rad), tpa, b, deg(kb.pan_rad), tpb, dm.size(), n, deg(d), (kb.pan_rad * 180 / 3.14159265358979323846 - tpb) - (deg(ka.pan_rad) - tpa));
+          if (n >= 12) allres.push_back(deg(d));
+        }
+    }
+    if (!allres.empty()) {
+      double s = 0, ss = 0;
+      for (double v : allres) {
+        s += v;
+        ss += v * v;
+      }
+      std::printf("  %zu keyframe pairs: mean residual rotation %+.2f deg, rms %.2f deg\n", allres.size(), s / static_cast<double>(allres.size()), std::sqrt(ss / static_cast<double>(allres.size())));
+    }
+  }
+  if (have_truth) {  // --pair: what the true placement explains, keyframe pair by keyframe pair, and the pan offsets that would explain more
+    for (const std::pair<int, int>& wp : want_pairs)
+      for (const Row& r : rows) {
+        if (all_st[r.i].cs.station.id != static_cast<std::uint32_t>(wp.first) || all_st[r.j].cs.station.id != static_cast<std::uint32_t>(wp.second)) continue;
+        const twin::TruePair tp = twin::true_pair(st_truth[r.i], st_truth[r.j], mp.sweep.head_ahead_m);
+        std::printf("\nexplain %s -> %s: truth delta %+.1f alpha %+.1f len %.2f; estimate delta %+.1f alpha %+.1f\n", all_st[r.i].name.c_str(), all_st[r.j].name.c_str(),
+                    deg(tp.delta), deg(tp.cam_alpha), tp.cam_len, deg(r.pm.tv.delta), deg(r.pm.tv.alpha));
+        {  // the inlier matches of the keyframe pair with the most, and what the truth says of each
+          int bi = -1, bk = 0;
+          for (std::size_t k = 0; k < r.pm.used.size(); ++k)
+            if (r.pm.used[k].inliers > bi) {
+              bi = r.pm.used[k].inliers;
+              bk = static_cast<int>(k);
+            }
+          if (bi > 0) {
+            const PairMatch::Used& u = r.pm.used[static_cast<std::size_t>(bk)];
+            std::printf("  inlier matches of kf %d / kf %d (u, v in A; u, v in B; residual at the estimate and at the truth in mrad; depths at the truth):\n", u.ka, u.kb);
+            int shown = 0;
+            for (std::size_t q = 0; q < r.pm.pix.size() && shown < 14; ++q) {
+              if (r.pm.origin[q].ka != u.ka || r.pm.origin[q].kb != u.kb || q >= r.pm.tv.inlier.size() || !r.pm.tv.inlier[q]) continue;
+              const PixelMatch& px = r.pm.pix[q];
+              geom::CameraIntrinsics ca = scaled_cam(mp, px.wa, px.ha), cb = scaled_cam(mp, px.wb, px.hb);
+              geom::RayMatch m;
+              m.a = geom::ray_from_pixel(ca, px.ua, px.va, px.pan_a);
+              m.b = geom::ray_from_pixel(cb, px.ub, px.vb, px.pan_b);
+              const geom::detail::Eval e1 = geom::detail::eval(m, r.pm.tv.delta, r.pm.tv.alpha);
+              const geom::detail::Eval e0 = geom::detail::eval(m, tp.delta, tp.cam_alpha);
+              std::printf("    A (%4.0f,%4.0f) B (%4.0f,%4.0f)  est %+6.1f  truth %+7.1f   depth_a %+6.2f depth_b %+6.2f (unit t)\n", px.ua, px.va, px.ub, px.vb, 1000 * e1.d, 1000 * e0.d, e0.depth_a,
+                          e0.depth_b);
+              ++shown;
+            }
+          }
+        }
+        for (const PairMatch::Used& u : r.pm.used) {
+          int n0 = 0;
+          double rms0 = 0;
+          count_at_truth(mp, r.pm, tp.delta, tp.cam_alpha, &n0, &rms0, u.ka, u.kb);
+          int best = n0;
+          double ba = 0, bb = 0;
+          for (int ia = -12; ia <= 12; ++ia)
+            for (int ib = -12; ib <= 12; ++ib) {
+              int n = 0;
+              double rms = 0;
+              count_at_truth(mp, r.pm, tp.delta, tp.cam_alpha, &n, &rms, u.ka, u.kb, ia * 0.5 * 3.14159265358979323846 / 180.0, ib * 0.5 * 3.14159265358979323846 / 180.0);
+              if (n > best) {
+                best = n;
+                ba = ia * 0.5;
+                bb = ib * 0.5;
+              }
+            }
+          std::printf("  kf %d (pan %+.0f) / kf %d (pan %+.0f): %3d matches, %3d inliers at the estimate, %3d at the truth, %3d at the truth with pans moved by (%+.1f, %+.1f) deg\n", u.ka,
+                      deg(all_st[r.i].cs.rec.kf[static_cast<std::size_t>(u.ka)].pan_rad), u.kb, deg(all_st[r.j].cs.rec.kf[static_cast<std::size_t>(u.kb)].pan_rad), u.matches,
+                      u.inliers, n0, best, ba, bb);
+        }
+      }
+  }
+  if (!pic_dir.empty() && !want_pairs.empty()) {
+    make_dirs(pic_dir);
+    for (const std::pair<int, int>& wp : want_pairs)
+      for (const Row& r : rows) {
+        if (all_st[r.i].cs.station.id != static_cast<std::uint32_t>(wp.first) || all_st[r.j].cs.station.id != static_cast<std::uint32_t>(wp.second)) continue;
+        for (std::size_t rank = 0; rank < 2; ++rank)
+          draw_pair(dec, all_st[r.i], all_st[r.j], r.pm,
+                    pic_dir + "/pair-" + all_st[r.i].name + "-" + all_st[r.j].name + "-" + std::to_string(rank) + ".png", false, rank);
+      }
+  }
+  if (!pic_dir.empty() && want_pairs.empty()) {
     make_dirs(pic_dir);
     std::vector<std::size_t> ord(rows.size());
     for (std::size_t i = 0; i < ord.size(); ++i) ord[i] = i;

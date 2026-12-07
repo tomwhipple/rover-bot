@@ -118,7 +118,7 @@ SCENARIOS: "dict[str, dict[str, typing.Any]]" = {
 SCENARIOS["tour_a_lived"] = dict(SCENARIOS["tour_a"], world="doorway_lived")
 SCENARIOS["tour_b_lived"] = dict(SCENARIOS["tour_b"], world="doorway_lived")
 
-TWIN_CAMERA = {"slam_cam_height_mm": "267", "slam_cam_calibrated": "1", "slam_pan_lag_ms": "0", "slam_odom_profile": "twin"}
+TWIN_CAMERA = {"slam_cam_height_mm": "267", "slam_cam_calibrated": "1", "slam_pan_lag_ms": "10", "slam_pan_tau_ms": "190", "slam_odom_profile": "twin"}
 
 
 def read_pose(path):

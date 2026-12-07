@@ -129,6 +129,10 @@ struct KeyframeFeat {
   std::vector<KeyPointRec> pts;
   std::vector<unsigned char> desc;  // pts.size() * 32
   std::vector<int> strongest;       // indices of the strongest `screen_features` points, by response (set by StationRec::finish)
+  // Per point: the Hamming distance to the nearest OTHER point of this keyframe that is not at the same place (more than 10 px away),
+  // 255 when none (set by StationRec::finish). A point with a near twin in its own picture belongs to a repeated pattern (a tiled wall, a
+  // checkerboard, a row of identical posts): a match of it may be to any of the copies (docs/2026-12-07-match-truth.md).
+  std::vector<unsigned char> self_dist;
 };
 
 struct StationRec {
@@ -147,6 +151,15 @@ struct StationRec {
                         [&](int a, int b) { return k.pts[static_cast<std::size_t>(a)].response > k.pts[static_cast<std::size_t>(b)].response; });
       idx.resize(n);
       k.strongest = idx;
+      const std::size_t np = k.pts.size();
+      k.self_dist.assign(np, 255);
+      for (std::size_t i = 0; i < np; ++i)
+        for (std::size_t j = i + 1; j < np; ++j) {
+          if (std::fabs(k.pts[i].x - k.pts[j].x) < 10.0f && std::fabs(k.pts[i].y - k.pts[j].y) < 10.0f) continue;
+          const int d = hamming256(&k.desc[i * 32], &k.desc[j * 32]);
+          if (d < k.self_dist[i]) k.self_dist[i] = static_cast<unsigned char>(d);
+          if (d < k.self_dist[j]) k.self_dist[j] = static_cast<unsigned char>(d);
+        }
     }
   }
 };
@@ -165,6 +178,10 @@ struct StationMatchParams {
   double agree_m = 0.5, agree_deg = 10.0;
   double prior_sd_delta_rad = 0.17;  // the pose estimate's own opinion of a pair, for the near-planar case: generous (10 deg),
   double prior_sd_alpha_rad = 0.35;  // and 20 deg for the direction (it is 3 sd of a leg of a metre)
+  // A match whose point has a twin in its own picture about as similar as the match itself (self_dist <= factor * d + slack) is one of
+  // several equally good candidates: dropped (a factor of 0 switches it off).
+  double self_twin_factor = 1.5, self_twin_slack = 10.0;
+  int min_inlier_cells = 8;       // inliers must sit in at least this many distinct cells of the pictures (a row of corners on one pattern fits any motion along it)
   double length_lo_frac = 0.4, length_hi_frac = 2.0, length_slack_m = 0.4;  // the length scan around odometry's idea
   // The body's attitude from the IMU, times these (0 = leave it out, +1 = as measured, -1 = the other way round: the IMU's
   // axes are not known to be the body's, attitude.hpp). The mount's own (pitch, roll) is then the camera's relative to the
@@ -222,6 +239,8 @@ struct PairMatch {
   bool ok = false;
   const char* why = "";
   geom::TwoView tv;
+  int inlier_cells = 0;           // distinct 81-pixel cells (of the first station's keyframes) holding an inlier
+  int twin_dropped = 0;          // matches left out because their point has a twin in its own picture
   int raw_matches = 0;            // descriptor matches pooled over the keyframe pairs
   int unique_matches = 0;         // ... after clusters of matches at one place count once
   SweepVerdict sweep;
@@ -253,7 +272,15 @@ inline PairMatch match_pair(const StationRec& a, const StationRec& b, const Stat
       const geom::CameraIntrinsics ckb = keyframe_cam(p, kb);
       match_descriptors(ka.desc.data(), static_cast<int>(ka.pts.size()), kb.desc.data(), static_cast<int>(kb.pts.size()), p.desc, sc, &dm);
       if (dm.empty()) continue;
+      const bool twins = p.self_twin_factor > 0 && ka.self_dist.size() == ka.pts.size() && kb.self_dist.size() == kb.pts.size();
       for (const DescMatch& m : dm) {
+        if (twins) {
+          const double lim = p.self_twin_factor * static_cast<double>(m.dist) + p.self_twin_slack;
+          if (static_cast<double>(ka.self_dist[static_cast<std::size_t>(m.q)]) <= lim || static_cast<double>(kb.self_dist[static_cast<std::size_t>(m.t)]) <= lim) {
+            ++pm.twin_dropped;
+            continue;
+          }
+        }
         const KeyPointRec& pa = ka.pts[static_cast<std::size_t>(m.q)];
         const KeyPointRec& pb = kb.pts[static_cast<std::size_t>(m.t)];
         geom::RayMatch rm;
@@ -364,8 +391,22 @@ inline PairMatch match_pair(const StationRec& a, const StationRec& b, const Stat
       for (int i = 0; i < u.matches; ++i, ++k) u.inliers += pm.tv.inlier[k] ? 1 : 0;
     }
   }
+  if (pm.tv.inlier.size() == rays.size()) {  // how widely the inliers sit in the pictures: distinct 81-pixel cells of each keyframe (of A's side)
+    std::vector<unsigned> cells;
+    for (std::size_t i = 0; i < rays.size(); ++i) {
+      if (!pm.tv.inlier[i]) continue;
+      const int cx = static_cast<int>(pm.pix[i].ua / 81.0f), cy = static_cast<int>(pm.pix[i].va / 81.0f);
+      cells.push_back(static_cast<unsigned>(pm.origin[i].ka) * 4096u + static_cast<unsigned>(cy) * 64u + static_cast<unsigned>(cx));
+    }
+    std::sort(cells.begin(), cells.end());
+    pm.inlier_cells = static_cast<int>(std::unique(cells.begin(), cells.end()) - cells.begin());
+  }
   if (!pm.tv.ok) {
     pm.why = pm.tv.why;
+    return pm;
+  }
+  if (pm.inlier_cells < p.min_inlier_cells) {
+    pm.why = "inliers in too few places of the pictures";
     return pm;
   }
   // the sonar's check, at the lengths odometry allows

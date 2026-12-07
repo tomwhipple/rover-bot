@@ -87,6 +87,10 @@ struct KeyframeRule {
   double edge_margin_deg = 10.0;
   double window_deg = 8.0;
   std::int64_t pan_lag_ns = 0;  // CoreConfig::pan_lag_ns
+  // A head that trails its command by a first-order lag (the twin's servo, 0.2 s; the real head is a delay of 44 to 52 ms and has none) shows a
+  // pan that the delay alone gets wrong by up to 6 degrees where it turns round: the pan at a frame is the command (State's, after pan_lag_ns)
+  // run through p' = (c - p) / tau. 0 = no such lag (docs/2026-12-07-match-truth.md).
+  std::int64_t pan_tau_ns = 0;
 };
 
 // Picks the keyframes of a station from the frames that were taken during its sweep. Returns how many (at most
@@ -99,7 +103,7 @@ inline std::size_t choose_keyframes(const Station& st, const FrameInfo* frames, 
   std::vector<double> pan(n, std::nan(""));
   for (std::size_t i = 0; i < n; ++i) {
     double p = 0;
-    if (st.pan_at(frames[i].t_ns - rule.pan_lag_ns, &p)) pan[i] = p;
+    if (head_pan_at(st, frames[i].t_ns, rule.pan_lag_ns, rule.pan_tau_ns, &p)) pan[i] = p;
   }
   double lo = static_cast<double>(st.pan_min_deg), hi = static_cast<double>(st.pan_max_deg);
   double a = lo + rule.edge_margin_deg, b = hi - rule.edge_margin_deg;

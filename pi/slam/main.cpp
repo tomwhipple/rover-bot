@@ -84,6 +84,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   bool decode = true;
   bool frontend = true;
   int cv_threads = 2;
+  int pan_tau_ms = 0;       // slam_pan_tau_ms: the head's first-order lag, for the keyframes' pan
   bool imu = true;
   bool bus = true;
   bool pose = true;         // publish the pose on the bus (needs the bus)
@@ -217,6 +218,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->imu_dev = conf.at("slam_imu_dev");
   o->imu_addr = std::stoi(conf.at("slam_imu_addr"));
   o->cv_threads = std::stoi(conf.at("slam_cv_threads"));
+  o->pan_tau_ms = std::stoi(conf.at("slam_pan_tau_ms"));
   o->maps_dir = conf.at("slam_maps_dir");
   o->http_port = std::stoi(conf.at("slam_http_port"));
   o->keyframe_host = conf.at("slam_keyframe_host");
@@ -622,6 +624,7 @@ int main(int argc, char** argv) {
   parts.keep.keeper.map_id = o.map_id;
   parts.keep.keeper.pan_lag_ns = parts.map.config.pan_lag_ns;
   parts.keep.keeper.rule.pan_lag_ns = parts.map.config.pan_lag_ns;
+  parts.keep.keeper.rule.pan_tau_ns = static_cast<std::int64_t>(o.pan_tau_ms) * 1000000LL;
   parts.keep.keeper.cell_m = parts.map.config.cell_m;
   {
     std::FILE* bf = std::fopen("/proc/sys/kernel/random/boot_id", "r");
@@ -688,6 +691,8 @@ int main(int argc, char** argv) {
     mp.cam.tilt_rad = parts.core.camera.tilt_deg * kPi / 180.0;
     mp.cam.roll_rad = parts.core.camera.roll_deg * kPi / 180.0;
     mp.sweep.head_ahead_m = parts.map.config.head_ahead_m;
+    mp.sweep.pan_lag_ns = parts.map.config.pan_lag_ns;
+    mp.sweep.pan_tau_ns = static_cast<std::int64_t>(o.pan_tau_ms) * 1000000LL;
     parts.keep.live.corr.solve.head_ahead_m = parts.map.config.head_ahead_m;
   }
   // The camera's floor (--floor): rs-map's own colour decoder; off unless asked (docs/2026-12-06-floor-follower.md says why).

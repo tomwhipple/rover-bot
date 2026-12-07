@@ -185,7 +185,7 @@ class Corrector {
       a.implied.h = geom::wrap(gi.h + a.pm.tv.delta);
       // (a sonar-derived length is only used where the image geometry and the graph both say the stations are apart: the real pair
       // floor-02#0 / floor-03#0, 9 cm apart by the calibration board, got 1.45 m from a sweep comparison)
-      if (a.pm.tv.translation && !a.pm.tv.heading_only && !a.pm.tv.rotation_only && a.pm.sweep.lambda > 0 &&
+      if (a.pm.tv.translation && !a.pm.tv.heading_only && !a.pm.tv.rotation_only && a.pm.sweep.lambda > 0 && a.pm.sweep.length_decided &&
           std::hypot(rel.x, rel.y) >= cfg_.min_baseline_m) {
         const double cd = std::cos(a.pm.tv.delta), sd = std::sin(a.pm.tv.delta), h = cfg_.match.sweep.head_ahead_m;
         const Pose2 in_a{a.pm.sweep.lambda * std::cos(a.pm.tv.alpha) - (cd - 1.0) * h, a.pm.sweep.lambda * std::sin(a.pm.tv.alpha) - sd * h, 0};
