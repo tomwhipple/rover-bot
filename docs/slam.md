@@ -186,6 +186,11 @@ Odometry drifts. A pose graph over the stations is corrected by:
 After a correction the grid is redrawn from the stations' arcs and floor traces, which is why the
 stations keep them.
 
+*Status 2026-12-07 (#45): a truth harness (`make match-truth`, opt-in) judges the matcher on the twin: baseline 12 accepted of 96
+pairs, all wrong; after the head-pan model, horizon/self-twin/cells filters and an honest prior sd, 14 accepted, 11 good, 3 wrong,
+sd not yet honest, sonar length only when its margin is 60. Corrections stay off:
+[2026-12-07-match-truth.md](2026-12-07-match-truth.md).*
+
 *Status 2026-12-06 (second slice of #45, PR for `feat/45-station-matching`): the LIBRARY is built and tested, none of it
 is wired into `roverslam` yet. `match_geometry.hpp` (heading change and direction of the camera's move from matched
 rays, RANSAC, refusals), `station_match.hpp` (descriptor matching, screening, pair matching), `sweep_check.hpp` (the

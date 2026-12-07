@@ -40,7 +40,7 @@ def drive(scen, k, out, twin_args, slam_args, python):
     return subprocess.Popen(cmd, stdout=log, stderr=log)
 
 
-def match(scen, k, out, conf_set, match_args, binary):
+def match(scen, k, out, conf_set, match_args, binary, tag=""):
     run = out / ("%s-%d" % (scen, k))
     d = run / scen
     if not (d / "rec").is_dir():
@@ -53,11 +53,13 @@ def match(scen, k, out, conf_set, match_args, binary):
         lines += ["%s = %s" % tuple(kv.split("=", 1)) for kv in conf_set]
         conf = d / "slam.replay.conf"
         conf.write_text("\n".join(lines) + "\n")
-    tsv = out / ("%s-%d.tsv" % (scen, k))
+    tdir = out / tag if tag else out
+    tdir.mkdir(parents=True, exist_ok=True)
+    tsv = tdir / ("%s-%d.tsv" % (scen, k))
     cmd = [binary, "--conf", str(conf), "--all", "--truth", str(d / "truth.csv"), "--tsv", str(tsv), "--label", "%s-%d" % (scen, k), *match_args, str(d / "rec")]
-    r = subprocess.run(cmd, stdout=open(out / ("%s-%d.match.txt" % (scen, k)), "w"), stderr=subprocess.STDOUT)
+    r = subprocess.run(cmd, stdout=open(tdir / ("%s-%d.match.txt" % (scen, k)), "w"), stderr=subprocess.STDOUT)
     if r.returncode != 0:
-        print("slam-match failed on %s-%d (see %s)" % (scen, k, out / ("%s-%d.match.txt" % (scen, k))), file=sys.stderr)
+        print("slam-match failed on %s-%d (see %s)" % (scen, k, tdir / ("%s-%d.match.txt" % (scen, k))), file=sys.stderr)
         return None
     return tsv
 
@@ -73,6 +75,7 @@ def main():
     ap.add_argument("--conf-set", action="append", default=[])
     ap.add_argument("--match-arg", action="append", default=[])
     ap.add_argument("--no-drive", action="store_true")
+    ap.add_argument("--tag", default="", help="the tables go to OUTDIR/TAG/ and the summary to summary-TAG.txt (a variant of the matcher on the same corpus)")
     ap.add_argument("--slam-match", default=str(REPO / "build/roverslam/slam-match"))
     ap.add_argument("--python", default=sys.executable)
     ap.add_argument("--worst", type=int, default=8)
@@ -96,14 +99,14 @@ def main():
         print("driven in %.0f s" % (time.monotonic() - t0), file=sys.stderr)
     tsvs = []
     for s, k in todo:
-        t = match(s, k, out, args.conf_set, args.match_arg, args.slam_match)
+        t = match(s, k, out, args.conf_set, args.match_arg, args.slam_match, args.tag)
         if t is not None:
             tsvs.append(str(t))
     if not tsvs:
         print("no tables", file=sys.stderr)
         return 1
     r = subprocess.run([sys.executable, str(HERE / "match_truth_summary.py"), "--worst", str(args.worst), *tsvs], stdout=subprocess.PIPE, text=True)
-    (out / "summary.txt").write_text(r.stdout)
+    (out / (("summary-%s.txt" % args.tag) if args.tag else "summary.txt")).write_text(r.stdout)
     sys.stdout.write(r.stdout)
     return 0
 

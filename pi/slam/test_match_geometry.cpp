@@ -287,6 +287,7 @@ void test_planar_with_prior() {
     double d, a;
     truth_of(A, B, &d, &a);
     TwoViewParams p;
+    p.min_az_span_deg = 14.0;  // (the prior's mechanism is under test, on one wall's matches: the 60 degrees the matcher asks of a pair are not)
     p.has_prior = true;
     p.prior_delta = d + 0.01;  // a good gyro and a short leg: 0.6 degrees and 2 degrees off, gates of 1.7 and 7 degrees
     p.prior_alpha = a - 0.03;
@@ -340,7 +341,25 @@ void test_pure_noise() {
 
 }  // namespace
 
+// Matches on the horizon fit every motion (their constraint has z in every term): 40 of them plus 6 real ones must not make a pair
+// of 46 inliers, and with only horizon matches there is nothing to estimate.
+void test_horizon_band() {
+  Rnd r;
+  std::vector<RayMatch> ms;
+  for (int i = 0; i < 40; ++i) {
+    RayMatch m;
+    const double a = -0.8 + 1.6 * r.u(), b = a + 0.3 * (r.u() - 0.5);
+    m.a.x = std::cos(a); m.a.y = std::sin(a); m.a.z = 0.001;
+    m.b.x = std::cos(b); m.b.y = std::sin(b); m.b.z = -0.001;
+    ms.push_back(m);
+  }
+  const TwoView tv = estimate_two_view(ms);
+  check(!tv.ok, "horizon-only matches estimate nothing");
+  check(tv.n_leverage == 0, "no match has leverage", tv.n_leverage, 0);
+}
+
 int main() {
+  test_horizon_band();
   test_basic_and_statistics();
   test_small_baseline();
   test_weak_parallax();

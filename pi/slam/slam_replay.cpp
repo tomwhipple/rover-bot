@@ -401,6 +401,7 @@ int main(int argc, char** argv) {
       describer = make_orb_describer(500);
       KeyframeRule rule;
       rule.pan_lag_ns = map_config_from(opt.core).pan_lag_ns;
+      rule.pan_tau_ns = static_cast<std::int64_t>(std::stoi(conf.at("slam_pan_tau_ms"))) * 1000000LL;
       probe = std::make_unique<KeyframeProbe>(dec, describer.get(), rule, stdout);
       stations->set_listener(probe.get());
       opt.frame_tap = probe.get();

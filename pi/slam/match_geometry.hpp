@@ -104,8 +104,13 @@ struct TwoViewParams {
   double ray_sigma_rad = 0.0035;   // the noise of one ray (2 px of an ORB keypoint at f = 632), for the covariance
   int min_matches = 12;            // fewer matches than this: no estimate
   int min_inliers = 12;
+  double min_leverage = 0.06;      // matches with |a.z| + |b.z| under this (about 3.5 degrees of elevation each way) are left out: see estimate_two_view
   int iterations = 400;
-  double min_az_span_deg = 14.0;   // the inliers' azimuths (either view) must span this much
+  int min_iterations = 40;         // the adaptive stop never goes below this
+  // The inliers' azimuths (either view) must span this much. One keyframe is 54 degrees wide: 60 means inliers from at least two keyframes
+  // that look different ways (14 let a wall's matches, all from one picture, fix a motion: wrong by 14 to 24 degrees with a claimed sd
+  // of 2 on the twin, docs/2026-12-07-match-truth.md).
+  double min_az_span_deg = 60.0;
   double max_sd_delta_deg = 3.0;
   double max_sd_alpha_deg = 25.0;  // above this the direction of travel is not claimed
   double rot_share = 0.90;         // a rotation-only model with this share of the epipolar inliers: no parallax
@@ -130,6 +135,7 @@ struct TwoView {
   bool ok = false;
   const char* why = "";          // when not ok, the reason (a static string)
   int n_matches = 0, n_inliers = 0;
+  int n_leverage = 0;            // the matches left after the horizon band was set aside
   double delta = 0;              // heading of B minus heading of A, radians
   double sd_delta = 1;
   bool translation = false;      // alpha is claimed
@@ -344,8 +350,8 @@ inline bool ransac(const std::vector<RayMatch>& ms, const std::vector<char>* ski
           best->alpha = alpha;
           const double w = static_cast<double>(c) / static_cast<double>(pool.size());
           const double w2 = w * w;
-          if (w2 > 0.02 && w2 < 0.999) limit = std::min(limit, std::max(40, static_cast<int>(std::ceil(6.9 / -std::log(1.0 - w2)))));
-          else if (w2 >= 0.999) limit = std::min(limit, 40);
+          if (w2 > 0.02 && w2 < 0.999) limit = std::min(limit, std::max(p.min_iterations, static_cast<int>(std::ceil(6.9 / -std::log(1.0 - w2)))));
+          else if (w2 >= 0.999) limit = std::min(limit, p.min_iterations);
         }
       }
     }
@@ -458,9 +464,34 @@ inline int best_inliers(const std::vector<RayMatch>& ms, const TwoViewParams& p)
   return best;
 }
 
-// Estimate (delta, alpha) from matched rays. Refuses as TwoViewParams says.
+namespace detail {
+inline TwoView estimate_two_view_all(const std::vector<RayMatch>& ms, const TwoViewParams& p);
+}
+
+// Estimate (delta, alpha) from matched rays. Refuses as TwoViewParams says. Matches near the horizon (|a.z| + |b.z| under
+// min_leverage) are left out first: the constraint a . (t x R b) = 0 has a z factor in every term, so such a match fits EVERY
+// (delta, alpha) to within the noise and would be counted an inlier of whatever motion the others pick (a wall's band at the camera's
+// own height, a row of identical squares: 155 "inliers" for a motion 90 degrees wrong, docs/2026-12-07-match-truth.md). The result's
+// `inlier` has one entry per match given; the left-out ones are 0.
 inline TwoView estimate_two_view(const std::vector<RayMatch>& ms, const TwoViewParams& p = TwoViewParams()) {
-  using namespace detail;
+  if (p.min_leverage <= 0) return detail::estimate_two_view_all(ms, p);
+  std::vector<RayMatch> kept;
+  std::vector<std::size_t> idx;
+  for (std::size_t i = 0; i < ms.size(); ++i)
+    if (std::fabs(ms[i].a.z) + std::fabs(ms[i].b.z) >= p.min_leverage) {
+      kept.push_back(ms[i]);
+      idx.push_back(i);
+    }
+  TwoView r = detail::estimate_two_view_all(kept, p);
+  std::vector<char> full(ms.size(), 0);
+  for (std::size_t k = 0; k < r.inlier.size() && k < idx.size(); ++k) full[idx[k]] = r.inlier[k];
+  r.inlier.swap(full);
+  r.n_leverage = static_cast<int>(kept.size());
+  return r;
+}
+
+namespace detail {
+inline TwoView estimate_two_view_all(const std::vector<RayMatch>& ms, const TwoViewParams& p) {
   TwoView r;
   r.n_matches = static_cast<int>(ms.size());
   r.inlier.assign(ms.size(), 0);
@@ -539,6 +570,16 @@ inline TwoView estimate_two_view(const std::vector<RayMatch>& ms, const TwoViewP
             heading_only = true;
           }
         } else {
+          // Two motions fit the same matches and the prior picked one. The pair itself does not say which is right, so its heading is
+          // only as good as the prior's pick: the uncertainty carries the distance between the two solutions (on the twin the pick was
+          // wrong by 14 to 24 degrees with a claimed sd of 2: every one of those pairs is now refused as too uncertain).
+          // (decisive when the solutions are further apart than six of the prior's own sd: then only one of them is a possible answer
+          // for it, and the fit's sd is the honest one)
+          const double sep_delta = std::fabs(wrap(m.delta - m2.delta)), sep_alpha = std::fabs(wrap(m.alpha - m2.alpha));
+          if (sep_delta <= 6.0 * p.prior_sd_delta && sep_alpha <= 6.0 * p.prior_sd_alpha) {
+            extra_sd = 0.5 * sep_delta;
+            extra_sd_alpha = 0.5 * sep_alpha;
+          }
           if (pick2) m = m2;
           r.ambiguous = false;
           r.resolved_by_prior = true;
@@ -623,6 +664,7 @@ inline TwoView estimate_two_view(const std::vector<RayMatch>& ms, const TwoViewP
   r.ok = true;
   return r;
 }
+}  // namespace detail
 
 }  // namespace geom
 }  // namespace slam

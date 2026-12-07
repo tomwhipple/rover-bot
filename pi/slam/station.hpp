@@ -95,6 +95,28 @@ struct Station {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 };
 
+// The head's pan at boot time t_ns (degrees, positive left): State's pan before the lag, trailed by the first-order lag when
+// tau_ns > 0 (a head that follows its command with a time constant: the twin's servo). The one model of where the head really is,
+// for the keyframes' pan (keyframe.hpp) and the sonar's direction (sweep_check.hpp). False outside the sweep (more than 150 ms past
+// its ends).
+inline bool head_pan_at(const Station& st, std::int64_t t_ns, std::int64_t lag_ns, std::int64_t tau_ns, double* deg) {
+  if (tau_ns <= 0 || st.n_sweep < 2) return st.pan_at(t_ns - lag_ns, deg);
+  double p = 0;
+  if (!st.pan_at(st.sweep[0].t_ns, &p)) return false;
+  const std::int64_t t0 = st.sweep[0].t_ns + lag_ns;  // the first command's effect
+  const std::int64_t t_end = st.sweep[st.n_sweep - 1].t_ns + lag_ns + 150000000LL;
+  if (t_ns < t0 - 150000000LL || t_ns > t_end) return false;
+  const std::int64_t step = 5000000LL;
+  const double a = 1.0 - std::exp(-static_cast<double>(step) / static_cast<double>(tau_ns));
+  double c = 0;
+  for (std::int64_t t = t0; t < t_ns; t += step) {
+    if (!st.pan_at(t - lag_ns, &c)) c = p;
+    p += a * (c - p);
+  }
+  *deg = p;
+  return true;
+}
+
 struct StationConfig {
   double pan_sign = 1.0;  // MapConfig::pan_sign: +1, a rising applied pan turns the head to the left
   double rest_v = 0.03;   // m/s

@@ -225,9 +225,38 @@ void test_truth_pair() {
   check(std::fabs(tq.dx - 1.0) < 1e-9 && std::fabs(tq.dy) < 1e-9 && std::fabs(tq.delta - 3.14159265358979323846 / 2) < 1e-9, "the placement is in A's frame", tq.dx, 1.0);
 }
 
+// The head's pan model (one place for the keyframes and the sonar): a first-order head trails a step in the command, and a pure delay
+// does not; with no time constant the pan is State's, delayed.
+void test_head_pan_model() {
+  auto st = std::make_unique<Station>();
+  st->n_sweep = 100;  // the command steps from 0 to 40 degrees at t = 0.5 s, readings every 10 ms
+  for (int i = 0; i < 100; ++i) {
+    st->sweep[i].t_ns = static_cast<std::int64_t>(i) * 10000000LL;
+    st->sweep[i].pan_deg = i < 50 ? 0.0f : 40.0f;
+  }
+  double p = 0;
+  check(head_pan_at(*st, 600000000LL, 0, 0, &p) && std::fabs(p - 40.0) < 1e-6, "no time constant: State's pan", p, 40.0);
+  check(head_pan_at(*st, 600000000LL, 0, 190000000LL, &p), "inside the sweep");
+  check(p > 40.0 * (1 - std::exp(-0.1 / 0.19)) - 1.0 && p < 40.0 * (1 - std::exp(-0.1 / 0.19)) + 1.0, "100 ms after the step a 190 ms servo is 47 % there", p, 18.9);
+  check(!head_pan_at(*st, 5000000000LL, 0, 190000000LL, &p), "far outside the sweep: none");
+}
+
+// The sonar's preferred length is believed only with a margin: a wall's sweep fits at every shift along it (the real 0.09 m pair that
+// preferred 1.45 m by 30 points), so a flat score profile decides nothing.
+void test_length_needs_margin() {
+  SweepCheckParams sp;
+  check(sp.min_peak_margin > 30.0 && sp.min_peak_margin < 130.0, "the margin sits between the real false peak (30) and the twin's true ones (130 to 200)", sp.min_peak_margin, 60.0);
+  SweepVerdict v;
+  v.peak_margin = 30.0;
+  v.length_decided = v.peak_margin >= sp.min_peak_margin;
+  check(!v.length_decided, "a margin of 30 decides no length");
+}
+
 }  // namespace
 
 int main() {
+  test_head_pan_model();
+  test_length_needs_margin();
   test_truth_pair();
   test_hamming();
   test_descriptor_matching();

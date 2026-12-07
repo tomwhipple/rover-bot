@@ -51,6 +51,13 @@ struct SweepCheckParams {
   int min_points = 8;               // fewer judged points than this: inconclusive
   double lambda_lo = 0.05, lambda_hi = 6.0, lambda_step = 0.05;
   int max_readings = 120;           // a sweep is thinned to this many readings
+  // Where the head really pointed when a reading was taken (station.hpp head_pan_at): State's pan after the lag, trailed by the head's
+  // own time constant (0 = none). Without it a reading's direction is off by the rate times the lag: 3 degrees on the real head, 10 on the twin's.
+  std::int64_t pan_lag_ns = 0, pan_tau_ns = 0;
+  // The scan's preferred length is believed only when it beats every length 0.3 m or more away by this much (supported - 2 violated points).
+  // On the twin's truth the right lengths had margins of 130 to 200 and the wrong ones 5 to 19; the real floor-02#0 / floor-03#0 pair
+  // (0.09 m apart) preferred 1.45 m by 30: a wall's sweep fits at every shift along it (docs/2026-12-07-match-truth.md).
+  double min_peak_margin = 60.0;
 };
 
 struct SweepReading {
@@ -76,7 +83,12 @@ class SweepSet {
     const std::size_t stride = std::max<std::size_t>(1, (idx.size() + static_cast<std::size_t>(p.max_readings) - 1) / static_cast<std::size_t>(p.max_readings));
     for (std::size_t k = 0; k < idx.size(); k += stride) {
       const SweepSample& s = st.sweep[idx[k]];
-      const double pan = static_cast<double>(s.pan_deg) * kRad;
+      double pan_deg = static_cast<double>(s.pan_deg);
+      if (p.pan_lag_ns != 0 || p.pan_tau_ns != 0) {
+        double hp = 0;
+        if (head_pan_at(st, s.t_ns, p.pan_lag_ns, p.pan_tau_ns, &hp)) pan_deg = hp;
+      }
+      const double pan = pan_deg * kRad;
       const double r = static_cast<double>(s.range_cm) * 0.01;
       if (r < p.min_range_m) continue;
       SweepReading q;
@@ -111,6 +123,9 @@ struct SweepVerdict {
   // means the sweeps do not pick a length (near-identical views, a symmetric room), and then a length from here is an
   // artefact of the scan, not a measurement.
   double peak_margin = 0;
+  // The best length is a measurement (peak_margin >= SweepCheckParams::min_peak_margin) and not an artefact of the scan: callers that
+  // want a length from the sonar use it only then. The veto does not depend on it.
+  bool length_decided = false;
 };
 
 namespace sweep_detail {
@@ -205,6 +220,7 @@ inline SweepVerdict check_match(const SweepSet& A, const SweepSet& B, double del
   v.conclusive = true;
   v.violation = static_cast<double>(v.violated) / static_cast<double>(v.judged_at_best);
   v.veto = v.violation > p.veto_violation;
+  v.length_decided = v.peak_margin >= p.min_peak_margin;
   return v;
 }
 

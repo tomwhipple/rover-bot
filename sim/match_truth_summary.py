@@ -96,13 +96,30 @@ def summarise(rows, title, worst):
                 fnum(r["err_delta"]), fnum(r["true_alpha"]), r["est_alpha"], r["err_alpha"]))
 
 
+def keyframe_pans(paths):
+    """The keyframes' stamped pan against the true pan (the `.kf` file beside each table), when there is one."""
+    errs = []
+    for p in paths:
+        try:
+            with open(p + ".kf") as f:
+                errs += [fnum(r["err_pan"]) for r in csv.DictReader(f, delimiter="\t")]
+        except OSError:
+            pass
+    errs = [e for e in errs if not math.isnan(e)]
+    if errs:
+        print("== keyframes' stamped pan against the true pan: %d keyframes, mean error %+.2f deg, rms %.2f deg, worst %.1f deg, over 3 deg: %d ==" % (
+            len(errs), sum(errs) / len(errs), math.sqrt(sum(e * e for e in errs) / len(errs)), max(abs(e) for e in errs), sum(1 for e in errs if abs(e) > 3.0)))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("tsv", nargs="+")
     ap.add_argument("--by-run", action="store_true", help="also one summary per run label")
+    ap.add_argument("--accepted", action="store_true", help="also list every accepted pair with its numbers")
     ap.add_argument("--worst", type=int, default=6, help="list this many of the worst wrong accepts (default 6)")
     args = ap.parse_args()
     rows = read(args.tsv)
+    keyframe_pans(args.tsv)
     summarise(rows, "all %d tables" % len(args.tsv), args.worst)
     groups = collections.OrderedDict()
     for r in rows:
@@ -110,6 +127,16 @@ def main():
         groups.setdefault(key, []).append(r)
     for k, v in groups.items():
         summarise(v, k, 0)
+    if args.accepted:
+        print("== every accepted pair ==")
+        print("  %-16s %-5s %-7s %8s %9s %5s %8s %8s %5s %5s %5s %5s %5s %6s %6s %5s %s" % (
+            "run", "pair", "verdict", "true_d", "est_d", "sd", "err_d", "err_a", "inl", "uniq", "span", "rot", "2nd", "truth", "sonar", "cells", "wrong"))
+        for r in rows:
+            if r["verdict"] in ("full", "heading"):
+                print("  %-16s %-5s %-7s %8.1f %9.1f %5.1f %8.1f %8s %5s %5s %5s %5s %5s %6s %6s %5s %s" % (
+                    r["run"], r["A"].split("#")[-1] + ">" + r["B"].split("#")[-1], r["verdict"], fnum(r["true_delta"]), fnum(r["est_delta"]), fnum(r["sd_delta"]),
+                    fnum(r["err_delta"]), r["err_alpha"], r["inliers"], r["unique"], r["az_span"], r["rot_fraction"], r["second_inl"], r["truth_inl"],
+                    r["sonar_viol"] if r["sonar_conclusive"] == "1" else "-", r.get("cells", "-"), "WRONG" if wrong(r) else ""))
     if args.by_run:
         runs = collections.OrderedDict()
         for r in rows:
