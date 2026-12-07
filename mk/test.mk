@@ -153,6 +153,7 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	@build/test/test_keyframe_http
 	@build/test/test_breakaway
 	@build/test/test_breakaway_accept
+	@build/test/test_off_limits_accept
 	@build/test/test_match_geometry
 	@build/test/test_station_match
 	@build/test/test_pose_graph
