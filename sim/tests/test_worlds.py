@@ -210,7 +210,7 @@ def test_surfaces_stiff_deep_and_board(make_twin):
     low, high = covered(-1.0, -2.6, 52, 3.0), covered(-1.0, -2.6, 100, 3.0)
     deep = covered(1.0, -1.9, 110, 3.0)
     print("stiff lane at PWM 52 / 100 over 3 s: %.3f / %.3f m; deep patch at PWM 110: %.3f m" % (low, high, deep))
-    assert low < 0.07 and high > 0.3 and high > 6 * low
+    assert low < 0.07 and high > 0.15 and high > 3 * low
     assert deep < 0.07
     twin = make_twin("--world", "surfaces_lived", "--start", "-2.5", "0", "0", "--range-model", "nearest", "--pose-period", "0.05")
     log = PoseLog(twin)

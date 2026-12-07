@@ -48,8 +48,8 @@ def to_start(start, x, y):
 def main():
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
-    for rd in sys.argv[2:]:
-        rd = pathlib.Path(rd)
+    for rd_arg in sys.argv[2:]:
+        rd = pathlib.Path(rd_arg)
         res = json.load(open(rd / "result.json"))
         start = res["start"]
         occ, sur, stk = tiles(rd / "map"), tiles(rd / "map/surface"), tiles(rd / "map/stuck")

@@ -148,7 +148,7 @@ inline int stamp_surface(TileGrid& g, double x_m, double y_m, double heading_rad
   if (!detail::make_frame(g, x_m, y_m, heading_rad, -back, front, half, f)) return 0;
 
   const int sh = shift < 0 ? 0 : (shift > 6 ? 6 : shift);  // clamped to 0..6
-  const int n = static_cast<int>(value);
+  const int n = static_cast<int>(value);  // NOLINT(bugprone-signed-char-misuse): a layer byte, signed on purpose
   int count = 0;
   for (int cy = f.cy0; cy <= f.cy1; ++cy) {
     const double dy = (static_cast<double>(cy) + 0.5) * f.cell - f.y;
@@ -160,7 +160,7 @@ inline int stamp_surface(TileGrid& g, double x_m, double y_m, double heading_rad
       if (bx < -back || bx > front) continue;
       if (by < -half || by > half) continue;
 
-      const int old = static_cast<int>(g.get(cx, cy));
+      const int old = static_cast<int>(g.get(cx, cy));  // NOLINT(bugprone-signed-char-misuse)
       int target;
       if (old == 0) {
         target = n;  // no data yet: the cell takes the value at once, whatever the shift
@@ -174,11 +174,8 @@ inline int stamp_surface(TileGrid& g, double x_m, double y_m, double heading_rad
       // stored at the boundary.
       if (target > 127) target = 127;
       if (target < -127) target = -127;
-      if (target == old) {
-        ++count;  // already there: counted, and no call to add() to bump the tile's revision
-      } else if (g.add(cx, cy, target - old)) {
-        ++count;
-      }
+      // already there: counted, and no call to add() to bump the tile's revision
+      if (target == old || g.add(cx, cy, target - old)) ++count;
     }
   }
   return count;
@@ -239,7 +236,7 @@ inline int unstamp_stuck(TileGrid& g, double x_m, double y_m, double heading_rad
       const double by = -dx * f.sh + dyc;
       if (bx < -back || bx > front) continue;
       if (by < -half || by > half) continue;
-      const int old = static_cast<int>(g.get(cx, cy));
+      const int old = static_cast<int>(g.get(cx, cy));  // NOLINT(bugprone-signed-char-misuse)
       if (old <= 0) continue;
       if (g.add(cx, cy, -(old < amount ? old : amount))) ++count;
     }

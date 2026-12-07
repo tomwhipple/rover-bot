@@ -306,11 +306,11 @@ class GridPlanner {
       for (int cx = rect_.min_cx; cx <= rect_.max_cx; ++cx) {
         int c = 0;
         if (stuck_ != nullptr) {
-          const int s = stuck_->get(cx, cy);
+          const int s = stuck_->get(cx, cy);  // NOLINT(bugprone-signed-char-misuse)
           if (s > 0) c += (s * p_.stuck_cost_max + 63) / 127;
         }
         if (surface_ != nullptr) {
-          const int q = surface_->get(cx, cy);
+          const int q = surface_->get(cx, cy);  // NOLINT(bugprone-signed-char-misuse)
           c += q > 0 ? ((127 - q) * p_.surface_cost_max + 62) / 126 : p_.surface_unknown_cost;
         }
         extra_[index(cx, cy)] = static_cast<std::uint8_t>(c < 255 ? c : 255);
