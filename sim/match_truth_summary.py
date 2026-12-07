@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""The summary of the station matcher's truth table (docs/2026-12-07-match-truth.md).
+
+    match_truth_summary.py TSV [TSV ...] [--by-run] [--worst N]
+
+Each TSV is slam-match's `--tsv` output for one recording (a row per station pair, with the twin's truth columns). Prints, over all
+the rows given: how many pairs, how many the matcher refused (and by which gate), how many it accepted (full: heading and direction
+claimed; heading: heading only), and for the accepted ones the error of the heading change (and of the direction for the full ones)
+in degrees and in units of the claimed sd: the share within 2 sd and within 3 sd, the worst error, and how many are WRONG (a heading
+error over WRONG_DELTA_DEG, or a direction error over WRONG_ALPHA_DEG). The wrong direction of a full match is counted as a wrong
+accept even when the heading is right: the graph uses it. Standard library only.
+"""
+import argparse
+import collections
+import csv
+import math
+import sys
+
+WRONG_DELTA_DEG = 5.0
+WRONG_ALPHA_DEG = 20.0
+GOOD_DELTA_DEG = 3.0
+
+
+def fnum(s):
+    try:
+        v = float(s)
+    except (TypeError, ValueError):
+        return math.nan
+    return v
+
+
+def read(paths):
+    rows = []
+    for p in paths:
+        with open(p) as f:
+            for r in csv.DictReader(f, delimiter="\t"):
+                r["_file"] = p
+                rows.append(r)
+    return rows
+
+
+def wrong(r):
+    ed = abs(fnum(r["err_delta"]))
+    if ed > WRONG_DELTA_DEG:
+        return True
+    if r["verdict"] == "full" and abs(fnum(r["err_alpha"])) > WRONG_ALPHA_DEG:
+        return True
+    return False
+
+
+def good(r):
+    return abs(fnum(r["err_delta"])) <= GOOD_DELTA_DEG and (r["verdict"] != "full" or abs(fnum(r["err_alpha"])) <= WRONG_ALPHA_DEG)
+
+
+def share(vals, k):
+    vals = [v for v in vals if not math.isnan(v)]
+    if not vals:
+        return "n/a"
+    n = sum(1 for v in vals if abs(v) <= k)
+    return "%d of %d (%.0f %%)" % (n, len(vals), 100.0 * n / len(vals))
+
+
+def summarise(rows, title, worst):
+    print("== %s ==" % title)
+    n = len(rows)
+    if n == 0:
+        print("  no rows")
+        return
+    acc = [r for r in rows if r["verdict"] in ("full", "heading")]
+    full = [r for r in rows if r["verdict"] == "full"]
+    hd = [r for r in rows if r["verdict"] == "heading"]
+    print("  pairs %d: accepted %d (%.0f %%): full %d, heading only %d; refused %d" % (n, len(acc), 100.0 * len(acc) / n, len(full), len(hd), n - len(acc)))
+    gates = collections.Counter(r["why"] for r in rows if r["verdict"] == "refused")
+    for g, c in gates.most_common():
+        print("    refused by %-62s %d" % (g, c))
+    if acc:
+        ed = [fnum(r["err_delta_sd"]) for r in acc]
+        print("  accepted, heading: within 2 claimed sd %s, within 3 sd %s; worst %.1f deg" % (
+            share(ed, 2), share(ed, 3), max(abs(fnum(r["err_delta"])) for r in acc)))
+        print("    mean claimed sd %.2f deg, median |error| %.2f deg, rms error %.2f deg" % (
+            sum(fnum(r["sd_delta"]) for r in acc) / len(acc),
+            sorted(abs(fnum(r["err_delta"])) for r in acc)[len(acc) // 2],
+            math.sqrt(sum(fnum(r["err_delta"]) ** 2 for r in acc) / len(acc))))
+    if full:
+        ea = [fnum(r["err_alpha_sd"]) for r in full]
+        print("  accepted full, direction: within 2 claimed sd %s, within 3 sd %s; worst %.1f deg" % (
+            share(ea, 2), share(ea, 3), max(abs(fnum(r["err_alpha"])) for r in full)))
+    w = [r for r in acc if wrong(r)]
+    g = [r for r in acc if good(r)]
+    print("  accepted and WRONG (heading over %.0f deg, or direction over %.0f deg): %d of %d; accepted and good (heading within %.0f deg): %d" % (
+        WRONG_DELTA_DEG, WRONG_ALPHA_DEG, len(w), len(acc), GOOD_DELTA_DEG, len(g)))
+    if worst > 0:
+        for r in sorted(w, key=lambda q: -abs(fnum(q["err_delta"])))[:worst]:
+            print("    %-28s %s-%s %s: true %+.0f deg claimed %+.1f (sd %.1f) err %+.1f deg; direction true %+.0f est %s err %s" % (
+                r["run"], r["A"].split("#")[-1], r["B"].split("#")[-1], r["verdict"], fnum(r["true_delta"]), fnum(r["est_delta"]), fnum(r["sd_delta"]),
+                fnum(r["err_delta"]), fnum(r["true_alpha"]), r["est_alpha"], r["err_alpha"]))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("tsv", nargs="+")
+    ap.add_argument("--by-run", action="store_true", help="also one summary per run label")
+    ap.add_argument("--worst", type=int, default=6, help="list this many of the worst wrong accepts (default 6)")
+    args = ap.parse_args()
+    rows = read(args.tsv)
+    summarise(rows, "all %d tables" % len(args.tsv), args.worst)
+    groups = collections.OrderedDict()
+    for r in rows:
+        key = r["run"].rsplit("-", 1)[0]
+        groups.setdefault(key, []).append(r)
+    for k, v in groups.items():
+        summarise(v, k, 0)
+    if args.by_run:
+        runs = collections.OrderedDict()
+        for r in rows:
+            runs.setdefault(r["run"], []).append(r)
+        for k, v in runs.items():
+            summarise(v, k, 0)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

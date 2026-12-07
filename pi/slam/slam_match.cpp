@@ -22,6 +22,7 @@
 #include "mount_calibration.hpp"
 #include "orb_describer.hpp"
 #include "map_files.hpp"
+#include "match_truth.hpp"
 #include "../vision/cv.hpp"
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
 #include "tj_decoder.hpp"
@@ -50,7 +51,11 @@ const char* kUsage =
     "  --all                print every pair, not only those with some matches\n"
     "  --calibrate-mount    estimate the camera's pitch and roll from all the pairs (grid, RANSAC inliers), then match with them\n"
     "  --tilt-deg D, --roll-deg D   the mount's pitch (down positive) and roll to match with (default 0)\n"
-    "  --att-pitch S, --att-roll S  use the IMU's body attitude at each keyframe, times S (+1 as measured, -1 reversed, 0 not used)\n";
+    "  --att-pitch S, --att-roll S  use the IMU's body attitude at each keyframe, times S (+1 as measured, -1 reversed, 0 not used)\n"
+    "  --truth CSV          the twin's truth log of the (single) recording: every pair's row also gets the true relative pose\n"
+    "  --tsv FILE           write one row per station pair (all of them) to FILE, with the truth columns when --truth is given;\n"
+    "                       FILE.kf gets one row per keyframe with its pan against the true pan (needs --truth)\n"
+    "  --label TEXT         the run's name in the first column of the rows (default: the recording's)\n";
 
 bool draw_pair(GreyDecoder* dec, const Named& A, const Named& B, const PairMatch& pm, const std::string& path, bool inliers_only) {
   // the keyframe pair with the most inliers
@@ -131,8 +136,21 @@ int main(int argc, char** argv) {
   double tilt_deg = 0, roll_deg = 0, focal = 632.0;
   bool calibrate = false;
   double att_pitch = 0, att_roll = 0;
+  std::string truth_path, tsv_path, label;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
+    if (a == "--truth" && i + 1 < argc) {
+      truth_path = argv[++i];
+      continue;
+    }
+    if (a == "--tsv" && i + 1 < argc) {
+      tsv_path = argv[++i];
+      continue;
+    }
+    if (a == "--label" && i + 1 < argc) {
+      label = argv[++i];
+      continue;
+    }
     if (a == "--conf" && i + 1 < argc) conf_path = argv[++i];
     else if (a == "--pictures" && i + 1 < argc) pic_dir = argv[++i];
     else if (a == "--picture-pairs" && i + 1 < argc) pic_n = std::atoi(argv[++i]);
@@ -266,6 +284,44 @@ int main(int argc, char** argv) {
     double ms = 0;
   };
   std::vector<Row> rows;
+  twin::TruthLog truth;
+  const bool have_truth = !truth_path.empty() && truth.load(truth_path);
+  if (!truth_path.empty() && !have_truth) {
+    std::fprintf(stderr, "slam-match: cannot read the truth log %s\n", truth_path.c_str());
+    return 1;
+  }
+  std::FILE* tsv = nullptr;
+  std::FILE* kftsv = nullptr;
+  std::vector<twin::TruthRow> st_truth(all_st.size());
+  if (have_truth)
+    for (std::size_t i = 0; i < all_st.size(); ++i)  // the body is at rest from t_stop to t_end: the middle
+      st_truth[i] = truth.at(all_st[i].cs.station.t_stop_ns + (all_st[i].cs.station.t_end_ns - all_st[i].cs.station.t_stop_ns) / 2);
+  if (!tsv_path.empty()) {
+    tsv = std::fopen(tsv_path.c_str(), "w");
+    if (tsv == nullptr) {
+      std::fprintf(stderr, "slam-match: cannot write %s\n", tsv_path.c_str());
+      return 1;
+    }
+    std::fputs("run\tA\tB\ttrue_delta\ttrue_alpha\ttrue_len\ttrue_dx\ttrue_dy\todo_delta\todo_dx\todo_dy\tverdict\twhy\test_delta\tsd_delta\test_alpha\tsd_alpha\t"
+               "err_delta\terr_delta_sd\terr_alpha\terr_alpha_sd\traw\tunique\tinliers\taz_span\trot_fraction\tsecond_inl\t"
+               "sonar_conclusive\tsonar_viol\tsonar_violated\tsonar_judged\tsonar_len\tsonar_peak\tsonar_supported\n",
+               tsv);
+    if (have_truth) {
+      kftsv = std::fopen((tsv_path + ".kf").c_str(), "w");
+      if (kftsv != nullptr) std::fputs("run\tstation\tkf\tt_s\tstamped_pan\ttrue_pan\terr_pan\n", kftsv);
+    }
+  }
+  if (kftsv != nullptr) {
+    for (std::size_t i = 0; i < all_st.size(); ++i) {
+      const CollectedStation& cs = all_st[i].cs;
+      for (std::size_t k = 0; k < cs.t_ns.size(); ++k) {
+        const double tp = truth.at(cs.t_ns[k]).pan_deg;
+        std::fprintf(kftsv, "%s\t%s\t%zu\t%.3f\t%.2f\t%.2f\t%.2f\n", label.empty() ? all_st[i].rec.c_str() : label.c_str(), all_st[i].name.c_str(), k,
+                     static_cast<double>(cs.t_ns[k]) / 1e9, cs.pan_deg[k], tp, cs.pan_deg[k] - tp);
+      }
+    }
+    std::fclose(kftsv);
+  }
   std::printf("\n%-22s %-22s %6s %6s %5s  %-28s %-26s %-22s %s\n", "A", "B", "raw", "inl", "span", "delta B-A deg (sd)", "direction deg (sd)", "sonar", "verdict");
   for (std::size_t i = 0; i < all_st.size(); ++i) {
     for (std::size_t j = i + 1; j < all_st.size(); ++j) {
@@ -301,6 +357,37 @@ int main(int argc, char** argv) {
         std::printf("%-22s %-22s %6d %6d %5.0f  %-28s %-26s %-22s %s%s%s%s [%.0f ms]\n", A.name.c_str(), B.name.c_str(), pm.raw_matches, pm.tv.n_inliers,
                     pm.tv.az_span_deg, d, a, so, pm.ok ? "ACCEPT" : "refuse", pm.ok ? "" : ": ", pm.ok ? "" : pm.why, alt, r.ms);
       }
+      if (tsv != nullptr) {
+        const double nan = std::nan("");
+        twin::TruePair tp;
+        if (have_truth) tp = twin::true_pair(st_truth[i], st_truth[j], mp.sweep.head_ahead_m);
+        const bool tr = pm.tv.translation;
+        const char* verdict = !pm.ok ? "refused" : (tr ? "full" : "heading");
+        double ed = nan, eds = nan, ea = nan, eas = nan;
+        if (have_truth && pm.tv.n_inliers > 0) {
+          ed = deg(rover::slam::geom::wrap(pm.tv.delta - tp.delta));
+          eds = ed / deg(pm.tv.sd_delta);
+          if (tr) {
+            ea = deg(rover::slam::geom::wrap(pm.tv.alpha - tp.cam_alpha));
+            eas = ea / deg(pm.tv.sd_alpha);
+          }
+        }
+        std::fprintf(tsv, "%s\t%s\t%s\t", label.empty() ? A.rec.c_str() : label.c_str(), A.name.c_str(), B.name.c_str());
+        if (have_truth)
+          std::fprintf(tsv, "%.2f\t%.1f\t%.3f\t%.3f\t%.3f\t", deg(tp.delta), deg(tp.cam_alpha), tp.cam_len, tp.dx, tp.dy);
+        else
+          std::fputs("nan\tnan\tnan\tnan\tnan\t", tsv);
+        std::fprintf(tsv, "%.2f\t%.3f\t%.3f\t%s\t", deg(odo_delta), odx, ody, verdict);
+        std::string why = pm.ok ? (pm.tv.rotation_only ? "rotation_only" : pm.tv.heading_only ? "heading_only" : pm.tv.translation ? "" : "direction_unclaimed") : pm.why;
+        for (char& ch : why)
+          if (ch == '\t') ch = ' ';
+        std::fprintf(tsv, "%s\t", why.c_str());
+        std::fprintf(tsv, "%.2f\t%.2f\t%.1f\t%.1f\t%.2f\t%.2f\t%.1f\t%.1f\t", pm.tv.n_inliers > 0 ? deg(pm.tv.delta) : nan, deg(pm.tv.sd_delta), tr ? deg(pm.tv.alpha) : nan,
+                     tr ? deg(pm.tv.sd_alpha) : nan, ed, eds, ea, eas);
+        std::fprintf(tsv, "%d\t%d\t%d\t%.1f\t%.2f\t%d\t", pm.raw_matches, pm.unique_matches, pm.tv.n_inliers, pm.tv.az_span_deg, pm.tv.rot_fraction, pm.tv.second_inliers);
+        std::fprintf(tsv, "%d\t%.3f\t%d\t%d\t%.2f\t%.1f\t%d\n", pm.sweep.conclusive ? 1 : 0, pm.sweep.violation, pm.sweep.violated, pm.sweep.judged_at_best, pm.sweep.lambda,
+                     pm.sweep.peak_margin, pm.sweep.supported);
+      }
       if (same && (all || pm.raw_matches >= 12)) {
         const SweepVerdict at_odo = check_pose(A.cs.rec.sweep, B.cs.rec.sweep, odo_delta, odx, ody, mp.sweep);
         std::printf("    sonar at odometry's placement (B at %.2f, %.2f m, %+.0f deg in A's frame): %s, supported %d, violated %d\n", odx, ody, deg(odo_delta),
@@ -309,6 +396,7 @@ int main(int argc, char** argv) {
       rows.push_back(std::move(r));
     }
   }
+  if (tsv != nullptr) std::fclose(tsv);
   if (!pic_dir.empty()) {
     make_dirs(pic_dir);
     std::vector<std::size_t> ord(rows.size());

@@ -37,6 +37,21 @@ sim-test: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(_sim_pose_deps) ## the s
 explore-twin: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(ROVERD_BIN) $(ROVERSLAM_BIN) ## the explorer's long exploration runs on the twin (opt-in, by hand; EXPLORE_RUNS="names" picks some; output in build/explore-runs/)
 	PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 PYTHON=$(PY) ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)) sim/explore_matrix.sh build/explore-runs $(EXPLORE_RUNS)
 
+# Opt-in, by hand, not part of `make test`: the station matcher against the twin's truth (rover-bot#45, docs/2026-12-07-match-truth.md).
+# Drives each tour on the twin MATCH_RUNS times (real time, about a minute each, MATCH_JOBS side by side) into MATCH_OUT, matches every
+# station pair of every recording with slam-match --truth, and prints the table's summary. A recording already in MATCH_OUT is not
+# driven again: change the matcher, run again, and the same corpus is matched anew (MATCH_ARGS="--conf-set slam_pan_lag_ms=160 --no-drive").
+# Do not run it beside the gate (rover-bot#77).
+MATCH_OUT  ?= build/match-truth
+MATCH_RUNS ?= 3
+MATCH_JOBS ?= 4
+MATCH_SCENARIOS ?= tour_a_lived,tour_a,tour_b_lived,tour_b
+.PHONY: match-truth
+match-truth: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(ROVERD_BIN) $(ROVERSLAM_BIN) $(ROVERSLAM_BUILD)/.replay.stamp ## the station matcher against the twin's truth: a table of every station pair, and its summary (opt-in; MATCH_OUT, MATCH_RUNS, MATCH_SCENARIOS, MATCH_ARGS)
+	@if [ -n "$(_slam_cv)" ]; then cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-match >/dev/null; fi
+	PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
+	  $(PY) sim/match_truth.py $(MATCH_OUT) --runs $(MATCH_RUNS) --jobs $(MATCH_JOBS) --scenarios $(MATCH_SCENARIOS) $(MATCH_ARGS)
+
 roverd-test: _roverd_units $(_roverd_py)/robo_v1_pb2.py ## build roverd and run its unit tests, then its bus tests in parallel workers
 	$(ROVERD_BUILD)/roverd_units
 	$(call run_pytest,ROVERD_BIN=$(abspath $(ROVERD_BIN)) PYTHONPATH=$(abspath $(_roverd_py)) PYTHONDONTWRITEBYTECODE=1,pi/roverd/tests)
