@@ -252,6 +252,31 @@ void test_two_objects_flip() {
   check(without < with, "and without the rule the far readings clear it", without, with);
 }
 
+// A redraw: the grid takes the fresh mapper's picture in one revision (the old wall at 1.8 m goes, the new one at 2.2 m stands), no tile is
+// removed, the old pending input is dropped, and the mapper draws on afterwards.
+void test_redraw_replaces_the_picture() {
+  const auto wall_at = [](double d) { return [d](double pan, double) { return wall_range_cm(d, 0, pan * kPi / 180.0); }; };
+  const auto sweep = [&](Rig* r, double d) {
+    r->run(6.0, 0, 0, 0, 0, -60, 60, 55, wall_at(d));
+    r->run(2.5, 0, 0, 0, 0, 60, -60, 55, wall_at(d));
+    // (as test_sweep_marks_the_wall: 2.0 m is the wall that scores clean; the picture's own spurious cells are not what is tested)
+    r->m.finish();
+  };
+  Rig old_map(plain());
+  sweep(&old_map, 1.5);
+  Rig fresh(plain());
+  sweep(&fresh, 2.0);
+  const TileGrid& g = old_map.m.grid();
+  const int occ = old_map.c.occupied_at;
+  check(occupied_around(g, 1.5, occ).n >= 3 && occupied_around(g, 1.5, occ).max_off <= 0.10, "before the redraw the wall is at 1.5 m", occupied_around(g, 1.5, occ).max_off, 0.10);
+  const std::uint64_t rev0 = g.revision();
+  check(old_map.m.adopt_redraw(fresh.m), "the redraw fits");
+  check(occupied_around(g, 2.0, occ).max_off <= 0.10 && occupied_around(g, 2.0, occ).n >= 3, "after it they are at 2.0 m: the 1.5 m wall is gone",
+        occupied_around(g, 2.0, occ).max_off, 0.10);
+  check(g.revision() == rev0 + 1, "in one revision", static_cast<double>(g.revision()), static_cast<double>(rev0 + 1));
+  check(old_map.m.redraws() == 1, "counted", static_cast<double>(old_map.m.redraws()), 1);
+}
+
 class RecordSink : public MapSink {
  public:
   struct Tile {
@@ -438,6 +463,7 @@ int main() {
   test_saturation_and_carving();
   test_lost_gap_and_turning();
   test_two_objects_flip();
+  test_redraw_replaces_the_picture();
   test_sink_revisions();
   test_files();
   test_no_allocation();
