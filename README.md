@@ -119,7 +119,8 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   [docs/2026-12-06-map-on-the-bus.md](docs/2026-12-06-map-on-the-bus.md)). `roverslam --explore` (#46, twin only so far; off
   unless given, never from `rover.conf`) takes control as an agent and explores a room by itself; `make explore-twin` runs the
   twin's long exploration runs by hand ([docs/2026-12-06-explorer-twin.md](docs/2026-12-06-explorer-twin.md): the rules and their
-  numbers, the runs, what the first real-floor run needs). It also finds stations (the body still,
+  numbers, the runs, what the first real-floor run needs; [docs/2026-12-06-explorer-twin-fidelity.md](docs/2026-12-06-explorer-twin-fidelity.md):
+  the twin's simulated gyro and true pose for `roverslam --sim-sensors` (twin only), the `*_lived` worlds, the three matrices). It also finds stations (the body still,
   the head sweeping wide), keeps five keyframes at each with ORB descriptors, serves their JPEGs on port 8081, and
   saves the map under `/var/lib/rover/maps` (`make pull-maps` copies it to the lab server); a start is a new map
   unless `--continue-map` ([docs/2026-12-06-stations-keyframes-saving.md](docs/2026-12-06-stations-keyframes-saving.md);

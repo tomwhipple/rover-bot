@@ -369,7 +369,7 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
         conf_path.write_text("".join("%s = %s\n" % kv for kv in slam_drive.TWIN_CAMERA.items()))
         slam_env["ROVER_CONF"] = str(conf_path)
         bx = box if box is not None else box_in_start_frame(start)
-        args = [roverslam, "--no-record", "--require-bus", "--no-imu", "--url", "http://127.0.0.1:%d/mast.mjpg" % http,
+        args = [roverslam, "--no-record", "--no-save", "--require-bus", "--no-imu", "--url", "http://127.0.0.1:%d/mast.mjpg" % http,
                 "--bus-connect", "tcp/127.0.0.1:%d" % zport, "--status", "0", "--map-full", "8",
                 "--explore", "--explore-exit", "--explore-box", ",".join("%.3f" % v for v in bx),
                 "--explore-time", "100000", "--explore-trace", str(out / "trace.csv"), "--map-dump", str(out / "map")]
