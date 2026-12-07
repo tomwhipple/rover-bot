@@ -16,6 +16,9 @@ HERE = pathlib.Path(__file__).resolve().parent
 SIM = HERE.parent
 REPO = SIM.parent
 TWIN = SIM / "rover_twin.py"
+# The most wall-clock time any wait on the twin may take beyond what its simulated seconds need: a ceiling for a
+# twin that has stopped, never a measurement (rover-bot#77: the twin runs in real time, and a busy host slows it).
+WALL_CEILING_S = 120.0
 
 
 def core_lib(tmp_factory):
@@ -53,7 +56,9 @@ class Twin:
         self.pose_file = tmp_path / "pose.json"
         cmd = [sys.executable, str(TWIN), "--lib", lib, "--dump-pose-file", str(self.pose_file), *extra]
         if not render:
-            cmd.append("--no-render")
+            # No camera, so no frames to stamp: let the twin make up all the simulated time a busy machine made it
+            # miss, so that the test's limits, in simulated seconds (sim_s), are the rover's and not the host's.
+            cmd += ["--no-render", "--max-catchup", "30"]
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                      env={**os.environ, **(env or {})})
         assert self.proc.stdout is not None and self.proc.stderr is not None
@@ -65,6 +70,7 @@ class Twin:
         self.pty, self.http_port = m.group(1), int(m.group(2))
         self.fd = os.open(self.pty, os.O_RDWR | os.O_NOCTTY)
         self.lines = []  # (monotonic, payload, checksum_ok)
+        self.sim_ms = 0  # the firmware's clock, from its latest state line: simulated milliseconds
         self.lock = threading.Lock()
         self.alive = True
         self.t = threading.Thread(target=self._read, daemon=True)
@@ -87,6 +93,8 @@ class Twin:
                     ok = checksum(m.group(1).decode()) == m.group(2).decode()
                     with self.lock:
                         self.lines.append((now, m.group(1).decode(), ok))
+                        if ok and m.group(1).startswith(b"T "):
+                            self.sim_ms = int(m.group(1).split()[1])
 
     def send(self, payload):
         os.write(self.fd, frame(payload))
@@ -106,9 +114,32 @@ class Twin:
                 time.sleep(0.05)
         raise TimeoutError
 
+    @property
+    def sim_s(self):
+        """The twin's time, in simulated seconds (the firmware's own clock)."""
+        return self.sim_ms / 1000.0
+
+    def sim_sleep(self, seconds):
+        """Waits `seconds` of the twin's simulated time, not of the wall clock's: a busy machine makes the twin slower,
+        not the rover's timeouts and coasting longer. The wall clock only bounds it (a twin that has stopped)."""
+        end = self.sim_s + seconds
+        ceiling = time.monotonic() + WALL_CEILING_S + 20 * seconds
+        while self.sim_s < end:
+            assert time.monotonic() < ceiling, "the twin's clock stopped at %.1f s (waiting for %.1f)" % (self.sim_s, end)
+            time.sleep(0.005)
+
+    def wait_until(self, cond, what, wall_s=WALL_CEILING_S):
+        """Polls `cond` until it holds; the wall clock bounds it generously, it is not what the test measures."""
+        end = time.monotonic() + wall_s
+        while not cond():
+            assert time.monotonic() < end, "gave up waiting for " + what
+            time.sleep(0.01)
+
     def drive_for(self, left, right, seconds, until=None):
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
+        """Drives for `seconds` of simulated time, or until `until()` holds (returns True); False if the time ran out."""
+        end = self.sim_s + seconds
+        ceiling = time.monotonic() + WALL_CEILING_S + 20 * seconds
+        while self.sim_s < end and time.monotonic() < ceiling:
             self.drive(left, right)
             time.sleep(0.05)
             if until and until():
@@ -127,11 +158,17 @@ class Twin:
 
     def hello(self):
         """The firmware's hello line as a dict of its numbers: pwm_max, slow_cm, creep_cm, ..."""
+        with self.lock:
+            n = len(self.lines)
         self.send("?")
-        time.sleep(0.3)
+
+        def answered():
+            with self.lock:
+                return any(p.startswith("H ") and ok for _, p, ok in self.lines[n:])
+
+        self.wait_until(answered, "the hello line")
         with self.lock:
             hs = [p for _, p, ok in self.lines if p.startswith("H ") and ok]
-        assert hs, "no hello line"
         return {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", hs[-1])}
 
     def close(self):
@@ -229,8 +266,7 @@ def make_twin(lib, tmp_path):
 
 
 def test_hello(twin):
-    twin.send("?")
-    time.sleep(0.3)
+    twin.hello()
     with twin.lock:
         hs = [p for _, p, ok in twin.lines if p.startswith("H rover") and ok]
     assert hs
@@ -238,11 +274,12 @@ def test_hello(twin):
 
 
 def test_state_lines(twin):
-    time.sleep(1.5)
+    twin.sim_sleep(1.5)
     with twin.lock:
         ts = [(t, p) for t, p, ok in twin.lines if p.startswith("T ") and ok]
     assert len(ts) >= 15
-    gaps = [b[0] - a[0] for a, b in zip(ts[-12:], ts[-11:])]
+    # the period of the firmware's state lines is its own clock's (the twin steps the missed time in bursts on a busy host)
+    gaps = [(int(b[1].split()[1]) - int(a[1].split()[1])) / 1000.0 for a, b in zip(ts[-12:], ts[-11:])]
     assert 0.03 < sum(gaps) / len(gaps) < 0.07
     st = twin.last_t()
     assert st["mv"] == 11800 and st["flags"] == 0 and st["pan"] == 0
@@ -258,9 +295,9 @@ def test_forward_and_timeout(twin):
     st = twin.last_t()
     assert st["left"] == 100 and st["right"] == 100 and st["flags"] & 1
     # stream stops: firmware timeout stops the motors, the rover comes to rest
-    time.sleep(1.0)
+    twin.sim_sleep(1.0)
     pa = twin.wait_pose()
-    time.sleep(0.5)
+    twin.sim_sleep(0.5)
     pb = twin.wait_pose()
     assert abs(pb["x"] - pa["x"]) < 0.01
     st = twin.last_t()
@@ -297,7 +334,7 @@ def test_slows_and_creeps_into_the_wall_allows_reverse(make_twin, level):
     # in the open: the speed over the span, then the command stream ends and the rover coasts to rest
     log = PoseLog(twin)
     assert twin.drive_for(cmd, cmd, 30, until=lambda: twin.pose()["x"] >= SPEED_SPAN_M[1])
-    time.sleep(1.5)
+    twin.sim_sleep(1.5)
     poses = log.stop()
     t_pass = t_at_x(poses, SPEED_SPAN_M[1])
     speed = (SPEED_SPAN_M[1] - SPEED_SPAN_M[0]) / (t_pass - t_at_x(poses, SPEED_SPAN_M[0]))
@@ -321,7 +358,7 @@ def test_slows_and_creeps_into_the_wall_allows_reverse(make_twin, level):
     assert twin.drive_for(cmd, cmd, 40, until=at_the_wall)
     twin.drive_for(cmd, cmd, 1.0)
     twin.send("S")
-    time.sleep(0.4)
+    twin.sim_sleep(0.4)
     p = twin.wait_pose()
     # wall inner face at 2.5 m, sensor on the head 0.135 m ahead of centre
     assert p["x"] > 2.5 - 0.135 - 0.10
@@ -339,7 +376,7 @@ def test_slows_and_creeps_into_the_wall_allows_reverse(make_twin, level):
     # reverse is not capped
     twin.drive_for(-100, -100, 1.0)
     p2 = twin.wait_pose()
-    # About 0.2 m in a second of wall-clock time; the margin allows for a loaded machine.
+    # About 0.2 m in a second of simulated time.
     assert p2["x"] < p["x"] - 0.1
 
     # the cap scales both wheels by one factor: the larger wheel gets the cap, the other follows
@@ -487,10 +524,10 @@ def test_bin_window_matches_the_head_sweep(make_twin):
     real one was (centre -5 degrees)."""
     twin = make_twin("--model", str(BIN_MODEL), "--pose-period", "0.02")
     twin.send("P -60")
-    time.sleep(2.5)
+    twin.sim_sleep(2.5)
     log = PoseLog(twin)
     twin.send("P 60")
-    time.sleep(2.5)
+    twin.sim_sleep(2.5)
     poses = log.stop()
     sweep = [(p["pan_deg"], p["range_cm"]) for p in poses if -62 < p["pan_deg"] < 62]
     assert len(sweep) > 40
@@ -519,22 +556,24 @@ def test_pivot_directions(twin):
 
 def test_pan(twin):
     twin.send("P 60")
-    time.sleep(1.5)
+    twin.sim_sleep(1.5)
     assert twin.last_t()["pan"] == 60
     assert abs(twin.wait_pose()["pan_deg"] - 60) < 3
     twin.send("P -60")
-    time.sleep(0.5)
+    twin.sim_sleep(0.5)
     assert 20 < twin.last_t()["pan"] < 40, "the pan moves at a limited rate"
-    time.sleep(2.5)
+    twin.sim_sleep(2.5)
     assert abs(twin.wait_pose()["pan_deg"] + 60) < 3
 
 
 def test_bad_checksum_flag(twin):
     os.write(twin.fd, b"$V 100 100 1*00\n")
-    time.sleep(0.3)
-    with twin.lock:
-        flags = [int(p.split()[7]) for _, p, ok in twin.lines if p.startswith("T ")]
-    assert any(f & 16 for f in flags)
+
+    def flagged():
+        with twin.lock:
+            return any(int(p.split()[7]) & 16 for _, p, ok in twin.lines if p.startswith("T "))
+
+    twin.wait_until(flagged, "the bad-checksum flag in a state line")
     assert twin.wait_pose()["left_pwm"] == 0
 
 
@@ -549,8 +588,7 @@ def test_reopen_slave(twin):
     twin.t.start()
     n = len(twin.lines)
     twin.send("?")
-    time.sleep(0.5)
-    assert any(p.startswith("H ") for _, p, _ in twin.lines[n:])
+    twin.wait_until(lambda: any(p.startswith("H ") for _, p, _ in twin.lines[n:]), "the hello line after the pty was reopened")
 
 
 def read_part(resp):
