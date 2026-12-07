@@ -249,6 +249,9 @@ def check_schema_rules(run):
     # at most one revision a second
     inc = [(p[0].header.source_time_ns, rev) for rev, base, full, p in sets if not full]
     gaps = [(b - a) / 1e9 for (a, _), (b, _) in zip(inc, inc[1:])]
+    # (the batch put as roverslam ends is the shutdown's flush, whatever the time since the one before; whether it has
+    # any changed tile depends on the last second's readings, so its gap is not held to the rate)
+    gaps = gaps[:-1]
     assert not gaps or min(gaps) >= 0.9, "incremental revisions %.2f s apart" % min(gaps)
     # a full map every FULL_PERIOD_S (the first is the first map)
     fulls = [p[0].header.source_time_ns for rev, base, full, p in sets if full]
