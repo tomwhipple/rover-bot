@@ -300,6 +300,34 @@ void test_pivot_and_square() {
   check(cov_ok(r.f), "covariance fine after the square");
 }
 
+// A resting body (wheels not driven) whose camera reads the head's pan as a turn and a drive: the twin's tour_a without the gyro moved the
+// heading 8 to 12 degrees in a second at a stop. The rest lock keeps the body where it is; off, the same input moves it.
+void test_rest_lock_holds_a_resting_body_under_a_panning_head() {
+  for (int lock = 0; lock < 2; ++lock) {
+    OdomConfig c = OdomConfig::twin();
+    if (lock == 0) c.rest_lock_s = 0;
+    Rig r(c);
+    r.drive(1.0, 0, 0);  // at rest, then the head sweeps: the fits say a turn of 0.04 rad a frame and 6 mm backwards
+    for (int i = 0; i < 40; ++i) {
+      OdomIn in = r.input(0, 0);
+      in.have_prev = true;
+      in.floor_valid = true;
+      in.floor_fwd_m = -0.006;
+      in.floor_turn_rad = 0.04;
+      in.floor_inliers = 60;
+      in.floor_quality = 0.9;
+      in.far_valid = true;
+      in.far_turn_rad = 0.04;
+      in.pan_valid = true;
+      in.pan_change_rad = 0.0;  // (the pan constants are wrong for this input on purpose: none of it is taken out)
+      r.f.step(in, &r.out);
+      r.t += static_cast<std::int64_t>(r.dt * 1e9);
+    }
+    if (lock == 1) check(std::fabs(r.out.heading) < 0.05, "a resting body's heading stays under a panning head (rest lock)", r.out.heading, 0);
+    else check(std::fabs(r.out.heading) > 0.2, "(the same input moves it without the lock)", r.out.heading, 0.2);
+  }
+}
+
 void test_learns_wrong_gains() {
   // The prior says 0.07 and 0.8; the plant has 0.11 and 0.5 at one PWM: the speed is right within a second or two.
   Rig r;
@@ -744,6 +772,7 @@ int main() {
   test_prediction_independent_of_state_cuts();
   test_pose_follows_a_drive();
   test_pivot_and_square();
+  test_rest_lock_holds_a_resting_body_under_a_panning_head();
   test_learns_wrong_gains();
   test_surface_change_settles();
   test_wheel_mismatch_is_a_gain_difference();

@@ -184,6 +184,8 @@ struct OdomConfig {
   // The flags.
   double stuck_floor_speed = 0.04;   // m/s: a floor fit slower than this counts as not moving, for STUCK (real floor-03 stall, head just stopped: fits of 17 to 48 mm/s)
   double stuck_floor_turn = 0.03;    // rad/s
+  double rest_lock_s = 0.4;          // wheels undriven this long with the model at rest: the camera cannot move the body (0 = off)
+  double rest_lock_v = 0.01, rest_lock_w = 0.05;  // m/s, rad/s: "at rest" for that
   double stuck_min_volts = 1.2;     // wheels driven: the larger side's volts over this (PWM about 40 at 11.8 V; the real rover drives at PWM 52)
   double stuck_rms_unsure_px = 0.35; // a floor fit with a residual over this says nothing about the body for STUCK
   double stuck_decay = 0.5;         // a frame that breaks the stuck conditions takes this many frames' time off the count (real floor: fits flicker)
@@ -301,7 +303,7 @@ class OdometryFilter {
     init_ = false;
     v_prev_ = w_prev_ = pv_prev_ = pw_prev_ = pc_prev_ = 0;
     flags_ = 0;
-    stuck_s_ = off_s_ = steady_s_ = prev_model_v_ = drive_s_ = 0;
+    stuck_s_ = off_s_ = steady_s_ = prev_model_v_ = drive_s_ = rest_s_ = 0;
     moving_frames_ = slip_frames_ = slip_ok_frames_ = vision_missing_ = steady_ = 0;
     for (int i = 0; i < kMeasCount; ++i) refused_[i] = 0;
   }
@@ -333,7 +335,14 @@ class OdometryFilter {
 
     const bool turning_gyro = in.gyro_valid && std::fabs(in.gyro_turn_rad - x_[kBias] * dt) > 0.004;
     turning_gyro_ = turning_gyro;
-    still_ = in.have_prev && in.no_motion && !turning_gyro;
+    // A body whose wheels have not been driven for rest_lock_s and which the model has at rest does not move: the camera's evidence
+    // (the head's pan reads as a turn and a drive in the floor fit and the far field, whatever the pan constants) is not let move it
+    // (the twin's tour_a without the gyro: 8 to 12 degrees of heading in a second at a stop; docs/2026-12-06-rest-lock.md). The gyro,
+    // when it has one, still ends it: a push or a turn it feels is not locked out.
+    const bool model_at_rest = !driven_ && std::fabs(x_[kV]) < cfg_.rest_lock_v && std::fabs(x_[kW]) < cfg_.rest_lock_w;
+    rest_s_ = model_at_rest ? rest_s_ + dt : 0.0;
+    const bool rest_locked = cfg_.rest_lock_s > 0 && rest_s_ >= cfg_.rest_lock_s && !turning_gyro;
+    still_ = (in.have_prev && in.no_motion && !turning_gyro) || rest_locked;
     // "Nearly still": the front end's still flag flickers at the noise floor when the body is held (sub-mm
     // fits); a fit of under stuck_floor_speed, turning less than stuck_floor_turn, counts for the stuck test.
     // While the head pans, the floor fit (taken out of the head's turn, camera_updates) is a body measurement
@@ -890,6 +899,7 @@ class OdometryFilter {
   double pv_prev_ = 0, pw_prev_ = 0;  // their variances after the last frame
   double pc_prev_ = 0;                // the head's turn over the frame before
   std::uint32_t flags_ = 0, events_ = 0, used_ = 0, gated_ = 0;
+  double rest_s_ = 0;
   bool driven_ = false, still_ = false, nearly_still_ = false, hold_ = false, head_moving_ = false, turning_gyro_ = false;
   double drive_s_ = 0;                // how long the wheels have been driven without a break
   double pred_v_ = 0, model_v_ = 0, meas_v_ = 0, ratio_ = 0;
