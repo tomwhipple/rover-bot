@@ -91,6 +91,17 @@ build/test/test_frontier_accept: pi/slam/test_frontier_accept.cpp $(SLAM_HEADERS
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
+# The surface layer (pi/slam/surface_layer.hpp, rover-bot#44): its own test, and an acceptance test written from
+# the brief alone (a brute-force reference of the body and the front strip, the blend rule for every value).
+# The acceptance test also runs under -fsanitize=float-cast-overflow: a pose at 1e12 m must not overflow an int.
+build/test/test_surface_layer: pi/slam/test_surface_layer.cpp pi/slam/surface_layer.hpp pi/vision/grid.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+build/test/test_surface_layer_accept: pi/slam/test_surface_layer_accept.cpp pi/slam/surface_layer.hpp pi/vision/grid.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -fsanitize=float-cast-overflow -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
 build/test/test_map_store: pi/slam/test_map_store.cpp pi/slam/map_store.hpp pi/slam/map_files.hpp pi/slam/crc32.hpp pi/vision/grid.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
@@ -124,7 +135,7 @@ build/test/test_match_geometry build/test/test_station_match build/test/test_pos
 	@mkdir -p $(@D)
 	$(CXX) $(MATCH_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_match_geometry build/test/test_station_match build/test/test_pose_graph build/test/test_explorer build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http
+SLAM_TESTS := build/test/test_match_geometry build/test/test_station_match build/test/test_pose_graph build/test/test_explorer build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http
 
 # Stations (the rule), keyframes (the choice), the saved map's directory (a kill test inside), the station and keyframe
 # messages (`--emit` is what sim/tests/test_station_wire.py checks against robo-control's classes: sim-test builds it first)
