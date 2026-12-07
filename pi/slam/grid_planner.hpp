@@ -242,7 +242,7 @@ class GridPlanner {
     const double self2 = p_.self_free_m * p_.self_free_m;
     for (int cy = rect_.min_cy; cy <= rect_.max_cy; ++cy) {
       for (int cx = rect_.min_cx; cx <= rect_.max_cx; ++cx) {
-        const int v = static_cast<int>(grid.get(cx, cy));
+        const int v = grid.get(cx, cy) + 0;  // an int expression: the log-odds are a signed byte, not a character
         std::uint8_t c;
         if (v >= p_.occupied_min) c = kOcc;
         else if (v <= p_.free_max) c = kFree;
