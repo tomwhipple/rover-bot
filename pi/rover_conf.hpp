@@ -27,7 +27,7 @@ inline Conf defaults() {
           // roverslam. The three text settings are the only ones that are not whole numbers.
           {"slam_stream_url", ""},          // "" = http://127.0.0.1:<stream_port>/mast.mjpg
           {"slam_imu_dev", "/dev/i2c-3"},   // the IMU's I2C device: its own software bus on GPIO4 and GPIO17 (pi/board-imu.sh, #43)
-          {"slam_imu_poll_ms", "4"},        // how often the reader polls the hub, ms; never above the report interval (a software bus busy-waits per bit; 10 was tried on the rover on 2026-12-07 and the hub reset itself at motor starts)
+          {"slam_imu_poll_ms", "4"},        // how often the reader polls the hub, ms; never above the report interval (a software bus busy-waits per bit; 10 was tried on the rover on 2026-12-07: little saved; hub resets at motor starts happened at 10 and at 4)
           {"slam_imu_addr", "75"},          // its address, decimal (75 = 0x4B)
           {"slam_imu_hz", "100"},           // game rotation vector, gyroscope and accelerometer rate; 0 = no IMU
           {"slam_record_dir", ""},          // "" = record only on --record; else each run records to a

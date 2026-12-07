@@ -92,17 +92,21 @@ that change and is not (the next section).
 
 Two 3-second pivots at drive level 0.6, on the rover, after the change above was deployed:
 
-| poll period | failed reads | hub resets (cause "internal") | longest gyro gap |
-|---|---|---|---|
-| 10 ms (the deployed default) | 20 | 2, each after exactly 10 failed reads, one at each motor start | 316 ms |
-| 4 ms (`imu_dump --poll-ms 4`), minutes later | 1 | 0 | 22 ms |
-| about 4 ms, earlier the same day, before the change | 0 | 0 | 23 ms |
+| run | poll period | pack voltage | failed reads | hub resets (cause "internal") | longest gyro gap |
+|---|---|---|---|---|---|
+| 1, by hand before the deploy | about 4 ms | 12.2 V or more | 0 | 0 | 23 ms |
+| 2, deployed e8f00c2 | 10 ms | about 12.0 V | 20 | 2 | 316 ms |
+| 3, minutes after run 2 | 4 ms | 12.2 V or more | 1 | 0 | 22 ms |
+| 4, deployed 440fa3e, about 16:00 | 4 ms | about 12.0 V | 25 | 1 | about 300 ms |
 
 The CPU cost of the 10 ms poll was smaller than estimated: about 530 bus transactions a second and
 `roverslam` at 58 % of a core, against 757 a second and 68 % at 4 ms. At rest both are clean.
 
-The default poll period is 4 ms again.
+The poll period is not shown to be the cause of the hub's resets: they happened 0, 2, 0 and 1 times
+across the four runs, at both poll settings. The two clean runs were at 12.2 V or more and the two
+with resets at about 12.0 V; that the pack voltage may matter is a guess from four runs. What is known
+is that an occasional reset at a motor start remains, and the reader recovers from one in about
+0.3 s. Levers not tried here: a capacitor at the IMU, routing the cable away from the motor wires,
+`i2c_gpio_delay_us=1`, and lower accelerometer and rotation-vector report rates.
 
-Open: why a 10 ms poll makes the hub reset at motor starts (it resets itself with cause "internal"
-after 10 failed reads in a row); other ways to cut the bus cost are `i2c_gpio_delay_us=1` and lower
-accelerometer and rotation-vector report rates, both untried.
+The default poll period is 4 ms again. It is the setting with more clean runs, not a proven fix.
