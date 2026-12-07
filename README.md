@@ -158,7 +158,9 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   clips in `pi/slam/testdata/twin/`, which `make slam-twin-data` regenerates from the simulated twin
   (sim/README.md; docs/2026-12-06-slam-odometry-twin.md). `tools/board_truth.py` finds the printed calibration board and the
   floor tag in a recording's frames and gives the camera's pose against them (ground truth for the odometry, the camera's tilt
-  and the station matcher; docs/2026-12-06-board-ground-truth.md).
+  and the station matcher; docs/2026-12-06-board-ground-truth.md). `slam_cam_mount = pan` (default `level`) with the
+  `slam_mount_*` keys puts the camera on its head's tilted pan axis in the floor fit, the far-field turn and the floor
+  follower (docs/2026-12-07-measured-camera.md; docs/2026-12-07-pan-mount.md).
 - `make pi-remove-build-tools` is a dry run that prints what removing the build dependencies this
   project put on the Pi would do: `cmake`, `protobuf-compiler`, `libprotobuf-dev`, the zenoh `-dev`
   packages, `libeigen3-dev`, `libtbb-dev`, `libturbojpeg0-dev` and Debian's OpenCV 4.10 (`libopencv-*`);
