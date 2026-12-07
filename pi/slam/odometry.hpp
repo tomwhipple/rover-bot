@@ -38,8 +38,10 @@
 //                better of the two turns to 0.3 to 0.5 mrad a frame)
 //   floor turn   the same from the floor fit, 2 mrad (scaled by the inliers, the fit's quality and its
 //                residual) plus 10 % of the turn (the twin's fit: 1.4 to 2.4 mrad straight, 2.4 mrad or
-//                more pivoting); used when the head is still
-//   floor left   the camera's sideways motion: not a state, a check of "no skid and the fit is sane":
+//                more pivoting); with the head panning the head's turn is taken out first (see
+//                OdomConfig::pan_turn_gain), with noise for the pan's timing; the real rover's far turn
+//                and floor turn are 0.12 and 0.4 of the turn itself (twin(): 1.0 and 0.1)
+//   floor left  the camera's sideways motion: not a state, a check of "no skid and the fit is sane":
 //                it is the lever arm (the mast is ahead of the axle) times the turn, with 2 mm noise;
 //                a floor fit that fails it is not used this frame
 //   floor fwd    the camera's forward motion, metres a frame: 1.5 mm scaled by sqrt(40/inliers) and by
@@ -54,9 +56,12 @@
 // A measurement that fails its gate four frames in a row is let in with the noise raised until it just
 // passes: the floor changed under the model (the gain's own step) and the model must follow.
 //
-// FLAGS. STUCK: wheels driven (volts over stuck_min_volts) with the camera saying no motion, the
-// gyro still and the sonar not changing, for stuck_time; it ends when the camera sees motion on two
-// frames or the wheels have been off for a second. SLIP: the floor's forward motion under slip_ratio of
+// FLAGS. STUCK: wheels driven (volts over stuck_min_volts) for stuck_drive_s, with the camera saying no
+// motion (a fit under stuck_floor_speed, the head not turning), the gyro still and the sonar not changing,
+// for stuck_time_s of such frames. While the head sweeps a frame is no evidence either way (the floor fit
+// carries the head's rotation with a scatter of 6 mm a frame, more than a creep): the count holds, and the
+// gyro and the sonar can still end it; the evidence is the quiet frames between sweep strokes. It ends when
+// the camera sees motion on two frames or the wheels have been off for a second. SLIP: the floor's forward motion under slip_ratio of
 // what the model, before it learns from this frame, said, for three frames (not stuck); the noise on the
 // speed and gains is raised while it lasts. VISION_LOST: no camera measurement for eight frames.
 // LOST: the pose's standard deviation is over a metre or the heading's over 0.5 rad. Each change of
@@ -108,10 +113,15 @@ struct OdomConfig {
 
   // The start: the prior of the states that are not the pose.
   double gain0 = 0.07, gain_sigma0 = 0.04;          // m/s per volt
-  double deadband0 = 0.8, deadband_sigma0 = 0.3;    // V (real floor-02/03: at two PWM levels gain and deadband ride a ridge, so it is held near its prior)
+  // The deadband, V at the motors. Real carpet (floor-04 and -05, four power levels each way): rolling starts at 1.7 to
+  // 1.95 V, a right pivot at 1.8, a left pivot at 2.3 to 2.4 (PWM 52 = 2.0 V: a straight creeps, a right pivot turns 18 deg/s,
+  // a left pivot does not move); with one or two power levels in use a gain and a deadband ride a ridge, so it is held near its
+  // prior (sigma). The left pivot's extra is a constant, not a state: the data have one carpet and one pack voltage.
+  double deadband0 = 1.7, deadband_sigma0 = 0.2;
+  double left_pivot_extra_v = 0.6;                 // added to both wheels' deadband while the wheels pivot to the left
   double bias_sigma0 = 0.005;                       // rad/s (0.3 deg/s: a BNO085 after a restart, before it has calibrated)
   double v_sigma0 = 0.05, w_sigma0 = 0.1;
-  double gain_min = 0.005, gain_max = 0.2, deadband_max = 1.3;
+  double gain_min = 0.005, gain_max = 0.2, deadband_max = 2.6;
 
   // Process noise: standard deviation per square root of a second.
   double q_v = 0.35;        // m/s: what the model does not know of the speed
@@ -129,16 +139,37 @@ struct OdomConfig {
   // The twin's front end (docs/2026-12-06-slam-odometry-twin.md): on a straight drive the far turn is good to
   // 0.3-0.5 mrad a frame and the floor fit's turn to 1.4-2.4; pivoting, the far turn loses 7-28 % of the turn
   // (the camera is off the axis: parallax) and the floor fit's turn is good to 2.4 mrad or more.
-  double far_sigma = 4e-4, far_parallax_per_m = 0.1, far_turn_rel = 1.0;
-  double floor_turn_sigma = 2e-3, floor_turn_rel = 0.1;
+  // Real floor (floor-04 pivots, floor-05 straights, tuned there): the far turn agrees with the gyro within 1 to 5 % (far_turn_rel 0.12
+  // leaves it room), and the floor fit's turn is about 0.72 of it on a pivot (floor_turn_rel 0.4); the twin's values are in twin().
+  double far_sigma = 4e-4, far_parallax_per_m = 0.1, far_turn_rel = 0.12;
+  double floor_turn_sigma = 2e-3, floor_turn_rel = 0.4;
   double floor_rms_ok_px = 0.3;  // a fit's residual up to this is clean; above it the noise grows with the residual cubed (up to 30 times)
   double floor_fwd_sigma = 1.5e-3, floor_rel_sigma = 0.03, floor_rel_sigma_uncalibrated = 0.10;
   double floor_left_sigma = 2e-3, lever_arm_sigma_m = 0.03;
   double sonar_sigma_m = 0.012, sonar_rel_sigma = 0.10;
   double zero_v_sigma = 0.01, zero_w_sigma = 0.01;
+  double stuck_v_sigma = 0.02, stuck_w_sigma = 0.03;  // while STUCK holds: v and w are zero to this (m/s, rad/s)
   double floor_min_quality = 0.3;
   int floor_min_inliers = 12;
-  double pan_still_rad = 0.005;   // the floor fit is used when the head turned less than this over the frame (0.3 deg)
+  bool drop_floor_on_pan = false;  // the filter's behaviour before the pan correction: no floor fit while the head turns (for comparison)
+  double pan_still_rad = 0.005;  // the head "pans" over a frame when it turned this much (0.3 deg): for the stuck test's evidence
+  // The head's turn in the camera's motion. While the head pans, the image moves with it: the far field's turn is the
+  // body's plus the head's (a gain of 1, to 2 % on a sweep: docs/2026-12-06-slam-front-end.md), and the floor fit's
+  // turn, forward and sideways motion carry the head's rotation too, in the fit's own proportions: g (turn per unit of
+  // head turn) and two lengths (metres of forward and of sideways "motion" per radian of head turn: the camera's lever
+  // arm about the pan axis with the floor fit's response in it, not the camera's measured offset). Real rover, measured
+  // on floor-02 with the wheels off and the head sweeping +-20 and scanning +-70 (check: floor-06, floor-03's stall):
+  // 0.87, -0.15 m, +0.13 m. The twin's fit is exact: 1, 0, the camera's 0.05 m ahead of the pan axis (set by its tests).
+  double pan_turn_gain = 0.87;
+  double pan_lever_fwd_m = -0.15;
+  double pan_lever_left_m = 0.13;
+  // Their noise. The pan angle is State's (the firmware's), 20 Hz, mapped to the frame's time with a lag good to ~10 ms:
+  // on constant-rate sweeps the far field minus the head is 0.3 to 0.4 deg rms a frame (9 % of the 4 deg turn), more at the
+  // sweep's ends (0.5 to 0.57). pan_turn_rel is the first, pan_accel_rel is per change of the pan's rate from the frame before.
+  double pan_turn_rel = 0.09;
+  double pan_accel_rel = 0.05;
+  double pan_gain_sigma = 0.04;       // g's uncertainty (0.87, 0.83 and 0.85 on three recordings)
+  double pan_lever_sigma_m = 0.03;    // the two lengths' uncertainty
   double gate = 9.0;              // chi-square, one degree of freedom (3 sigma)
   int reacquire_after = 4;        // consecutive refusals of one measurement before it is let in with raised noise
 
@@ -151,13 +182,14 @@ struct OdomConfig {
   double sonar_max_turn = 0.02;      // and not turning: rad per frame
 
   // The flags.
-  double stuck_floor_speed = 0.02;   // m/s: a floor fit slower than this counts as not moving, for STUCK
+  double stuck_floor_speed = 0.04;   // m/s: a floor fit slower than this counts as not moving, for STUCK (real floor-03 stall, head just stopped: fits of 17 to 48 mm/s)
   double stuck_floor_turn = 0.03;    // rad/s
   double stuck_min_volts = 1.2;     // wheels driven: the larger side's volts over this (PWM about 40 at 11.8 V; the real rover drives at PWM 52)
   double stuck_rms_unsure_px = 0.35; // a floor fit with a residual over this says nothing about the body for STUCK
   double stuck_decay = 0.5;         // a frame that breaks the stuck conditions takes this many frames' time off the count (real floor: fits flicker)
   double stuck_min_speed = 0.04;     // the model's target speed over this: the speed the lag of speeding up is judged against
-  double stuck_time_s = 0.5;
+  double stuck_time_s = 0.13;       // quiet still frames needed (real floor-03: the head is quiet 0.2 to 0.3 s in each 0.7 s of sweeping)
+  double stuck_drive_s = 0.6;       // and the wheels driven for this long without a break
   double stuck_gyro_still_rad = 0.004;   // per frame, 0.23 deg (3.4 deg/s at 15 Hz: a stuck real rover read 0.7 deg/s mean)
   double stuck_sonar_still_m = 0.02;
   double stuck_sonar_other_m = 0.08;     // a jump over this is another object, not a change the stuck rover would see
@@ -170,6 +202,23 @@ struct OdomConfig {
   int vision_lost_frames = 8;
   double lost_pos_sigma_m = 1.0, lost_heading_sigma_rad = 0.5;
   double max_dt_s = 1.0;             // a frame interval longer than this has its process noise scaled by dt/max_dt (never less)
+
+  // The simulated twin's values where they are not the real rover's (sim/rover.xml): its motors' deadband is 0.8 V and has no
+  // left-pivot extra, and its floor fit is exact, so the head's turn comes through whole (gain 1, no forward response) with the
+  // camera 0.05 m ahead of the pan axis. Selected by `slam_odom_profile = twin` and by the twin's tests.
+  static OdomConfig twin() {
+    OdomConfig c;
+    c.deadband0 = 0.8;
+    c.deadband_sigma0 = 0.3;
+    c.deadband_max = 1.3;
+    c.left_pivot_extra_v = 0.0;
+    c.far_turn_rel = 1.0;
+    c.floor_turn_rel = 0.1;
+    c.pan_turn_gain = 1.0;
+    c.pan_lever_fwd_m = 0.0;
+    c.pan_lever_left_m = 0.05;
+    return c;
+  }
 };
 
 // One piece of a frame's interval with one State: how long, the applied PWM (signed, 0..255 scale) of
@@ -250,9 +299,9 @@ class OdometryFilter {
     p_[kDb][kDb] = cfg_.deadband_sigma0 * cfg_.deadband_sigma0;
     p_[kBias][kBias] = cfg_.bias_sigma0 * cfg_.bias_sigma0;
     init_ = false;
-    v_prev_ = w_prev_ = pv_prev_ = pw_prev_ = 0;
+    v_prev_ = w_prev_ = pv_prev_ = pw_prev_ = pc_prev_ = 0;
     flags_ = 0;
-    stuck_s_ = off_s_ = steady_s_ = prev_model_v_ = 0;
+    stuck_s_ = off_s_ = steady_s_ = prev_model_v_ = drive_s_ = 0;
     moving_frames_ = slip_frames_ = slip_ok_frames_ = vision_missing_ = steady_ = 0;
     for (int i = 0; i < kMeasCount; ++i) refused_[i] = 0;
   }
@@ -283,20 +332,25 @@ class OdometryFilter {
     predict(in, dt);
 
     const bool turning_gyro = in.gyro_valid && std::fabs(in.gyro_turn_rad - x_[kBias] * dt) > 0.004;
+    turning_gyro_ = turning_gyro;
     still_ = in.have_prev && in.no_motion && !turning_gyro;
     // "Nearly still": the front end's still flag flickers at the noise floor when the body is held (sub-mm
     // fits); a fit of under stuck_floor_speed, turning less than stuck_floor_turn, counts for the stuck test.
-    // While the head pans the floor fit is not a body measurement (it reads the head's turn as forward motion
-    // and turn: real floor-03), so such a frame says nothing against stillness; the gyro still does.
-    // A fit with a poor residual (real floor-03: the first frames after a sweep, 0.4 to 0.6 px against 0.05 to 0.2
-    // for a still body) is no evidence either way.
-    const bool head_moving = (in.pan_valid && std::fabs(in.pan_change_rad) >= cfg_.pan_still_rad) ||
-                             (in.floor_valid && in.floor_rms_px > cfg_.stuck_rms_unsure_px && !still_);
-    nearly_still_ = still_ || (in.have_prev && !turning_gyro &&
-                               (head_moving || (in.floor_valid && std::fabs(in.floor_fwd_m) < cfg_.stuck_floor_speed * dt &&
-                                                std::fabs(in.floor_turn_rad) < cfg_.stuck_floor_turn * dt)));
-    head_moving_ = head_moving;
-    hold_ = driven_ && nearly_still_;  // wheels driven, nothing moving: the gains must not learn zero grip from it
+    // While the head pans, the floor fit (taken out of the head's turn, camera_updates) is a body measurement
+    // good to ~6 mm a frame: far too coarse to tell a stuck rover from one creeping at 4 cm/s (2.7 mm a frame),
+    // so such a frame is no evidence for or against stillness for STUCK: the count keeps its value and the gyro
+    // and the sonar can still end it. The evidence is the frames in which the head is quiet (the sweep's ends,
+    // 0.2 to 0.3 s in each 0.7 s). A fit with a poor residual (real floor-03: the first frames after a sweep, 0.4
+    // to 0.6 px against 0.05 to 0.2 for a still body) is no evidence either way.
+    const bool pan_moving = in.pan_valid && std::fabs(in.pan_change_rad) >= cfg_.pan_still_rad;
+    head_moving_ = pan_moving || (in.floor_valid && in.floor_rms_px > cfg_.stuck_rms_unsure_px && !still_);
+    nearly_still_ = still_ || (in.have_prev && !turning_gyro && !head_moving_ && in.floor_valid &&
+                               std::fabs(in.floor_fwd_m) < cfg_.stuck_floor_speed * dt &&
+                               std::fabs(in.floor_turn_rad) < cfg_.stuck_floor_turn * dt);
+    // Wheels driven and nothing moving: the gains must not learn zero grip from it (a consider update). While STUCK
+    // holds, that is every frame, panning or not.
+    // A poor fit with the head still (a texture boundary: the twin's carpet edge) teaches nothing either.
+    hold_ = driven_ && (nearly_still_ || (head_moving_ && !pan_moving) || (flags_ & kFlagStuck) != 0);
     bool camera_used = false;
     if (still_) {
       // Nothing moved: v and w are zero. With the wheels driven that is STUCK, and the gains stay.
@@ -310,12 +364,18 @@ class OdometryFilter {
       if (in.gyro_valid) gyro_update(in, dt);
       if (in.have_prev) camera_used = camera_updates(in, dt);
       sonar_update(in, dt);
+      // STUCK says the body is not moving, whatever the (panning, coarse) floor fit makes of this frame.
+      if (flags_ & kFlagStuck) {
+        zero_update(kV, cfg_.stuck_v_sigma, true);
+        zero_update(kW, cfg_.stuck_w_sigma, true);
+      }
     }
     integrate_pose(dt);
     sanitize();
     update_flags(in, dt, camera_used);
     v_prev_ = still_ ? 0.0 : x_[kV];
     w_prev_ = still_ ? 0.0 : x_[kW];
+    pc_prev_ = in.pan_valid ? in.pan_change_rad : 0.0;
     fill(in, out);
   }
 
@@ -424,6 +484,7 @@ class OdometryFilter {
   void advance(double dt, double pwm_l, double pwm_r, double pack, double gl, double gr, double db, double* v, double* w,
                double* dv_dv0, double* dw_dw0, double* dv_g, double* dw_g, double* tv, double* max_target) const {
     const double volts = (pack > cfg_.drop_v ? pack - cfg_.drop_v : 0.0) / 255.0;
+    if (pwm_l < 0 && pwm_r > 0) db += cfg_.left_pivot_extra_v;  // a left pivot: the right wheel forward, the left back
     const double ol = volts * std::fabs(pwm_l) - db, or_ = volts * std::fabs(pwm_r) - db;
     const double sl = pwm_l < 0 ? -1.0 : 1.0, sr = pwm_r < 0 ? -1.0 : 1.0;
     const bool on_l = ol > 0, on_r = or_ > 0;
@@ -549,9 +610,11 @@ class OdometryFilter {
 
   bool camera_updates(const OdomIn& in, double dt) {
     bool used_any = false;
-    const bool pan_still = !in.pan_valid || std::fabs(in.pan_change_rad) < cfg_.pan_still_rad;
     const double pan = in.pan_valid ? in.pan_rad : 0.0;
+    // The head's turn over the frame, taken out of every camera measurement below. Its noise: a share of the turn
+    // itself and of the change of its rate since the frame before (where the pan's timing matters).
     const double pc = in.pan_valid ? in.pan_change_rad : 0.0;
+    const double pan_var = sq(cfg_.pan_turn_rel * pc) + sq(cfg_.pan_accel_rel * (pc - pc_prev_));
 
     // The turn from the far field (the better source standing still)...
     if (in.far_valid) {
@@ -561,16 +624,18 @@ class OdometryFilter {
       const double pred = 0.5 * dt * (w_prev_ + x_[kW]);
       const double turn_mag = std::fmax(std::fabs(0.5 * dt * (w_prev_ + x_[kW])), std::fabs(in.floor_turn_rad));
       const double r = sq(cfg_.far_sigma) + sq(cfg_.far_parallax_per_m * std::fabs(s_pred)) +
-                       sq(cfg_.far_turn_rel * turn_mag) + 0.25 * dt * dt * pw_prev_;
+                       sq(cfg_.far_turn_rel * turn_mag) + 0.25 * dt * dt * pw_prev_ + pan_var;
       const bool ok = update(h, in.far_turn_rad - pc - pred, r, 3, true, false);
       mark(kMeasFarTurn, ok);
       used_any = used_any || ok;
     }
     // ...then the floor fit: its sideways motion must be what the turn and the lever arm say, or the fit
     // is not trusted this frame; if it passes, its turn (when the far field gave none) and its forward motion.
-    const bool floor_ok = in.floor_valid && pan_still && in.floor_inliers >= cfg_.floor_min_inliers &&
+    // With the head panning the fit carries the head's rotation (pan_turn_gain, pan_lever_*): it is taken out.
+    const bool floor_ok = in.floor_valid && in.floor_inliers >= cfg_.floor_min_inliers &&
                           in.floor_quality >= cfg_.floor_min_quality;
     if (!floor_ok) return used_any;
+    if (cfg_.drop_floor_on_pan && std::fabs(pc) >= cfg_.pan_still_rad) return used_any;  // before 2026-12-06: the fit read the head as the body
     const double inl = 40.0 / static_cast<double>(in.floor_inliers > 0 ? in.floor_inliers : 1);
     // A fit whose residual is far above a clean one's is a poor fit whatever its inlier count: at the twin's
     // patch edge the residual was 0.5-0.7 px (clean: 0.1-0.25) while the speed read 2-3 times the true one.
@@ -584,9 +649,10 @@ class OdometryFilter {
       double h[kOdomN] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
       h[kV] = m.dleft_ds * 0.5 * dt;
       h[kW] = m.dleft_dth * 0.5 * dt;
-      const double r = sq(cfg_.floor_left_sigma * scale) + sq(cfg_.lever_arm_sigma_m * dth);
+      const double r = sq(cfg_.floor_left_sigma * scale) + sq(cfg_.lever_arm_sigma_m * dth) + sq(cfg_.pan_lever_sigma_m * pc) +
+                       sq(cfg_.pan_lever_left_m * cfg_.pan_turn_rel * pc) + sq(cfg_.pan_lever_left_m * cfg_.pan_accel_rel * (pc - pc_prev_));
       // gated, never let in after refusals: a fit that fails the check is dropped
-      const bool ok = update(h, in.floor_left_m - m.left, r, -1, true, false);
+      const bool ok = update(h, in.floor_left_m - m.left - cfg_.pan_lever_left_m * pc, r, -1, true, false);
       mark(kMeasFloorLeft, ok);
       if (!ok) return used_any;
     }
@@ -595,8 +661,9 @@ class OdometryFilter {
       h[kW] = 0.5 * dt;
       const double pred = 0.5 * dt * (w_prev_ + x_[kW]);
       const double turn_mag = std::fmax(std::fabs(pred), std::fabs(in.floor_turn_rad));
-      const double r = sq(cfg_.floor_turn_sigma * scale) + sq(cfg_.floor_turn_rel * turn_mag) + 0.25 * dt * dt * pw_prev_;
-      const bool ok = update(h, in.floor_turn_rad - pc - pred, r, 2, true, false);
+      const double r = sq(cfg_.floor_turn_sigma * scale) + sq(cfg_.floor_turn_rel * turn_mag) + 0.25 * dt * dt * pw_prev_ +
+                       sq(cfg_.pan_turn_gain) * pan_var + sq(cfg_.pan_gain_sigma * pc);
+      const bool ok = update(h, in.floor_turn_rad - cfg_.pan_turn_gain * pc - pred, r, 2, true, false);
       mark(kMeasFloorTurn, ok);
       used_any = used_any || ok;
     }
@@ -608,13 +675,15 @@ class OdometryFilter {
       h[kV] = m.dfwd_ds * 0.5 * dt;
       h[kW] = m.dfwd_dth * 0.5 * dt;
       const double rel = in.floor_calibrated ? cfg_.floor_rel_sigma : cfg_.floor_rel_sigma_uncalibrated;
-      const double r = sq(cfg_.floor_fwd_sigma * scale) + sq(rel * std::fabs(in.floor_fwd_m)) + 0.25 * dt * dt * pv_prev_;
-      meas_v_ = in.floor_fwd_m / dt;
+      const double r = sq(cfg_.floor_fwd_sigma * scale) + sq(rel * std::fabs(in.floor_fwd_m)) + 0.25 * dt * dt * pv_prev_ +
+                       sq(cfg_.pan_lever_sigma_m * pc) + sq(cfg_.pan_lever_fwd_m * cfg_.pan_turn_rel * pc) +
+                       sq(cfg_.pan_lever_fwd_m * cfg_.pan_accel_rel * (pc - pc_prev_));
+      meas_v_ = (in.floor_fwd_m - cfg_.pan_lever_fwd_m * pc) / dt;
       // Against the model's target speed, once the target has held for a while (the lag of the speeding up
       // is not slip); the gains in it are the ones learned before this frame.
       const bool comparable = steady_s_ >= cfg_.slip_settle_s && std::fabs(model_v_) > cfg_.slip_min_speed;
       if (comparable) ratio_ = meas_v_ / model_v_;
-      const bool ok = update(h, in.floor_fwd_m - m.fwd, r, 0, true, false);
+      const bool ok = update(h, in.floor_fwd_m - m.fwd - cfg_.pan_lever_fwd_m * pc, r, 0, true, false);
       mark(kMeasFloorFwd, ok);
       used_any = used_any || ok;
     }
@@ -731,13 +800,18 @@ class OdometryFilter {
       const double d = std::fabs(in.range_m - in.range_prev_m);
       sonar_still = d < cfg_.stuck_sonar_still_m || d > cfg_.stuck_sonar_other_m;
     }
-    // A frame with the head panning proves nothing either way about the floor (its fit is the head's): the count
-    // keeps its value; only the gyro and the sonar can end it.
-    if (driven_ && nearly_still_ && gyro_still && sonar_still) {
-      if (!head_moving_ || (flags_ & kFlagStuck)) stuck_s_ += dt;
+    // A frame with the head panning is no evidence for or against stillness (see step()): the count keeps its
+    // value; only the gyro and the sonar can end it. The evidence is the quiet frames (a still or sub-2 cm/s fit with
+    // the head quiet) that the wheels were driven through, for stuck_drive_s at least: a rover that has just been
+    // told to go has not started yet.
+    drive_s_ = driven_ ? drive_s_ + dt : 0.0;
+    if (driven_ && gyro_still && sonar_still && nearly_still_) {
+      stuck_s_ += dt;
+    } else if (driven_ && gyro_still && sonar_still && head_moving_ && !turning_gyro_) {
+      if (flags_ & kFlagStuck) stuck_s_ += dt;
     } else if (!(flags_ & kFlagStuck)) stuck_s_ = driven_ ? std::fmax(0.0, stuck_s_ - cfg_.stuck_decay * dt) : 0.0;
     if (!(flags_ & kFlagStuck)) {
-      if (stuck_s_ >= cfg_.stuck_time_s) flags_ |= kFlagStuck;
+      if (stuck_s_ >= cfg_.stuck_time_s && drive_s_ >= cfg_.stuck_drive_s) flags_ |= kFlagStuck;
     } else {
       const bool moving = in.have_prev && !nearly_still_ && !head_moving_ && (in.floor_valid || in.far_valid);
       moving_frames_ = moving ? moving_frames_ + 1 : 0;
@@ -814,8 +888,10 @@ class OdometryFilter {
   std::int64_t last_t_ = 0;
   double v_prev_ = 0, w_prev_ = 0;
   double pv_prev_ = 0, pw_prev_ = 0;  // their variances after the last frame
+  double pc_prev_ = 0;                // the head's turn over the frame before
   std::uint32_t flags_ = 0, events_ = 0, used_ = 0, gated_ = 0;
-  bool driven_ = false, still_ = false, nearly_still_ = false, hold_ = false, head_moving_ = false;
+  bool driven_ = false, still_ = false, nearly_still_ = false, hold_ = false, head_moving_ = false, turning_gyro_ = false;
+  double drive_s_ = 0;                // how long the wheels have been driven without a break
   double pred_v_ = 0, model_v_ = 0, meas_v_ = 0, ratio_ = 0;
   double stuck_s_ = 0, off_s_ = 0, steady_s_ = 0, prev_model_v_ = 0;
   int moving_frames_ = 0, slip_frames_ = 0, slip_ok_frames_ = 0, vision_missing_ = 0, steady_ = 0;

@@ -14,6 +14,7 @@ namespace slam {
 
 inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
   CoreConfig c;
+  if (conf.at("slam_odom_profile") == "twin") c.odom = OdomConfig::twin();
   c.camera.focal_px_full = std::stod(conf.at("slam_cam_focal_px"));
   c.camera.full_width = std::stoi(conf.at("stream_width"));
   c.camera.height_m = std::stod(conf.at("slam_cam_height_mm")) / 1000.0;

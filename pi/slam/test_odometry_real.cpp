@@ -1,0 +1,167 @@
+// The odometry filter on four cuts of the real rover's first drives on carpet (2026-12-06), with the shipped
+// defaults (rover_conf::defaults(): the camera's height and focal length, the pan lag, the real-rover motor
+// profile). There is no ground truth for them (docs/2026-12-06-slam-odometry-real-floor.md); what is asserted is
+// what is known independently of the filter:
+//   * real-stall (floor-03, 97 to 103 s): PWM 52 forward on the carpet for 10 s and the rover did not move (the owner
+//     watched; the lab camera shows it in the same place), with the head sweeping +-20 degrees. STUCK is raised within
+//     2 s of the wheels being driven, and the gains are not taught zero grip by it.
+//   * real-cruise (floor-02, 13 to 17 s): a wander cruise that moved (the floor fit's forward motion sums to 118 mm over
+//     it, the head sweeping): no STUCK, and the filter's path is of that order.
+//   * real-pivots (floor-04-pivots, 12 to 19 s): head centred, a left and a right pivot of 1.5 s at command 0.45. The
+//     far field (camera less head), which agrees with the gyro within 1 % on these, turned +49 and -92 degrees; the
+//     filter's turn over each pivot is within 10 degrees of it.
+//   * real-straight (floor-05-straight, 10 to 17 s): forward then reverse 2 s at 0.45: no STUCK, and the gains end with the
+//     left above the right (the right wheel is the weaker one, 0.68 to 0.77 of the left's, in every real recording).
+// The clips are the data the thresholds were tuned on (floor-02, floor-04, floor-05) and, for the stall, the one that
+// timed STUCK (floor-03); they say that the filter does not regress on the real floor, not that it generalises.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#include "replay.hpp"
+#include "slam_config.hpp"
+#if defined(ROVERSLAM_HAVE_TURBOJPEG)
+#include "tj_decoder.hpp"
+#endif
+#if defined(ROVERSLAM_HAVE_LIBJPEG)
+#include "jpeg_decoder.hpp"
+#endif
+
+#ifndef ROVERSLAM_TESTDATA_DIR
+#error "ROVERSLAM_TESTDATA_DIR"
+#endif
+
+namespace {
+
+using namespace rover::slam;
+
+int failures = 0;
+void check(bool ok, const char* what, double got = 0, double want = 0) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s (got %.6g, want %.6g)\n", what, got, want);
+    ++failures;
+  }
+}
+
+const std::string& data_dir() {
+  static const std::string d = [] {
+    const char* env = std::getenv("ROVERSLAM_TESTDATA");
+    return std::string(env != nullptr ? env : ROVERSLAM_TESTDATA_DIR);
+  }();
+  return d;
+}
+
+bool run_clip(GreyDecoder* dec, const char* name, std::vector<FrameResult>* res) {
+  ReplayOptions opt;
+  opt.decoder = dec;
+  opt.threads = 2;
+  opt.core = core_config_from(rover_conf::defaults());
+  VectorSink keep;
+  const ReplayResult r = replay_recording(data_dir() + "/" + name, opt, &keep);
+  if (!r.ok) {
+    std::fprintf(stderr, "FAIL: replay of %s: %s\n", name, r.error.c_str());
+    ++failures;
+    return false;
+  }
+  *res = keep.results;
+  return !res->empty();
+}
+
+double deg(double rad) { return rad * 180.0 / kPi; }
+
+bool any_stuck(const std::vector<FrameResult>& res) {
+  for (const FrameResult& f : res)
+    if (f.odom.flags & kFlagStuck) return true;
+  return false;
+}
+
+// The filter's heading change and the far field's turn (the camera's turn less the head's, where valid) over the frames
+// whose command turns the given way, from the frame before the first to the last.
+struct Pivot {
+  double far_deg = 0, odom_deg = 0;
+  int frames = 0;
+};
+Pivot pivot(const std::vector<FrameResult>& res, int sign) {
+  Pivot p;
+  double h0 = 0, h1 = 0;
+  for (std::size_t i = 0; i < res.size(); ++i) {
+    const FrameResult& f = res[i];
+    const bool in = f.command_valid && f.cmd_angular * sign > 0.1;
+    if (!in) continue;
+    if (p.frames == 0) h0 = i > 0 ? res[i - 1].odom.heading : 0.0;
+    h1 = f.odom.heading;
+    ++p.frames;
+    if (f.body_turn_valid) p.far_deg += deg(f.cam_minus_head_rad);
+  }
+  p.odom_deg = deg(h1 - h0);
+  return p;
+}
+
+}  // namespace
+
+int main() {
+#if defined(ROVERSLAM_HAVE_TURBOJPEG)
+  TjDecoder dec;
+  if (!dec.ok()) {
+    std::fputs("test_odometry_real: turbojpeg unusable\n", stderr);
+    return 1;
+  }
+#else
+  LibjpegDecoder dec;
+#endif
+  std::vector<FrameResult> res;
+
+  if (run_clip(&dec, "real-stall", &res)) {
+    double t_drive = -1, t_stuck = -1;
+    for (const FrameResult& f : res) {
+      const double t = static_cast<double>(f.t_ns) / 1e9;
+      if (t_drive < 0 && f.odom.driven) t_drive = t;
+      if (t_stuck < 0 && (f.odom.flags & kFlagStuck)) t_stuck = t;
+    }
+    const FrameResult& last = res.back();
+    std::printf("real-stall     driven from %.2f s, STUCK at %.2f s (%.2f s later), gains %.3f / %.3f, path %.0f mm\n", t_drive, t_stuck,
+                t_stuck - t_drive, last.odom.gain_l, last.odom.gain_r, 1000 * std::hypot(last.odom.x, last.odom.y));
+    check(t_drive >= 0 && t_stuck >= 0, "STUCK is raised on the stall", t_stuck, 0);
+    check(t_stuck - t_drive <= 2.0, "within 2 s of the wheels being driven", t_stuck - t_drive, 2.0);
+    check(last.odom.gain_l > 0.05 && last.odom.gain_r > 0.03, "the stall does not teach the gains zero grip", last.odom.gain_l, 0.05);
+    check(last.odom.gain_l > last.odom.gain_r, "gains end with the left above the right", last.odom.gain_l, last.odom.gain_r);
+  }
+
+  if (run_clip(&dec, "real-cruise", &res)) {
+    const FrameResult& last = res.back();
+    const double path = 1000 * std::hypot(last.odom.x, last.odom.y);
+    std::printf("real-cruise    STUCK %s, path %.0f mm, gains %.3f / %.3f\n", any_stuck(res) ? "yes" : "no", path, last.odom.gain_l,
+                last.odom.gain_r);
+    check(!any_stuck(res), "no STUCK in a cruise that moved");
+    // the displacement (the cruise curves right at 7 to 11 deg/s, so it is shorter than the floor fit's 118 mm of path)
+    check(path > 30 && path < 400, "the rover is placed as having moved", path, 118);
+    check(last.odom.gain_l > last.odom.gain_r, "gains end with the left above the right", last.odom.gain_l, last.odom.gain_r);
+  }
+
+  if (run_clip(&dec, "real-pivots", &res)) {
+    const Pivot l = pivot(res, +1), r = pivot(res, -1);
+    std::printf("real-pivots    left: far field %+.1f deg, filter %+.1f; right: far field %+.1f deg, filter %+.1f\n", l.far_deg, l.odom_deg,
+                r.far_deg, r.odom_deg);
+    check(l.far_deg > 40 && r.far_deg < -80, "the far field saw the two pivots", l.far_deg, 49);
+    check(std::fabs(l.odom_deg - l.far_deg) <= 10.0, "the left pivot is within 10 degrees of the far field's", l.odom_deg, l.far_deg);
+    check(std::fabs(r.odom_deg - r.far_deg) <= 10.0, "the right pivot is within 10 degrees of the far field's", r.odom_deg, r.far_deg);
+    check(!any_stuck(res), "no STUCK on pivots that turned");
+  }
+
+  if (run_clip(&dec, "real-straight", &res)) {
+    const FrameResult& last = res.back();
+    std::printf("real-straight  STUCK %s, gains %.3f / %.3f\n", any_stuck(res) ? "yes" : "no", last.odom.gain_l, last.odom.gain_r);
+    check(!any_stuck(res), "no STUCK on a straight pair that moved");
+    check(last.odom.gain_l > last.odom.gain_r, "gains end with the left above the right", last.odom.gain_l, last.odom.gain_r);
+  }
+
+  if (failures != 0) {
+    std::fprintf(stderr, "test_odometry_real: %d failures\n", failures);
+    return 1;
+  }
+  std::puts("test_odometry_real: ok");
+  return 0;
+}

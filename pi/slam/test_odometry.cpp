@@ -127,7 +127,8 @@ struct Rig {
   bool still_flag_when_stopped = true;  // report "no motion seen" when the body does not move
   bool known_wheels = true;
 
-  explicit Rig(const OdomConfig& c = OdomConfig()) : f(c) {}
+  // The plant here is the twin's (deadband 0.8 V, no left-pivot extra), so the default config is OdomConfig::twin().
+  explicit Rig(const OdomConfig& c = OdomConfig::twin()) : f(c) {}
 
   OdomIn input(double pl, double pr) {
     OdomIn in;
@@ -200,7 +201,7 @@ bool cov_ok(const OdometryFilter& f) {
 void test_motor_model_reaches_target() {
   // No camera at all: only the model. The speed goes to gain * (volts - deadband), and the turn to the
   // difference of the sides over the track; below the deadband nothing moves.
-  OdomConfig c;
+  OdomConfig c = OdomConfig::twin();
   c.gain0 = 0.09;
   c.deadband0 = 0.8;
   Rig r(c);
@@ -438,7 +439,7 @@ void test_gating_and_reacquiring() {
   }
   // With the gains held (nothing to adapt), a measurement that keeps failing its gate is let in with raised
   // noise on the fourth refusal.
-  OdomConfig fixed;
+  OdomConfig fixed = OdomConfig::twin();
   fixed.q_gain = 1e-6;
   fixed.q_v = 0.05;
   Rig q(fixed);
@@ -568,7 +569,7 @@ void test_stuck() {
   }
   check(begin_events == 1, "one STUCK event", begin_events, 1);
   check(r.out.flags & kFlagStuck, "STUCK is flagged");
-  check(raised_after > 0.3 && raised_after < 1.0, "after about the stated time (0.5 s)", raised_after, 0.5);
+  check(raised_after > 0.1 && raised_after < 1.0, "after about the stated time (stuck_time_s 0.13 s)", raised_after, 0.13);
   check(std::fabs(r.out.gain_l - g_before) < 0.1 * g_before, "the gains were not taught zero grip", r.out.gain_l, g_before);
   check(std::fabs(r.out.v) < 0.01 && std::fabs(r.out.x - r.p.x) < 0.2, "the pose stops advancing", r.out.v, 0);
   const double x_stuck = r.out.x;
@@ -648,8 +649,8 @@ void test_stuck_needs_all_conditions() {
     r.drive(1.0, 0, 0);
     r.drive(3.0, 90, 90);
     r.p.stuck = true;
-    for (int i = 0; i < 4; ++i) r.frame(90, 90);  // 0.27 s
-    check(!(r.out.flags & kFlagStuck), "0.27 s of nothing moving is not yet STUCK");
+    r.frame(90, 90);  // one frame, 0.07 s: under stuck_time_s
+    check(!(r.out.flags & kFlagStuck), "one frame of nothing moving is not yet STUCK");
   }
 }
 
