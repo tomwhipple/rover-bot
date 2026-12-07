@@ -99,6 +99,9 @@ like every explorer setting never from `rover.conf`):
   the status line) when the driving the service saw before it (anyone's: the wheels' applied PWM in State; the same watch, the same numbers) had the gyro away over the limit. It reads
   "the gyro was away 100 % of the last 40 s of driving (limit 85 %): not exploring on this pose". At rest the hub says nothing, so a start from rest with no driving
   seen is not judged: **a refusal needs the hub to have been seen failing; the first real run on a rest-only history can only end by the in-run rule**, after 20 s of driving.
+- **A gyro that was never there is not "away"** (no IMU configured, the twin's plain runs, a hub dead from the first frame): the hold, the limit and the refusal stay
+  out of it until a pose frame has had the gyro once, so such a run explores as before (without a gyro the filter drifts and the run ends on a lost pose, `2026-12-06-explorer-twin.md`).
+  Found by the gate: the twin's stop and take tests run without a gyro and ended at once. A rover whose hub never answers is therefore **not** refused by these rules.
 - The trace has two columns more (`gyro`, `gyro_away`), the end of a run one line ("explore: gyro: held the wheels N times for S s in all; away N % ...").
 
 Deterministic tests, no luck and no wall time: `test_explorer` (`gyro_hold_test`: the wheels zero and held within a pose frame and an Intent, and driven on when the gyro

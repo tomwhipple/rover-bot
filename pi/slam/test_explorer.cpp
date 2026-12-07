@@ -714,6 +714,16 @@ void gyro_hold_test() {
     const double moved = run_with_gaps(r, g, 1200);
     check(r.ex->stats().gyro_holds == 0 && moved > 0.2 * r.plant.path, "gyro_hold off: it drives through the gaps", moved, 0.2 * r.plant.path);
   }
+  {  // no gyro at all (no IMU, the twin's plain runs): nothing to wait for, it explores as it did before
+    Run r;
+    r.gyro_ok = false;
+    r.cfg.max_run_s = 600;
+    r.start();
+    int n = 500000;
+    const std::int64_t end = r.now + static_cast<std::int64_t>(500e9);
+    while (!r.ex->ended() && r.now < end) r.tick(n++);
+    check(r.ex->explored() && r.ex->stats().gyro_holds == 0, "a gyro that was never there: no holds, the room is explored");
+  }
   {  // the gyro never comes back: it waits gyro_wait_s at rest and ends the run, saying why
     Run r;
     r.start();

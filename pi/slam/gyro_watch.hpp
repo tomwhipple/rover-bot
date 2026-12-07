@@ -21,6 +21,7 @@ class GyroWatch {
   explicit GyroWatch(double window_s = 30.0) : window_s_(std::max(window_s, 1.0)) {}
 
   void update(double dt_s, bool driven, bool gyro_ok) {
+    if (gyro_ok) ever_ok_ = true;
     dt_s = std::min(std::max(dt_s, 0.0), 0.25);
     const double decay = std::exp(-dt_s / window_s_);
     driven_ = driven_ * decay + (driven ? dt_s : 0.0);
@@ -32,9 +33,13 @@ class GyroWatch {
   // The share of that driving the gyro was away, 0..1 (0 before there was any driving).
   double away_share() const { return driven_ > 1e-6 ? away_ / driven_ : 0.0; }
   // The share, once at least min_driven_s of driving has been seen; else 0 (nothing to judge by).
-  double away_share_if(double min_driven_s) const { return driven_ >= min_driven_s ? away_share() : 0.0; }
+  // A gyro that was never there (no IMU: the filter runs without one, as it always could) is not "away": 0 until it has been seen once.
+  double away_share_if(double min_driven_s) const { return ever_ok_ && driven_ >= min_driven_s ? away_share() : 0.0; }
+  // Whether a pose frame has ever had the gyro.
+  bool ever_ok() const { return ever_ok_; }
 
  private:
+  bool ever_ok_ = false;
   double window_s_;
   double driven_ = 0, away_ = 0;
 };

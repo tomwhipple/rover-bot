@@ -226,6 +226,8 @@ void test_refusals() {
     r.run(0.1);
     check(r.st().reply_accepted && r.st().state == mw::kStateExploring, "the gyro away at rest: not a refusal");
     Rig d;
+    d.gyro_ok = true;
+    d.run(1, true);  // the gyro is there at rest (a hub that was never there is not "away": no refusal)
     d.wheel_pwm = 70;
     d.gyro_ok = false;
     d.run(45, true);  // 45 s of driving with the gyro away (a person's drive before the start)
@@ -249,6 +251,7 @@ void test_refusals() {
     h.run(0.1);
     check(h.st().reply_accepted, "the gyro away half of the driving: started");
     Rig f;  // a little driving only (4 s): too little to judge by
+    f.run(1, true);
     f.wheel_pwm = 70;
     f.gyro_ok = false;
     f.run(12, true);

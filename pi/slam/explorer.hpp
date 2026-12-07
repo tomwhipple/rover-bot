@@ -718,7 +718,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     gyro_t_ = now;
     const bool wants = holding_ && moving_phase() && (cmd_lin_ != 0.0 || cmd_ang_ != 0.0);
     gyro_.update(dt, wants, pose_.gyro_valid);
-    if (!cfg_.gyro_hold) return false;
+    if (!cfg_.gyro_hold || !gyro_.ever_ok()) return false;  // no gyro at all (no IMU): nothing to wait for; the filter runs without one
     if (gyro_held_ && gyro_good_frames_ >= cfg_.gyro_resume_frames) {
       gyro_held_ = false;
       if (gyro_held_s_ > 1.5) note("explore: the gyro is back after %.1f s: driving on", gyro_held_s_);
