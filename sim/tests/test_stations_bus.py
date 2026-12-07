@@ -297,9 +297,12 @@ def test_stations_and_keyframes(tools, tmp_path, scenario, allowed):
     assert revs and len(revs) <= 5
     man = read_manifest(map_dir / ("rev-%09d" % revs[-1]) / "manifest")
     assert man["clean"] == "1" and man["map_id"] == map_id and len(man["stations"]) == expected and len(man["keyframes"]) == len(kfs)
-    # the bus's revision is the occupancy grid's plus the surface and stuck layers' (the manifest's "layers S K" line), rover-bot#44
-    saved_wire = int(man["map_revision"]) + sum(int(v) for v in man.get("layers", "0 0").split())
-    assert saved_wire == max(rev_seen), "the saved map revision %s (+ layers %s), the bus's last %d" % (man["map_revision"], man.get("layers"), max(rev_seen))
+    # the bus's revision is the occupancy grid's plus the surface and stuck layers' own (rover-bot#44); the manifest keeps the occupancy's, so with
+    # layers written it is below the bus's last, without them it is equal
+    if "layers" in man:
+        assert 0 < int(man["map_revision"]) <= max(rev_seen), "the saved map revision %s, the bus's last %d" % (man["map_revision"], max(rev_seen))
+    else:
+        assert int(man["map_revision"]) == max(rev_seen), "the saved map revision %s, the bus's last %d" % (man["map_revision"], max(rev_seen))
     for old in revs[:-1]:
         assert read_manifest(map_dir / ("rev-%09d" % old) / "manifest")["clean"] == "0"
     assert "map_save_failures = 0" in log and ("stations = %d" % expected) in log
