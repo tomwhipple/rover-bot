@@ -42,6 +42,12 @@ class GreyDecoder {
   // width and height and returns true; false for a corrupt JPEG or an image that does not fit cap.
   virtual bool decode_half_grey(const unsigned char* jpeg, std::size_t n, unsigned char* out,
                                 std::size_t cap, int* width, int* height) = 0;
+  // The same at full size, for the keyframes' corner features (at stations only, never per frame). A decoder
+  // that cannot says false (the default).
+  virtual bool decode_full_grey(const unsigned char* /*jpeg*/, std::size_t /*n*/, unsigned char* /*out*/,
+                                std::size_t /*cap*/, int* /*width*/, int* /*height*/) {
+    return false;
+  }
 };
 
 // "http://host[:port]/path". Only http. false (with err) for anything else.

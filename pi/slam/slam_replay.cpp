@@ -21,6 +21,9 @@
 
 #include "map_feed.hpp"
 #include "replay.hpp"
+#include "station_feed.hpp"
+#include "keyframe_probe.hpp"  // (after map_feed.hpp: map_score.hpp declares its own kPi, which must come before camera_model.hpp's)
+#include "orb_describer.hpp"
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
 #include "tj_decoder.hpp"
 #endif
@@ -51,6 +54,11 @@ const char* const kUsage =
     "                  hit_rate_max_dps, free_rate_max_dps, sigma0_m, sigma1_m, rel_window_s, jump_m, no_echo_m,\n"
     "                  clear_reach_m, clamp_lo, clamp_hi, layers, layerN_half, layerN_free, layerN_hit for N 0..4, run_one_edge_scale, run_step_m,\n"
     "                  run_min_width_deg, run_max_width_deg); may repeat\n"
+    "  --stations      find the stations (pi/slam/station.hpp: a stop with a wide sweep of the head) and list them in the summary\n"
+    "  --keyframes     with --stations: choose the keyframes of each station as roverslam would, decode them full size, find their ORB features\n"
+    "                  and print their sizes and this machine's costs (nothing is written)\n"
+    "  --station-param K=V   a station-rule setting (rest_v, rest_w, rest_s, still_radius_m, still_heading_rad, sweep_span_deg,\n"
+    "                  min_readings, settle_s, settle_deg, max_wait_s, new_station_m, new_station_rad); may repeat\n"
     "  --truth FILE    a twin's truth.csv (sim/slam_drive.py): the frames' true poses, for --true-pose and --world\n"
     "  --true-pose     with --truth: feed the mapper the true pose in place of the filter's (the map's own error alone)\n"
     "  --world FILE    with --truth: score the map against the twin's world (sim/world_walls.py writes FILE)\n";
@@ -84,6 +92,30 @@ bool set_param(rover::slam::FrontEndParams* p, const std::string& kv) {
   else if (k == "far_cell_h") p->far_cell_h = i;
   else if (k == "lk_levels") p->lk_levels = i;
   else if (k == "lk_window") p->lk_window = i;
+  else return false;
+  return true;
+}
+
+// "name=value" for one of the station rule's settings (rover::slam::StationConfig); false when the name or value is not one.
+bool set_station_param(rover::slam::StationConfig* c, const std::string& kv) {
+  const std::size_t eq = kv.find('=');
+  if (eq == std::string::npos) return false;
+  const std::string k = kv.substr(0, eq);
+  char* end = nullptr;
+  const double d = std::strtod(kv.c_str() + eq + 1, &end);
+  if (end == kv.c_str() + eq + 1 || *end != '\0') return false;
+  if (k == "rest_v") c->rest_v = d;
+  else if (k == "rest_w") c->rest_w = d;
+  else if (k == "rest_s") c->rest_s = d;
+  else if (k == "still_radius_m") c->still_radius_m = d;
+  else if (k == "still_heading_rad") c->still_heading_rad = d;
+  else if (k == "sweep_span_deg") c->sweep_span_deg = d;
+  else if (k == "min_readings") c->min_readings = static_cast<int>(d);
+  else if (k == "settle_s") c->settle_s = d;
+  else if (k == "settle_deg") c->settle_deg = d;
+  else if (k == "max_wait_s") c->max_wait_s = d;
+  else if (k == "new_station_m") c->new_station_m = d;
+  else if (k == "new_station_rad") c->new_station_rad = d;
   else return false;
   return true;
 }
@@ -141,8 +173,8 @@ int main(int argc, char** argv) {
     return argc < 2 ? 2 : 0;
   }
   std::string dir = argv[1], csv, odom_csv, summary, conf_path, decoder_name, map_dir, truth_path, world_path;
-  bool true_pose = false;
-  std::vector<std::string> map_params;
+  bool true_pose = false, stations_on = false, keyframes_on = false;
+  std::vector<std::string> map_params, station_params;
   bool timing = false;
   rover::slam::FrontEndParams front;
   std::vector<std::pair<std::string, std::string>> overrides;
@@ -172,6 +204,18 @@ int main(int argc, char** argv) {
       overrides.emplace_back(kv.substr(0, eq), kv.substr(eq + 1));
     } else if (a == "--true-pose") {
       true_pose = true;
+    } else if (a == "--stations") {
+      stations_on = true;
+    } else if (a == "--keyframes") {
+      keyframes_on = true;
+    } else if (a == "--station-param") {
+      v = val();
+      rover::slam::StationConfig probe;
+      if (v == nullptr || !set_station_param(&probe, v)) {
+        std::fputs(kUsage, stderr);
+        return 2;
+      }
+      station_params.emplace_back(v);
     } else if (a == "--map" || a == "--truth" || a == "--world") {
       v = val();
       if (v == nullptr || *v == '\0') {
@@ -300,8 +344,34 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  const ReplayResult r = replay_recording(dir, opt, tee_map ? static_cast<ResultSink*>(tee_map.get()) : &tee);
+  // The stations (station.hpp), when asked for: the detector takes the same poses and States as the mapper does.
+  std::unique_ptr<StationFeed> stations;
+  std::unique_ptr<KeyframeDescriber> describer;
+  std::unique_ptr<KeyframeProbe> probe;
+  ResultSink* head = tee_map ? static_cast<ResultSink*>(tee_map.get()) : &tee;
+  if (stations_on) {
+    StationConfig sc;
+    sc.pan_sign = opt.core.pan_sign;
+    for (const std::string& kv : station_params) set_station_param(&sc, kv);
+    stations = std::make_unique<StationFeed>(sc, head, opt.state_tap);
+    opt.state_tap = stations.get();
+    head = stations.get();
+    if (keyframes_on) {
+      describer = make_orb_describer(500);
+      KeyframeRule rule;
+      rule.pan_lag_ns = map_config_from(opt.core).pan_lag_ns;
+      probe = std::make_unique<KeyframeProbe>(dec, describer.get(), rule, stdout);
+      stations->set_listener(probe.get());
+      opt.frame_tap = probe.get();
+    }
+  } else if (!station_params.empty() || keyframes_on) {
+    std::fputs("slam-replay: --station-param and --keyframes go with --stations\n", stderr);
+    return 2;
+  }
+
+  const ReplayResult r = replay_recording(dir, opt, head);
   if (mapper) mapper->finish();
+  if (stations) stations->finish();
   if (csv_file != nullptr && csv_file != stdout) std::fclose(csv_file);
   if (odom_file != nullptr && odom_file != stdout) std::fclose(odom_file);
   if (!r.ok) {
@@ -318,6 +388,8 @@ int main(int argc, char** argv) {
   }
   print_replay_summary(out, dir, opt, r);
   int status = 0;
+  if (stations) stations->print(out);
+  if (probe) probe->print_totals();
   if (mapper) {
     FileMapSink sink(map_dir, mapper->config().cell_m);
     mapper->set_sink(&sink);

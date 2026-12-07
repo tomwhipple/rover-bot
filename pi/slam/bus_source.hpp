@@ -49,7 +49,7 @@ class ZenohBus {
   // With `publish_control` it declares the publishers of robot/<id>/control/request, cmd/intent and cmd/home, for
   // the explorer (explore_service.hpp), which holds control as an agent; they are the topics' own QoS.
   bool open(const std::string& robot_id, BusIngest* ingest, const std::string& connect, std::string* err,
-            bool publish_pose = false, bool publish_map = false, bool publish_control = false) {
+            bool publish_pose = false, bool publish_map = false, bool publish_control = false, bool publish_stations = false) {
     try {
       if (!connect.empty()) ::setenv("ROBO_ZENOH_CONNECT", connect.c_str(), 0);
       session_.emplace(robo::bus::open_session_from_env());
@@ -70,6 +70,10 @@ class ZenohBus {
               if (queries_.size() < kMaxPendingQueries) queries_.push_back(q.clone());
             },
             zenoh::closures::none));
+      }
+      if (publish_stations) {
+        stations_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, robo::bus::TOPIC_MAP_STATIONS));
+        keyframe_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, robo::bus::TOPIC_MAP_KEYFRAME));
       }
       struct Topic {
         const char* name;
@@ -128,6 +132,10 @@ class ZenohBus {
     return err == 0;
   }
 
+  // One MapStations on robot/<id>/map/stations, one Keyframe on robot/<id>/map/keyframe. From the bus thread only.
+  bool put_stations(const unsigned char* data, std::size_t len) { return put_on(stations_pub_, data, len); }
+  bool put_keyframe(const unsigned char* data, std::size_t len) { return put_on(keyframe_pub_, data, len); }
+
   // The oldest query on the map's key that has not been answered, or none. From the bus thread only.
   std::optional<zenoh::Query> take_map_query() {
     std::lock_guard<std::mutex> lock(query_mu_);
@@ -162,10 +170,20 @@ class ZenohBus {
     ctl_pub_.reset();
     intent_pub_.reset();
     home_pub_.reset();
+    stations_pub_.reset();
+    keyframe_pub_.reset();
     session_.reset();
   }
 
  private:
+  static bool put_on(std::optional<zenoh::Publisher>& pub, const unsigned char* data, std::size_t len) {
+    if (!pub) return false;
+    zenoh::ZResult err = 0;
+    pub->put(zenoh::Bytes(std::string_view(reinterpret_cast<const char*>(data), len)), zenoh::Publisher::PutOptions::create_default(), &err);
+    return err == 0;
+  }
+  std::optional<zenoh::Publisher> stations_pub_;
+  std::optional<zenoh::Publisher> keyframe_pub_;
   static constexpr std::size_t kMaxPendingQueries = 8;
   std::optional<zenoh::Session> session_;
   std::optional<zenoh::Publisher> pose_pub_;

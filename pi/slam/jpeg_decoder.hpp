@@ -24,6 +24,16 @@ class LibjpegDecoder : public GreyDecoder {
  public:
   bool decode_half_grey(const unsigned char* jpeg, std::size_t n, unsigned char* out, std::size_t cap, int* width,
                         int* height) override {
+    return decode(2, jpeg, n, out, cap, width, height);
+  }
+  bool decode_full_grey(const unsigned char* jpeg, std::size_t n, unsigned char* out, std::size_t cap, int* width,
+                        int* height) override {
+    return decode(1, jpeg, n, out, cap, width, height);
+  }
+
+ private:
+  bool decode(int denom, const unsigned char* jpeg, std::size_t n, unsigned char* out, std::size_t cap, int* width,
+              int* height) {
     if (n == 0) return false;
     jpeg_decompress_struct cinfo;
     ErrorMgr err;
@@ -42,7 +52,7 @@ class LibjpegDecoder : public GreyDecoder {
     }
     cinfo.out_color_space = JCS_GRAYSCALE;
     cinfo.scale_num = 1;
-    cinfo.scale_denom = 2;
+    cinfo.scale_denom = static_cast<unsigned int>(denom);
     cinfo.dct_method = JDCT_IFAST;  // TJFLAG_FASTDCT
     jpeg_start_decompress(&cinfo);
     const std::size_t w = cinfo.output_width, h = cinfo.output_height;

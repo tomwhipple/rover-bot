@@ -1,5 +1,5 @@
 ##@ On the Pi: these act on PI_HOST over ssh; the sources are copied to ~/PI_DIR first
-.PHONY: sync deploy deploy-dry-run deployed pi-remove-build-tools board-clock board-imu imu-dump hw-check drive-check firmware firmware-deps fw-send upload
+.PHONY: sync deploy deploy-dry-run deployed pull-maps pi-remove-build-tools board-clock board-imu imu-dump hw-check drive-check firmware firmware-deps fw-send upload
 
 # By checksum, without the times: a file whose content changed lands newer than the last build on
 # the Pi, whatever its time here, and an unchanged one keeps its time, so nothing rebuilds.
@@ -22,6 +22,9 @@ deploy: ## cross-build rover, rovercam, imu_dump, roverd and roverslam here (ver
 
 deploy-dry-run: ## print what `make deploy` would run, run nothing (no docker, no rsync, no ssh)
 	DEPLOY_DRY_RUN=1 $(DEPLOY_ENV) sh pi/deploy-send.sh
+
+pull-maps: ## copy roverslam's saved maps from PI_HOST (/var/lib/rover/maps) to ~/rover-data/maps/<map_id>/ with rsync over ssh, newest KEEP (default 20) revisions each (MAP_ID=x: one map; tools/pull_maps.sh)
+	@sh tools/pull_maps.sh $(PI_HOST):/var/lib/rover/maps
 
 deployed: ## what PI_HOST runs: each program's commit and whether the installed file matches the manifest, the image, the record, roverd's version and arguments, the firmware's hello, the services (roverd, rovercam, roverslam with its restarts and last journal lines), the clock
 	@ssh $(PI_HOST) 'PREFIX=$(PI_PREFIX) sh -s' < pi/deployed.sh || true

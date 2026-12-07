@@ -26,11 +26,16 @@ class TjDecoder : public GreyDecoder {
 
   bool decode_half_grey(const unsigned char* jpeg, std::size_t n, unsigned char* out, std::size_t cap,
                         int* width, int* height) override;
+  // Full size, luma only (the keyframes' corner features, at stations).
+  bool decode_full_grey(const unsigned char* jpeg, std::size_t n, unsigned char* out, std::size_t cap,
+                        int* width, int* height) override;
 
   // libjpeg-turbo's message for the last failure.
   const char* last_error() const;
 
  private:
+  bool decode(int denom, const unsigned char* jpeg, std::size_t n, unsigned char* out, std::size_t cap, int* width,
+              int* height);
   void* handle_ = nullptr;
 };
 

@@ -38,11 +38,13 @@
 #include <cstring>
 #include <memory>
 
+#include "frame_origin.hpp"
 #include "frame_result.hpp"
 #include "mapper.hpp"
 #include "state_decode.hpp"
 #include "slam_lib.hpp"
 #include "spsc_ring.hpp"
+#include "station.hpp"
 
 namespace rover {
 namespace slam {
@@ -108,6 +110,15 @@ class MapEventTap : public StateTap {
   SpscRing<MapEvent>* ring_;
 };
 
+// Who is told a station is complete, on rs-map, with the mapper as it stands (the grid belongs to this thread, so a
+// handler may read it), and again when the run ends cleanly (station_keeper.hpp).
+class StationHandler {
+ public:
+  virtual ~StationHandler() = default;
+  virtual void on_station(const Station& s, const Mapper& m, const PoseIn& last_pose, bool have_last) = 0;
+  virtual void on_finish(const Mapper& m, const PoseIn& last_pose, bool have_last) = 0;
+};
+
 struct MapWorkerStats {
   std::uint64_t events = 0;             // taken from the ring
   std::uint64_t batches = 0;            // published
@@ -132,6 +143,18 @@ class MapWorker : private MapSink {
   const MapWorkerStats& stats() const { return stats_; }
   void set_clock(MapClockFn c) { mapper_.set_clock(c); clock_ = c; }
 
+  // Before the thread starts: the map this run goes on with (its tiles), where the filter's frame is in it (FrameOrigin),
+  // and the station detector with the one that is told of each station (null: no stations). The detector sees the poses
+  // and States the mapper sees, in the same order, so stations are a function of the events alone.
+  bool load_map(const TileGrid& g) { return mapper_.load_grid(g); }
+  void set_origin(const FrameOrigin& o) { origin_ = o; }
+  void enable_stations(const StationConfig& cfg, std::uint32_t first_id, bool have_last, double lx, double ly, double lh, StationHandler* h) {
+    det_.reset(new StationDetector(cfg, first_id));
+    handler_ = h;
+    if (have_last) det_->set_last_station(lx, ly, lh);
+  }
+  const StationDetector* stations() const { return det_.get(); }
+
   // One pass: the events that are waiting go to the mapper, and a batch goes to the bus thread when one is due
   // (publish_on and a second since the last, and the map changed). `now_ns` is the caller's clock. True when it
   // did something.
@@ -144,12 +167,29 @@ class MapWorker : private MapSink {
       last_event_ns_ = e->t_ns;
       const std::uint64_t used = mapper_.grid().revision();
       if (e->is_pose) {
-        mapper_.on_pose(e->pose);
+        PoseIn p = e->pose;
+        if (origin_.on) {
+          origin_.apply(&p.x, &p.y, &p.heading, p.cov);
+          p.var_x = p.cov[0];
+          p.var_y = p.cov[4];
+          p.var_h = p.cov[8];
+        }
+        mapper_.on_pose(p);
+        if (p.valid) {
+          last_pose_ = p;
+          have_last_ = true;
+        }
+        if (det_) det_->on_pose(p);
       } else {
         mapper_.on_state(e->t_ns, e->have_pan, static_cast<double>(e->pan_deg), e->have_range, static_cast<double>(e->range_cm));
+        if (det_) det_->on_state(e->t_ns, e->have_pan, static_cast<double>(e->pan_deg), e->have_range, static_cast<double>(e->range_cm));
       }
       if (mapper_.grid().revision() != used) newest_change_ns_ = e->t_ns;  // the grid's own revision: what a tile saw
       events_.pop();
+      if (det_ && det_->pending() != nullptr) {
+        if (handler_ != nullptr) handler_->on_station(*det_->pending(), mapper_, last_pose_, have_last_);
+        det_->clear_pending();
+      }
     }
     if (clock_ != nullptr && any) {
       const std::int64_t dt = clock_() - t0;
@@ -165,6 +205,14 @@ class MapWorker : private MapSink {
     const std::uint64_t before = mapper_.grid().revision();
     mapper_.finish();
     if (mapper_.grid().revision() != before) newest_change_ns_ = last_event_ns_;  // what the last pose allowed: as new as the last event
+    if (det_) {
+      det_->finish(last_event_ns_);
+      if (det_->pending() != nullptr) {
+        if (handler_ != nullptr) handler_->on_station(*det_->pending(), mapper_, last_pose_, have_last_);
+        det_->clear_pending();
+      }
+    }
+    if (handler_ != nullptr) handler_->on_finish(mapper_, last_pose_, have_last_);
     if (publish_on) publish_if_changed(now_ns);
   }
 
@@ -225,6 +273,11 @@ class MapWorker : private MapSink {
   SpscRing<MapTileMsg> tiles_;
   std::int64_t period_ns_;
   MapClockFn clock_ = nullptr;
+  FrameOrigin origin_;
+  std::unique_ptr<StationDetector> det_;
+  StationHandler* handler_ = nullptr;
+  PoseIn last_pose_;
+  bool have_last_ = false;
   bool have_published_ = false;
   std::int64_t last_publish_ns_ = 0;
   std::int64_t newest_change_ns_ = 0;

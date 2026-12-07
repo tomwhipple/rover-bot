@@ -47,7 +47,12 @@ inline Conf defaults() {
           {"slam_wheel_lag_ms", "44"},       // the PWM that State reports at t acts at t + this (the pan's measured lag, 2026-12-06); 0..500
           {"slam_track_mm", "180"},          // the wheels' separation
           {"slam_cam_ahead_mm", "130"},      // the camera ahead of the wheels' axle, head straight
-          {"slam_odom_profile", "rover"}};   // "rover": the real rover's motor and head response (measured on its carpet), "twin": the simulated twin's
+          {"slam_odom_profile", "rover"},    // "rover": the real rover's motor and head response (measured on its carpet), "twin": the simulated twin's
+          // roverslam's saved maps, stations and keyframes (docs/slam.md, "Keeping the map")
+          {"slam_maps_dir", "/var/lib/rover/maps"},  // the saved maps (deploy makes it); an empty --maps-dir saves nothing
+          {"slam_http_port", "8081"},        // the keyframes' JPEGs over HTTP (GET /keyframes/<id>.jpg); 0 = off
+          {"slam_keyframe_host", ""},        // the host in each keyframe's URL; "" = <this machine's name>.local
+          {"slam_map_start", "new"}};        // "new": every start is a new map; "continue": go on with the newest saved map (it asserts the rover was not moved)
 }
 
 // Settings that may be negative.
@@ -58,7 +63,8 @@ inline bool is_signed_key(const std::string& key) {
 
 // Settings whose value is text (no whole-number check, no '#', not empty unless the default is).
 inline bool is_text_key(const std::string& key) {
-  return key == "slam_stream_url" || key == "slam_imu_dev" || key == "slam_record_dir" || key == "slam_odom_profile";
+  return key == "slam_stream_url" || key == "slam_imu_dev" || key == "slam_record_dir" || key == "slam_odom_profile" || key == "slam_maps_dir" ||
+         key == "slam_keyframe_host" || key == "slam_map_start";
 }
 
 inline std::string trim(const std::string& s) {
@@ -109,6 +115,9 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_wheel_lag_ms") ok = std::stoi(val) <= 500;
     if (ok && key == "slam_track_mm") ok = std::stoi(val) >= 50 && std::stoi(val) <= 500;
     if (ok && key == "slam_cam_ahead_mm") ok = std::stoi(val) >= 60 && std::stoi(val) <= 500;
+    if (ok && key == "slam_http_port") ok = std::stoi(val) <= 65535;
+    if (ok && key == "slam_map_start") ok = val == "new" || val == "continue";
+    if (ok && key == "slam_maps_dir") ok = val[0] == '/';
     if (ok && key == "stream_fps") ok = val != "0";
     if (ok && key == "stream_capture_times") ok = val == "0" || val == "1";
     if (!ok) {

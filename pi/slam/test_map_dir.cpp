@@ -1,0 +1,372 @@
+// Host test of the saved map's directory (pi/slam/map_dir.hpp): a round trip of tiles, stations, keyframes; the
+// newest revision that checks out is the one loaded (a damaged tile file, a missing keyframe, a cut manifest each
+// fall back one revision); leftovers of a save that did not finish are ignored and removed; old revisions are
+// pruned; and a writer killed with SIGKILL at random moments, again and again, always leaves a map whose newest
+// loadable revision is a whole one that a writer's own record of what it committed agrees with.
+#include <signal.h>
+#include <sys/wait.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "map_dir.hpp"
+
+namespace {
+
+using namespace rover::slam;
+using rover::TileGrid;
+
+int failures = 0;
+
+void check(bool ok, const char* what, double got = 0, double want = 0) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s (got %g, want %g)\n", what, got, want);
+    ++failures;
+  }
+}
+
+std::string temp_root() {
+  const char* base = std::getenv("TMPDIR");
+  if (base == nullptr || *base == '\0') base = "/tmp";
+  std::string t = std::string(base) + "/rover-mapdir-XXXXXX";
+  std::vector<char> buf(t.begin(), t.end());
+  buf.push_back('\0');
+  if (mkdtemp(buf.data()) == nullptr) std::exit(1);
+  return buf.data();
+}
+
+// Removes a map directory this test made (the files it knows, flat directories, objects).
+void remove_map(const std::string& root, const std::string& id) {
+  const std::string dir = root + "/" + id;
+  for (const std::uint64_t seq : map_dir_detail::list_revisions(dir)) map_dir_detail::remove_flat_dir(dir + "/" + map_dir_detail::rev_name(seq));
+  if (DIR* d = ::opendir(dir.c_str())) {
+    std::vector<std::string> names;
+    while (const dirent* e = ::readdir(d)) {
+      const std::string n = e->d_name;
+      if (n != "." && n != "..") names.push_back(n);
+    }
+    ::closedir(d);
+    for (const std::string& n : names) {
+      if (n == "objects" || (n.size() > 4 && n.compare(0, 4, "rev-") == 0)) map_dir_detail::remove_flat_dir(dir + "/" + n);
+      else ::unlink((dir + "/" + n).c_str());
+    }
+  }
+  ::rmdir(dir.c_str());
+  ::rmdir(root.c_str());
+}
+
+Station make_station(std::uint32_t id) {
+  Station s;
+  s.id = id;
+  s.t_stop_ns = 1000 + id;
+  s.t_end_ns = 2000 + id;
+  s.x = 0.5 * id;
+  s.y = -0.25 * id;
+  s.heading = 0.1 * id;
+  for (int k = 0; k < 9; ++k) s.cov[k] = 0.001 * (k + 1);
+  s.pan_min_deg = -70;
+  s.pan_max_deg = 70;
+  s.n_sweep = 100 + id;
+  for (std::uint32_t k = 0; k < s.n_sweep; ++k) {
+    s.sweep[k].t_ns = 1000 + static_cast<std::int64_t>(k) * 50000000;
+    s.sweep[k].pan_deg = static_cast<float>(-70.0 + 1.4 * k);
+    s.sweep[k].range_cm = k % 7 == 0 ? -1.0f : 150.0f + static_cast<float>(k);
+  }
+  s.n_keyframes = 2;
+  s.keyframe_ids[0] = id * 10;
+  s.keyframe_ids[1] = id * 10 + 1;
+  return s;
+}
+
+FeatureSet make_features(std::uint32_t seed) {
+  FeatureSet f;
+  f.width = 648;
+  f.height = 486;
+  for (std::uint32_t i = 0; i < 40; ++i) {
+    KeyPointRec k;
+    k.x = static_cast<float>(i * 3 + seed);
+    k.y = static_cast<float>(i * 2);
+    k.size = 31;
+    k.angle = static_cast<float>(i);
+    k.response = 0.01f * static_cast<float>(i);
+    k.octave = static_cast<std::int32_t>(i % 4);
+    f.points.push_back(k);
+  }
+  f.descriptors.resize(40 * kDescriptorBytes);
+  for (std::size_t i = 0; i < f.descriptors.size(); ++i) f.descriptors[i] = static_cast<unsigned char>(i * 7 + seed);
+  return f;
+}
+
+std::vector<unsigned char> fake_jpeg(std::uint32_t id) {
+  std::vector<unsigned char> j(300 + id * 3);
+  for (std::size_t i = 0; i < j.size(); ++i) j[i] = static_cast<unsigned char>((i * 31 + id) & 0xff);
+  j[0] = 0xff;
+  j[1] = 0xd8;
+  return j;
+}
+
+// Adds station `id` (two keyframes) to the map and returns the revision info to commit.
+void add_station(MapDir* md, RevisionInfo* info, std::uint32_t id) {
+  Station s = make_station(id);
+  StationRow row;
+  row.id = id;
+  row.x = s.x;
+  row.y = s.y;
+  row.heading = s.heading;
+  for (int k = 0; k < 9; ++k) row.cov[k] = s.cov[k];
+  row.t_stop_boot_ns = s.t_stop_ns;
+  row.stamp_wall_ns = 5000000000LL + id;
+  for (std::uint32_t k = 0; k < 2; ++k) {
+    KeyframeRow kf;
+    kf.id = id * 10 + k;
+    kf.station_id = id;
+    kf.pan_deg = -30.0 + 60.0 * k;
+    kf.x = s.x;
+    kf.y = s.y;
+    kf.heading = s.heading;
+    kf.capture_wall_ns = 5000000000LL + static_cast<std::int64_t>(id) * 100 + k;
+    const std::vector<unsigned char> j = fake_jpeg(kf.id);
+    if (!md->write_keyframe(&kf, 123 + k, j.data(), j.size(), make_features(kf.id))) check(false, md->error().c_str());
+    info->keyframes.push_back(kf);
+    row.keyframe_ids.push_back(kf.id);
+  }
+  if (!md->write_station(s, row.stamp_wall_ns)) check(false, md->error().c_str());
+  info->stations.push_back(row);
+}
+
+// A grid whose tile contents say which save made them.
+void fill_grid(TileGrid* g, std::uint32_t n) {
+  for (std::uint32_t t = 0; t < n; ++t) {
+    std::int8_t* c = g->tile_cells(static_cast<int>(t) - 1, static_cast<int>(t % 2));
+    g->begin_revision();
+    for (std::size_t i = 0; i < TileGrid::kTileCells; ++i) c[i] = static_cast<std::int8_t>((i + static_cast<std::size_t>(t) * 13 + n) % 100);
+    g->mark_changed(static_cast<int>(t) - 1, static_cast<int>(t % 2));
+  }
+}
+
+bool commit(MapDir* md, RevisionInfo* info, const TileGrid& g, std::uint64_t seq, bool clean) {
+  info->seq = seq;
+  info->map_revision = g.revision();
+  info->saved_wall_ns = 7000000000LL + static_cast<std::int64_t>(seq);
+  info->clean = clean;
+  info->have_last_pose = true;
+  info->last_x = 1.5;
+  info->last_y = -2.5;
+  info->last_heading = 0.75;
+  info->boot_id = "boot-abc";
+  info->cell_m = g.cell_m();
+  std::vector<MapStore::TileRef> refs;
+  g.for_each_tile([&](int tx, int ty, const std::int8_t* cells) { refs.push_back(MapStore::TileRef{tx, ty, g.tile_revision(tx, ty), cells}); });
+  return md->commit(info, refs.data(), refs.size());
+}
+
+void round_trip_and_fallbacks() {
+  const std::string root = temp_root();
+  MapDir md(root, "map-test");
+  std::uint64_t next = 0;
+  check(md.open(&next) && next == 1, "open on a new map says revision 1", static_cast<double>(next), 1);
+  TileGrid g(0.05f, 64);
+  RevisionInfo info;
+  for (std::uint32_t id = 0; id < 3; ++id) {
+    fill_grid(&g, id + 1);
+    add_station(&md, &info, id);
+    check(commit(&md, &info, g, next++, id == 2), md.error().c_str());
+  }
+  LoadedMap lm;
+  std::string why;
+  check(load_map(root, "map-test", 64, &lm, &why), why.c_str());
+  check(lm.info.seq == 3 && lm.info.clean && lm.info.stations.size() == 3 && lm.info.keyframes.size() == 6, "the newest revision loads whole",
+        static_cast<double>(lm.info.seq), 3);
+  check(lm.grid && lm.grid->tiles() == g.tiles() && lm.grid->revision() == g.revision(), "its tiles and revision");
+  bool same = lm.grid != nullptr;
+  if (same) g.for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
+      for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i)
+          if (lm.grid->get(tx * 64 + i, ty * 64 + j) != cells[j * 64 + i]) same = false;
+      if (lm.grid->tile_revision(tx, ty) != g.tile_revision(tx, ty)) same = false;
+    });
+  check(same, "every cell and tile revision comes back");
+  check(lm.info.have_last_pose && lm.info.last_x == 1.5 && lm.info.last_y == -2.5 && lm.info.last_heading == 0.75 && lm.info.boot_id == "boot-abc", "last pose and boot id");
+  check(lm.stations.size() == 3 && lm.stations[2]->n_sweep == 102 && lm.stations[2]->sweep[5].pan_deg == static_cast<float>(-70.0 + 1.4 * 5) &&
+            lm.stations[2]->keyframe_ids[1] == 21 && std::fabs(lm.stations[1]->cov[4] - 0.005) < 1e-12,
+        "the station objects come back with their sweeps");
+  check(lm.info.stations[1].x == 0.5 && lm.info.stations[1].keyframe_ids.size() == 2 && std::fabs(lm.info.stations[1].cov[8] - 0.009) < 1e-12, "the graph rows");
+  // a keyframe's features read back
+  KeyframeRow kr;
+  std::int64_t tb = 0;
+  FeatureSet fs;
+  check(read_keyframe_object(map_dir_detail::object_path(root + "/map-test", "kf", 21, "rvkf"), &kr, &tb, &fs) && kr.id == 21 && tb == 124 && fs.points.size() == 40 &&
+            fs.descriptors == make_features(21).descriptors && fs.points[7].x == make_features(21).points[7].x,
+        "a keyframe's features read back");
+  std::vector<unsigned char> jb;
+  check(map_dir_detail::read_whole(md.keyframe_jpeg_path(21), &jb) && jb == fake_jpeg(21) && crc32(jb.data(), jb.size()) == lm.info.keyframes[5].jpeg_crc,
+        "its JPEG is the bytes given");
+  auto maps = list_maps(root);
+  check(maps.size() == 1 && maps[0].id == "map-test" && maps[0].seq == 3, "list_maps finds it");
+
+  // damage the newest: one tile byte
+  const std::string r3 = root + "/map-test/" + map_dir_detail::rev_name(3);
+  {
+    std::vector<unsigned char> b;
+    map_dir_detail::read_whole(r3 + "/tiles.rvmap", &b);
+    b[100] ^= 0x40;
+    FILE* f = std::fopen((r3 + "/tiles.rvmap").c_str(), "wb");
+    std::fwrite(b.data(), 1, b.size(), f);
+    std::fclose(f);
+  }
+  LoadedMap l2;
+  check(load_map(root, "map-test", 64, &l2, &why) && l2.info.seq == 2 && l2.revisions_refused == 1 && l2.info.stations.size() == 2,
+        "a damaged tile falls back to the revision before", static_cast<double>(l2.info.seq), 2);
+  // delete a keyframe JPEG that revision 2 names: falls back to 1
+  ::unlink(md.keyframe_jpeg_path(11).c_str());
+  LoadedMap l3;
+  check(load_map(root, "map-test", 64, &l3, &why) && l3.info.seq == 1 && l3.revisions_refused == 2, "a missing keyframe falls back again", static_cast<double>(l3.info.seq), 1);
+  // a cut manifest in revision 1: nothing loads
+  {
+    std::vector<unsigned char> b;
+    const std::string m1 = root + "/map-test/" + map_dir_detail::rev_name(1) + "/manifest";
+    map_dir_detail::read_whole(m1, &b);
+    FILE* f = std::fopen(m1.c_str(), "wb");
+    std::fwrite(b.data(), 1, b.size() / 2, f);
+    std::fclose(f);
+  }
+  LoadedMap l4;
+  check(!load_map(root, "map-test", 64, &l4, &why) && !why.empty(), "with every revision damaged nothing loads, and it says why");
+  remove_map(root, "map-test");
+}
+
+void leftovers_and_pruning() {
+  const std::string root = temp_root();
+  MapDir md(root, "map-prune");
+  std::uint64_t next = 0;
+  md.open(&next);
+  TileGrid g(0.05f, 64);
+  RevisionInfo info;
+  for (std::uint32_t i = 0; i < 8; ++i) {
+    fill_grid(&g, 1 + i % 3);
+    if (i < 3) add_station(&md, &info, i);
+    check(commit(&md, &info, g, next++, false), md.error().c_str());
+  }
+  check(map_dir_detail::list_revisions(root + "/map-prune").size() == static_cast<std::size_t>(kKeepRevisions), "only the newest revisions are kept",
+        static_cast<double>(map_dir_detail::list_revisions(root + "/map-prune").size()), kKeepRevisions);
+  // leftovers: a rev-N.tmp, an object .tmp
+  ::mkdir((root + "/map-prune/rev-000000009.tmp").c_str(), 0755);
+  FILE* f = std::fopen((root + "/map-prune/rev-000000009.tmp/tiles.rvmap").c_str(), "wb");
+  std::fputs("half", f);
+  std::fclose(f);
+  f = std::fopen((root + "/map-prune/objects/st-000099.rvst.tmp").c_str(), "wb");
+  std::fputs("half", f);
+  std::fclose(f);
+  MapDir again(root, "map-prune");
+  std::uint64_t n2 = 0;
+  check(again.open(&n2) && n2 == 9, "a reopened map goes on from the newest revision", static_cast<double>(n2), 9);
+  struct stat st;
+  check(::stat((root + "/map-prune/rev-000000009.tmp").c_str(), &st) != 0 && ::stat((root + "/map-prune/objects/st-000099.rvst.tmp").c_str(), &st) != 0,
+        "the leftovers of a save that did not finish are removed");
+  LoadedMap lm;
+  std::string why;
+  check(load_map(root, "map-prune", 64, &lm, &why) && lm.info.seq == 8, "the newest loads");
+  check(!valid_map_id("../etc") && !valid_map_id("a/b") && !valid_map_id("") && !valid_map_id(".hidden") && valid_map_id("map-20261206-134501"), "map ids are directory-safe");
+  remove_map(root, "map-prune");
+}
+
+// A child saves as fast as it can, each save a revision of a growing map, and writes the number it has committed
+// to a file after each commit (plain, no sync: the parent's kill leaves the file, the kernel is not taken down).
+// The parent kills it at a random moment. The map must load, at a revision no older than the last the child
+// recorded as committed, and it must be whole.
+int child_main(const std::string& root, const std::string& progress) {
+  MapDir md(root, "map-kill");
+  std::uint64_t next = 0;
+  if (!md.open(&next)) return 3;
+  TileGrid g(0.05f, 64);
+  RevisionInfo info;
+  std::uint32_t station = 0;
+  for (;;) {
+    fill_grid(&g, 1 + static_cast<std::uint32_t>(next) % 6);
+    if (next % 2 == 1) add_station(&md, &info, station++);
+    const std::uint64_t seq = next;
+    if (!commit(&md, &info, g, next++, false)) return 4;
+    FILE* f = std::fopen(progress.c_str(), "w");
+    if (f != nullptr) {
+      std::fprintf(f, "%llu %u\n", static_cast<unsigned long long>(seq), static_cast<unsigned>(info.stations.size()));
+      std::fclose(f);
+    }
+  }
+}
+
+void kill_test(int rounds) {
+  const std::string root = temp_root();
+  const std::string progress = root + "-progress";
+  unsigned seed = 12345;
+  int loaded_ok = 0;
+  std::uint64_t min_seq = ~0ull, max_seq = 0;
+  for (int r = 0; r < rounds; ++r) {
+    const pid_t pid = ::fork();
+    if (pid == 0) _exit(child_main(root, progress));
+    seed = seed * 1103515245u + 12345u;
+    std::this_thread::sleep_for(std::chrono::microseconds(2000 + (seed >> 8) % 60000));
+    ::kill(pid, SIGKILL);
+    int status = 0;
+    ::waitpid(pid, &status, 0);
+    check(WIFSIGNALED(status), "the writer was killed, not finished", status, 0);
+    // what the child said it had committed
+    unsigned long long said = 0;
+    unsigned said_stations = 0;
+    if (FILE* f = std::fopen(progress.c_str(), "r")) {
+      if (std::fscanf(f, "%llu %u", &said, &said_stations) != 2) said = 0;
+      std::fclose(f);
+    }
+    LoadedMap lm;
+    std::string why;
+    if (!load_map(root, "map-kill", 64, &lm, &why)) {
+      check(said == 0, "a map that committed something loads after a kill", static_cast<double>(said), 0);
+      continue;
+    }
+    ++loaded_ok;
+    check(lm.info.seq >= said, "the loaded revision is at least the last one the writer recorded", static_cast<double>(lm.info.seq), static_cast<double>(said));
+    // whole: tiles, stations and keyframes all of this revision (load_map checked each; here the numbers agree)
+    check(lm.grid->revision() == lm.info.map_revision && lm.grid->tiles() == lm.info.tile_count, "tiles agree with the manifest");
+    check(lm.stations.size() == lm.info.stations.size() && lm.info.keyframes.size() == 2 * lm.info.stations.size(), "stations and keyframes agree");
+    check(lm.info.stations.size() == (lm.info.seq) / 2 || lm.info.stations.size() == (lm.info.seq + 1) / 2 || lm.info.stations.size() <= lm.info.seq,
+          "the graph is the writer's at that revision");
+    // the tiles are the writer's save number `seq`: content says which
+    bool mine = true;
+    lm.grid->for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
+      const std::uint32_t n = 1 + static_cast<std::uint32_t>(lm.info.seq) % 6;
+      for (std::uint32_t t = 0; t < n; ++t) {
+        if (tx == static_cast<int>(t) - 1 && ty == static_cast<int>(t % 2)) {
+          for (std::size_t i = 0; i < TileGrid::kTileCells; ++i)
+            if (cells[i] != static_cast<std::int8_t>((i + static_cast<std::size_t>(t) * 13 + n) % 100)) mine = false;
+        }
+      }
+    });
+    // (the grid in the writer is cumulative across saves, so only tiles written by the latest fill are checked above)
+    check(mine || lm.info.seq <= 1, "the tiles are the ones of one save, none of another");
+    min_seq = std::min<std::uint64_t>(min_seq, lm.info.seq);
+    max_seq = std::max<std::uint64_t>(max_seq, lm.info.seq);
+    // a later child continues from here (the map is kept between rounds)
+  }
+  std::printf("  kill test: %d rounds, %d loaded, revisions reached %llu..%llu\n", rounds, loaded_ok, static_cast<unsigned long long>(min_seq == ~0ull ? 0 : min_seq),
+              static_cast<unsigned long long>(max_seq));
+  check(loaded_ok >= rounds / 2, "most rounds had committed something", loaded_ok, rounds);
+  ::unlink(progress.c_str());
+  remove_map(root, "map-kill");
+}
+
+}  // namespace
+
+int main() {
+  round_trip_and_fallbacks();
+  leftovers_and_pruning();
+  kill_test(40);
+  if (failures != 0) {
+    std::fprintf(stderr, "test_map_dir: %d failed\n", failures);
+    return 1;
+  }
+  std::puts("test_map_dir: ok");
+  return 0;
+}

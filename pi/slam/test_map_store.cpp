@@ -16,6 +16,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "map_files.hpp"
 #include "map_store.hpp"
 
 namespace {
@@ -86,7 +87,7 @@ bool write_file(const std::string& path, const std::vector<unsigned char>& data)
 // header and must be refused for that edit alone.
 void fix_footer(std::vector<unsigned char>& f) {
   rover::slam::map_store_detail::put_u32(
-      f.data() + f.size() - 4, rover::slam::map_store_detail::crc32(f.data(), 32));
+      f.data() + f.size() - 4, rover::slam::crc32(f.data(), 32));
 }
 
 // A deterministic pseudo-random stream, so a failure is reproducible.
@@ -175,9 +176,64 @@ bool holds_tiles_of(const rover::TileGrid& a, const rover::TileGrid& g,
 
 // The CRC-32's check value, and the empty input.
 void crc_test() {
-  check_eq(static_cast<long long>(rover::slam::map_store_detail::crc32("123456789", 9)),
+  check_eq(static_cast<long long>(rover::slam::crc32("123456789", 9)),
            0xCBF43926LL, "crc: the check value of 123456789");
-  check_eq(static_cast<long long>(rover::slam::map_store_detail::crc32("", 0)), 0LL, "crc: empty");
+  check_eq(static_cast<long long>(rover::slam::crc32("", 0)), 0LL, "crc: empty");
+}
+
+// One on-disk tile format: each file FileMapSink (the replay viewer's output) writes is, byte for byte, the
+// record the saved map holds for that tile, read_tile_file reads it, and a damaged one is refused; save_tiles
+// from a list makes the file save() makes from the grid.
+void one_format_test() {
+  rover::TileGrid a(0.05f, 64);
+  fill_sample(a);
+  const std::string dir = temp_dir();
+  const std::string path = dir + "/map.bin";
+  rover::slam::MapStore store;
+  check(store.save(a, path.c_str()), "one format: save");
+  const std::vector<unsigned char> f = read_file(path);
+
+  rover::slam::FileMapSink sink(dir + "/feed", a.cell_m());
+  check(sink.ok(), "one format: the sink's directory");
+  std::vector<std::string> names;
+  std::vector<rover::slam::MapStore::TileRef> refs;
+  a.for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
+    sink.on_tile(tx, ty, a.tile_revision(tx, ty), cells);
+    char name[64];
+    std::snprintf(name, sizeof name, "/feed/tiles/t_%d_%d.bin", tx, ty);
+    names.push_back(dir + name);
+    refs.push_back(rover::slam::MapStore::TileRef{tx, ty, a.tile_revision(tx, ty), cells});
+  });
+  int matched = 0;
+  for (const std::string& n : names) {
+    const std::vector<unsigned char> t = read_file(n);
+    check_eq(static_cast<long long>(t.size()), 4116, "one format: a tile file is one record");
+    // the same record is in the saved file
+    bool found = false;
+    for (std::size_t o = 32; o + 4116 + 12 <= f.size() && !found; o += 4116)
+      found = t.size() == 4116 && std::memcmp(t.data(), f.data() + o, 4116) == 0;
+    check(found, "one format: the tile file is a record of the saved map");
+    matched += found ? 1 : 0;
+    rover::slam::TileFileHeader h;
+    std::vector<std::int8_t> cells;
+    check(rover::slam::read_tile_file(n, &h, &cells) && cells.size() == rover::TileGrid::kTileCells, "one format: read_tile_file");
+    if (t.size() == 4116) {  // a flipped cell is refused
+      std::vector<unsigned char> bad = t;
+      bad[100] ^= 0x10;
+      check(write_file(n, bad) && !rover::slam::read_tile_file(n, &h, &cells), "one format: a damaged tile file is refused");
+    }
+  }
+  check_eq(matched, static_cast<long long>(a.tiles()), "one format: every tile matched");
+  // the list save is the grid save
+  const std::string path2 = dir + "/map2.bin";
+  std::reverse(refs.begin(), refs.end());  // any order in, ascending order out
+  check(store.save_tiles(refs.data(), refs.size(), a.cell_m(), a.revision(), path2.c_str()), "one format: save_tiles");
+  check(read_file(path2) == f, "one format: save_tiles writes the bytes save() writes");
+  for (const std::string& n : names) ::unlink(n.c_str());
+  ::unlink((dir + "/feed/tiles").c_str());
+  ::rmdir((dir + "/feed/tiles").c_str());
+  ::rmdir((dir + "/feed").c_str());
+  remove_dir(dir);
 }
 
 // A grid with tiles at positive, negative and far-apart coordinates saves and loads to an identical
@@ -219,7 +275,7 @@ void round_trip_test() {
       const int tx = rover::slam::map_store_detail::get_i32(rec);
       const int ty = rover::slam::map_store_detail::get_i32(rec + 4);
       if (tx != kSortedTiles[k].first || ty != kSortedTiles[k].second) order_ok = false;
-      if (rover::slam::map_store_detail::crc32(rec, 4112) !=
+      if (rover::slam::crc32(rec, 4112) !=
           rover::slam::map_store_detail::get_u32(rec + 4112)) crcs_ok = false;
     }
   }
@@ -433,6 +489,7 @@ void small_grid_test() {
 
 int main() {
   crc_test();
+  one_format_test();
   round_trip_test();
   damage_test();
   safety_test();

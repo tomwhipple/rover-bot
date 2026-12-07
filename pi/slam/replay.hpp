@@ -25,7 +25,15 @@
 namespace rover {
 namespace slam {
 
+// Told of each frame as it is read: the camera's JPEG as recorded and the half-size grey made of it.
+class FrameTap {
+ public:
+  virtual ~FrameTap() = default;
+  virtual void on_frame(std::int64_t t_ns, const unsigned char* jpeg, std::size_t n, const unsigned char* grey, int w, int h) = 0;
+};
+
 struct ReplayOptions {
+  FrameTap* frame_tap = nullptr;    // the keyframe probe (keyframe_probe.hpp); not owned
   CoreConfig core;
   FrontEndParams front;
   int threads = 2;                  // OpenCV's thread count (cv::setNumThreads)
@@ -164,6 +172,7 @@ inline ReplayResult replay_recording(const std::string& dir, const ReplayOptions
         ++res.decode_failures;
         continue;
       }
+      if (opt.frame_tap != nullptr) opt.frame_tap->on_frame(it.boot_ns, it.data, it.size, grey.data(), w, h);
       FrameIn in;
       in.t_ns = it.boot_ns;
       in.index = index++;

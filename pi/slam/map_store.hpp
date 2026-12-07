@@ -12,18 +12,18 @@
 //     sees the loaded tiles), the tile's 4096 bytes of cells (row-major, y then x, as the grid stores
 //     them), uint32 crc32 over the record's preceding 4112 bytes
 //   footer, 12 bytes: magic "RVEND\0\0\0" (8 bytes), uint32 crc32 over the 32 header bytes
-// CRC-32 is the common one: polynomial 0xEDB88320, reflected, initial value and final XOR 0xFFFFFFFF;
-// the check value of the ASCII string "123456789" is 0xCBF43926. The table is built once, on the
-// first call.
+// CRC-32 is the common one (crc32.hpp, the one function every file of the saved map uses).
 //
 // Tiles are written in ascending (ty, tx) order, so the same map always gives the same bytes.
 //
-// Not the same file as map_files.hpp's tiles. FileMapSink writes each changed tile to its own small
-// file ("RMT1", t_<tx>_<ty>.bin), unsynced and overwritten in place, as a live feed for the replay
-// tool's viewer: a torn or lost tile file costs one picture. This is the map's durable copy, one file
-// for the whole map, checksummed, synced, and kept with a backup. The two share what a tile is (tx, ty,
-// revision, 4096 cells) and nothing else; folding the feed into this format (one tile record per
-// file, the store's CRC) is a follow-up that would change the feed's readers, see the pull request.
+// ONE TILE FORMAT. The tile record above (4116 bytes: tx, ty, revision, 4096 cells, CRC) is the only on-disk
+// form of a tile. map_files.hpp's FileMapSink (the replay viewer's output: one file per changed tile,
+// t_<tx>_<ty>.bin, unsynced and overwritten in place) writes exactly one such record per file, with
+// encode_tile_record() below, and reads it back with decode_tile_record(): the feed and the saved map are
+// the same bytes for a tile. The feed's files are still not synced or kept: a torn tile file costs one picture.
+//
+// save() takes the grid; save_tiles() takes a list of tiles (the saver of roverslam keeps a copy of the map's
+// tiles that is not a TileGrid, see station_worker.hpp) and makes the same file.
 //
 // Saving writes path + ".tmp", fsyncs the file, closes it, renames it over path, and fsyncs the
 // directory. The previous map, if any, is kept as path + ".bak" by a hard link made before the
@@ -58,6 +58,7 @@
 #include <unistd.h>
 
 #include "../vision/grid.hpp"
+#include "crc32.hpp"
 
 namespace rover {
 namespace slam {
@@ -119,26 +120,6 @@ inline float get_f32(const unsigned char* p) {
   return v;
 }
 
-// CRC-32, the common one: polynomial 0xEDB88320, reflected, initial value and final XOR 0xFFFFFFFF.
-// The table is built once, on the first call (a function-local static, so one instance per program).
-inline std::uint32_t crc32(const void* data, std::size_t n) {
-  struct Table {
-    std::uint32_t v[256];
-    Table() {
-      for (std::uint32_t i = 0; i < 256; ++i) {
-        std::uint32_t c = i;
-        for (int k = 0; k < 8; ++k) c = (c & 1u) ? 0xEDB88320u ^ (c >> 1) : (c >> 1);
-        v[i] = c;
-      }
-    }
-  };
-  static const Table table;
-  const unsigned char* p = static_cast<const unsigned char*>(data);
-  std::uint32_t c = 0xFFFFFFFFu;
-  for (std::size_t k = 0; k < n; ++k) c = table.v[(c ^ p[k]) & 0xffu] ^ (c >> 8);
-  return c ^ 0xFFFFFFFFu;
-}
-
 // Writes all of n bytes, retrying after EINTR; false with errno from the failing write.
 inline bool write_all(int fd, const void* data, std::size_t n) {
   const unsigned char* p = static_cast<const unsigned char*>(data);
@@ -181,6 +162,27 @@ inline bool fsync_all(int fd) {
   }
 }
 
+// One tile as a record (kRecordSize bytes): tx, ty, the tile's revision, its 4096 cells, the CRC-32 of the rest.
+// The only on-disk form of a tile: the saved map holds a run of them, and the replay viewer's tile files
+// (map_files.hpp) hold one each.
+inline void encode_tile_record(unsigned char* rec, std::int32_t tx, std::int32_t ty, std::uint64_t revision,
+                               const std::int8_t* cells) {
+  put_i32(rec, tx);
+  put_i32(rec + 4, ty);
+  put_u64(rec + 8, revision);
+  std::memcpy(rec + 16, cells, TileGrid::kTileCells);
+  put_u32(rec + kRecordSize - 4, crc32(rec, kRecordSize - 4));
+}
+
+// Reads a record back: false when its CRC is wrong. The cells are at rec + 16 (not copied).
+inline bool decode_tile_record(const unsigned char* rec, std::int32_t* tx, std::int32_t* ty, std::uint64_t* revision) {
+  if (get_u32(rec + kRecordSize - 4) != crc32(rec, kRecordSize - 4)) return false;
+  *tx = get_i32(rec);
+  *ty = get_i32(rec + 4);
+  *revision = get_u64(rec + 8);
+  return true;
+}
+
 // The directory of a path: everything up to the last '/', or "." for a bare name.
 inline std::string dir_of(const std::string& path) {
   const std::size_t slash = path.find_last_of('/');
@@ -211,6 +213,33 @@ class MapStore {
   // leaves the previous path untouched, removes the temporary file if it can, and returns false with
   // a message from error().
   bool save(const TileGrid& grid, const char* path) {
+    // The tiles as a list; the cell pointers stay valid for the grid's lifetime, and the grid does not change
+    // under a save.
+    std::vector<TileRef> tiles;
+    try {
+      tiles.reserve(grid.tiles());
+      grid.for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
+        tiles.push_back(TileRef{tx, ty, grid.tile_revision(tx, ty), cells});
+      });
+    } catch (...) {
+      err_ = "map store: out of memory";
+      return false;
+    }
+    return save_tiles(tiles.data(), tiles.size(), grid.cell_m(), grid.revision(), path);
+  }
+
+  // One tile of a map to be saved: the coordinates, the revision it last changed in and its 4096 cells (valid
+  // for the call).
+  struct TileRef {
+    std::int32_t tx;
+    std::int32_t ty;
+    std::uint64_t revision;
+    const std::int8_t* cells;
+  };
+
+  // The same save from a list of tiles (any order; the file has them in ascending (ty, tx)) and the map's
+  // revision and cell size: what save() does, for a caller whose copy of the map is not a TileGrid.
+  bool save_tiles(const TileRef* list, std::size_t count, float cell_m, std::uint64_t revision, const char* path) {
     err_.clear();
     if (path == nullptr || *path == '\0') {
       err_ = "map store: empty path";
@@ -249,14 +278,10 @@ class MapStore {
     }
 
     // The tiles in the order they are written: ascending (ty, tx), so the same map always gives the
-    // same bytes. The table hands them out in hash order; the cell pointers stay valid for the grid's
-    // lifetime, and the grid does not change under a save.
+    // same bytes (the caller's list may be in hash order).
     std::vector<TileRef> tiles;
     try {
-      tiles.reserve(grid.tiles());
-      grid.for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
-        tiles.push_back(TileRef{tx, ty, grid.tile_revision(tx, ty), cells});
-      });
+      tiles.assign(list, list + count);
     } catch (...) {
       err_ = "map store: out of memory";
       return false;
@@ -269,10 +294,10 @@ class MapStore {
     unsigned char header[map_store_detail::kHeaderSize];
     std::memcpy(header, map_store_detail::kMagic, sizeof(map_store_detail::kMagic));
     map_store_detail::put_u32(header + 8, map_store_detail::kVersion);
-    map_store_detail::put_f32(header + 12, grid.cell_m());
+    map_store_detail::put_f32(header + 12, cell_m);
     map_store_detail::put_u32(header + 16, static_cast<std::uint32_t>(TileGrid::kTileSide));
     map_store_detail::put_u32(header + 20, static_cast<std::uint32_t>(tiles.size()));
-    map_store_detail::put_u64(header + 24, grid.revision());
+    map_store_detail::put_u64(header + 24, revision);
 
     int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
     if (fd < 0) {
@@ -286,12 +311,7 @@ class MapStore {
     unsigned char rec[map_store_detail::kRecordSize];
     if (ok) {
       for (const TileRef& t : tiles) {
-        map_store_detail::put_i32(rec, t.tx);
-        map_store_detail::put_i32(rec + 4, t.ty);
-        map_store_detail::put_u64(rec + 8, t.revision);
-        std::memcpy(rec + 16, t.cells, TileGrid::kTileCells);
-        map_store_detail::put_u32(rec + 4 + 4 + 8 + TileGrid::kTileCells,
-                                  map_store_detail::crc32(rec, map_store_detail::kRecordSize - 4));
+        map_store_detail::encode_tile_record(rec, t.tx, t.ty, t.revision, t.cells);
         ok = map_store_detail::write_all(fd, rec, sizeof(rec));
         if (!ok) {
           syserr = errno;
@@ -303,7 +323,7 @@ class MapStore {
     if (ok) {
       std::memcpy(footer, map_store_detail::kEndMagic, sizeof(map_store_detail::kEndMagic));
       map_store_detail::put_u32(footer + 8,
-                                map_store_detail::crc32(header, sizeof(header)));
+                                crc32(header, sizeof(header)));
       ok = map_store_detail::write_all(fd, footer, sizeof(footer));
       if (!ok) syserr = errno;
     }
@@ -382,7 +402,7 @@ class MapStore {
         return false;
       }
       if (map_store_detail::get_u32(rec + sizeof(rec) - 4) !=
-          map_store_detail::crc32(rec, sizeof(rec) - 4)) {
+          crc32(rec, sizeof(rec) - 4)) {
         ++skipped_;  // a damaged tile: skipped, and the rest load
         continue;
       }
@@ -473,7 +493,7 @@ class MapStore {
         ::close(o.fd);
         return s;
       }
-      if (map_store_detail::get_u32(rec + sizeof(rec) - 4) != map_store_detail::crc32(rec, sizeof(rec) - 4))
+      if (map_store_detail::get_u32(rec + sizeof(rec) - 4) != crc32(rec, sizeof(rec) - 4))
         ++s.bad;
     }
     ::close(o.fd);
@@ -565,7 +585,7 @@ class MapStore {
     }
     if (std::memcmp(footer, map_store_detail::kEndMagic, sizeof(map_store_detail::kEndMagic)) != 0 ||
         map_store_detail::get_u32(footer + 8) !=
-            map_store_detail::crc32(header, sizeof(header))) {
+            crc32(header, sizeof(header))) {
       err_ = "map store: " + p +
              " is damaged: its footer is missing or its header's checksum (CRC) does not match";
       ::close(fd);
@@ -576,15 +596,6 @@ class MapStore {
     o->saved_revision = map_store_detail::get_u64(header + 24);
     return true;
   }
-
-  // One tile of the grid, as the save collects it: the coordinates and the tile's cells, which stay
-  // valid for the grid's lifetime.
-  struct TileRef {
-    std::int32_t tx;
-    std::int32_t ty;
-    std::uint64_t revision;
-    const std::int8_t* cells;
-  };
 
   std::string err_;
   std::string loaded_from_;

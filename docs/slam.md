@@ -152,6 +152,11 @@ the head still. So the rover drives a short leg with the head forward, stops, an
 is a **station**: a sonar sweep turned into arcs, and a few keyframes across the sweep with their
 corner descriptors. Stations are the nodes of the map's skeleton.
 
+*Status 2026-12-06: `pi/slam/station.hpp` finds them (rest 0.4 s, within 8 cm and 8 degrees, a sweep of 100 degrees
+with 30 sonar readings, no repeat within 15 cm and 30 degrees); on floor-02, -03 and -06-wander50 it finds 1, 2 and 3
+stations, one for each place scanned. Rule and counts in
+[2026-12-06-stations-keyframes-saving.md](2026-12-06-stations-keyframes-saving.md).*
+
 ## Staying right: correction
 
 Odometry drifts. A pose graph over the stations is corrected by:
@@ -196,6 +201,14 @@ The map (station graph, tiles, layers, keyframes, labels) is saved on the Pi at 
 at shutdown, under `/var/lib/rover/maps`, and each saved revision is copied to the lab server.
 The console can name a map, load one and start a new one.
 
+*Status 2026-12-06 (first slice of #45): built, tiles, stations and keyframes (with ORB descriptors), not yet labels
+or layers beyond occupancy: `<root>/<map_id>/objects/` (written once) and `rev-N/` (committed by a rename), the newest 5
+revisions kept, saved by `rs-map` at each station and at a clean shutdown. A start is a NEW map unless `--continue-map`
+(the operator's word that the rover was not moved; the pose then says `MAP_UNVERIFIED`): matching a station against the
+saved ones does not exist yet. `make pull-maps` copies the revisions to `~/rover-data/maps/`. Measured, rule and
+limits: [2026-12-06-stations-keyframes-saving.md](2026-12-06-stations-keyframes-saving.md). Still to build: matching,
+the pose graph's corrections, joining maps, landmarks.*
+
 ## On the bus
 
 Additive messages in robo-control's schema, none of them specific to this rover:
@@ -221,9 +234,12 @@ Additive messages in robo-control's schema, none of them specific to this rover:
   `full` map every 60 s and as the answer to a `MapRequest` query. Measured, with the Pi's cost still to
   measure: [2026-12-06-map-on-the-bus.md](2026-12-06-map-on-the-bus.md). Not yet: saving the map (#45),
   other layers, stations, keyframes, objects.
-- `robot/<id>/map/stations`: the station graph, so the path redraws after a correction.
+- `robot/<id>/map/stations`: the station graph, so the path redraws after a correction. *Built (2026-12-06):* the
+  whole graph (stations, and the chain of `odometry` edges, since no correction exists yet) at each station and every
+  30 s, in parts of 150 stations.
 - `robot/<id>/map/keyframe`: a keyframe exists: its id, pose, pan, capture time and where to
-  fetch the JPEG (HTTP, like the cameras; images do not travel on the bus).
+  fetch the JPEG (HTTP, like the cameras; images do not travel on the bus). *Built (2026-12-06):* five a station, the
+  JPEG served by `roverslam` itself on port 8081 (`GET /keyframes/<id>.jpg`, nothing else).
 - `robot/<id>/map/objects`: labelled objects with positions, from the labeller.
 
 ## Labels

@@ -329,7 +329,7 @@ bool read_png(const std::string& path, int* w, int* h, int* ch, std::vector<unsi
     const std::uint32_t len = be32(o);
     const std::string type(reinterpret_cast<const char*>(&b[o + 4]), 4);
     if (o + 12 + len > b.size()) return false;
-    const std::uint32_t crc = map_files_detail::crc32(&b[o + 4], len + 4);
+    const std::uint32_t crc = crc32(&b[o + 4], len + 4);
     if (crc != be32(o + 8 + len)) return false;
     if (type == "IDAT") z.insert(z.end(), b.begin() + static_cast<long>(o + 8), b.begin() + static_cast<long>(o + 8 + len));
     o += 12 + len;

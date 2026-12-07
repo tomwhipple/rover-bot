@@ -126,6 +126,13 @@ else
 fi
 test -e "$CONF" || $sudo install -m 644 "$src/rover.conf" "$CONF"
 
+# roverslam's saved maps (docs/2026-12-06-stations-keyframes-saving.md): a directory the service account owns, so that
+# the rover boots able to save its map with no step by hand. Made once; its contents (the maps) are never touched here.
+maps=${MAPS_DIR:-/var/lib/rover/maps}
+$sudo mkdir -p "$maps" || die "could not make $maps"
+$sudo chown robot:robot "$maps" || die "could not give $maps to robot"
+$sudo chmod 755 "$maps" || die "could not set the mode of $maps"
+
 # Time from the lab server (robo-control#44), through systemd-timesyncd, Raspberry Pi OS's own client,
 # once the lab server answers with synchronised time (SNTP: leap indicator not 3, stratum 1-15): a Pi
 # pointed at a server that does not serve would have no time source. A Pi running another NTP client

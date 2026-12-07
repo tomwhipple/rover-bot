@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "frame_origin.hpp"
 #include "odometry.hpp"
 #include "pb_encode.hpp"
 
@@ -53,6 +54,11 @@ struct PoseStamp {
   std::uint64_t stamp_ns = 0;        // UTC of the frame's exposure start
   const char* map_id = "";           // at most kMaxMapIdBytes
   std::uint64_t map_revision = 0;
+  // A run that goes on with a saved map (--continue-map): map_pose is the filter's pose carried into the map's frame
+  // (frame_origin.hpp), odom_pose stays the filter's own, and the flag MAP_UNVERIFIED says that nothing has checked
+  // the rover is where the saved map was left.
+  FrameOrigin origin;
+  bool unverified = false;
 };
 
 // PoseState: the worst of the flags.
@@ -83,17 +89,23 @@ inline std::size_t encode_pose(const OdomOut& o, const PoseStamp& st, unsigned c
   w.varint_field(kPoseStamp, st.stamp_ns);
   w.varint_field(kPoseStampClock, kTimeBaseUtc);
 
+  double mx = o.x, my = o.y, mh = o.heading, mcov[9];
+  for (int k = 0; k < 9; ++k) mcov[k] = o.pose_cov[k];
+  st.origin.apply(&mx, &my, &mh, mcov);  // unchanged without an origin
   const float x = static_cast<float>(o.x), y = static_cast<float>(o.y), yaw = static_cast<float>(o.heading);
-  for (const std::uint32_t field : {kPoseMapPose, kPoseOdomPose}) {  // the same until a map corrects one
+  const float map_xyz[3] = {static_cast<float>(mx), static_cast<float>(my), static_cast<float>(mh)};
+  const float odom_xyz[3] = {x, y, yaw};
+  for (const std::uint32_t field : {kPoseMapPose, kPoseOdomPose}) {  // the same unless a saved map's frame was given
+    const float* v = field == kPoseMapPose ? map_xyz : odom_xyz;
     m = w.begin(field);
-    w.float_field(1, x);
-    w.float_field(2, y);
-    w.float_field(3, yaw);
+    w.float_field(1, v[0]);
+    w.float_field(2, v[1]);
+    w.float_field(3, v[2]);
     w.end(m);
   }
 
   float cov[9];
-  for (int k = 0; k < 9; ++k) cov[k] = static_cast<float>(o.pose_cov[k]);
+  for (int k = 0; k < 9; ++k) cov[k] = static_cast<float>(mcov[k]);
   w.packed_floats(kPoseCovariance, cov, 9);
   w.float_field(kPoseForward, static_cast<float>(o.v));
   w.float_field(kPoseTurn, static_cast<float>(o.w));
@@ -120,6 +132,7 @@ inline std::size_t encode_pose(const OdomOut& o, const PoseStamp& st, unsigned c
   for (const auto& f : flag_names) {
     if (o.flags & f.bit) w.string_always(kPoseFlags, f.name, std::strlen(f.name));
   }
+  if (st.unverified) w.string_always(kPoseFlags, "MAP_UNVERIFIED", 14);
   if (o.used & kCameraMeasurements) w.string_always(kPoseSources, "camera", 6);
   if (o.used & kMeasGyro) w.string_always(kPoseSources, "imu", 3);
   if (o.used & kMeasSonar) w.string_always(kPoseSources, "sonar", 5);
