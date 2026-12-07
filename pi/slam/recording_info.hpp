@@ -72,6 +72,8 @@ struct RecordingInfo {
   std::uint64_t imu_other = 0;       // samples of any other report
   std::uint64_t imu_restart_events = 0;
   std::uint64_t imu_unsolicited_restarts = 0;
+  std::uint64_t imu_re_enable_events = 0;  // events of cause 3
+  std::uint64_t imu_re_enables = 0;        // the reader's count in the last of them
   TimeSeries state, intent, bus_event, control;
   std::uint64_t stream_connects = 0, stream_disconnects = 0, stream_refused = 0, stream_parts_dropped = 0;
   std::uint64_t unknown_events = 0;
@@ -150,6 +152,11 @@ inline bool analyze_recording(const std::string& dir, RecordingInfo* info, std::
         break;
       }
       case kEvImuRestart:
+        if (it.size >= 3 && it.data[0] == 3) {  // a Set Feature sent again: the count so far is in the event
+          ++info->imu_re_enable_events;
+          info->imu_re_enables = wire::get16(it.data + 1);
+          break;
+        }
         ++info->imu_restart_events;
         if (it.size >= 1 && it.data[0] == 2) ++info->imu_unsolicited_restarts;
         for (ImuSeries& s : info->imu) s.have_seq = false;  // the sequence starts over after a restart
@@ -210,6 +217,8 @@ inline void print_info(std::FILE* out, const RecordingInfo& r) {
   if (r.imu_other != 0) std::fprintf(out, "  imu other  %llu samples of other reports\n", static_cast<unsigned long long>(r.imu_other));
   std::fprintf(out, "  imu restarts %llu (%llu by the hub itself)\n", static_cast<unsigned long long>(r.imu_restart_events),
                static_cast<unsigned long long>(r.imu_unsolicited_restarts));
+  std::fprintf(out, "  imu re-enables %llu (Set Features sent again; %llu events)\n", static_cast<unsigned long long>(r.imu_re_enables),
+               static_cast<unsigned long long>(r.imu_re_enable_events));
   print_series(out, "state", r.state);
   print_series(out, "commands", r.intent);
   print_series(out, "bus events", r.bus_event);

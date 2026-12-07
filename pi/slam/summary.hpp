@@ -67,6 +67,10 @@ inline KeyValues summary_pairs(const Summary& s, double duration_s, std::uint64_
     add("imu_restarts_by_reader", num(s.imu_stats.restarts));
     add("imu_unsolicited_resets", num(s.imu_stats.unsolicited_resets));
     add("imu_attempts", num(s.imu_stats.attempts));
+    add("imu_re_enables", num(s.imu_stats.re_enables));
+    add("imu_bad_feature_responses", num(s.imu_stats.bad_feature_responses));
+    add("imu_write_retries", num(s.imu_stats.write_retries));
+    add("imu_resets_held_back", num(s.imu_stats.deferred_resets));
     add("imu_restart_events_written", num(s.rec_imu_restarts_written));
     add("imu_read_errors", num(s.imu_stats.read_errors));
     add("imu_bad_packets", num(s.imu_stats.bad_packets));

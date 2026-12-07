@@ -13,6 +13,7 @@
 
 #include "bno08x.hpp"
 #include "capture_fixture.hpp"
+#include "sim_hub.hpp"
 
 namespace {
 
@@ -934,9 +935,270 @@ void test_driver_reset_first() {
   check_eq(c.resets, 1, "reset complete seen");
 }
 
+// ---------------------------------------------------------------------------------------------
+// Recovery on a simulated hub (sim_hub.hpp): rover-bot#43. The hub answers as the real one did in the
+// captures; each case scripts one failure and checks what the reader does about it, in simulated time.
+
+using sim::GapProbe;
+using sim::SimHub;
+
+bool all_flowing(const GapProbe& p, std::int64_t since) {
+  return p.last_of[kReportGyroscope] >= since && p.last_of[kReportGameRotationVector] >= since &&
+         p.last_of[kReportAccelerometer] >= since;
+}
+
+// The capture of 2026-12-07 as a script. The reader that soft-resets a hub that it could have waited for
+// meets a hub that is then deaf for 6.4 s; the one that retries the failed write does not meet it.
+void test_sim_replay_pivot_capture() {
+  SimHub hub;
+  sim::script_pivot_capture(hub);
+  hub.now = 2 * kSec;
+  Config cfg;
+  Bno08x<SimHub> drv(hub, cfg);
+  GapProbe p;
+  p.from = 3 * kSec;
+  sim::run(drv, hub, 13 * kSec, &p);
+  std::printf("  replay of pivot-0.6-floor.raw: longest gyro gap %.3f s (from %.3f s), %llu re-enables, %llu soft resets, %llu write retries\n",
+              static_cast<double>(p.max_gap) / 1e9, static_cast<double>(p.gap_after) / 1e9,
+              static_cast<unsigned long long>(drv.stats().re_enables), static_cast<unsigned long long>(drv.stats().soft_resets),
+              static_cast<unsigned long long>(drv.stats().write_retries));
+  // The hub is down for its own restarts: 92 ms of NACKs, 65 ms to be ready, the Set Feature response 40 ms,
+  // the first sample 10 ms; the write NACKs for another 36 ms. Nothing but that may cost time.
+  check(p.max_gap < 450 * kMs, "pivot capture: the longest gyro gap is bounded by the hub's own restart", p.max_gap / kMs, 450);
+  check_eq(hub.soft_resets, 0, "pivot capture: the reader never soft-resets a hub that is restarting");
+  check(drv.stats().write_retries >= 1, "pivot capture: the failed write is retried", drv.stats().write_retries, 1);
+  check(all_flowing(p, 12 * kSec), "pivot capture: all three reports flow at the end");
+  check_eq(static_cast<long long>(drv.state()), static_cast<long long>(State::kRunning), "pivot capture: running");
+}
+
+// The same hub, but one that the reader does soft-reset (the old reader's path: it is forced here by a
+// hub that is deaf from 3.87 to 10.28 s whatever is written): the reader keeps cycling at the pace of
+// its deadlines and finds the hub when it restarts, at most one cycle later.
+void test_sim_deaf_hub_cycles_and_recovers() {
+  SimHub hub;
+  hub.deaf_from = 3 * kSec;
+  hub.deaf_to = 10 * kSec;
+  hub.now = 2 * kSec;
+  Config cfg;
+  Bno08x<SimHub> drv(hub, cfg);
+  GapProbe p;
+  p.from = 2500 * kMs;
+  sim::run(drv, hub, 14 * kSec, &p);
+  check(all_flowing(p, 13 * kSec), "deaf hub: all reports flow once it restarts");
+  // From the hub's watchdog restart to the first sample: its NACKs, start-up and the enables.
+  check(p.max_gap < 7 * kSec + 500 * kMs, "deaf hub: the gap is the hub's deafness plus its restart", p.max_gap / kMs, 7500);
+  check(drv.stats().soft_resets >= 5, "deaf hub: the reader keeps trying soft resets", drv.stats().soft_resets, 5);
+  check(drv.stats().soft_resets <= 14, "deaf hub: and not in a spin", drv.stats().soft_resets, 14);
+}
+
+// How long a hub that comes back (listening again, nothing enabled, no restart of its own) takes to deliver
+// again, at every phase of the reader's cycle. This is the worst case the design gives when the bus works.
+void test_sim_worst_case_recovery() {
+  std::int64_t worst = 0;
+  std::int64_t worst_heal = 0;
+  for (std::int64_t heal = 5000 * kMs; heal < 6300 * kMs; heal += 20 * kMs) {
+    SimHub hub2;
+    hub2.deaf_from = 3 * kSec;
+    hub2.deaf_to = heal;
+    hub2.deaf_heals_quietly = true;
+    hub2.now = 2 * kSec;
+    Config cfg;
+    Bno08x<SimHub> drv2(hub2, cfg);
+    GapProbe q;
+    sim::run(drv2, hub2, heal, &q);
+    // Continue the same driver and record only what arrives after the heal.
+    std::int64_t firsts[3] = {0, 0, 0};
+    std::int64_t first_all = 0;  // when the last of the three came back
+    while (hub2.now < heal + 4 * kSec) {
+      const std::int64_t next = drv2.step([&](const Event& e, std::int64_t packet_ns) {
+        if (e.kind != EventKind::kSample) return;
+        const int k = e.sample.report_id == kReportGyroscope ? 0 : e.sample.report_id == kReportGameRotationVector ? 1 : e.sample.report_id == kReportAccelerometer ? 2 : -1;
+        if (k >= 0 && firsts[k] == 0) firsts[k] = packet_ns;
+      });
+      hub2.now = next > hub2.now ? next : hub2.now + 1000000;
+    }
+    first_all = firsts[0];
+    for (std::int64_t f : firsts) {
+      if (f == 0) first_all = 1000 * kSec;
+      if (f > first_all && first_all != 1000 * kSec) first_all = f;
+    }
+    const std::int64_t took = first_all - heal;
+    if (took > worst) {
+      worst = took;
+      worst_heal = heal;
+    }
+  }
+  std::printf("  worst recovery after a deaf hub listens again: %.3f s (it healed at %.3f s)\n", static_cast<double>(worst) / 1e9,
+              static_cast<double>(worst_heal) / 1e9);
+  check(worst < 1500 * kMs, "worst case: every report delivers within 1.5 s of the hub listening again", worst / kMs, 1500);
+}
+
+void test_sim_lost_set_feature() {
+  SimHub hub;
+  hub.drop_sets = 1;  // the game rotation vector's Set Feature never arrives
+  Config cfg;
+  Bno08x<SimHub> drv(hub, cfg);
+  GapProbe p;
+  sim::run(drv, hub, kSec, &p);
+  check_eq(static_cast<long long>(drv.state()), static_cast<long long>(State::kRunning), "lost Set Feature: running");
+  check(drv.stats().re_enables >= 1, "lost Set Feature: sent again", drv.stats().re_enables, 1);
+  check_eq(hub.soft_resets_sent, 0, "lost Set Feature: no soft reset for it");
+  check_eq(drv.stats().attempts, 1, "lost Set Feature: no new attempt");
+  check(p.first[kReportGameRotationVector] != 0 && p.first[kReportGameRotationVector] < 260 * kMs,
+        "lost Set Feature: the report delivers within 260 ms", p.first[kReportGameRotationVector] / kMs, 260);
+
+  // Lost in running: the report stops (a hub that dropped one feature), sent again by the sample deadline.
+  SimHub h2;
+  Bno08x<SimHub> d2(h2, cfg);
+  GapProbe q;
+  sim::run(d2, h2, kSec, &q);
+  h2.drop_sets = 0;
+  const std::uint64_t before = d2.stats().re_enables;
+  h2.silent_from = kSec;
+  h2.silent_to = kSec + 100 * kMs;  // 100 ms with no reports: under the deadline (150 ms + 5 intervals): nothing to do
+  sim::run(d2, h2, 2 * kSec, &q);
+  check_eq(d2.stats().re_enables, before, "a 100 ms pause is no reason to re-enable");
+}
+
+void test_sim_corrupt_feature_response() {
+  SimHub hub;
+  hub.bogus_sets = 1;  // lost on the wire, and the answer read back says 4294922000 us
+  Config cfg;
+  Bno08x<SimHub> drv(hub, cfg);
+  GapProbe p;
+  sim::run(drv, hub, kSec, &p);
+  check_eq(drv.stats().bad_feature_responses, 1, "corrupt response: counted");
+  check_eq(static_cast<long long>(drv.state()), static_cast<long long>(State::kRunning), "corrupt response: running");
+  check(drv.stats().re_enables >= 1, "corrupt response: not taken as enabled, sent again", drv.stats().re_enables, 1);
+  check(p.first[kReportGameRotationVector] != 0 && p.first[kReportGameRotationVector] < 260 * kMs,
+        "corrupt response: the report delivers within 260 ms", p.first[kReportGameRotationVector] / kMs, 260);
+
+  // Obeyed, but the response is corrupt: samples show it is on; no needless re-enable.
+  SimHub h2;
+  h2.bogus_responses = 1;
+  Bno08x<SimHub> d2(h2, cfg);
+  GapProbe q;
+  sim::run(d2, h2, kSec, &q);
+  check_eq(d2.stats().bad_feature_responses, 1, "corrupt response of an enabled report: counted");
+  check_eq(d2.stats().re_enables, 0, "and the samples that follow confirm it");
+  check_eq(static_cast<long long>(d2.state()), static_cast<long long>(State::kRunning), "running");
+}
+
+void test_sim_write_failure_during_init() {
+  SimHub hub;
+  hub.write_nak_from[0] = 3 * kMs;
+  hub.write_nak_to[0] = 90 * kMs;  // the Product ID or the Set Features hit it: 20 ms of retries each, several rounds
+  hub.n_write_nak = 1;
+  Config cfg;
+  Bno08x<SimHub> drv(hub, cfg);
+  GapProbe p;
+  sim::run(drv, hub, kSec, &p);
+  check_eq(static_cast<long long>(drv.state()), static_cast<long long>(State::kRunning), "write failure in init: running");
+  check(drv.stats().write_retries >= 1, "write failure in init: retried", drv.stats().write_retries, 1);
+  check_eq(drv.stats().attempts, 1, "write failure in init: one attempt");
+  check_eq(hub.soft_resets_sent, 0, "write failure in init: no soft reset");
+  check(all_flowing(p, 900 * kMs), "write failure in init: all reports flow");
+
+  // A write that never works (a hub that answers reads and NACKs every write): the attempt is abandoned
+  // after max_write_tries, not retried for ever.
+  SimHub h2;
+  h2.write_nak_from[0] = 0;
+  h2.write_nak_to[0] = 3 * kSec;
+  h2.n_write_nak = 1;
+  Bno08x<SimHub> d2(h2, cfg);
+  GapProbe q;
+  sim::run(d2, h2, 2 * kSec, &q);
+  check(d2.stats().restarts >= 1, "a write that never works ends the attempt", d2.stats().restarts, 1);
+  sim::run(d2, h2, 6 * kSec, &q);
+  check_eq(static_cast<long long>(d2.state()), static_cast<long long>(State::kRunning), "and the reader runs once writes work");
+}
+
+void test_sim_restart_in_the_middle_of_init() {
+  SimHub hub;
+  hub.reboot_at[0] = 20 * kMs;  // after the Set Features went out, before their responses
+  hub.n_reboot_at = 1;
+  Config cfg;
+  Bno08x<SimHub> drv(hub, cfg);
+  GapProbe p;
+  sim::run(drv, hub, kSec, &p);
+  check_eq(static_cast<long long>(drv.state()), static_cast<long long>(State::kRunning), "restart in init: running");
+  check_eq(drv.stats().unsolicited_resets, 1, "restart in init: noticed");
+  check_eq(hub.soft_resets_sent, 0, "restart in init: no soft reset on top of the hub's");
+  check_eq(drv.stats().restarts, 0, "restart in init: no failure, no backoff");
+  check(all_flowing(p, 900 * kMs), "restart in init: all reports flow");
+  check(p.first[kReportGyroscope] < 450 * kMs, "restart in init: first gyro sample within 450 ms", p.first[kReportGyroscope] / kMs, 450);
+}
+
+void test_sim_repeated_restarts_300ms_apart() {
+  SimHub hub;
+  for (int k = 0; k < 8; ++k) hub.reboot_at[k] = (1000 + 300 * k) * kMs;
+  hub.n_reboot_at = 8;
+  const std::int64_t last = 3100 * kMs;  // the eighth restart
+  hub.now = 0;
+  Config cfg;
+  Bno08x<SimHub> drv(hub, cfg);
+  GapProbe p;
+  sim::run(drv, hub, last + 3 * kSec, &p);
+  check_eq(static_cast<long long>(drv.state()), static_cast<long long>(State::kRunning), "restarts 300 ms apart: running");
+  check(all_flowing(p, last + 2 * kSec), "restarts 300 ms apart: all reports flow after the last");
+  check_eq(hub.soft_resets_sent, 0, "restarts 300 ms apart: the reader never adds a soft reset");
+  check(drv.stats().unsolicited_resets >= 6, "restarts 300 ms apart: noticed", drv.stats().unsolicited_resets, 6);
+  // After the last restart the hub is back within: NACKs 92 + start-up 65 + response 40 + first sample 10, with the reader's polls.
+  GapProbe after;
+  SimHub h2;
+  for (int k = 0; k < 8; ++k) h2.reboot_at[k] = (1000 + 300 * k) * kMs;
+  h2.n_reboot_at = 8;
+  Bno08x<SimHub> d2(h2, cfg);
+  sim::run(d2, h2, last, &after);
+  GapProbe tail;
+  sim::run(d2, h2, last + 3 * kSec, &tail);
+  check(tail.first[kReportGyroscope] != 0 && tail.first[kReportGyroscope] - last < 450 * kMs,
+        "restarts 300 ms apart: the gyro is back within 450 ms of the last restart", (tail.first[kReportGyroscope] - last) / kMs, 450);
+}
+
+// A hub that is already restarting when the reader's soft reset falls due is not reset again.
+void test_sim_reset_does_not_fight_a_restart() {
+  SimHub hub;
+  hub.silent_from = 1000 * kMs;  // silent: enabled, answering reads, sending nothing
+  hub.silent_to = 1550 * kMs;     // ends with its restart
+  hub.reboot_at[0] = 1550 * kMs;  // its own restart, while the reader is in its backoff after the stall
+  hub.n_reboot_at = 1;
+  Config cfg;
+  Bno08x<SimHub> drv(hub, cfg);
+  GapProbe p;
+  sim::run(drv, hub, 3 * kSec, &p);
+  check_eq(drv.stats().unsolicited_resets, 1, "reset vs restart: the hub's restart is noticed");
+  check_eq(hub.soft_resets_sent, 0, "reset vs restart: no soft reset was sent into it");
+  check_eq(drv.stats().deferred_resets, 1, "reset vs restart: the due soft reset was held back");
+  check(all_flowing(p, 2500 * kMs), "reset vs restart: all reports flow again");
+}
+
+void test_sim_quiet_hub_is_reset_at_once() {
+  SimHub hub;
+  hub.silent_from = 1000 * kMs;
+  hub.silent_to = 1700 * kMs;  // alive and quiet, no restart: the reset is sent without waiting for long
+  Config cfg;
+  Bno08x<SimHub> drv(hub, cfg);
+  GapProbe p;
+  p.from = 500 * kMs;
+  sim::run(drv, hub, 4 * kSec, &p);
+  check(all_flowing(p, 3500 * kMs), "quiet hub: reports flow again");
+  check(p.max_gap < 1200 * kMs, "quiet hub: the gap is its silence plus a recovery of about a second", p.max_gap / kMs, 1200);
+}
+
 }  // namespace
 
 int main() {
+  test_sim_replay_pivot_capture();
+  test_sim_deaf_hub_cycles_and_recovers();
+  test_sim_worst_case_recovery();
+  test_sim_lost_set_feature();
+  test_sim_corrupt_feature_response();
+  test_sim_write_failure_during_init();
+  test_sim_restart_in_the_middle_of_init();
+  test_sim_repeated_restarts_300ms_apart();
+  test_sim_reset_does_not_fight_a_restart();
+  test_sim_quiet_hub_is_reset_at_once();
   test_header();
   test_encode();
   test_q_points();

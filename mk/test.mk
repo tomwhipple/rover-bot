@@ -108,7 +108,7 @@ build/test/test_recording: pi/vision/test_recording.cpp pi/vision/recording.hpp
 	  mv -f $@.tmp$$$$ $@
 
 # The BNO085 reader's host test (pi/imu/bno08x.hpp), built and run with the same flags.
-build/test/test_bno08x: pi/imu/test_bno08x.cpp pi/imu/bno08x.hpp pi/imu/capture_fixture.hpp
+build/test/test_bno08x: pi/imu/test_bno08x.cpp pi/imu/bno08x.hpp pi/imu/capture_fixture.hpp pi/imu/sim_hub.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -o $@.tmp$$$$ $< && \
 	  mv -f $@.tmp$$$$ $@

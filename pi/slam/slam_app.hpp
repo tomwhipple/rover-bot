@@ -596,7 +596,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void imu_main() {
     name_thread("rs-imu");
     bno08x::Bno08x<ImuBus> drv(*imu_bus_, parts_.imu);
-    std::uint64_t seen_restarts = 0, seen_unsolicited = 0;
+    std::uint64_t seen_restarts = 0, seen_unsolicited = 0, seen_re_enables = 0;
     const bool rec = writer_ != nullptr;
     const auto push = [&](const ImuMsg& m) {
       if (rec) {
@@ -653,6 +653,17 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (st.unsolicited_resets != seen_unsolicited) {
         seen_unsolicited = st.unsolicited_resets;
         restart(2);
+      }
+      if (st.re_enables != seen_re_enables) {  // a Set Feature sent again: a restart event of cause 3, not a restart
+        seen_re_enables = st.re_enables;
+        ImuMsg m{};
+        m.t_ns = boot_ns();
+        m.kind = 3;
+        m.restarts = static_cast<std::uint32_t>(st.restarts);
+        m.unsolicited = static_cast<std::uint32_t>(st.unsolicited_resets);
+        m.attempts = static_cast<std::uint32_t>(st.attempts);
+        m.re_enables = static_cast<std::uint32_t>(st.re_enables);
+        push(m);
       }
       // Never asleep for long: a stop request is seen within 50 ms.
       const std::int64_t now = boot_ns();
@@ -760,7 +771,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
           in.count = m->count;
           for (int k = 0; k < 4; ++k) in.v[k] = m->v[k];
           core.on_imu(in);
-        } else {
+        } else if (m->kind != 3) {  // cause 3 (a re-enable) is for the recording only: the hub did not restart
           ImuRestartIn in;
           in.t_ns = m->t_ns;
           in.cause = m->kind;
