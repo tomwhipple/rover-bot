@@ -113,6 +113,12 @@ struct TwoViewParams {
   double min_az_span_deg = 60.0;
   double max_sd_delta_deg = 3.0;
   double max_sd_alpha_deg = 25.0;  // above this the direction of travel is not claimed
+  // What the matches' own scatter leaves out: the keyframes' pan (the head's mount and its lag), the lens's offset, the textures' bias. The
+  // claimed sd of an ACCEPTED pair is its fit's in quadrature with these (the gates above see the fit's own). 2 degrees of heading and 5 of
+  // direction: on the twin 5 of 12 directions and 10 of 14 headings were within 2 claimed sd of the truth without them, and on 48 real pairs
+  // (the printed board's truth, docs/2026-12-07-match-real.md) 20 of 48 headings; with them 9 of 12 / 11 of 14 and 48 of 48. 0 = the fit's own.
+  double sd_floor_delta_deg = 2.0;
+  double sd_floor_alpha_deg = 5.0;
   double rot_share = 0.90;         // a rotation-only model with this share of the epipolar inliers: no parallax
   // A rotation-only model with this share (but under rot_share) of the epipolar inliers: weak parallax. The heading change is
   // good, the direction of a move that small is not (the real floor-02#0 / floor-03#0, near-identical views, gave a direction
@@ -660,6 +666,11 @@ inline TwoView estimate_two_view_all(const std::vector<RayMatch>& ms, const TwoV
         return r;
       }
     }
+  }
+  {
+    const double fd = p.sd_floor_delta_deg * kPi / 180.0, fa = p.sd_floor_alpha_deg * kPi / 180.0;
+    r.sd_delta = std::sqrt(r.sd_delta * r.sd_delta + fd * fd);
+    if (r.translation) r.sd_alpha = std::sqrt(r.sd_alpha * r.sd_alpha + fa * fa);
   }
   r.ok = true;
   return r;
