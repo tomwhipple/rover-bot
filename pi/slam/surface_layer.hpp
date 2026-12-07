@@ -218,6 +218,35 @@ inline int stamp_stuck(TileGrid& g, double x_m, double y_m, double heading_rad, 
   return count;
 }
 
+// Takes `amount` (> 0) off every marked cell (value > 0) under the body, to zero at the lowest: a rover that drove over a marked cell
+// at speed, with a healthy estimate, shows that the mark is out of date (the board was moved, the carpet was a bad moment). Returns the
+// number of cells lowered. Same refusals as stamp_surface.
+inline int unstamp_stuck(TileGrid& g, double x_m, double y_m, double heading_rad, const BodyBox& box, int amount) {
+  if (amount <= 0) return 0;
+  if (!detail::usable(box, x_m, y_m, heading_rad)) return 0;
+  const double back = static_cast<double>(box.back_m);
+  const double front = static_cast<double>(box.front_m);
+  const double half = static_cast<double>(box.half_width_m);
+  detail::Frame f;
+  if (!detail::make_frame(g, x_m, y_m, heading_rad, -back, front, half, f)) return 0;
+  int count = 0;
+  for (int cy = f.cy0; cy <= f.cy1; ++cy) {
+    const double dy = (static_cast<double>(cy) + 0.5) * f.cell - f.y;
+    const double dys = dy * f.sh, dyc = dy * f.ch;
+    for (int cx = f.cx0; cx <= f.cx1; ++cx) {
+      const double dx = (static_cast<double>(cx) + 0.5) * f.cell - f.x;
+      const double bx = dx * f.ch + dys;
+      const double by = -dx * f.sh + dyc;
+      if (bx < -back || bx > front) continue;
+      if (by < -half || by > half) continue;
+      const int old = static_cast<int>(g.get(cx, cy));
+      if (old <= 0) continue;
+      if (g.add(cx, cy, -(old < amount ? old : amount))) ++count;
+    }
+  }
+  return count;
+}
+
 }  // namespace slam
 }  // namespace rover
 

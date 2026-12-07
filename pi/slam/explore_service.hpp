@@ -53,12 +53,15 @@ struct ExploreParts {
   bool exit_when_done = false;  // roverslam ends when the run does (a run for a test or a one-shot)
   ExploreConfig config;
   std::string trace_path;
+  bool have_floors = false;  // the breakaway floors the run starts from (restored from the map, or the last saved ones): forward, reverse, pivot left, pivot right
+  float floors[4] = {0, 0, 0, 0};
 };
 
 class ExploreService : private ExploreSink {
  public:
   explicit ExploreService(const ExploreParts& parts, std::size_t bus_cap = 256, std::size_t pose_cap = 64, std::size_t out_cap = 256)
       : explorer_(parts.config, this), bus_(bus_cap), pose_(pose_cap), out_(out_cap) {
+    if (parts.have_floors) explorer_.set_floors(parts.floors);
     std::snprintf(id_, sizeof id_, "%s", parts.config.controller_id);
     std::snprintf(label_, sizeof label_, "%s", parts.config.label);
     if (!parts.trace_path.empty()) {
@@ -81,6 +84,13 @@ class ExploreService : private ExploreSink {
   SpscRing<ExploreOut>& out() { return out_; }           // consumer: the bus thread
 
   void set_clock(ClockFn c) { explorer_.set_clock(c); }
+  // The map's layers (read by the planner as a soft cost) and where a STUCK or blocked leg is marked (the mapper's stuck layer). Before
+  // the thread starts; all of it is rs-map's.
+  void set_layers(const TileGrid* surface, const TileGrid* stuck) { explorer_.set_layers(surface, stuck); }
+  void set_stuck_sink(void (*mark)(void*, double, double, double), void* ctx) {
+    stuck_mark_ = mark;
+    stuck_ctx_ = ctx;
+  }
   // The filter's frame in the map's (rs-map's thread, the one that steps this): the saved map's origin, and after each correction C o O.
   void set_frame(const FrameOrigin& f, bool changed) {
     frame_ = f;
@@ -176,6 +186,9 @@ class ExploreService : private ExploreSink {
                                                  static_cast<float>(pan_deg), stamp(&seq_intent_), scratch_, sizeof scratch_));
   }
   void log(const char* line) override { std::fprintf(stderr, "roverslam: %s\n", line); }
+  void stuck_mark(double x, double y, double heading, bool /*pivot*/) override {
+    if (stuck_mark_ != nullptr) stuck_mark_(stuck_ctx_, x, y, heading);
+  }
 
   void write_trace(std::int64_t now) {
     if (trace_ == nullptr || !explorer_.active()) return;
@@ -192,6 +205,8 @@ class ExploreService : private ExploreSink {
   }
 
   Explorer explorer_;
+  void (*stuck_mark_)(void*, double, double, double) = nullptr;
+  void* stuck_ctx_ = nullptr;
   FrameOrigin frame_;
   bool frame_dirty_ = false;
   SpscRing<BusMsg> bus_;

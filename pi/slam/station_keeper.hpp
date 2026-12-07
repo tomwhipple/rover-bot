@@ -65,6 +65,12 @@ class Keeper : public StationHandler {
   Keeper(const KeeperConfig& cfg, GreyDecoder* decoder, KeyframeDescriber* describer, SpscRing<KeyFrameSlot>* frames, SpscRing<KeepMsg>* out)
       : cfg_(cfg), decoder_(decoder), describer_(describer), frames_(frames), out_(out), hist_(new KeyFrameSlot[kHistory]), grey_(kMaxFullGrey), md_(cfg.root, cfg.map_id) {}
 
+  // The breakaway floors to write into the next revisions (the explorer's, kept up to date by the map thread; or the ones a run started with).
+  void set_floors(const float f[4]) {
+    have_floors_ = true;
+    for (int k = 0; k < 4; ++k) floors_[k] = f[k];
+  }
+
   // The map this run goes on with (null: a new map). Opens the directory when saving.
   bool start(const LoadedMap* loaded, std::string* err) {
     if (loaded != nullptr) {
@@ -451,7 +457,21 @@ class Keeper : public StationHandler {
       info_.last_y = last_pose.y;
       info_.last_heading = last_pose.heading;
     }
-    if (md_.commit(&info_, refs.data(), refs.size())) {
+    // The surface and stuck layers, and the breakaway floors (docs/2026-12-07-surfaces-and-breakaway.md).
+    std::vector<MapStore::TileRef> surf_refs, stuck_refs;
+    for (int layer = 0; layer < 2; ++layer) {
+      const TileGrid* g = layer == 0 ? mapper.surface_grid() : mapper.stuck_grid();
+      if (g == nullptr || g->tiles() == 0) continue;
+      std::vector<MapStore::TileRef>& v = layer == 0 ? surf_refs : stuck_refs;
+      v.reserve(g->tiles());
+      g->for_each_tile([&](int tx, int ty, const std::int8_t* cells) { v.push_back(MapStore::TileRef{tx, ty, g->tile_revision(tx, ty), cells}); });
+    }
+    if (have_floors_) {
+      info_.has_floors = true;
+      for (int k = 0; k < 4; ++k) info_.floors[k] = floors_[k];
+    }
+    if (md_.commit(&info_, refs.data(), refs.size(), &surf_refs, &stuck_refs, mapper.surface_grid() != nullptr ? mapper.surface_grid()->revision() : 0,
+                   mapper.stuck_grid() != nullptr ? mapper.stuck_grid()->revision() : 0)) {
       ++next_seq_;
       ++stats_.saves;
       saved_once_ = true;
@@ -495,6 +515,8 @@ class Keeper : public StationHandler {
   double pend_c_[3] = {0, 0, 0};
   bool pend_ = false, pend_redrawn_ = false;
   bool open_ = false, saved_once_ = false;
+  bool have_floors_ = false;
+  float floors_[4] = {0, 0, 0, 0};
   std::uint64_t next_seq_ = 1, saved_revision_ = 0;
   std::uint32_t next_station_ = 0, next_kf_ = 0;
   std::string last_error_;

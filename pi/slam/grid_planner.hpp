@@ -59,6 +59,18 @@ struct PlanParams {
   int soft_penalty = 12;
   double approach_max_m = 0.60;
   int approach_weight = 14;
+  // The map's other layers (set_layers), as a soft cost added to a step INTO a cell, never a wall:
+  //   stuck     a cell marked by a leg that ended STUCK or blocked (value 1..127, 40 a mark, so about three marks saturate it)
+  //             costs up to stuck_cost_max (60: six straight steps' worth) at the top of the byte, in proportion below. The cost
+  //             is capped, so a doorway with a mark in it still costs a detour of about 1.2 m at the most and is used when
+  //             nothing else leads there; the layer itself is halved each time a map is loaded, and a clean pass over a mark clears it
+  //             (mapper.hpp), so one bad moment fades.
+  //   surface   a cell with a known grip (value 1..127, the gain quantised: surface_layer.hpp) costs up to surface_cost_max (6) for the
+  //             worst grip and nothing for the best; a cell not yet known costs surface_unknown_cost (2), so known-good floor is
+  //             preferred over floor nobody has driven on.
+  int stuck_cost_max = 60;
+  int surface_cost_max = 6;
+  int surface_unknown_cost = 2;
 };
 
 // A capsule: the segment A to B, thickened by r (metres, the grid's frame).
@@ -84,6 +96,7 @@ class GridPlanner {
     cls_.reset(new std::uint8_t[n]);
     d2_.reset(new std::uint16_t[n]);
     near_unknown_.reset(new std::uint8_t[n]);
+    extra_.reset(new std::uint8_t[n]);
     cost_.reset(new std::int32_t[n]);
     parent_.reset(new std::int32_t[n]);
     heap_.reset(new std::int32_t[n]);
@@ -93,6 +106,13 @@ class GridPlanner {
 
   GridPlanner(const GridPlanner&) = delete;
   GridPlanner& operator=(const GridPlanner&) = delete;
+
+  // The map's surface and stuck layers (mapper.hpp), read by plan() as a soft cost (PlanParams); null for none. The grids are read on
+  // the thread that plans, and must outlive the planner's use of them.
+  void set_layers(const TileGrid* surface, const TileGrid* stuck) {
+    surface_ = surface;
+    stuck_ = stuck;
+  }
 
   // Plans from (sx, sy) metres over `rect` (cells, both ends included). The rectangle must be no larger than
   // the planner was built for (kTooLarge) and hold the rover's cell (kStartOutside).
@@ -116,6 +136,7 @@ class GridPlanner {
     start_ = index(scx, scy);
 
     classify(grid, nogo, n_nogo, sx, sy);
+    layer_costs();
     distances();
     shortest_paths();
 
@@ -276,6 +297,28 @@ class GridPlanner {
     }
   }
 
+  // extra_: the soft cost of stepping into each cell from the surface and stuck layers (zero when there are none).
+  void layer_costs() {
+    const int n = w_ * h_;
+    layered_ = surface_ != nullptr || stuck_ != nullptr;
+    if (!layered_) return;
+    for (int cy = rect_.min_cy; cy <= rect_.max_cy; ++cy) {
+      for (int cx = rect_.min_cx; cx <= rect_.max_cx; ++cx) {
+        int c = 0;
+        if (stuck_ != nullptr) {
+          const int s = stuck_->get(cx, cy);
+          if (s > 0) c += (s * p_.stuck_cost_max + 63) / 127;
+        }
+        if (surface_ != nullptr) {
+          const int q = surface_->get(cx, cy);
+          c += q > 0 ? ((127 - q) * p_.surface_cost_max + 62) / 126 : p_.surface_unknown_cost;
+        }
+        extra_[index(cx, cy)] = static_cast<std::uint8_t>(c < 255 ? c : 255);
+      }
+    }
+    (void)n;
+  }
+
   // d2_: the squared distance, in cells, to the nearest occupied cell, up to the soft ring (above it: the cap);
   // near_unknown_: an unknown cell, or the rectangle's edge, within unknown_near.
   void distances() {
@@ -392,6 +435,7 @@ class GridPlanner {
         if (!allowed(a, b, kDx[k], kDy[k])) continue;
         std::int32_t step = (kDx[k] != 0 && kDy[k] != 0) ? 14 : 10;
         if (d2_[b] <= soft2_) step += p_.soft_penalty;
+        if (layered_) step += extra_[b];
         const std::int32_t nc = cost_[a] + step;
         if (nc < cost_[b]) {
           cost_[b] = nc;
@@ -441,6 +485,10 @@ class GridPlanner {
   std::unique_ptr<std::uint8_t[]> cls_;
   std::unique_ptr<std::uint16_t[]> d2_;
   std::unique_ptr<std::uint8_t[]> near_unknown_;
+  std::unique_ptr<std::uint8_t[]> extra_;
+  const TileGrid* surface_ = nullptr;
+  const TileGrid* stuck_ = nullptr;
+  bool layered_ = false;
   std::unique_ptr<std::int32_t[]> cost_, parent_, heap_, pos_, path_;
 
   CellRect rect_;

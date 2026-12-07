@@ -397,9 +397,88 @@ void kill_test(int rounds) {
   remove_map(root, "map-kill");
 }
 
+// The breakaway floors and the surface and stuck layers in a revision: they come back; a manifest without them loads as before; a layer file that
+// is damaged leaves that layer empty and the revision usable; a new map's floors come from the newest saved map that has any.
+void floors_and_layers() {
+  const std::string root = temp_root();
+  {
+    MapDir md(root, "map-old");  // saved before the floors existed
+    std::uint64_t next = 0;
+    md.open(&next);
+    TileGrid g(0.05f, 64);
+    RevisionInfo info;
+    fill_grid(&g, 2);
+    check(commit(&md, &info, g, next, true), md.error().c_str());
+    LoadedMap lm;
+    std::string why;
+    check(load_map(root, "map-old", 64, &lm, &why) && !lm.info.has_floors && !lm.surface && !lm.stuck, "a map with no floors and no layers loads as before");
+    float f[4];
+    check(!last_saved_floors(root, f), "and no saved map has floors yet");
+  }
+  MapDir md(root, "map-new");
+  std::uint64_t next = 0;
+  md.open(&next);
+  TileGrid g(0.05f, 64), surf(0.05f, 64), stuck(0.05f, 64);
+  fill_grid(&g, 2);
+  for (int i = 0; i < 30; ++i) {
+    surf.add(i - 5, 3, 40 + i);
+    stuck.add(2 * i, 9, 20);
+  }
+  std::vector<MapStore::TileRef> sr, kr;
+  surf.for_each_tile([&](int tx, int ty, const std::int8_t* c) { sr.push_back(MapStore::TileRef{tx, ty, surf.tile_revision(tx, ty), c}); });
+  stuck.for_each_tile([&](int tx, int ty, const std::int8_t* c) { kr.push_back(MapStore::TileRef{tx, ty, stuck.tile_revision(tx, ty), c}); });
+  RevisionInfo info;
+  info.seq = next;
+  info.map_revision = g.revision();
+  info.saved_wall_ns = 9000000000LL;
+  info.clean = true;
+  info.cell_m = 0.05f;
+  info.has_floors = true;
+  info.floors[0] = 0.5f;
+  info.floors[1] = 0.45f;
+  info.floors[2] = 0.55f;
+  info.floors[3] = 0.4f;
+  std::vector<MapStore::TileRef> refs;
+  g.for_each_tile([&](int tx, int ty, const std::int8_t* c) { refs.push_back(MapStore::TileRef{tx, ty, g.tile_revision(tx, ty), c}); });
+  check(md.commit(&info, refs.data(), refs.size(), &sr, &kr, surf.revision(), stuck.revision()), md.error().c_str());
+  LoadedMap lm;
+  std::string why;
+  check(load_map(root, "map-new", 64, &lm, &why), why.c_str());
+  check(lm.info.has_floors && lm.info.floors[0] == 0.5f && lm.info.floors[1] == 0.45f && lm.info.floors[2] == 0.55f && lm.info.floors[3] == 0.4f, "the floors come back");
+  check(lm.info.surface_tiles == sr.size() && lm.info.stuck_tiles == kr.size() && lm.surface && lm.stuck, "the layers load, with their tile counts");
+  bool same = lm.surface && lm.stuck;
+  for (int i = 0; same && i < 30; ++i) same = lm.surface->get(i - 5, 3) == 40 + i && lm.stuck->get(2 * i, 9) == 20;
+  check(same, "and every layer cell is what was saved");
+  float f[4];
+  std::string from;
+  check(last_saved_floors(root, f, &from) && from == "map-new" && f[0] == 0.5f && f[3] == 0.4f, "a new map's floors are the newest saved map's");
+  // a damaged layer file: the revision still loads, that layer is empty, the note says so
+  const std::string stuck_path = root + "/map-new/" + map_dir_detail::rev_name(info.seq) + "/stuck.rvmap";
+  if (std::FILE* fp = std::fopen(stuck_path.c_str(), "r+b")) {
+    std::fseek(fp, 30, SEEK_SET);
+    std::fputc(0x5a, fp);
+    std::fputc(0xa5, fp);
+    std::fclose(fp);
+  }
+  LoadedMap lm2;
+  check(load_map(root, "map-new", 64, &lm2, &why) && lm2.info.seq == info.seq && lm2.surface && !lm2.stuck && lm2.note.find("stuck") != std::string::npos,
+        "a damaged layer file leaves that layer empty and the revision usable", 0, 0);
+  // a manifest line with floors out of range reads as none
+  RevisionInfo bad = info;
+  bad.floors[0] = 7.0f;
+  bad.floors[1] = -1.0f;
+  const std::string text = MapDir::manifest_text(bad);
+  std::vector<unsigned char> bytes(text.begin(), text.end());
+  RevisionInfo parsed;
+  check(parse_manifest(bytes, &parsed, &why) && parsed.floors[0] == 0.0f && parsed.floors[1] == 0.0f && parsed.floors[2] == 0.55f, "floors out of 0..1 read as none");
+  remove_map(root, "map-old");
+  remove_map(root, "map-new");
+}
+
 }  // namespace
 
 int main() {
+  floors_and_layers();
   round_trip_and_fallbacks();
   leftovers_and_pruning();
   kill_test(40);

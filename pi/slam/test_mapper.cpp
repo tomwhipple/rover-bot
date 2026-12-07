@@ -456,9 +456,109 @@ void test_no_allocation() {
   check(r.m.stats().used > 1000, "and it was working", static_cast<double>(r.m.stats().used), 1000);
 }
 
+// The surface layer: the motor model's gain under the body, from healthy frames only; the stuck layer: a mark ahead of the body that fades
+// when the rover drives over it, and halves when a saved map is loaded; neither touches the occupancy grid; nothing allocates.
+PoseIn drive_pose(std::int64_t t_ns, double x, double gain, double sigma_gain = 0.01) {
+  PoseIn p;
+  p.t_ns = t_ns;
+  p.valid = true;
+  p.x = x;
+  p.v = 0.1;
+  p.driven = true;
+  p.gain_l = p.gain_r = gain;
+  p.sigma_gain = sigma_gain;
+  p.var_h = 1e-4;
+  return p;
+}
+
+void test_layers() {
+  MapConfig cfg = plain();
+  Mapper m(cfg);
+  const TileGrid* sf = m.surface_grid();
+  const TileGrid* st = m.stuck_grid();
+  check(sf != nullptr && st != nullptr, "the mapper has the two layers");
+  if (sf == nullptr || st == nullptr) return;
+  // healthy frames at gain 0.12 along x 0 to 1: the surface under the body is known and the occupancy grid is untouched
+  std::int64_t t = 1000000000;
+  for (int k = 0; k <= 50; ++k) m.on_pose(drive_pose(t += 66000000, 0.02 * k, 0.12));
+  const int c0 = TileGrid::cell_of(0.5f, cfg.cell_m), cy0 = TileGrid::cell_of(0.0f, cfg.cell_m);
+  const int q = quantise_gain(0.12f, cfg.gain_lo, cfg.gain_hi);
+  check(sf->get(c0, cy0) == q, "the cell under the body has the gain's value", sf->get(c0, cy0), q);
+  check(sf->get(c0, cy0 + 8) == 0 && sf->get(TileGrid::cell_of(2.0f, cfg.cell_m), cy0) == 0, "and a cell the body was not over has none");
+  check(m.grid().tiles() == 0, "the occupancy grid has nothing in it");
+  // unhealthy frames stamp nothing: STUCK, LOST, VISION_LOST, SLIP, not driven, standing, an unsure gain or heading, no gain
+  const std::uint64_t before = m.stats().surface_stamps;
+  const std::uint32_t bad[] = {kFlagStuck, kFlagLost, kFlagVisionLost, kFlagSlip};
+  for (const std::uint32_t f : bad) {
+    PoseIn p = drive_pose(t += 66000000, 1.5, 0.05);
+    p.flags = f;
+    m.on_pose(p);
+  }
+  {
+    PoseIn p = drive_pose(t += 66000000, 1.5, 0.05);
+    p.driven = false;
+    m.on_pose(p);
+    p = drive_pose(t += 66000000, 1.5, 0.05);
+    p.v = 0.0;
+    m.on_pose(p);
+    p = drive_pose(t += 66000000, 1.5, 0.05, 0.05);  // the gain's sigma is still the prior's
+    m.on_pose(p);
+    p = drive_pose(t += 66000000, 1.5, 0.05);
+    p.var_h = 0.5;  // 40 degrees of heading sigma
+    m.on_pose(p);
+    p = drive_pose(t += 66000000, 1.5, 0.0);
+    m.on_pose(p);
+  }
+  check(m.stats().surface_stamps == before, "frames that are not healthy stamp nothing", static_cast<double>(m.stats().surface_stamps), static_cast<double>(before));
+  check(sf->get(TileGrid::cell_of(1.5f, cfg.cell_m), cy0) == 0, "and no cell took their gain");
+  // a second surface blends in, not replaces: gain 0.04 over the same cells moves the value a step toward it
+  m.on_pose(drive_pose(t += 66000000, 0.5, 0.04));
+  const int q2 = quantise_gain(0.04f, cfg.gain_lo, cfg.gain_hi);
+  check(sf->get(c0, cy0) < q && sf->get(c0, cy0) > q2, "a different gain is blended in, not decided by one frame", sf->get(c0, cy0), q);
+  // stuck: a mark in the strip ahead of the body at (1.0, 0) facing +x; the body's front is 0.12, the strip 0.15 deep
+  m.mark_stuck(1.0, 0.0, 0.0);
+  check(st->get(TileGrid::cell_of(1.2f, cfg.cell_m), cy0) == cfg.stuck_delta, "the strip ahead of the body has the mark", st->get(TileGrid::cell_of(1.2f, cfg.cell_m), cy0), cfg.stuck_delta);
+  check(st->get(TileGrid::cell_of(1.0f, cfg.cell_m), cy0) == 0 && st->get(TileGrid::cell_of(1.5f, cfg.cell_m), cy0) == 0, "and the cells under the body and far ahead have none");
+  m.mark_stuck(1.0, 0.0, 0.0);
+  m.mark_stuck(1.0, 0.0, 0.0);
+  check(st->get(TileGrid::cell_of(1.2f, cfg.cell_m), cy0) == 120 && m.stats().stuck_marks == 3, "marks add up", st->get(TileGrid::cell_of(1.2f, cfg.cell_m), cy0), 120);
+  // the rover drives over the mark at speed with a healthy estimate: it fades; a pose at rest over it does not clear it
+  PoseIn at_rest = drive_pose(t += 66000000, 1.2, 0.12);
+  at_rest.v = 0.0;
+  m.on_pose(at_rest);
+  check(st->get(TileGrid::cell_of(1.2f, cfg.cell_m), cy0) == 120, "a body at rest on a mark does not clear it");
+  for (int k = 0; k < 40; ++k) m.on_pose(drive_pose(t += 66000000, 1.0 + 0.01 * k, 0.12));
+  check(st->get(TileGrid::cell_of(1.2f, cfg.cell_m), cy0) == 0, "driving over a mark with a healthy estimate takes it off", st->get(TileGrid::cell_of(1.2f, cfg.cell_m), cy0), 0);
+  // a saved map's layers: the surface as it was, the marks halved
+  m.mark_stuck(0.0, 1.0, 1.5707963267948966);
+  Mapper n(cfg);
+  check(n.load_layers(m.surface_grid(), m.stuck_grid()), "a saved map's layers load");
+  check(n.surface_grid()->get(c0, cy0) == sf->get(c0, cy0), "the surface comes back as it was");
+  const int cx1 = TileGrid::cell_of(0.0f, cfg.cell_m), cy1 = TileGrid::cell_of(1.2f, cfg.cell_m);
+  check(st->get(cx1, cy1) == cfg.stuck_delta && n.stuck_grid()->get(cx1, cy1) == (cfg.stuck_delta + 1) / 2, "a mark loads at half its value",
+        n.stuck_grid()->get(cx1, cy1), (cfg.stuck_delta + 1) / 2);
+  // the stamping allocates nothing
+  g_allocs = 0;
+  g_count = true;
+  for (int k = 0; k < 200; ++k) {
+    m.on_pose(drive_pose(t += 66000000, 0.01 * k, 0.1));
+    m.mark_stuck(0.01 * k, 0.5, 0.0);
+  }
+  g_count = false;
+  check(g_allocs == 0, "stamping the layers allocates nothing", static_cast<double>(g_allocs), 0);
+  // off: no layers, nothing stamped
+  MapConfig off = plain();
+  off.surface_layers = false;
+  Mapper o(off);
+  o.on_pose(drive_pose(t += 66000000, 0.0, 0.1));
+  o.mark_stuck(0, 0, 0);
+  check(o.surface_grid() == nullptr && o.stuck_grid() == nullptr && o.stats().surface_stamps == 0, "with the layers off there are none");
+}
+
 }  // namespace
 
 int main() {
+  test_layers();
   test_sweep_marks_the_wall_and_nothing_else();
   test_saturation_and_carving();
   test_lost_gap_and_turning();
