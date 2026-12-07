@@ -567,7 +567,7 @@ def write_pictures(out, result, cells, truth, shapes, start, trace, world):
 # ---------------------------------------------------------------- named runs
 
 def named_runs():
-    runs = {}
+    runs: dict[str, dict] = {}
     for world in ("doorway", "patches"):
         for sname, st in STARTS.items():
             runs["%s_%s" % (world, sname)] = dict(world=world, start=st)

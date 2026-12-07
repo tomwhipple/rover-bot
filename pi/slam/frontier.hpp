@@ -252,7 +252,7 @@ class FrontierFinder {
       load_row(grid, rect.min_cx - 1, w + 2, rect.min_cy + j + 1, below);
       std::uint8_t* m = &marks_[static_cast<std::size_t>(j) * static_cast<std::size_t>(w)];
       for (int i = 0; i < w; ++i) {
-        const int v = here[i + 1];
+        const int v = static_cast<int>(here[i + 1]);
         const bool frontier = v <= free_max && (is_unknown(here[i], known_min) ||
                                                 is_unknown(here[i + 2], known_min) ||
                                                 is_unknown(above[i + 1], known_min) ||

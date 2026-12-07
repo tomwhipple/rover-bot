@@ -184,7 +184,7 @@ class ExploreService : private ExploreSink {
   SpscRing<ExplorePoseMsg> pose_;
   SpscRing<ExploreOut> out_;
   char id_[explore_wire::kMaxControllerId + 1] = {0}, label_[explore_wire::kMaxLabel + 1] = {0};
-  unsigned char scratch_[explore_wire::kMaxOutBytes];
+  unsigned char scratch_[explore_wire::kMaxOutBytes] = {};
   std::uint64_t seq_req_ = 0, seq_home_ = 0, seq_intent_ = 0;
   std::atomic<bool> synced_{false}, end_requested_{false}, ended_flag_{false}, holding_flag_{false};
   std::FILE* trace_ = nullptr;
