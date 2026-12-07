@@ -194,6 +194,10 @@ def main():
                     help="the pan's actual angle wanders around the commanded one by this much (rms, "
                          "correlation time %.1f s) while the firmware reports the command; 0 = off "
                          "(the real head followed the reported pan within 0.7 degrees)" % PAN_NOISE_TAU_S)
+    ap.add_argument("--pan-kp", type=float, default=None, metavar="KP",
+                    help="the pan servo's gain (the model's act_pan kp is 1: the head follows the command with a "
+                         "0.2 s time constant, and the firmware reports the command, so the image lags what State "
+                         "says by far more than the real head's 44 ms); 5 gives about 40 ms. Default: the model's")
     ap.add_argument("--frame-jitter-ms", type=float, default=0.0, metavar="MS",
                     help="each frame's capture is this much (sigma, ms) early or late; 0 = off")
     ap.add_argument("--seed", type=int, default=0, help="seed of the noise (default: %(default)s)")
@@ -249,6 +253,10 @@ def main():
     rc = core.rc_host_new()
 
     model = mujoco.MjModel.from_xml_path(args.model)
+    if args.pan_kp is not None:
+        act = model.actuator("act_pan").id
+        model.actuator_gainprm[act, 0] = args.pan_kp
+        model.actuator_biasprm[act, 1] = -args.pan_kp
     data = mujoco.MjData(model)
     jid = {n: model.joint(n) for n in ("root", "wheel_l", "wheel_r", "pan")}
     qadr = {n: j.qposadr[0] for n, j in jid.items()}

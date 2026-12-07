@@ -96,11 +96,16 @@ const std::string& data_dir() {
   return d;
 }
 
-bool run_clip(GreyDecoder* dec, const std::string& dir, bool twin, std::vector<FrameResult>* res) {
+bool run_clip(GreyDecoder* dec, const std::string& dir, bool twin, std::vector<FrameResult>* res, bool drop_floor_on_pan = false) {
   ReplayOptions opt;
   opt.decoder = dec;
   opt.threads = 2;
   if (twin) {
+    opt.core.odom = OdomConfig::twin();
+    opt.core.odom.drop_floor_on_pan = drop_floor_on_pan;
+    // The sweeping clips were made with a pan servo of gain 5 (sim/rover_twin.py --pan-kp): the image shows the pan
+    // 40 ms after State's (far-field turn minus the pan's change: 0.40 deg rms there, 1.1 at lag 0).
+    if (dir.find("_sweep") != std::string::npos) opt.core.pan_lag_ns = 40000000;
     opt.core.camera.height_m = 0.267;
     opt.core.camera.calibrated = true;
   }
@@ -208,6 +213,13 @@ const Case kCases[] = {
     {"corner_bare", 15, 1.5, 0, false, 0},
     {"corner_carpet", 60, 1.5, 0, false, 0},
     {"corner_hard", 35, 4.0, 0, false, 0},
+    // the same lines with the head sweeping +-20 degrees at 80 deg/s through the drive: the floor fit is a body
+    // measurement with the head's turn taken out. Measured: 14.5 mm/m, 0.02 deg; 27.9 mm/m, -0.31 deg; 28.8 mm/m,
+    // 0.92 deg (with the floor fit dropped while the head turns: 193, 203 and 558 mm/m). The bounds are the still
+    // clips' (the bounds above), which these are well inside.
+    {"line_bare_sweep", 40, 0, 1.0, false, 0},
+    {"line_hard_sweep", 100, 0, 1.5, false, 0},
+    {"line_carpet_sweep", 180, 0, 1.5, false, 0},
 };
 
 }  // namespace
@@ -247,6 +259,16 @@ int main() {
     if (c.expect_stuck) check(s.stuck_events == 1 && s.stuck_raised, "STUCK raised once against the kerb", s.stuck_events, 1);
     else check(s.stuck_events == 0 && !s.stuck_raised, "no STUCK on a free drive", s.stuck_events, 0);
     if (c.settle_max_s > 0) check(settle >= 0 && settle <= c.settle_max_s, "the gains follow the carpet's edge in time", settle, c.settle_max_s);
+    // The sweeping clips again with the floor fit dropped while the head turns (the filter before the pan
+    // correction): printed for comparison, not bounded.
+    if (std::string(c.name).find("_sweep") != std::string::npos) {
+      std::vector<FrameResult> old;
+      if (run_clip(&dec, dir, true, &old, true)) {
+        const Score o = score(old, truth);
+        std::printf("%-14s %6d %7.3f %8.1f %8.1f %9.2f %6d %6d   (floor fit dropped while the head turns)\n", c.name, o.frames, o.path_m,
+                    o.max_pos_mm, o.path_m > 0.05 ? o.max_pos_mm / o.path_m : 0.0, o.end_heading_deg, o.stuck_events, o.slip_events);
+      }
+    }
   }
 
   // The real clip: the rover on a stand, wheels driven at PWM 45-90 against nothing (wheels-up-03, 2 s).

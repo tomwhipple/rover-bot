@@ -105,7 +105,7 @@ build/test/test_map_publish: pi/slam/test_map_publish.cpp pi/slam/test_map_decod
 
 # The tests and tools that need OpenCV (the front end, the replay tool): CMake, in roverslam's build
 # directory, run here. Skipped with a message until `make opencv` has built the prefix.
-SLAM_CV_TESTS := test_front_end test_front_end_alloc test_replay test_odometry_twin test_mapper_twin test_map_live
+SLAM_CV_TESTS := test_front_end test_front_end_alloc test_replay test_odometry_twin test_odometry_real test_mapper_twin test_map_live
 slam-cv-test: $(ROVERSLAM_BIN) ## the front end on synthetic image pairs, its allocation count, a replay of 3 s of a real recording (twice, byte-identical), and the odometry filter on short twin drives and a real stuck clip against truth; skipped with a message until `make opencv`
 	@if [ -z "$(_slam_cv)" ]; then \
 	  echo "slam-cv-test: SKIPPED: OpenCV 5.1.0 is not built at $(OPENCV_PREFIX) (make opencv builds it)"; \

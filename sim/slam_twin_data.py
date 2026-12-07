@@ -27,6 +27,10 @@ CUTS = {
     "line_hard": ("line_hard", 2.0, 5.0),
     "line_carpet": ("line_carpet", 2.0, 5.5),
     "mismatch_line": ("mismatch_line", 2.0, 5.0),
+    # the same lines with the head sweeping all through the drive
+    "line_bare_sweep": ("line_bare_sweep", 2.0, 5.0),
+    "line_carpet_sweep": ("line_carpet_sweep", 2.0, 5.5),
+    "line_hard_sweep": ("line_hard_sweep", 2.0, 5.0),
     "kerb": ("kerb", 4.5, 8.0),
     "edge_cross": ("edge_cross", 3.5, 8.8),
     "corner_bare": ("square_bare", 2.2, 7.8),

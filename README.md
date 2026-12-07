@@ -138,7 +138,8 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   by hand, not calibrated"), `slam_cam_calibrated`, `slam_gyro_sign`,
   `slam_pan_sign`, `slam_gyro_gap_ms`, `slam_pan_lag_ms`, `slam_cv_threads`, and for the odometry
   filter (`pi/slam/odometry.hpp`: pose, speeds, motor gains, deadband, gyro bias; STUCK and SLIP flags)
-  `slam_wheel_lag_ms`, `slam_track_mm`, `slam_cam_ahead_mm`. `make slam-replay REC=name
+  `slam_wheel_lag_ms`, `slam_track_mm`, `slam_cam_ahead_mm`, `slam_odom_profile` (`rover`, or `twin` for the simulated
+  twin's values; docs/2026-12-06-slam-odometry-real-floor.md). `make slam-replay REC=name
   ARGS="--csv out.csv --odom odom.csv --summary out.txt"` runs the same library over a recording (a row
   per frame; byte-identical on every run; the odom columns are documented in `pi/slam/odom_csv.hpp`, and
   `roverslam --record DIR` writes `DIR/odom.csv`); `make slam-cv-test` is its test, including the twin

@@ -104,6 +104,7 @@ int main() {
     ReplayOptions opt;
     opt.decoder = &dec;
     opt.threads = 2;
+    opt.core.odom = OdomConfig::twin();
     opt.core.camera.height_m = 0.267;
     opt.core.camera.calibrated = true;
     Mapper mapper(map_config_from(opt.core));

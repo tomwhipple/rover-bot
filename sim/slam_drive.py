@@ -58,6 +58,14 @@ SCENARIOS: "dict[str, dict[str, typing.Any]]" = {
                         script=[("wait", 1.5), ("fwd_to", L, "x", -1.1), ("wait", 1.5)]),
     "line_hard": dict(world="patches", start=(-2.7, 1.0, 0.0),
                       script=[("wait", 1.5), ("fwd_to", L, "x", -1.1), ("wait", 1.5)]),
+    # the same lines with the head sweeping +-20 degrees at 80 degrees a second all through the drive (the real
+    # wander's cruise; docs/2026-12-06-slam-odometry-real-floor.md): the floor fit must still be a body measurement
+    "line_bare_sweep": dict(world="patches", start=(-2.7, 0.0, 0.0), pan_kp=5.0,
+                            script=[("wait", 1.5), ("fwd_to_sweep", L, "x", -1.1, 20.0, 80.0), ("wait", 1.5)]),
+    "line_carpet_sweep": dict(world="patches", start=(-2.7, -1.0, 0.0), pan_kp=5.0,
+                              script=[("wait", 1.5), ("fwd_to_sweep", L, "x", -1.1, 20.0, 80.0), ("wait", 1.5)]),
+    "line_hard_sweep": dict(world="patches", start=(-2.7, 1.0, 0.0), pan_kp=5.0,
+                            script=[("wait", 1.5), ("fwd_to_sweep", L, "x", -1.1, 20.0, 80.0), ("wait", 1.5)]),
     # a square, four legs and four left turns of 90 degrees
     # (the squares start at x -1.9: from x -2.5 the third leg ended 0.5 m from the west wall, where the floor
     # fit was lost and the third pivot ran on the wheels alone, which says more about the wall than the filter)
@@ -104,7 +112,9 @@ SCENARIOS: "dict[str, dict[str, typing.Any]]" = {
 # The twin's camera as the odometry record uses it: the front end reads the twin's floor 4.5 % long at the
 # modelled height 0.28 m, so its height is 267 mm and it is taken as calibrated
 # (docs/2026-12-06-slam-odometry-twin.md). Without this roverslam runs on the rover's placeholders.
-TWIN_CAMERA = {"slam_cam_height_mm": "267", "slam_cam_calibrated": "1"}
+# The twin's State and image share a clock (no pan lag), and its motors and floor fit are not the real rover's
+# (OdomConfig::twin()).
+TWIN_CAMERA = {"slam_cam_height_mm": "267", "slam_cam_calibrated": "1", "slam_pan_lag_ms": "0", "slam_odom_profile": "twin"}
 
 
 def read_pose(path):
@@ -185,6 +195,8 @@ class Controller:
                 p0 = self.pose()[axis]
                 sign = 1 if v > p0 else -1
                 self.hold(40.0, linear=lvl, until=lambda: sign * (self.pose()[axis] - v) >= 0)
+            elif kind == "fwd_to_sweep":
+                self.fwd_to_sweep(*st[1:])
             elif kind == "turn_to":
                 self.turn_to(st[1])
             elif kind == "pan":
@@ -193,6 +205,26 @@ class Controller:
                 self.sweep(st[1], st[2])
             else:
                 raise ValueError(kind)
+
+    def fwd_to_sweep(self, lvl, axis, v, half_deg, rate):
+        """Drives to v on an axis at level lvl while the head sweeps +-half_deg at rate degrees a second (a triangle
+        wave from the centre), as the real wander's cruise pans the head."""
+        p0 = self.pose()[axis]
+        sign = 1 if v > p0 else -1
+        t0 = time.monotonic()
+        period = 4.0 * half_deg / rate
+
+        def pan_now():
+            ph = ((time.monotonic() - t0) % period) / period
+            tri = 4.0 * ph if ph < 0.25 else (2.0 - 4.0 * ph if ph < 0.75 else 4.0 * ph - 4.0)
+            return half_deg * tri
+
+        while time.monotonic() - t0 < 40.0:
+            self.intent(linear=lvl, pan=pan_now())
+            time.sleep(0.05)
+            if sign * (self.pose()[axis] - v) >= 0:
+                break
+        self.pan_to(0.0, rate)
 
     def pan_to(self, deg, rate):
         """Moves the commanded pan to deg at rate degrees a second, in 50 ms steps, the wheels stopped."""
@@ -262,6 +294,8 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
                 "--pan-noise", str(pan_noise)]
     if jpeg_gray:
         twin_cmd.append("--jpeg-gray")
+    if "pan_kp" in sc:
+        twin_cmd += ["--pan-kp", str(sc["pan_kp"])]
     procs = []
     try:
         twin, twin_log = start(twin_cmd, env, out / "twin.log", stdout=subprocess.PIPE)

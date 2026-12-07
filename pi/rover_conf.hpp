@@ -41,12 +41,13 @@ inline Conf defaults() {
           {"slam_gyro_sign", "1"},           // 1 or -1: the gyro's z rate times this is a turn to the left
           {"slam_pan_sign", "1"},            // 1 or -1: a rising pan angle times this is a turn of the head to the left
           {"slam_gyro_gap_ms", "50"},        // no gyro integration across a gap between samples longer than this
-          {"slam_pan_lag_ms", "0"},          // the image shows a pan angle this long after State reported it (the camera's time against the bus's); may be negative
+          {"slam_pan_lag_ms", "48"},         // the image shows a pan angle this long after State reported it (the camera's time against the bus's); may be negative. 44 (one sweep, stand), 50 to 52 (floor-03's 15 sweeps): 48
           {"slam_cv_threads", "2"},          // OpenCV's threads (0 = the calling thread alone), at most 4
           // roverslam's odometry filter (pi/slam/odometry.hpp). The geometry is nominal, not measured on the rover.
           {"slam_wheel_lag_ms", "44"},       // the PWM that State reports at t acts at t + this (the pan's measured lag, 2026-12-06); 0..500
           {"slam_track_mm", "180"},          // the wheels' separation
-          {"slam_cam_ahead_mm", "130"}};     // the camera ahead of the wheels' axle, head straight
+          {"slam_cam_ahead_mm", "130"},      // the camera ahead of the wheels' axle, head straight
+          {"slam_odom_profile", "rover"}};   // "rover": the real rover's motor and head response (measured on its carpet), "twin": the simulated twin's
 }
 
 // Settings that may be negative.
@@ -57,7 +58,7 @@ inline bool is_signed_key(const std::string& key) {
 
 // Settings whose value is text (no whole-number check, no '#', not empty unless the default is).
 inline bool is_text_key(const std::string& key) {
-  return key == "slam_stream_url" || key == "slam_imu_dev" || key == "slam_record_dir";
+  return key == "slam_stream_url" || key == "slam_imu_dev" || key == "slam_record_dir" || key == "slam_odom_profile";
 }
 
 inline std::string trim(const std::string& s) {
@@ -92,6 +93,7 @@ inline Conf read(const char* prog) {
     bool ok = conf.count(key) && !digits.empty() && val.size() <= 5 &&
               digits.find_first_not_of("0123456789") == std::string::npos;
     if (conf.count(key) && is_text_key(key)) ok = !val.empty() && val.size() <= 200;
+    if (ok && key == "slam_odom_profile") ok = val == "rover" || val == "twin";
     if (ok && key == "slam_imu_addr") ok = std::stoi(val) >= 8 && std::stoi(val) <= 119 && std::stoi(val) != 104;
     if (ok && key == "slam_imu_hz") ok = std::stoi(val) <= 1000;
     if (ok && key == "camera_rotation") ok = val == "0" || val == "180";
