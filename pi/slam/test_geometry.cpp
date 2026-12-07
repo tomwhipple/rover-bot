@@ -220,7 +220,124 @@ void test_median() {
 
 }  // namespace
 
+// The mounted camera (CameraConfig::mounted, pan_mount.hpp): with a level mount it is the level model; with the real mount its floor
+// points, its far-field turn and its horizon are those of the geometry, for every pan.
+CameraModel mounted_model(const PanMount& pm, double height) {
+  CameraConfig c;
+  c.height_m = height;
+  c.mounted = true;
+  c.mount = pm;
+  return CameraModel(c, 324, 243);
+}
+
+PanMount real_mount() {
+  PanMount pm;
+  pm.axis_pitch = deg_to_rad(-2.04);
+  pm.axis_roll = deg_to_rad(-0.15);
+  pm.mount_pitch = deg_to_rad(-2.66);
+  pm.mount_roll = deg_to_rad(2.34);
+  pm.gain = 1.016;
+  pm.lens_ahead_m = 0.05;
+  pm.pivot_height_m = 0.15;
+  return pm;
+}
+
+void test_mounted_level() {
+  for (double tilt : {0.0, 0.07, -0.05}) {
+    PanMount pm;
+    pm.mount_pitch = tilt;
+    pm.pivot_height_m = 0.165;
+    const CameraModel lv = model(0.165, rad_to_deg(tilt));
+    const CameraModel mm = mounted_model(pm, 0.165);
+    near(mm.horizon_row(), lv.horizon_row(), 1e-9, "a level mount has the level model's horizon");
+    for (double pan : {-0.8, 0.0, 0.3, 1.1}) {
+      const CameraModel::Pose pose = mm.pose_at(pan);
+      check(pose.ok, "the pose of a level mount");
+      Rng g;
+      for (int i = 0; i < 200; ++i) {
+        const double u = 324 * g.u(), v = 243 * g.u();
+        double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        const bool a = lv.pixel_to_floor(u, v, &x0, &y0, 8.0);
+        const bool b = mm.pixel_to_floor(pose, u, v, &x1, &y1, 1e9);
+        const bool in_range = a && x0 < 8.0;
+        if (!in_range) continue;
+        check(b, "a level mount reaches the floor where the level model does");
+        if (!b) continue;
+        near(x1, x0, 1e-9, "x of a level mount at any pan is the level model's");
+        near(y1, y0, 1e-9, "and y");
+        if (tilt == 0.0 && x0 > 0.2) {
+          near(mm.metres_per_pixel(pose, x1, y1), lv.metres_per_pixel(x0) * 1.0, 0.02 * lv.metres_per_pixel(x0) + 1e-3 * std::fabs(y1),
+               "metres per pixel of a level mount is x^2 / (f h) on the axis, nearly off it");
+        }
+      }
+      // the turn of a far point
+      if (tilt == 0.0) {
+        near(mm.turn_from_shift(pose, 100.0, 40.0, 130.0, 40.0), lv.turn_from_shift(100.0, 130.0), 1e-9, "the far turn of a level mount is the level model's");
+      }
+    }
+  }
+}
+
+void test_mounted_real() {
+  const PanMount pm = real_mount();
+  const CameraModel mm = mounted_model(pm, 0.15);
+  // the horizon moves down the image for a camera looking up, and the pan-0 attitude is the one the fit gave
+  check(mm.horizon_row() > 121.5 + 20 && mm.horizon_row() < 121.5 + 30, "a camera looking up 4.7 degrees has its horizon 26 rows below the centre", mm.horizon_row(), 147.5);
+  Rng g;
+  for (double pan : {-1.0, -0.4, 0.0, 0.5, 0.8}) {
+    const CameraModel::Pose pose = mm.pose_at(pan);
+    const PanPose raw = pan_pose(pm, pan);
+    check(pose.ok && raw.ok, "poses of the real mount");
+    const double a = pm.gain * pan, c = std::cos(a), s = std::sin(a);
+    const Intrinsics k{mm.focal(), mm.cx(), mm.cy()};
+    for (int i = 0; i < 100; ++i) {
+      // a floor point of the body frame (relative to the point under the pivot), 0.4 to 1.5 m away
+      const double wx = 0.3 + 1.2 * g.u(), wy = -0.5 + 1.0 * g.u();
+      double u = 0, v = 0;
+      if (!floor_to_pixel(raw, k, wx, wy, &u, &v) || u < 0 || u > 324 || v < 0 || v > 243) continue;
+      double xh = 0, yh = 0;
+      check(mm.pixel_to_floor(pose, u, v, &xh, &yh, 50.0), "the pixel of a floor point reaches the floor");
+      // the head's frame about the lens: the body frame turned by -gain x pan, the lens subtracted
+      const double ex = c * (wx - raw.lens.x) + s * (wy - raw.lens.y), ey = -s * (wx - raw.lens.x) + c * (wy - raw.lens.y);
+      near(xh, ex, 1e-9, "the floor point in the head's frame, x");
+      near(yh, ey, 1e-9, "and y");
+      double u2 = 0, v2 = 0;
+      check(mm.floor_to_pixel(pose, xh, yh, &u2, &v2), "and back");
+      near(u2, u, 1e-6, "to the same column");
+      near(v2, v, 1e-6, "and row");
+      // and through the model's own current pose
+      CameraModel m2 = mm;
+      m2.set_pan(pan);
+      double x3 = 0, y3 = 0;
+      check(m2.pixel_to_floor(u, v, &x3, &y3, 50.0), "the current pose reaches the floor");
+      near(x3, xh, 1e-12, "the current pose's x is the pose's");
+    }
+    // The far turn: a point at infinity, the body turning by psi about the vertical: the camera's rays are R^T of the directions
+    for (int i = 0; i < 50; ++i) {
+      const double az = -1.0 + 2.0 * g.u(), el = 0.05 + 0.3 * g.u(), psi = -0.05 + 0.1 * g.u();
+      const double dx = std::cos(az) * std::cos(el), dy = std::sin(az) * std::cos(el), dz = std::sin(el);
+      const double dx2 = std::cos(az - psi) * std::cos(el), dy2 = std::sin(az - psi) * std::cos(el);  // the body turned left by psi: the direction's azimuth falls
+      const Mat3& r = raw.r;
+      auto pix = [&](double x, double y, double z, double* pu, double* pv) {
+        const double cx_ = r.m[0][0] * x + r.m[1][0] * y + r.m[2][0] * z, cy_ = r.m[0][1] * x + r.m[1][1] * y + r.m[2][1] * z,
+                     cz_ = r.m[0][2] * x + r.m[1][2] * y + r.m[2][2] * z;
+        *pu = mm.cx() - mm.focal() * cy_ / cx_;
+        *pv = mm.cy() - mm.focal() * cz_ / cx_;
+      };
+      double u0, v0, u1, v1;
+      pix(dx, dy, dz, &u0, &v0);
+      pix(dx2, dy2, dz, &u1, &v1);
+      if (u0 < 0 || u0 > 324 || u1 < 0 || u1 > 324 || v0 < 0 || v0 > 243 || v1 < 0 || v1 > 243) continue;
+      near(mm.turn_from_shift(pose, u0, v0, u1, v1), psi, 1e-9, "a far point's shift is the body's turn, whatever the camera's pitch, roll and pan");
+    }
+  }
+  // a pose from a bad pan is not ok
+  check(!mm.pose_at(std::nan("")).ok, "a NaN pan has no pose");
+}
+
 int main() {
+  test_mounted_level();
+  test_mounted_real();
   test_model();
   test_roundtrip();
   test_turn();

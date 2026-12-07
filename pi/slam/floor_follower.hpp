@@ -114,6 +114,31 @@ struct FloorGeometry {
     for (int b = 0; b < bands; ++b) u_centre[b] = x0 + b * band_w + 0.5 * band_w;
     return rows >= 8 && bands >= 8;
   }
+
+  // A mounted camera (CameraConfig::mounted) looks a little differently at every pan: its pitch and roll change with the head's angle.
+  // The cell rows stay (the features were cut for them); their distances are those of the camera at this pan (radians, left positive,
+  // State's after the pan sign). A row the floor is no longer seen in at this pan keeps the distance it had.
+  void set_pan(double pan_rad) {
+    if (!cam.mounted() || rows == 0) return;
+    cam.set_pan(pan_rad);
+    for (int r = 0; r < rows; ++r) {
+      const double v_lo = static_cast<double>(h - cell_h * r), v_hi = static_cast<double>(h - cell_h * (r + 1));
+      double xa = 0, ya = 0, xb = 0, yb = 0;
+      if (cam.pixel_to_floor(cam.cx(), v_lo, &xa, &ya, 1e6) && cam.pixel_to_floor(cam.cx(), v_hi, &xb, &yb, 1e6)) {
+        d_near[r] = xa;
+        d_far[r] = xb;
+      }
+    }
+  }
+
+  // The floor distance of the lower edge of a cell row in a band's own column: a rolled camera sees the floor at a different
+  // distance on its left and right (the horizon is tilted by the roll). The level model's is the middle column's, d_near[row].
+  double band_near(int band, int row) const {
+    if (!cam.mounted()) return d_near[row];
+    double x = 0, y = 0;
+    if (cam.pixel_to_floor(u_centre[band], static_cast<double>(h - cell_h * row), &x, &y, 1e6)) return x;
+    return d_near[row];
+  }
 };
 
 // The cells of an image.
