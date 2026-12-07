@@ -111,7 +111,7 @@ build/test/test_explorer: pi/slam/test_explorer.cpp pi/slam/explorer.hpp pi/slam
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_explorer build/test/test_planner_acceptbuild/test/test_explore_wirebuild/test/test_spsc_ringbuild/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish
+SLAM_TESTS := build/test/test_explorer build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish
 
 # The map's messages, their publisher and the mapper's stage (no protobuf, zenoh or OpenCV). `--emit` and
 # `--decode-requests` are what sim/tests/test_map_wire.py checks against robo-control's Python classes; sim-test builds it first.

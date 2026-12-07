@@ -183,7 +183,7 @@ struct ExploreStats {
   double path_m = 0;
 };
 
-class Explorer {
+class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
  public:
   enum class Phase : std::uint8_t {
     kWaiting, kTaking, kSettle, kSweep, kPost, kPlan, kTurn, kDrive, kBackoff, kFinish, kEnded
@@ -307,7 +307,8 @@ class Explorer {
 
   void note(const char* fmt, double a = 0, double b = 0, double c = 0) {
     char buf[200];
-    std::snprintf(buf, sizeof buf, fmt, a, b, c);
+    // cppcheck-suppress wrongPrintfScanfArgNum
+    std::snprintf(buf, sizeof buf, fmt, a, b, c);  // NOLINT(clang-diagnostic-format-nonliteral)
     sink_->log(buf);
   }
 
@@ -739,7 +740,9 @@ class Explorer {
     const double step = 0.025;
     const double ux = std::cos(hdg), uy = std::sin(hdg);
     const double lat[3] = {-cfg_.plan.body_radius_m, 0.0, cfg_.plan.body_radius_m};
-    for (double s = 0; s <= len; s += step) {
+    const int n_steps = static_cast<int>(len / step);
+    for (int k = 0; k <= n_steps; ++k) {
+      const double s = k * step;
       for (const double off : lat) {
         const double x = from_x + ux * s - uy * off, y = from_y + uy * s + ux * off;
         const int cx = TileGrid::cell_of(static_cast<float>(x), grid.cell_m()), cy = TileGrid::cell_of(static_cast<float>(y), grid.cell_m());
@@ -752,7 +755,9 @@ class Explorer {
 
   // Cells ahead on the line, from near to far, that are not known free.
   bool unknown_ahead(const TileGrid& grid) const {
-    for (double s = cfg_.unknown_ahead_near_m; s <= cfg_.unknown_ahead_far_m + 1e-9; s += 0.05) {
+    const int n_steps = static_cast<int>((cfg_.unknown_ahead_far_m - cfg_.unknown_ahead_near_m) / 0.05 + 1e-6);
+    for (int k = 0; k <= n_steps; ++k) {
+      const double s = cfg_.unknown_ahead_near_m + k * 0.05;
       const double x = pose_.x + std::cos(pose_.heading) * s, y = pose_.y + std::sin(pose_.heading) * s;
       const int cx = TileGrid::cell_of(static_cast<float>(x), grid.cell_m()), cy = TileGrid::cell_of(static_cast<float>(y), grid.cell_m());
       if (grid.get(cx, cy) > cfg_.plan.free_max) return true;

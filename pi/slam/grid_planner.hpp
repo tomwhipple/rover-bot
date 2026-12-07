@@ -172,7 +172,8 @@ class GridPlanner {
       }
       path_[n++] = c;
     }
-    std::reverse(path_.get(), path_.get() + n);
+    std::int32_t* const first = path_.get();
+    std::reverse(first, first + n);
     n_path_ = n;
     return kOk;
   }
@@ -241,7 +242,7 @@ class GridPlanner {
     const double self2 = p_.self_free_m * p_.self_free_m;
     for (int cy = rect_.min_cy; cy <= rect_.max_cy; ++cy) {
       for (int cx = rect_.min_cx; cx <= rect_.max_cx; ++cx) {
-        const int v = grid.get(cx, cy);
+        const int v = static_cast<int>(grid.get(cx, cy));
         std::uint8_t c;
         if (v >= p_.occupied_min) c = kOcc;
         else if (v <= p_.free_max) c = kFree;
