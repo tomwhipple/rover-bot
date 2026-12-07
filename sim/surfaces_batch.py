@@ -27,7 +27,7 @@ def main():
         for arm, exe in arms:
             for sname, st in STARTS.items():
                 jobs.append((arm, "%s_%s_%d" % (arm, sname, rep), st, exe))
-    running = []
+    running: list[subprocess.Popen] = []
     t0 = time.time()
     while jobs or running:
         running = [p for p in running if p.poll() is None]

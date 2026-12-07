@@ -48,7 +48,7 @@ def stalls(truth_path):
 
 
 def clusters(eps, radius=0.35, min_s=1.0):
-    cl = []
+    cl: list[list] = []
     for t0, d, x, y in eps:
         if d < min_s:
             continue
@@ -64,7 +64,7 @@ def clusters(eps, radius=0.35, min_s=1.0):
 def main():
     root = pathlib.Path(sys.argv[1])
     print("%-18s %5s %7s %7s %5s %7s %7s %5s %5s %6s %s" % ("run", "simT", "cov%", "floor%", "cont", "stalls", "stall_s", "maxs", "cl>1", "legs", "explorer"))
-    arms = {}
+    arms: dict[str, list[dict]] = {}
     for rj in sorted(root.glob("*/*/result.json")):
         d = rj.parent
         arm = d.parent.name
