@@ -125,6 +125,15 @@ build/test/test_breakaway_accept: pi/slam/test_breakaway_accept.cpp pi/slam/brea
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
+# The off-limits rectangles (pi/slam/off_limits.hpp, rover-bot#46): the list, the point and segment distances,
+# the map cells a rectangle covers and the text form. Written by the local model qwen4, reviewed and corrected;
+# the acceptance test is written from the brief alone (its own distances in long double, an exact integer touch
+# test, its own text parser and cell scan, every text fault, extreme and non-finite input). Header only, no
+# OpenCV; float-cast-overflow is on because for_each_cell turns doubles into cell indices.
+build/test/test_off_limits_accept: pi/slam/test_off_limits_accept.cpp pi/slam/off_limits.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -fsanitize=float-cast-overflow -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
 build/test/test_map_store: pi/slam/test_map_store.cpp pi/slam/map_store.hpp pi/slam/map_files.hpp pi/slam/crc32.hpp pi/vision/grid.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
@@ -158,7 +167,7 @@ build/test/test_match_geometry build/test/test_station_match build/test/test_mat
 	@mkdir -p $(@D)
 	$(CXX) $(MATCH_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_map_command_wire build/test/test_explore_service build/test/test_attitude build/test/test_corrector build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_pan_mount_accept build/test/test_pan_mount_fit_accept build/test/test_breakaway build/test/test_breakaway_accept
+SLAM_TESTS := build/test/test_map_command_wire build/test/test_explore_service build/test/test_attitude build/test/test_corrector build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_pan_mount_accept build/test/test_pan_mount_fit_accept build/test/test_breakaway build/test/test_breakaway_accept build/test/test_off_limits_accept
 # The console's map requests and the mapper's status (no protobuf, zenoh or OpenCV): `--emit` and `--decode` are what
 # sim/tests/test_map_command_wire.py checks against robo-control's Python classes (the robo-control that has MapCommand and MapStatus).
 build/test/test_map_command_wire: pi/slam/test_map_command_wire.cpp pi/slam/map_command_wire.hpp pi/slam/explore_wire.hpp $(SLAM_HEADERS)
