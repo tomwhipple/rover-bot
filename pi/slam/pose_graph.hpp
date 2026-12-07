@@ -214,15 +214,15 @@ class PoseGraph {
     SolveStats st;
     const int N = static_cast<int>(nodes_.size());
     if (N == 0) return st;
-    const std::size_t n3 = static_cast<std::size_t>(3 * N);
+    const std::size_t n3 = 3 * static_cast<std::size_t>(N);
     std::vector<Node> x0 = nodes_;
     // the envelope: the first column that can be non zero in each row
     std::vector<std::size_t> first(n3);
     for (std::size_t r = 0; r < n3; ++r) first[r] = r;
     for (const Edge& e : edges_) {
       if (!e.active) continue;
-      const int lo = std::min(e.i, e.j), hi = std::max(e.i, e.j);
-      for (int k = 0; k < 3; ++k) first[static_cast<std::size_t>(3 * hi + k)] = std::min(first[static_cast<std::size_t>(3 * hi + k)], static_cast<std::size_t>(3 * lo));
+      const std::size_t lo3 = 3 * static_cast<std::size_t>(std::min(e.i, e.j)), hi3 = 3 * static_cast<std::size_t>(std::max(e.i, e.j));
+      for (std::size_t k = 0; k < 3; ++k) first[hi3 + k] = std::min(first[hi3 + k], lo3);
     }
     std::vector<double> H(n3 * n3), g(n3), d(n3);
     const Node anchor = nodes_[0];
@@ -309,11 +309,12 @@ class PoseGraph {
         }
         std::vector<Node> trial = nodes_;
         double step = 0;
-        for (int n = 0; n < N; ++n) {
-          trial[static_cast<std::size_t>(n)].x += d[static_cast<std::size_t>(3 * n)];
-          trial[static_cast<std::size_t>(n)].y += d[static_cast<std::size_t>(3 * n + 1)];
-          trial[static_cast<std::size_t>(n)].h = wrap(trial[static_cast<std::size_t>(n)].h + d[static_cast<std::size_t>(3 * n + 2)]);
-          step = std::max(step, std::max(std::fabs(d[static_cast<std::size_t>(3 * n)]), std::max(std::fabs(d[static_cast<std::size_t>(3 * n + 1)]), std::fabs(d[static_cast<std::size_t>(3 * n + 2)]))));
+        for (std::size_t n = 0; n < trial.size(); ++n) {
+          const std::size_t b = 3 * n;
+          trial[n].x += d[b];
+          trial[n].y += d[b + 1];
+          trial[n].h = wrap(trial[n].h + d[b + 2]);
+          step = std::max(step, std::max(std::fabs(d[b]), std::max(std::fabs(d[b + 1]), std::fabs(d[b + 2]))));
         }
         std::vector<double> wt(edges_.size(), 1.0);
         const double c2 = robust_cost(trial, &wt);
