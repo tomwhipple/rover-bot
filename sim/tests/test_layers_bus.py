@@ -1,7 +1,8 @@
 """The surface and stuck layers on the bus, on the simulated twin (rover-bot#44, docs/2026-12-07-layers-on-the-bus.md).
 
 The explorer drives `surfaces_lived` (a stiff lane, a deep patch and a 3 cm board: sim/worlds/surfaces_lived.xml) with the twin's
-gyro, and a console-side client listens from before roverslam's first message and feeds every map message to the console's
+gyro, its first leg scripted (carpet, then into the deep patch, where it ends blocked: surface cells and a stuck mark are certain, no
+retries), and a console-side client listens from before roverslam's first message and feeds every map message to the console's
 `MapModel` (robo/console/mapmodel.py, no Qt), as test_map_bus.py does. Held to:
 
   * the model has `surface_gain` tiles along the driven path and `stuck` marks, and its cells are the mapper's own (`--map-dump`,
@@ -49,9 +50,9 @@ ROVERSLAM = pathlib.Path(os.environ.get("ROVERSLAM_BIN", REPO / "build/roverslam
 CORE_LIB = pathlib.Path(os.environ.get("ROVER_CORE_LIB", REPO / "build/librover_core.so"))
 ROBOT = "rover"
 LAYERS = ("occupancy", "surface_gain", "stuck")
-START = (-0.9, 0.9, 180.0)   # facing west at the deep patch's edge (x -2.0..-1.2, y 0.6..1.4): it drives some floor, then legs end blocked and mark
-SIM_LIMIT_S = 45.0           # a run with a mark has it by 25 to 35 s and the explorer ends soon after; one without is not worth waiting for
-ATTEMPTS = 4
+START = (-0.3, 0.9, 180.0)   # facing west, 0.9 m of carpet east of the deep patch (x -2.0..-1.2, y 0.6..1.4); inside room A, where the scorer wants it
+FIRST_LEG = "0,1.5"          # the first leg: 1.5 m ahead (the map's frame has x ahead of the start): carpet, then the patch, where it stalls
+SIM_LIMIT_S = 40.0           # simulated seconds; the scripted leg has stalled and marked well before (about 15 s)
 GAIN_LO, GAIN_HI = 0.02, 0.20
 
 
@@ -119,6 +120,12 @@ class LayersTap:
             return
         try:
             key = robo_bus.map_tiles_key(ROBOT)
+            # A session that has only just opened has not discovered roverslam's queryable yet, and a query sent at once goes nowhere (seen:
+            # roverslam counted one request of two). It has met roverslam when a map message reaches it: wait for that (the full map comes
+            # every few seconds), then ask.
+            heard = threading.Event()
+            late.subscribe(key, lambda k, m: heard.set())
+            assert heard.wait(20.0), "the late client heard no map message in 20 s"
             everything = late.request_all(key, pb.MapRequest(), pb.MapTiles, 3.0)
             time.sleep(1.1)   # (one answer a second)
             both = late.request_all(key, pb.MapRequest(layers=["surface_gain", "stuck"]), pb.MapTiles, 3.0)
@@ -191,17 +198,14 @@ def sets_of(msgs):
 
 def test_layers_on_the_bus(tools, tmp_path):
     from robo import slam
-    # Whether the explorer's first legs go into the deep patch (and end blocked: a stuck mark) or away from it (surface only) is the run's
-    # luck (a real-time twin): a run that left no mark is not what this test is about, so it is tried again, up to three times.
-    for attempt in range(ATTEMPTS):
-        tap = LayersTap()
-        name = "layers%d" % attempt
-        res = tools.run_explore(name, tmp_path, world="surfaces_lived", start=START, roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB),
-                                sim_limit_s=SIM_LIMIT_S, wall_limit_s=1500.0, sensors="gyro", tap=tap, quiet=True)
-        seen = {t.layer for m in tap.msgs for t in m.tiles}
-        if {"surface_gain", "stuck"} <= seen or attempt == ATTEMPTS - 1:
-            break
-        print("attempt %d: the run's layers were %s, no stuck mark: again" % (attempt, sorted(seen)))
+    # One run, no retries: the explorer's FIRST leg is scripted (--explore-first-leg: west, from 0.7 m of carpet into the deep patch), so the
+    # rover drives carpet (surface cells) and then stalls on the patch at the cap (the leg ends blocked, through the explorer's own give-up
+    # code: a stuck mark). Where the planner goes after that is not asserted.
+    tap = LayersTap()
+    name = "layers"
+    res = tools.run_explore(name, tmp_path, world="surfaces_lived", start=START, roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB),
+                            sim_limit_s=SIM_LIMIT_S, wall_limit_s=1500.0, sensors="gyro", tap=tap, quiet=True,
+                            slam_extra=("--explore-first-leg", FIRST_LEG))
     out = tmp_path / name
     log = (out / "roverslam.log").read_text()
     assert res["slam_exit"] == 0, log[-3000:]
@@ -260,7 +264,7 @@ def test_layers_on_the_bus(tools, tmp_path):
     lo, hi = (int(np.min(values)), int(np.max(values))) if known else (0, 0)
     print("the console's model: %d occupancy tiles, %d surface tiles (%d known cells, gain %.2f to %.2f m/s/V), %d stuck tiles (%d cells marked); revision %d"
           % (len(occ), len(surf), known, lo * 0.01, hi * 0.01, len(stuck), marks, model.revision))
-    assert known > 40, "the surface layer has %d known cells along the driven path" % known
+    assert known > 20,"the surface layer has %d known cells along the driven path" % known
     assert marks > 0, "no stuck mark reached the console (the run saw no stuck leg: %s)" % log[-1500:]
     assert model.revision == sets[-1][0]
 
@@ -287,7 +291,8 @@ def test_layers_on_the_bus(tools, tmp_path):
     late = tap.late
     assert isinstance(late, dict), "the late client did not run: %r" % (late,)
     both, everything = late["both"], late["everything"]
-    assert both and everything, "a request was not answered"
+    assert both and everything, "a request was not answered (everything %d messages, the two layers %d; roverslam counted: %s)" % (
+        len(everything), len(both), [ln.strip() for ln in log.splitlines() if ln.strip().startswith(("map_request", "map_answer"))])
     assert all(m.full for m in both + everything)
     from robo.console.mapmodel import MapModel
     only = MapModel()

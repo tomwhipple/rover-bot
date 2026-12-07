@@ -30,7 +30,7 @@ Changes to shared files are small: `slam_app.hpp` (an optional third ring and `e
 map (exit 2 otherwise). The schema has no start/stop request message, so there is no bus request yet.
 Options: `--explore-box X0,Y0,X1,Y1` (map frame, metres from where it started; each side 2 to 10 m; default is 6 m
 square around the start), `--explore-time S` (600), `--explore-path M` (40), `--explore-speed` (0.15 m/s, 0.03 to 0.4),
-`--explore-leg M` (1.0), `--explore-exit` (leave when the run ends), `--explore-trace FILE` (a csv at 10 Hz).
+`--explore-leg M` (1.0), `--explore-first-leg DEG,M` (twin tests: the first leg is this one, in the map's frame, not the planner's choice; it is driven by the same code, rover-bot#44), `--explore-exit` (leave when the run ends), `--explore-trace FILE` (a csv at 10 Hz).
 
 **What console support needs:** a `robo_v1.proto` request (start with the box and limits, stop), roverslam answering it
 and publishing the explorer's state (phase, legs, reason it ended), and a button in the console that sends the request

@@ -49,9 +49,11 @@ the 60 s full map. Not measured on the Pi's Wi-Fi.
 * `pi/slam/test_map_publish.cpp` (`make pi-test`): the conversion, the one revision counter, an incremental of one layer, requests by layer, the largest
   message, no allocation, and the encoder against the same cases as before. `sim/tests/test_map_wire.py`: the C++ bytes for full, partial and incremental
   messages with layers equal robo-control's serialisation (the cases of before and five with layers), and the `MapRequest` reader's layer mask.
-* **In the gate: `sim/tests/test_layers_bus.py`.** The explorer drives `surfaces_lived` from the deep patch's edge (45 s of simulated time at most, up to three
-  tries because whether it enters the patch is the run's luck: a run with no stuck mark is tried again; the first two of three tries in one of my runs
-  had none) with a console-side `MapModel` listening from before the first message. Held to: the model's occupancy, surface and stuck cells are the mapper's own
+* **In the gate: `sim/tests/test_layers_bus.py`.** The explorer drives `surfaces_lived` with its **first leg scripted** (`roverslam --explore-first-leg 0,1.5`, twin tests
+  only: 0.9 m of carpet, then into the deep patch, where it stalls at the cap and the leg ends blocked through the explorer's own give-up code, which stamps
+  the stuck mark), one run, no retries, 40 s of simulated time (the explorer's planner choosing the first leg was luck: a retry loop of four tries, #77); what
+  it does after the first leg is not asserted. The late client waits until a map message has reached it before it asks (a session that has only just opened
+  does not know roverslam's queryable yet: a query sent at once was lost in 3 runs of 10). With a console-side `MapModel` listening from before the first message. Held to: the model's occupancy, surface and stuck cells are the mapper's own
   (`--map-dump`, every tile, cell for cell; the surface in the schema's unit, stuck as 1), so the new traffic left occupancy as it was; the first message is full and
   describes the three layers; each incremental's base is the revision before it; at most one revision a second; every message under 32 KiB; each incremental
   revision dropped in turn (31 and 78 of them in two runs, 7 to 53 of them carrying a surface or stuck tile) is seen as a gap and healed by the next full message,
