@@ -11,6 +11,7 @@
 
 #include "map_files.hpp"
 #include "map_score.hpp"
+#include "map_service.hpp"  // map_config_from: the one place the mapper's settings come from the library's
 #include "mapper.hpp"
 #include "slam_lib.hpp"
 
@@ -91,16 +92,6 @@ class MapFeed : public ResultSink, public StateTap {
   std::int64_t prev_t_ = 0;
   double prev_h_ = 0;
 };
-
-// The mapper's settings from the library's: the head's place, the pan's sign and lag (slam_pan_lag_ms, else the wheel lag
-// that was measured on the pan: slam_wheel_lag_ms).
-inline MapConfig map_config_from(const CoreConfig& c) {
-  MapConfig m;
-  m.head_ahead_m = c.odom.head_ahead_m;
-  m.pan_sign = c.pan_sign;
-  m.pan_lag_ns = c.pan_lag_ns != 0 ? c.pan_lag_ns : static_cast<std::int64_t>(c.odom.wheel_lag_ns);
-  return m;
-}
 
 // The mapper's counts as summary lines.
 inline void print_map_summary(std::FILE* f, const Mapper& m, std::uint64_t tiles_written, bool timing) {

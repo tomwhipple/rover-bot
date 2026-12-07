@@ -249,6 +249,9 @@ class Mapper {
     sink_->on_published(published_rev_, bounds_);
   }
 
+  // The map revision the last publish() brought a sink up to (0 before the first).
+  std::uint64_t published_revision() const { return published_rev_; }
+
   const TileGrid& grid() const { return grid_; }
   const MapBounds& bounds() const { return bounds_; }
   const MapStats& stats() const { return stats_; }

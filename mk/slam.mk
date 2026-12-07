@@ -91,11 +91,17 @@ build/test/test_map_store_accept: pi/slam/test_map_store_accept.cpp pi/slam/map_
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< -ldl && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_map_store build/test/test_map_store_accept
+SLAM_TESTS := build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish
+
+# The map's messages, their publisher and the mapper's stage (no protobuf, zenoh or OpenCV). `--emit` and
+# `--decode-requests` are what sim/tests/test_map_wire.py checks against robo-control's Python classes; sim-test builds it first.
+build/test/test_map_publish: pi/slam/test_map_publish.cpp pi/slam/test_map_decode.hpp $(SLAM_HEADERS)
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
 # The tests and tools that need OpenCV (the front end, the replay tool): CMake, in roverslam's build
 # directory, run here. Skipped with a message until `make opencv` has built the prefix.
-SLAM_CV_TESTS := test_front_end test_front_end_alloc test_replay test_odometry_twin test_mapper_twin
+SLAM_CV_TESTS := test_front_end test_front_end_alloc test_replay test_odometry_twin test_mapper_twin test_map_live
 slam-cv-test: $(ROVERSLAM_BIN) ## the front end on synthetic image pairs, its allocation count, a replay of 3 s of a real recording (twice, byte-identical), and the odometry filter on short twin drives and a real stuck clip against truth; skipped with a message until `make opencv`
 	@if [ -z "$(_slam_cv)" ]; then \
 	  echo "slam-cv-test: SKIPPED: OpenCV 5.1.0 is not built at $(OPENCV_PREFIX) (make opencv builds it)"; \

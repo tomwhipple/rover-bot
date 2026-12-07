@@ -69,6 +69,7 @@ class PosePublisher {
     st.seq = seq_ + 1;
     st.stamp_ns = static_cast<std::uint64_t>(wall - (t0 - newest_.t_ns));
     st.map_id = map_id_.c_str();
+    st.map_revision = map_revision_;
     const std::size_t n = encode_pose(newest_.odom, st, buf, sizeof buf);
     const std::int64_t t1 = boot_ns();
     if (n == 0) {
@@ -95,8 +96,12 @@ class PosePublisher {
 
   const PoseStats& stats() const { return stats_; }
 
+  // The revision of the map's last message (map_publisher.hpp), for the poses published from now on.
+  void set_map_revision(std::uint64_t revision) { map_revision_ = revision; }
+
  private:
   std::string map_id_;
+  std::uint64_t map_revision_ = 0;
   std::uint64_t seq_ = 0;
   FrameResult newest_;
   PoseStats stats_;

@@ -24,6 +24,7 @@
 #include <cstring>
 #include <ctime>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -32,6 +33,7 @@
 #include "../vision/recording.hpp"
 #include "boot_clock.hpp"
 #include "frame_source.hpp"
+#include "map_files.hpp"
 #include "odom_csv.hpp"
 #include "pose_publisher.hpp"
 #include "single_owner.hpp"
@@ -80,6 +82,10 @@ struct Options {
   bool imu = true;
   bool bus = true;
   bool pose = true;         // publish the pose on the bus (needs the bus)
+  bool map = true;          // run the sonar mapper and publish its tiles on the bus (needs the bus)
+  std::string map_id;       // the map's id on the bus (default map-YYYYMMDD-HHMMSS, UTC, at start)
+  double map_full_s = 60;   // a full map on the bus this often
+  std::string map_dump;     // at the end, write the map's tiles to this directory (slam-replay --map's files)
   bool require_bus = false; // exit 1 when the bus session cannot be opened (the service: systemd then restarts it)
   bool quiet = false;
   double status_s = 10;
@@ -116,6 +122,10 @@ const char* const kUsage =
     "  --imu-keep          leave the IMU's reports on at the end\n"
     "  --no-bus            no State or commands from the bus (and so no pose published)\n"
     "  --no-pose           do not publish the pose\n"
+    "  --no-map            do not run the sonar mapper (no map/tiles, and the pose's map_id stays empty)\n"
+    "  --map-id ID         the map's id on the bus (default map-<UTC date>-<time> at start)\n"
+    "  --map-full S        publish the whole map every S seconds (default 60; the schema's)\n"
+    "  --map-dump DIR      at the end write the map's tiles to DIR in slam-replay --map's files (a debugging dump)\n"
     "  --require-bus       exit 1 at once when the bus session cannot be opened (the service's setting)\n"
     "  --robot-id ID       the robot's id on the bus (default rover)\n"
     "  --bus-connect EP    zenoh endpoint to connect to (default tcp/127.0.0.1:7447, roverd's; the\n"
@@ -173,6 +183,13 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       o->bus = false;
     } else if (a == "--no-pose") {
       o->pose = false;
+    } else if (a == "--no-map") {
+      o->map = false;
+    } else if (a == "--map-full") {
+      const char* v = val();
+      double d;
+      if (v == nullptr || !to_double(v, &d) || d < 1) return false;
+      o->map_full_s = d;
     } else if (a == "--require-bus") {
       o->require_bus = true;
     } else if (a == "--no-record") {
@@ -181,10 +198,16 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       o->keep_imu = true;
     } else if (a == "--quiet") {
       o->quiet = true;
-    } else if (a == "--record" || a == "--url" || a == "--imu-dev" || a == "--robot-id" || a == "--bus-connect") {
+    } else if (a == "--record" || a == "--url" || a == "--imu-dev" || a == "--robot-id" || a == "--bus-connect" ||
+               a == "--map-id" || a == "--map-dump") {
       const char* v = val();
       if (v == nullptr || *v == '\0') return false;
-      if (a == "--record") o->record = v;
+      if (a == "--map-id") {
+        if (std::strlen(v) > kMaxMapIdBytes) return false;
+        o->map_id = v;
+      } else if (a == "--map-dump") {
+        o->map_dump = v;
+      } else if (a == "--record") o->record = v;
       else if (a == "--url") o->url = v;
       else if (a == "--imu-dev") o->imu_dev = v;
       else if (a == "--robot-id") o->robot_id = v;
@@ -364,6 +387,15 @@ int main(int argc, char** argv) {
   parts.decoder = decoder;
   parts.core = core_config_from(conf);
 
+  // The sonar map: made from the filter's poses and every State (map_service.hpp), on a thread of its own, and
+  // published on the bus. It needs the bus (State is the sonar and the pan). Its id names the map on the bus:
+  // a new run is a new map until the maps are saved and loaded (rover-bot#44).
+  const bool map_on = o.map && o.bus;
+  if (o.map_id.empty()) o.map_id = "map-" + stamp_utc();
+  parts.map.enabled = map_on;
+  parts.map.publish = map_on;
+  parts.map.config = map_config_from(parts.core);
+
   // The camera front end: made here, before any thread runs, so that OpenCV's buffers exist (it
   // warms them up in its constructor) before the first frame.
 #if defined(ROVERSLAM_HAVE_OPENCV)
@@ -417,6 +449,8 @@ int main(int argc, char** argv) {
   std::atomic<bool> bus_failed{false};
   std::string bus_error;
   PoseStats pose_stats;
+  MapPubStats map_pub_stats;
+  bool map_pub_ran = false;
   const bool pose_on = o.bus && o.pose;
   std::thread bus_thread;
 #if defined(ROVERSLAM_HAVE_ZENOH)
@@ -425,28 +459,54 @@ int main(int argc, char** argv) {
       name_thread("rs-bus");
       ZenohBus bus;
       std::string e;
-      if (!bus.open(o.robot_id, &slam.ingest(), o.connect, &e, pose_on)) {
+      if (!bus.open(o.robot_id, &slam.ingest(), o.connect, &e, pose_on, map_on)) {
         bus_error = e;
         bus_failed.store(true);
         return;
       }
       bus_ok.store(true);
-      PosePublisher pose;
+      // The map's id is on every pose from the start, so a console that has the pose has the map's name.
+      PosePublisher pose(map_on ? o.map_id : std::string());
+      std::unique_ptr<MapPublisher> map_pub;
+      if (map_on) {
+        map_pub.reset(new MapPublisher(o.map_id, parts.map.config.max_tiles, static_cast<std::int64_t>(o.map_full_s * 1e9),
+                                       parts.map.config.cell_m));
+      }
       bool synced = robo::bus::clock_synced();
       std::int64_t synced_at = boot_ns();
-      while (!bus_stop.load()) {
-        if (pose_on) {
-          const std::int64_t now = boot_ns();
-          if (now - synced_at >= 1000000000) {  // the kernel's flag, a system call: once a second
-            synced = robo::bus::clock_synced();
-            synced_at = now;
+      for (;;) {
+        // Read before the work: the pass after the stop was asked for still takes what the shutdown left in the queues.
+        const bool stopping = bus_stop.load();
+        const std::int64_t now = boot_ns();
+        if (now - synced_at >= 1000000000) {  // the kernel's flag, a system call: once a second
+          synced = robo::bus::clock_synced();
+          synced_at = now;
+        }
+        if (map_pub) {
+          // The map first: a pose carries the revision of the last map message.
+          map_pub->poll(*slam.map_tiles(), [&](const unsigned char* d, std::size_t n) { return bus.put_map(d, n); }, synced, now,
+                        wall_ns());
+          while (std::optional<zenoh::Query> q = bus.take_map_query()) {
+            const std::string req = ZenohBus::query_payload(*q);
+            map_pub->answer(reinterpret_cast<const unsigned char*>(req.data()), req.size(),
+                            [&](const unsigned char* d, std::size_t n) { return ZenohBus::reply_map(*q, d, n); }, synced, now,
+                            wall_ns());
           }
+          pose.set_map_revision(map_pub->revision());
+        }
+        if (pose_on) {
           pose.drain([&](FrameResult* r) { return slam.pop_pose(r); },
                      [&](const unsigned char* d, std::size_t n) { return bus.put_pose(d, n); }, synced);
         }
+        if (stopping) break;
         sleep_for_ns(5000000);
       }
       pose_stats = pose.stats();
+      if (map_pub) {
+        map_pub_stats = map_pub->stats();
+        map_pub_ran = true;
+      }
+      sleep_for_ns(100000000);  // what was put last is on its way out of the session before it closes
       bus.close();
     });
   }
@@ -530,11 +590,23 @@ int main(int argc, char** argv) {
     sleep_for_ns(100000000);
   }
 
-  // Stop in order: the bus, then the producers, then the core and the recorder, which drain.
+  // Stop in order: the producers, then the core, the mapper and the recorder, which drain, and last the bus
+  // thread, which makes one more pass after being told so, to put the last pose and the map's last batch. (The
+  // bus's callbacks go on filling queues whose readers have ended: a full queue drops, nothing waits.)
+  slam.stop();
   bus_stop.store(true);
   if (bus_thread.joinable()) bus_thread.join();
-  slam.stop();
   drain_results();
+  if (!o.map_dump.empty() && slam.map_worker() != nullptr) {
+    const Mapper& mp = slam.map_worker()->mapper();
+    FileMapSink sink(o.map_dump, mp.config().cell_m);
+    dump_grid(mp, &sink);
+    if (!sink.ok()) std::fprintf(stderr, "roverslam: could not write the map to %s\n", o.map_dump.c_str());
+    else if (!o.quiet) std::fprintf(stderr, "roverslam: map dump: %llu tiles, revision %llu, in %s\n", static_cast<unsigned long long>(sink.tiles_written()),
+                                    static_cast<unsigned long long>(mp.grid().revision()), o.map_dump.c_str());
+  } else if (!o.map_dump.empty()) {
+    std::fputs("roverslam: --map-dump needs the map (the bus on, no --no-map)\n", stderr);
+  }
   if (odom_file != nullptr) std::fclose(odom_file);
   const std::int64_t t_stop = boot_ns();
   const double duration_s = static_cast<double>(t_stop - t_start) / 1e9;
@@ -544,6 +616,8 @@ int main(int argc, char** argv) {
   s.pose_on = pose_on && bus_ok.load();
   s.pose = pose_stats;
   s.pose_dropped_queue = slam.poses_dropped();
+  s.map_published = map_pub_ran;
+  s.map_pub = map_pub_stats;
   KeyValues kv = summary_pairs(s, duration_s, writer.bytes_written());
   if (o.bus && !bus_ok.load()) kv.emplace_back("bus_status", bus_error.empty() ? "not opened" : "unavailable: " + bus_error);
   if (recording) {
