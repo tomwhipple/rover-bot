@@ -27,6 +27,7 @@
 
 #include "attitude.hpp"
 #include "body_inputs.hpp"
+#include "fix_slot.hpp"
 #include "frame_result.hpp"
 #include "imu_witness.hpp"
 #include "messages.hpp"
@@ -216,6 +217,9 @@ class Core {
 
   // Every accelerometer sample goes to the attitude track too (not owned; may be null): the keyframes' pitch and roll.
   void set_attitude(AttitudeTrack* track) { attitude_ = track; }
+
+  // The pose fixes of the station worker (fix_slot.hpp), applied to the filter's covariance before the frame's step (not owned; may be null).
+  void set_fix_slot(FixSlot* slot) { fix_slot_ = slot; }
 
   void on_frame(const FrameIn& f) {
     if (r_.frames.count > 0 && (f.width != width_ || f.height != height_)) ++r_.frame_size_changes;
@@ -445,6 +449,10 @@ class Core {
     prev_range_valid_ = r.range_valid;
     prev_range_cm_ = r.range_cm;
 
+    if (fix_slot_ != nullptr && fix_slot_->pending()) {  // one load a frame; the rest only when a station's fix came
+      PoseFix pf;
+      if (fix_slot_->take(&pf)) fix_slot_->done(odom_.apply_fix(pf));
+    }
     const std::int64_t t0 = clock_ != nullptr ? clock_() : 0;
     odom_.step(in, &r.odom);
     if (cfg_.sim_true_pose) apply_truth(&r);
@@ -529,6 +537,7 @@ class Core {
   ClockFn clock_ = nullptr;
   StateTap* state_tap_ = nullptr;
   AttitudeTrack* attitude_ = nullptr;
+  FixSlot* fix_slot_ = nullptr;
   bool prev_range_valid_ = false;
   double prev_range_cm_ = 0;
   Pending pending_[kMaxPending];

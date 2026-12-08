@@ -174,7 +174,7 @@ class ExploreSink {
   virtual void stuck_mark(double /*x*/, double /*y*/, double /*heading*/, bool /*pivot*/) {}
 };
 
-struct ExploreConfig {
+struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): grouped by meaning, one per run
   // Who it is on the bus.
   char controller_id[32] = "roverslam-explore";
   char label[32] = "explorer";
@@ -272,7 +272,13 @@ struct ExploreConfig {
   int lost_backoffs = 2;                // lost with a wall under lost_backoff_range_cm ahead: back off (backoff_s) this many times first
   double lost_backoff_range_cm = 80;
   double vision_wait_s = 3;              // VISION_LOST (not LOST) still set this long after the sweep: go on, on the wheels, at the creep
-  int max_blind_legs = 0;                // ... for this many legs, then the run ends. 0 (default): never drive on the wheels alone, the
+  // THE REVISIT RULE (docs/2026-12-08-pose-corrections.md): with the pose UNCERTAIN (not LOST) the next leg goes, instead of to a new frontier,
+  // to the nearest place that was swept before (revisit_min_m to revisit_max_m away, a clear straight way), and the sweep there is the look at known
+  // keyframes that can correct the pose. When the pose is not UNCERTAIN any more the run goes on to the frontiers. At most revisit_tries such trips
+  // for one UNCERTAIN episode, then the run goes on as it did. 0 = off (the default: only a roverslam that applies pose fixes turns it on).
+  int revisit_tries = 0;
+  double revisit_min_m = 0.5, revisit_max_m = 2.5;
+  int max_blind_legs = 0;               // ... for this many legs, then the run ends. 0 (default): never drive on the wheels alone, the
                                          // run ends when the camera does not recover; an option (--explore-blind N) for the twin's blank wall
   double corridor_check_s = 0.2, corridor_len_m = 1.2;
   double pose_stale_s = 0.4, pose_dead_s = 5, state_stale_s = 0.5, unfit_end_s = 5;
@@ -318,7 +324,10 @@ struct ExploreConfig {
 struct ExploreStats {
   std::uint64_t plans = 0, legs = 0, legs_done = 0, stations = 0, stucks = 0, range_stops = 0, map_abandons = 0,
                 lost_stops = 0, pivot_stalls = 0, no_progress = 0, intents = 0, creep_ticks = 0, frame_changes = 0, frame_replans = 0;
-  std::uint64_t uncertain_ticks = 0;  // ticks of a run that went on with the pose UNCERTAIN (past the soft sd limit, short of LOST): the soft state
+  std::uint64_t revisit_trips = 0;    // trips to an earlier place because the pose was UNCERTAIN (the revisit rule)
+  std::uint64_t revisit_arrivals = 0; // ... that arrived and swept
+  std::uint64_t revisit_cleared = 0;  // ... after which the pose was no longer UNCERTAIN
+  std::uint64_t uncertain_ticks = 0; // ticks of a run that went on with the pose UNCERTAIN (past the soft sd limit, short of LOST): the soft state
   std::uint64_t gyro_holds = 0;       // times the wheels were held for the gyro (gyro_gate)
   double gyro_hold_s = 0;             // ... and the seconds spent holding them
   std::uint64_t hit_legs = 0;        // legs ended by the hit rule (moving, then still with the wheels driven)
@@ -756,6 +765,68 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     lost_since_ = 0;
     set_cmd(0, 0, 0);
     ++stats_.stations;
+    if (!lost && n_seen_ < kMaxSeen) {  // a place swept: where keyframes were taken, for the revisit rule
+      seen_[n_seen_++] = {pose_.x, pose_.y};
+    }
+    if (revisiting_ && std::hypot(pose_.x - revisit_x_, pose_.y - revisit_y_) < 0.3) {
+      ++stats_.revisit_arrivals;
+      revisit_arrived_ = true;
+    }
+  }
+
+  // The revisit rule: true when it sent a leg.
+  bool try_revisit(std::int64_t now, const TileGrid& grid) {
+    const bool uncertain = (pose_.flags & kFlagUncertain) && !(pose_.flags & kFlagLost);
+    if (!uncertain) {
+      if (revisit_tries_used_ > 0 && revisit_arrived_) ++stats_.revisit_cleared;  // went there, looked, and the pose is whole again
+      revisit_tries_used_ = 0;
+      revisiting_ = false;
+      revisit_arrived_ = false;
+      return false;
+    }
+    if (cfg_.revisit_tries <= 0 || revisit_tries_used_ > cfg_.revisit_tries) return false;
+    if (revisit_arrived_) {  // swept there and still UNCERTAIN: that was a try
+      revisit_arrived_ = false;
+      revisiting_ = false;
+      if (revisit_tries_used_ >= cfg_.revisit_tries) {
+        revisit_tries_used_ = cfg_.revisit_tries + 1;  // spent: the run goes on as before for this episode
+        return false;
+      }
+    }
+    int best = -1;
+    double bd = 1e9;
+    for (std::size_t k = 0; k < n_seen_; ++k) {
+      const double d = std::hypot(seen_[k].x - pose_.x, seen_[k].y - pose_.y);
+      if (d < cfg_.revisit_min_m && !revisiting_) continue;
+      if (d > cfg_.revisit_max_m || d >= bd) continue;
+      if (corridor_blocked(grid, pose_.x, pose_.y, std::atan2(seen_[k].y - pose_.y, seen_[k].x - pose_.x), d)) continue;
+      best = static_cast<int>(k);
+      bd = d;
+    }
+    if (best < 0) return false;
+    if (!revisiting_) {
+      revisiting_ = true;
+      ++revisit_tries_used_;
+      ++stats_.revisit_trips;
+      note("explore: the pose is UNCERTAIN: going back %.1f m to a place already swept, to look at what the map knows (trip %.0f of %.0f)", bd,
+           static_cast<double>(revisit_tries_used_), static_cast<double>(cfg_.revisit_tries));
+    }
+    const double hdg = std::atan2(seen_[best].y - pose_.y, seen_[best].x - pose_.x);
+    revisit_x_ = seen_[best].x;
+    revisit_y_ = seen_[best].y;
+    Leg leg;
+    leg.heading = hdg;
+    leg.length = std::min(bd, cfg_.leg_max_m);
+    leg.x = pose_.x + std::cos(hdg) * leg.length;
+    leg.y = pose_.y + std::sin(hdg) * leg.length;
+    leg.last = bd <= cfg_.leg_max_m;
+    leg_ = leg;
+    leg_sx_ = pose_.x;
+    leg_sy_ = pose_.y;
+    have_target_ = false;
+    ++stats_.legs;
+    begin_turn(now, leg.heading, After::kDrive);
+    return true;
   }
 
   void settle(std::int64_t now) {
@@ -951,6 +1022,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       inside_noted_ = true;
       note("explore: the rover stands inside an off-limits rectangle: leaving by the shortest way out, and keeping out from then on");
     }
+    if (try_revisit(now, grid)) return;
     // The frontier this plan is for: looked at from where the path ends.
     const Frontier& f = planner_->goal_frontier();
     target_x_ = (f.near_cx + 0.5) * cell;
@@ -1486,6 +1558,15 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int lost_resweeps_ = 0;
   bool backing_from_lost_ = false;
   bool uncertain_noted_ = false;
+  struct SeenPlace {
+    double x, y;
+  };
+  static constexpr std::size_t kMaxSeen = 128;
+  SeenPlace seen_[kMaxSeen] = {};
+  std::size_t n_seen_ = 0;
+  bool revisiting_ = false, revisit_arrived_ = false;
+  double revisit_x_ = 0, revisit_y_ = 0;
+  int revisit_tries_used_ = 0;
   double cmd_lin_ = 0, cmd_ang_ = 0, cmd_pan_ = 0;
   ExploreStats stats_;
 

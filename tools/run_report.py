@@ -386,6 +386,30 @@ class Report:
             self.p("  none")
         self.p()
 
+    def corrections(self, path: str | None) -> None:
+        """Every pose fix the station corrector offered the filter: applied, watched, or refused with its reason (roverslam --corrections-trace)."""
+        self.p("POSE CORRECTIONS (stations matched against the earlier ones; a place fix lowers the filter's sd, a refusal says why)")
+        if path is None or not os.path.exists(path):
+            self.p("  none: no corrections trace (roverslam --corrections --pose-fix on --corrections-trace FILE; --corrections FILE here)")
+            self.p()
+            return
+        rows = [r for r in read_csv(path) if r.get("kind") == "P" and r.get("ok") == "1"]
+        stations = [r for r in read_csv(path) if r.get("kind") == "S"]
+        self.p("  %d stations, %d accepted pair matches" % (len(stations), len(rows)))
+        applied = [r for r in rows if r.get("fix") == "1"]
+        watched = [r for r in rows if r.get("fix") == "2"]
+        refused: dict[str, int] = {}
+        for r in rows:
+            if r.get("fix") == "0":
+                refused[r.get("fix_why") or "other"] = refused.get(r.get("fix_why") or "other", 0) + 1
+        self.p("  fixes passed the gate: %d; only watched: %d; refused: %d" % (len(applied), len(watched), sum(refused.values())))
+        for why, n in sorted(refused.items(), key=lambda kv: -kv[1]):
+            self.p("      refused %3d x  %s" % (n, why))
+        for r in applied:
+            self.p("  station %s is where station %s was: heading %+.1f deg from the gyro's, place at %.1f sd, %s inliers, %s keyframe pairs" % (
+                r.get("station"), r.get("other"), deg(num(r, "head_dev")), math.sqrt(max(0.0, num(r, "nis"))), r.get("inliers"), r.get("kf_pairs")))
+        self.p()
+
     def gyro(self) -> None:
         self.p("GYRO")
         gy = [r for r in self.trace if r.gyro == 0]
@@ -614,6 +638,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lab-root", default="~/lab-sessions/robo", help="where the lab sessions are (default %(default)s)")
     ap.add_argument("--session", help="the lab session to take frames from (default: the one that covers the run)")
     ap.add_argument("--no-frames", action="store_true", help="no lab camera frames")
+    ap.add_argument("--corrections", help="roverslam's --corrections-trace file (default RUN_DIR/corr.csv): the pose fixes applied and refused")
     args = ap.parse_args(argv)
     run_dir = args.run_dir
     if not os.path.isdir(run_dir):
@@ -634,6 +659,7 @@ def main(argv: list[str] | None = None) -> int:
     rep.legs()
     rep.pivots()
     rep.stops()
+    rep.corrections(args.corrections or os.path.join(run_dir, "corr.csv"))
     rep.gyro()
     rep.gains()
     if not args.no_frames:

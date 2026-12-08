@@ -18,6 +18,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <utility>
@@ -37,6 +39,12 @@ struct LiveCorrectionConfig {
   CorrectorConfig corr;
   double redraw_move_m = 0.05;     // a correction that moves no station by more than this (and no heading by redraw_turn_rad) changes C only
   double redraw_turn_rad = 0.035;
+  // false: the grid is never redrawn from the stations' sweeps (only C moves). The redraw is of the SONAR's arcs; with no range sensor the stations
+  // have none, and a redraw from them replaced the camera-built map by an empty one (the twin: coverage 40 % -> 0 %, "explored: no frontier left"
+  // after one correction). main.cpp sets it false with slam_range_sensor = none.
+  bool redraw = true;
+  // A CSV of every station and every candidate pair with what the matcher and the gate said (docs/2026-12-08-pose-corrections.md, "the trace"); "" = none.
+  std::string trace_path;
 };
 
 
@@ -44,7 +52,19 @@ class LiveCorrector {
  public:
   LiveCorrector(const LiveCorrectionConfig& cfg, const MapConfig& map_cfg) : cfg_(cfg), map_cfg_(map_cfg), corr_(cfg.corr) {
     map_cfg_.floor.enabled = false;  // the redraw is of the sonar's sweeps
+    if (!cfg_.trace_path.empty()) {
+      trace_ = std::fopen(cfg_.trace_path.c_str(), "w");
+      if (trace_ != nullptr)
+        std::fputs("kind,station,other,t_ns,t_other_ns,x,y,h,cov_x,cov_y,cov_h,rel_x,rel_y,rel_h,ok,why,delta,sd_delta,alpha,sd_alpha,translation,heading_only,"
+                   "rotation_only,inliers,matches,cells,second,kf_pairs,az_span,rot_fraction,sweep_conclusive,sweep_veto,fix,fix_why,head_dev,nis\n",
+                   trace_);
+    }
   }
+  ~LiveCorrector() {
+    if (trace_ != nullptr) std::fclose(trace_);
+  }
+  LiveCorrector(const LiveCorrector&) = delete;
+  LiveCorrector& operator=(const LiveCorrector&) = delete;
 
   struct Result {
     CorrectionReport rep;
@@ -69,9 +89,10 @@ class LiveCorrector {
     r.rep = corr_.add_station(std::move(rec), Pose2{st.x, st.y, st.heading}, have_prev_ ? leg : nullptr);
     r.node = r.rep.node;
     stations_.emplace_back(new Station(st));
+    if (trace_ != nullptr) write_trace(st, r);
     prev_ = st;
     have_prev_ = true;
-    r.redraw = r.rep.solved && !r.rep.moved.empty() && (r.rep.max_move_m >= cfg_.redraw_move_m || r.rep.max_turn_rad >= cfg_.redraw_turn_rad);
+    r.redraw = cfg_.redraw && r.rep.solved &&!r.rep.moved.empty() && (r.rep.max_move_m >= cfg_.redraw_move_m || r.rep.max_turn_rad >= cfg_.redraw_turn_rad);
     ++stats_.stations;
     if (r.rep.solved) ++stats_.solves;
     stats_.edges += static_cast<std::uint64_t>(r.rep.edges_added);
@@ -80,6 +101,23 @@ class LiveCorrector {
     stats_.candidates += static_cast<std::uint64_t>(r.rep.candidates);
     stats_.matched += static_cast<std::uint64_t>(r.rep.matched);
     stats_.pair_refused += static_cast<std::uint64_t>(r.rep.refused);
+    for (const PairLog& p : r.rep.pairs) {
+      if (!p.ok || !cfg_.corr.fix.enabled) continue;
+      ++stats_.fix_offered;
+      if (p.fix != 0) {
+        ++stats_.fix_passed;
+        continue;
+      }
+      const char* why = p.fix_why[0] != '\0' ? p.fix_why : "other";
+      for (int k = 0; k < Stats::kReasons; ++k) {
+        if (stats_.reason[k] == nullptr) stats_.reason[k] = why;
+        if (stats_.reason[k] == why || std::strcmp(stats_.reason[k], why) == 0) {
+          ++stats_.reason_n[k];
+          break;
+        }
+      }
+    }
+    if (r.rep.have_fix) ++stats_.fix_posted;
     return r;
   }
 
@@ -120,6 +158,7 @@ class LiveCorrector {
     return live->adopt_redraw(*fresh);
   }
 
+  const LiveCorrectionConfig& config() const { return cfg_; }
   const Corrector& corrector() const { return corr_; }
   Pose2 correction() const { return corr_.correction(); }
   std::size_t size() const { return corr_.size(); }
@@ -127,6 +166,12 @@ class LiveCorrector {
 
   struct Stats {
     std::uint64_t stations = 0, solves = 0, edges = 0, rejected = 0, agree_refused = 0, candidates = 0, matched = 0, pair_refused = 0, redraws = 0;
+    // The fix gate (corrector.hpp FixGateConfig): accepted pairs that reached it, those that passed, the fixes posted to the filter, and the reasons
+    // the others were refused (a static string each, counted: the trace and the run report say them).
+    std::uint64_t fix_offered = 0, fix_passed = 0, fix_posted = 0;
+    static constexpr int kReasons = 12;
+    const char* reason[kReasons] = {};
+    std::uint64_t reason_n[kReasons] = {};
   };
   const Stats& stats() const { return stats_; }
 
@@ -183,6 +228,20 @@ class LiveCorrector {
   }
 
  private:
+  void write_trace(const Station& st, const Result& r) {
+    const Pose2 mp = corr_.map_pose_of(r.node);
+    std::fprintf(trace_, "S,%u,,%lld,,%.5f,%.5f,%.5f,%.6g,%.6g,%.6g,%.5f,%.5f,%.5f,,,,,,,,,,,,,,,,,,,,,,\n", st.id, static_cast<long long>(st.t_end_ns), st.x, st.y,
+                 st.heading, st.cov[0], st.cov[4], st.cov[8], mp.x, mp.y, mp.h);
+    for (const PairLog& p : r.rep.pairs) {
+      const Station& o = *stations_[static_cast<std::size_t>(p.i)];
+      std::fprintf(trace_, "P,%u,%u,%lld,%lld,,,,,,,%.4f,%.4f,%.5f,%d,\"%s\",%.5f,%.5f,%.5f,%.5f,%d,%d,%d,%d,%d,%d,%d,%d,%.1f,%.3f,%d,%d,%d,\"%s\",%.5f,%.4f\n", st.id,
+                   o.id, static_cast<long long>(st.t_end_ns), static_cast<long long>(o.t_end_ns), p.rel_x, p.rel_y, p.rel_h, p.ok ? 1 : 0, p.why, p.delta, p.sd_delta, p.alpha,
+                   p.sd_alpha, p.translation ? 1 : 0, p.heading_only ? 1 : 0, p.rotation_only ? 1 : 0, p.inliers, p.matches, p.cells, p.second_inliers, p.kf_pairs, p.az_span_deg,
+                   p.rot_fraction, p.sweep_conclusive ? 1 : 0, p.sweep_veto ? 1 : 0, p.fix, p.fix_why, p.gate_head_dev, p.gate_nis);
+    }
+    std::fflush(trace_);
+  }
+
   // The covariance of the leg from `a` to `b` in a's frame: the difference of the filter's two covariances, its diagonal (the floors
   // of the corrector are what keep it from being tiny or negative).
   static void leg_cov_between(const Station& a, const Station& b, double* out) {
@@ -212,6 +271,7 @@ class LiveCorrector {
   Station prev_;
   bool have_prev_ = false;
   Stats stats_;
+  std::FILE* trace_ = nullptr;
 };
 
 }  // namespace slam

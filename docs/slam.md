@@ -238,6 +238,23 @@ Odometry drifts. A pose graph over the stations is corrected by:
 After a correction the grid is redrawn from the stations' arcs and floor traces, which is why the
 stations keep them.
 
+**What a correction does to the filter (2026-12-08, #45; `--pose-fix off|shadow|on`, off by default).** Two frames, as before: the
+filter's (odometry, continuous, never jumps) and the map's (`map_pose = C o odom_pose`, where `C` is the graph's correction). Both stay.
+An accepted match that passes the *fix gate* (`corrector.hpp` `FixGateConfig`: a heading-only match of at least 120 inliers in 30 cells,
+confirmed by a second keyframe pair, its heading within 3 sd of the gyro's, and the place within 11.8 chi-square of what the odometry
+says; a match with parallax carries a direction that is not trusted and is never a fix) does two things. (1) In the graph it adds a *near*
+edge, "station j is within 0.15 m of station i" (`PoseGraph::add_match(..., near_sd)`), which moves `C` and the map. (2) It posts a
+`PoseFix` (`odometry.hpp`: rows on x, y and heading with their variances, in the filter's axes) through a one-slot mailbox
+(`fix_slot.hpp`, one atomic load per frame on the core thread) and `OdometryFilter::apply_fix` lowers the filter's COVARIANCE by a
+consider-style Joseph update with a pose-only gain, after a chi-square gate against the filter's own covariance (a refusal changes nothing).
+The filter's MEAN, the pose it reports and the explorer drives on, is not moved: the mean of the correction lives in `C`, so the two frames
+keep the one relation they had and no continuous quantity (speed, gains, bias) is disturbed. The heading row is used only when the
+filter's heading sd is at least 0.02 rad (the gyro's heading is better than a picture's 2 degree floor; with the gyro away it is not).
+UNCERTAIN and LOST are read off the covariance every frame, so a fix that lowers the sd clears them; with `--pose-fix on` a LOST pose still
+makes a station (`StationConfig::lost_ok`) so a match can find it again. Every refusal is counted with its reason (`pose_fix_refused: ...`
+in the status, the `fix_why` column of the corrections trace, `pose fix refused:` lines in the log). Evidence and limits:
+[2026-12-08-pose-corrections.md](2026-12-08-pose-corrections.md).
+
 *Status 2026-12-07 (#45, real truth): the matcher judged on 136 real pairs from the printed board's truth (`slam-match-real`): masked, through
 the head's mount, 25 accepted, all headings within 3 deg, claimed sd too small (68 % within 2 sd) until the new 2 deg / 5 deg floor (100 %);
 the mount is needed (`slam_cam_mount = pan`, now used by the station matcher); the 60 degree span rule costs most real pairs but must stay.

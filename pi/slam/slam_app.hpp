@@ -296,6 +296,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       keeper_->set_imu_ring(keep_imu_.get());
       if (parts.keep.live.enabled && parts.keep.describer != nullptr && parts.keep.decoder != nullptr && !parts.keep.keeper.root.empty())
         keeper_->set_live(std::unique_ptr<LiveCorrector>(new LiveCorrector(parts.keep.live, parts.map.config)));
+      keeper_->set_fix_slot(&fix_slot_);
     }
   }
 
@@ -371,6 +372,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   // The filter's frame in the map's as corrections change it: the bus thread's PosePublisher reads it for every pose.
   const SharedFrame* shared_frame() const { return &shared_frame_; }
+  const FixSlot* fix_slot() const { return &fix_slot_; }
   Keeper* keeper() { return keeper_.get(); }
   const Keeper* keeper() const { return keeper_.get(); }
   // The keeper's announcements for the bus thread's StationPublisher (one consumer), or null.
@@ -761,6 +763,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     Core core(parts_.core, parts_.tracker, &results);
     core.set_clock(&boot_ns);  // the filter's cost per frame
     if (map_) core.set_state_tap(&map_tap);
+    if (keeper_) core.set_fix_slot(&fix_slot_);
     for (;;) {
       const bool done = producers_done_.load(std::memory_order_acquire);
       bool any = false;
@@ -900,6 +903,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::unique_ptr<SpscRing<KeyFrameSlot>> keep_frames_;
   std::unique_ptr<SpscRing<KeepMsg>> keep_msgs_;
   SharedFrame shared_frame_;
+  FixSlot fix_slot_;                    // the corrector's pose fixes for the filter (rs-map to rs-core)
   std::unique_ptr<SpscRing<ImuMsg>> keep_imu_;  // declared before keeper_: the keeper holds a pointer to it
   std::unique_ptr<Keeper> keeper_;
   std::unique_ptr<Actions> actions_;  // after map_ and keeper_ (it points at both)

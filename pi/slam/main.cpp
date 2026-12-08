@@ -104,6 +104,8 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   bool continue_map = false;  // go on with a saved map (--map-id names it, else the newest) instead of a new one
   bool map_id_given = false;
   bool corrections = false; // match each new station against the old ones and correct the map (live_correction.hpp; needs keyframes)
+  std::string pose_fix = "off";   // --pose-fix off|shadow|on: the pose fixes of --corrections (corrector.hpp FixGateConfig; docs/2026-12-08-pose-corrections.md)
+  std::string corrections_trace;  // a CSV of every station and every candidate pair with the matcher's and the gate's verdict ("" = none)
   int http_port = 8081;     // 0 = no HTTP
   std::string keyframe_host;  // the host in each keyframe's URL ("" = <hostname>.local)
   bool require_bus = false; // exit 1 when the bus session cannot be opened (the service: systemd then restarts it)
@@ -130,6 +132,11 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   // TWIN ONLY: --rehearse-real-profile lets simulated sensors run with the REAL rover's odometry constants (slam_odom_profile = rover):
   // a rehearsal of the real rover's filter in closed loop (docs/2026-12-07-lab-rehearsal.md). Refused without simulated sensors.
   bool rehearse_real = false;
+  // With --rehearse-real-profile: the floor scale (thousandths) the TWIN's floor needs. The real profile's 2100 is the carpet's, which would
+  // over-read the twin's floor by about 2. Measured on the twin (docs/2026-12-08-pose-corrections.md section 0): a scripted 2 m leg reads 0.71 of
+  // the true metres raw (so 1.4 for the leg), but over whole exploring runs the filter at 1.0 reads 1.09 of the true path (mean of eight seeds)
+  // and at 1.4 reads 1.38: the exploring runs are what a rehearsal is for, so 1.0.
+  int rehearse_floor_scale_permille = 1000;
 };
 
 const char* const kUsage =
@@ -175,6 +182,10 @@ const char* const kUsage =
     "  --corrections       match each new station against the earlier ones (keyframes' ORB features, the sonar sweeps as a veto), solve the\n"
     "                      station graph, redraw the grid from the stations' sweeps and move map_pose (live_correction.hpp; needs keyframes;\n"
     "                      default: off; --no-corrections says so)\n"
+    "  --pose-fix MODE     with --corrections: off (default), shadow (the gate is evaluated and traced, nothing is used) or on: an accepted\n"
+    "                      heading-only match that passes the gate (corrector.hpp FixGateConfig) is a place fix: the map frame moves, the filter's\n"
+    "                      covariance falls (UNCERTAIN and LOST clear when it falls enough), a refusal is counted with its reason\n"
+    "  --corrections-trace FILE  with --corrections: a CSV of every station and candidate pair, with the matcher's and the gate's verdict\n"
     "  --no-save           save nothing (stations are still found and announced, no keyframes are kept)\n"
     "  --no-keep           no stations, no keyframes, no saved map\n"
     "  --no-keyframes      stations and the saved map, but no keyframes (no ORB, no HTTP)\n"
@@ -215,6 +226,9 @@ const char* const kUsage =
     "  --rehearse-real-profile  TWIN ONLY, with --sim-sensors and --no-imu: run the simulated sensors with the REAL rover's odometry\n"
     "                      constants (slam_odom_profile = rover, the default; refused with twin), to rehearse the real filter in closed\n"
     "                      loop. Never on the rover: it needs the simulated sensors' file. docs/2026-12-07-lab-rehearsal.md\n"
+    "                      The floor scale is the TWIN floor's (1000, measured over exploring runs; a scripted leg says 1400), not the carpet's\n"
+    "                      slam_floor_scale_permille (2100), which would over-read the twin's floor by about 2; docs/2026-12-08-pose-corrections.md\n"
+    "  --rehearse-floor-scale-permille N  with --rehearse-real-profile: another floor scale for the twin's floor, 300 to 3000 (default 1000)\n"
     "  --explore-exit      roverslam ends when the exploring run does\n"
     "  --explore-trace F   a CSV of the run, 10 rows a second, in F\n"
     "  --status S          print a status line every S seconds (default 10; 0 = never)\n"
@@ -319,10 +333,15 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       double d;
       if (v == nullptr || !to_double(v, &d) || d > 65535) return false;
       o->http_port = static_cast<int>(d);
-    } else if (a == "--keyframe-host" || a == "--maps-dir") {
+    } else if (a == "--pose-fix") {
+      const char* v = val();
+      if (v == nullptr || (std::string_view(v) != "off" && std::string_view(v) != "shadow" && std::string_view(v) != "on")) return false;
+      o->pose_fix = v;
+    } else if (a == "--keyframe-host" || a == "--maps-dir" || a == "--corrections-trace") {
       const char* v = val();
       if (v == nullptr || *v == '\0') return false;
       if (a == "--maps-dir") o->maps_dir = v;
+      else if (a == "--corrections-trace") o->corrections_trace = v;
       else o->keyframe_host = v;
     } else if (a == "--map-full") {
       const char* v = val();
@@ -335,6 +354,11 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       o->sim_true_pose = true;
     } else if (a == "--rehearse-real-profile") {
       o->rehearse_real = true;
+    } else if (a == "--rehearse-floor-scale-permille") {
+      const char* v = val();
+      double d = 0;
+      if (v == nullptr || !to_double(v, &d) || d < 300 || d > 3000) return false;
+      o->rehearse_floor_scale_permille = static_cast<int>(d);
     } else if (a == "--sim-sensors") {
       const char* v = val();
       if (v == nullptr || *v == '\0') return false;
@@ -534,6 +558,8 @@ int main(int argc, char** argv) {
     std::fputs("roverslam: REHEARSAL: simulated sensors with the REAL rover's odometry profile (slam_odom_profile = rover); the twin's camera\n"
                "  geometry comes from the settings (docs/2026-12-07-lab-rehearsal.md). Not a run of the real rover.\n",
                stderr);
+    std::fprintf(stderr, "roverslam: REHEARSAL: floor scale %d (the twin's floor, not the carpet's slam_floor_scale_permille)\n",
+                 o.rehearse_floor_scale_permille);
   }
   // --record DIR records the whole process into DIR. slam_record_dir (the service's setting) records each exploring run, and only that,
   // into a directory of its own under it (run_recording.hpp); --record and --no-record each replace it.
@@ -623,6 +649,7 @@ int main(int argc, char** argv) {
       std::fputs("roverslam: slam_range_sensor = none: using the measured camera (slam_cam_mount = pan): the level model reads the floor 0.3 to 0.5 m wrong\n", stderr);
     core_conf["slam_cam_mount"] = "pan";
   }
+  if (o.rehearse_real) core_conf["slam_floor_scale_permille"] = std::to_string(o.rehearse_floor_scale_permille);
   parts.core = core_config_from(core_conf);
   parts.sim_sensors = o.sim_sensors;
   parts.core.sim_true_pose = o.sim_true_pose;
@@ -648,6 +675,8 @@ int main(int argc, char** argv) {
     parts.explore.config = o.explore_cfg;
     parts.explore.config.track_m = parts.core.odom.track_m;
     parts.explore.config.camera_range = o.range_none;  // the camera is the range sensor (camera_stop.hpp)
+    // The revisit rule needs the pose fixes to be applied: a trip back to look at known keyframes is made only when a match can correct the pose.
+    if (o.pose_fix == "on" && o.corrections && parts.explore.config.revisit_tries == 0) parts.explore.config.revisit_tries = 2;
     // A station's sweep settles frontier cells within look_r_m of it: the sonar's sweep sees to the walls, the camera's confirms floor to 0.75 m
     // (FloorConfig::far_confirm_m), so a frontier farther than about 0.4 m from the station is still to be looked at from nearer.
     if (o.range_none) parts.explore.config.look_r_m = std::min(parts.explore.config.look_r_m, 0.4);
@@ -770,6 +799,9 @@ int main(int argc, char** argv) {
     parts.keep.keeper.boot_id = bid;
   }
   parts.keep.station.pan_sign = parts.core.pan_sign;
+  parts.keep.station.lost_ok = o.pose_fix == "on" && o.corrections;  // a LOST pose still makes a station, which a match can find again
+  parts.keep.station.no_range = o.range_none; // no sonar readings to count: the pan's sweep is the station's (station.hpp)
+  if (o.range_none) parts.keep.station.sweep_span_deg = 80.0;  // the camera-as-range sweep is +-45 deg: 90 deg of pan, under the sonar's 100
 
   // The camera front end: made here, before any thread runs, so that OpenCV's buffers exist (it
   // warms them up in its constructor) before the first frame.
@@ -814,6 +846,11 @@ int main(int argc, char** argv) {
   // The corrector (--corrections): the matcher looks through the camera the core's own settings describe, the sonar veto and the graph use
   // the head's place the mapper uses.
   parts.keep.live.enabled = o.corrections && keep_on && describer != nullptr;
+  parts.keep.live.trace_path = o.corrections_trace;
+  parts.keep.live.redraw = !o.range_none;  // the redraw is of the sonar's arcs: with none it would blank the camera's map (live_correction.hpp)
+  parts.keep.live.corr.fix.enabled = o.pose_fix != "off";
+  parts.keep.live.corr.fix.act = o.pose_fix == "on";
+  if (o.pose_fix != "off" && !o.corrections) std::fputs("roverslam: warning: --pose-fix needs --corrections: no fixes\n", stderr);
   if (o.corrections && !parts.keep.live.enabled) std::fputs("roverslam: warning: --corrections needs the keyframes (the maps' directory, the HTTP port, OpenCV and a JPEG decoder): no corrections\n", stderr);
   {
     StationMatchParams& mp = parts.keep.live.corr.match;
@@ -1275,6 +1312,21 @@ int main(int argc, char** argv) {
         kv.emplace_back("correction_redraws", num(cs.redraws));
         const Pose2 c = lc->correction();
         kv.emplace_back("correction_c", std::to_string(c.x) + " " + std::to_string(c.y) + " " + std::to_string(c.h));
+        if (lc->config().corr.fix.enabled) {
+          kv.emplace_back("pose_fix_mode", o.pose_fix);
+          kv.emplace_back("pose_fix_offered", num(cs.fix_offered));
+          kv.emplace_back("pose_fix_passed", num(cs.fix_passed));
+          kv.emplace_back("pose_fix_posted", num(cs.fix_posted));
+          for (int r = 0; r < LiveCorrector::Stats::kReasons; ++r)
+            if (cs.reason[r] != nullptr) kv.emplace_back(std::string("pose_fix_refused: ") + cs.reason[r], num(cs.reason_n[r]));
+          const FixSlot::Counts fc = slam.fix_slot()->counts();
+          kv.emplace_back("pose_fix_applied", num(fc.applied));
+          kv.emplace_back("pose_fix_gated_by_filter", num(fc.gated));
+          kv.emplace_back("pose_fix_heading_used", num(fc.heading_used));
+          kv.emplace_back("pose_fix_dropped", num(fc.dropped));
+          kv.emplace_back("pose_fix_uncertain_cleared", num(fc.uncertain_cleared));
+          kv.emplace_back("pose_fix_lost_cleared", num(fc.lost_cleared));
+        }
       }
     }
   }

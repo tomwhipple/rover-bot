@@ -126,6 +126,14 @@ struct StationConfig {
   double still_heading_rad = 0.14;
   double sweep_span_deg = 100.0;
   int min_readings = 30;
+  // The rover has no range sensor (slam_range_sensor = none): a sweep is the pan's span alone, every pan sample counts as a reading. Without this no
+  // station was ever made on the real rover (min_readings sonar readings never came, and the camera-as-range sweep is +-45 deg, 90 deg, under
+  // sweep_span_deg), so there were no keyframes and nothing to match (docs/2026-12-08-pose-corrections.md); main.cpp also sets
+  // sweep_span_deg to 80 then.
+  bool no_range = false;
+  // A pose flagged LOST still makes a station (its pose is wrong, its keyframes are not): the corrector can find the place again and the filter
+  // is told (odometry.hpp apply_fix), where before a LOST pose could make none and only a restart cleared it. Only with the pose fixes on.
+  bool lost_ok = false;
   double settle_s = 1.0;
   double settle_deg = 4.0;
   double max_wait_s = 15.0;
@@ -157,7 +165,7 @@ class StationDetector {
 
   // The filter's pose at a frame (in the map frame), in time order.
   void on_pose(const PoseIn& p) {
-    if (!p.valid || (p.flags & kFlagLost) != 0) {
+    if (!p.valid || ((p.flags & kFlagLost) != 0 && !cfg_.lost_ok)) {
       if (anchored_) ++stats_.lost;
       end_candidate(p.t_ns);
       rest_since_ = -1;
@@ -240,7 +248,7 @@ class StationDetector {
         const SweepSample& s = ring_[i % kMaxSweep];
         lo = std::min(lo, s.pan_deg);
         hi = std::max(hi, s.pan_deg);
-        if (s.range_cm >= 0) ++readings;
+        if (s.range_cm >= 0 || cfg_.no_range) ++readings;
       }
       if (static_cast<double>(hi - lo) >= cfg_.sweep_span_deg && readings >= cfg_.min_readings) {
         armed_ = true;
