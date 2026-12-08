@@ -73,6 +73,11 @@ build/test/test_odometry: pi/slam/test_odometry.cpp $(SLAM_HEADERS)
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
+# The IMU rest witness's feature (the gyro's 1.5 to 6 Hz band): synthetic signals, no OpenCV.
+build/test/test_imu_witness: pi/slam/test_imu_witness.cpp pi/slam/imu_witness.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
 # The pose message's encoder and publisher (no protobuf, zenoh or OpenCV). `--emit` is what sim/tests/test_pose_wire.py
 # decodes with robo-control's Python classes; sim-test builds it first.
 build/test/test_pose_encode: pi/slam/test_pose_encode.cpp $(SLAM_HEADERS)
@@ -186,7 +191,7 @@ build/test/test_match_geometry build/test/test_station_match build/test/test_mat
 	@mkdir -p $(@D)
 	$(CXX) $(MATCH_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_map_command_wire build/test/test_explore_service build/test/test_attitude build/test/test_corrector build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_explorer_lopsided build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_run_recording build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_pan_mount_accept build/test/test_pan_mount_fit_accept build/test/test_breakaway build/test/test_breakaway_accept build/test/test_off_limits_accept build/test/test_places_accept
+SLAM_TESTS := build/test/test_map_command_wire build/test/test_explore_service build/test/test_attitude build/test/test_corrector build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_explorer_lopsided build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_run_recording build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_imu_witness build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_pan_mount_accept build/test/test_pan_mount_fit_accept build/test/test_breakaway build/test/test_breakaway_accept build/test/test_off_limits_accept build/test/test_places_accept
 # The console's map requests and the mapper's status (no protobuf, zenoh or OpenCV): `--emit` and `--decode` are what
 # sim/tests/test_map_command_wire.py checks against robo-control's Python classes (the robo-control that has MapCommand and MapStatus).
 build/test/test_map_command_wire: pi/slam/test_map_command_wire.cpp pi/slam/map_command_wire.hpp pi/slam/explore_wire.hpp $(SLAM_HEADERS)

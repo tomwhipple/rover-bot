@@ -72,6 +72,8 @@ inline Conf defaults() {
           {"slam_wheel_gain_milli", "115"},  // the left wheel's gain on this floor, m/s per volt in thousandths: the filter's prior and the centre of its band (the carpet's: the five taped drives of 2026-12-07, left 0.115 and right 0.101 read them to within chi-square 8, docs/2026-12-07-false-stuck.md); the twin profile keeps its own
           {"slam_wheel_gain_right_permille", "880"},  // the right wheel's prior against the left's, in thousandths (the right motor drags: 0.86 fitted, 0.68 to 0.77 learned; 1000 = equal)
           {"slam_wheel_gain_band_permille", "1450"},  // the learned gains stay within this factor (in thousandths; 1000 = pinned) of that gain, either way
+          {"slam_imu_rest_mrads", "8"},      // the IMU's rest witness (docs/2026-12-07-imu-motion-witness.md): the gyro's 1.5 to 6 Hz band rms, in mrad/s, under which the body is "quiet" while the wheels are driven (creep 14 to 120, stall 2 to 3); 0 = the witness is off
+          {"slam_imu_rest_quiet_ms", "1000"},  // quiet for this long, with the wheels driven for at least 1.5 s, raises STUCK without the camera's say
           {"slam_odom_profile", "rover"},    // "rover": the real rover's motor and head response (measured on its carpet), "twin": the simulated twin's
           // roverslam's saved maps, stations and keyframes (docs/slam.md, "Keeping the map")
           {"slam_maps_dir", "/var/lib/rover/maps"},  // the saved maps (deploy makes it); an empty --maps-dir saves nothing
@@ -161,6 +163,8 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_wheel_gain_milli") ok = std::stoi(val) >= 20 && std::stoi(val) <= 300;
     if (ok && key == "slam_wheel_gain_right_permille") ok = std::stoi(val) >= 500 && std::stoi(val) <= 2000;
     if (ok && key == "slam_wheel_gain_band_permille") ok = std::stoi(val) >= 1000 && std::stoi(val) <= 5000;
+    if (ok && key == "slam_imu_rest_mrads") ok = std::stoi(val) >= 0 && std::stoi(val) <= 100;
+    if (ok && key == "slam_imu_rest_quiet_ms") ok = std::stoi(val) >= 300 && std::stoi(val) <= 10000;
     if (ok && key == "slam_http_port") ok = std::stoi(val) <= 65535;
     if (ok && key == "slam_map_start") ok = val == "new" || val == "continue";
     if (ok && key == "slam_maps_dir") ok = val[0] == '/';
