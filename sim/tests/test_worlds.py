@@ -428,18 +428,33 @@ def test_pan_noise_is_off_by_default_and_wanders_when_asked(make_twin):
 
 
 def test_frame_jitter_is_off_by_default_and_spreads_the_capture_times(lib, tmp_path):
-    """Frame capture times are spaced evenly by default and with --frame-jitter-ms 25 they are not."""
+    """Frame capture times are spaced evenly by default and with --frame-jitter-ms 25 they spread by about 25 ms.
+
+    The times are simulated: the truth log's sim_t, one row per mast frame the twin renders, not the frames' wall-clock
+    stamps as they arrive (rover-bot#77). On a busy machine the stream skips frames a slow reader has not taken, which
+    gave the wall-clock gaps of two periods with the jitter off. The spread is the median absolute deviation of the gaps
+    (times 1.4826, the sigma of a normal), so that a frame the encoder could not take (its queue full: a gap of two
+    periods, the host's doing and not the jitter's) does not count as spread."""
     spread = {}
     for jitter in ("0", "25"):
+        d = tmp_path / ("jitter-" + jitter)
+        d.mkdir()
+        log = d / "truth.csv"
         try:
-            t = Twin(lib, tmp_path, "--world", "doorway", "--frame-jitter-ms", jitter, render=True)
+            t = Twin(lib, d, "--world", "doorway", "--frame-jitter-ms", jitter, "--truth-log", str(log), render=True)
         except RuntimeError as e:
             pytest.skip("rendering unavailable: %s" % e)
         try:
-            stamps = [int(hd["X-Timestamp-Ns"]) for hd, _ in fetch_frames(t, "mast", 40)][5:]
+            fetch_frames(t, "mast", 90)  # the twin renders while a client reads the stream
         finally:
             t.close()
-        gaps = [(b - a) / 1e6 for a, b in zip(stamps, stamps[1:])]
-        spread[jitter] = statistics.pstdev(gaps)
-    print("frame spacing sigma: off %.1f ms, 25 ms jitter %.1f ms" % (spread["0"], spread["25"]))
-    assert spread["25"] > 2 * spread["0"] and spread["25"] > 10
+        rows = [ln.split(",") for ln in log.read_text().splitlines()[1:]]
+        sim_t = [float(r[1]) for r in rows if len(r) == 8][5:]
+        assert len(sim_t) >= 80, "only %d frames rendered" % len(sim_t)
+        gaps = np.diff(sim_t) * 1000.0
+        median = float(np.median(gaps))
+        spread[jitter] = 1.4826 * float(np.median(np.abs(gaps - median)))
+        if jitter == "0":
+            assert abs(median - 1000.0 / 15) < 5, "the frames are not 15 per simulated second: %s" % gaps
+    print("frame spacing sigma (simulated time): off %.1f ms, 25 ms jitter %.1f ms" % (spread["0"], spread["25"]))
+    assert spread["0"] < 3 and 12 < spread["25"] < 45
