@@ -279,7 +279,7 @@ RuleRun apply_rule(const ClipRun& r, double v) {
   for (std::size_t i = 0; i < r.frames.size(); ++i) {
     const CameraRangeIn& c = r.frames[i].cr;
     ++out.frames;
-    if (c.answered) ++out.vouched;
+    if (vouches(cfg, c, v)) ++out.vouched;
     if (foot_trusted(cfg, c)) out.last_range = c.range_m;
     if (foot_trusted(cfg, c) && c.range_m < slow_range_m(cfg, v)) ++out.slow;
     if (foot_trusted(cfg, c) && c.range_m < stop_range_m(cfg, v)) {
@@ -299,7 +299,14 @@ void rule_on_clips(GreyDecoder* dec) {
   const char* const clips[6] = {"real-tape-leg3", "real-tape-leg6", "real-tape-leg7", "real-straight", "real-x-a-creep", "real-x-leg1-chair"};
   for (int k = 0; k < 6; ++k) {
     const ClipRun r = run_clip(dec, clips[k], true, 45);
-    by[k] = apply_rule(r, 0.10);
+    // At the speed the rover really drives: 0.10 is asked, and 0.20 is the least it sustains (camera_stop.hpp effective_speed).
+    by[k] = apply_rule(r, effective_speed(CameraStopConfig(), 0.10));
+    if (k == 2 || k == 3) {
+      for (const double v : {0.20, 0.30, 0.40, 0.50}) {
+        const RuleRun s = apply_rule(r, v);
+        std::printf("  %-16s at %.2f m/s: vouched %3d of %3d, slow %3d, stop %3d\n", clips[k], v, s.vouched, s.frames, s.slow, s.stop);
+      }
+    }
     const RuleRun& rr = by[k];
     std::printf("rule %-18s frames %3d answered %3d slow %3d stop %3d range_at_stop %.2f last trusted range %.2f\n", clips[k], rr.frames, rr.vouched, rr.slow,
                 rr.stop, rr.range_at_stop, rr.last_range);
@@ -307,16 +314,21 @@ void rule_on_clips(GreyDecoder* dec) {
   // Measured 2026-12-07 (docs/2026-12-07-camera-range.md, "The mode"): the rule on the real clips at the speed cap.
   // * tape-leg3 and -leg6 are open carpet with a tape measure lying on it: the follower calls the tape a foot at 0.55 to 0.58 m, so the rule STOPS
   //   them (the safe error, counted in the study). Pinned so that it is known and so that a change of it shows.
-  check(by[0].stop >= 0 && by[0].range_at_stop < 0.62 + 0.04, "leg 3: the tape measure on the carpet stops the rule (a safe error)", by[0].range_at_stop, 0.55);
-  check(by[1].stop >= 0 && by[1].range_at_stop < 0.62 + 0.04, "leg 6: the tape measure stops the rule (a safe error)", by[1].range_at_stop, 0.58);
-  // * tape-leg7 ends 0.93 m short of the bin's face: no stop (the rover is not yet inside the stop distance), the nearest trusted foot at its end is
-  //   about 0.77 m (the camera, 0.16 m short of the truth: the safe side), and the rule makes it creep (slow) on a good part of the frames.
-  check(by[2].stop < 0, "leg 7, 0.93 m short of the bin: the rule does not stop it", by[2].stop, -1);
+  //   (All of this is at the speed the rover really drives: 0.10 is asked, 0.20 is the least it sustains, so the stop is at 0.62 + 0.5 * 0.20 = 0.72 m.)
+  check(by[0].stop >= 0 && by[0].range_at_stop < 0.72, "leg 3: the tape measure on the carpet stops the rule (a safe error)", by[0].range_at_stop, 0.71);
+  check(by[1].stop >= 0 && by[1].range_at_stop < 0.72, "leg 6: the tape measure stops the rule (a safe error)", by[1].range_at_stop, 0.58);
+  // * tape-leg7 ends 0.93 m short of the bin's face: the nearest trusted foot at its end is about 0.77 m (the camera, 0.16 m short of the truth: the
+  //   safe side), and the rule makes it creep on a good part of the frames and stops it on the last ones (0.69 m, inside 0.72): at the speed it really
+  //   drives the stop is 0.2 m farther from the wall than the request's would be.
+  check(by[2].stop >= 0 && by[2].range_at_stop < 0.72, "leg 7, 0.93 m short of the bin: the rule stops it at the end, inside 0.72 m", by[2].range_at_stop, 0.69);
   check(by[2].last_range > 0.6 && by[2].last_range < 1.0, "leg 7: the last trusted foot is 0.6 to 1.0 m", by[2].last_range, 0.77);
   check(by[2].slow >= 10, "leg 7: the slow-down is asked on the way in", by[2].slow, 23);
-  // * open carpet, 6.8 s straight (floor-05): never stops, never slows, answers on every frame.
-  check(by[3].stop < 0 && by[3].slow == 0, "open carpet: no stop and no slow-down", by[3].stop, -1);
-  check(by[3].vouched == by[3].frames, "open carpet: the camera vouches on every frame", by[3].vouched, by[3].frames);
+  // * open carpet, 6.8 s straight (floor-05): never stops, slows on at most 4 frames (a foot at the 1.0 m edge, the slow-down's 1.0 m), vouched on every
+  //   frame at 0.20 to 0.40 m/s, and on 4 of 69 at 0.50 m/s (the drive would be in pulses there).
+  check(by[3].stop < 0 && by[3].slow <= 5, "open carpet: no stop, at most 5 slow frames", by[3].stop, -1);
+  check(by[3].vouched == by[3].frames, "open carpet: the camera vouches on every frame at 0.20 m/s", by[3].vouched, by[3].frames);
+  check(apply_rule(run_clip(dec, "real-straight", true, 45), 0.40).vouched == by[3].frames, "open carpet: and at 0.40 m/s");
+  check(apply_rule(run_clip(dec, "real-straight", true, 45), 0.50).vouched * 4 <= by[3].frames, "open carpet at 0.50 m/s: the camera does not vouch (pulses)");
   // * x-a's last 4.2 s: the rover creeps up to a cardboard box and ends 19 cm from it. The rule stops it on the clip's first frames, with the camera at
   //   0.63 m (the box's face is about 0.55 m from the lens there): about 0.4 m of floor to spare at the 0.06 m/s it creeps.
   check(by[4].stop >= 0 && by[4].stop <= 10, "x-a: the box stops the rule within the first frames", by[4].stop, 5);

@@ -92,7 +92,9 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   bool pose = true;         // publish the pose on the bus (needs the bus)
   bool map = true;          // run the sonar mapper and publish its tiles on the bus (needs the bus)
   bool floor = false;       // the camera's floor in the map as well (needs the map)
-  bool range_none = false;  // slam_range_sensor = none (--range-sensor none): no range sensor, the camera is the explorer's (rover-bot#123)
+  bool range_none = false;  // no range sensor, the camera is the explorer's (rover-bot#123): resolved by rover_conf::range_sensor_is_none() once the arguments are read
+  std::string range_setting = "auto", range_flag;  // slam_range_sensor, and what --range-sensor said ("" = not given)
+  std::string range_why;                           // which of them decided, for the start-up line
   std::string map_id;       // the map's id on the bus (default map-YYYYMMDD-HHMMSS, UTC, at start)
   double map_full_s = 60;   // a full map on the bus this often
   std::string map_dump;     // at the end, write the map's tiles to this directory (slam-replay --map's files)
@@ -159,7 +161,8 @@ const char* const kUsage =
     "  --no-map            do not run the sonar mapper (no map/tiles, and the pose's map_id stays empty)\n"
     "  --floor             the camera's floor in the map too (floor_layer.hpp): four frames a second, followed up the image, put in the map\n"
     "                      beside the sonar's (default: off; --no-floor says so)\n"
-    "  --range-sensor sonar|none   what stops the explorer (default slam_range_sensor, sonar). none: the rover has no range sensor and\n"
+    "  --range-sensor sonar|none   what stops the explorer (default slam_range_sensor, auto: none on the real rover, whose sonar\n"
+    "                      burned on 2026-12-07, and sonar on the twin and on simulated sensors). none: the rover has no range sensor and\n"
     "                      the camera is it (camera_stop.hpp: stop at 0.62 m, 0.10 m/s at most, a leg ends when the camera has not\n"
     "                      vouched for the way for 0.30 m). It turns the camera's floor on (whatever --floor says), needs the map and a\n"
     "                      JPEG decoder (else roverslam refuses to start), and uses the measured camera (slam_cam_mount = pan)\n"
@@ -263,7 +266,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->http_port = std::stoi(conf.at("slam_http_port"));
   o->keyframe_host = conf.at("slam_keyframe_host");
   o->continue_map = conf.at("slam_map_start") == "continue";
-  o->range_none = conf.at("slam_range_sensor") == "none";
+  o->range_setting = conf.at("slam_range_sensor");
   if (!read_off_limits(conf.at("slam_off_limits").c_str(), "slam_off_limits", o)) return false;
   std::uint32_t all_us = 0;
   to_us(conf.at("slam_imu_hz").c_str(), &all_us);
@@ -296,7 +299,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
     } else if (a == "--range-sensor") {
       const char* v = val();
       if (v == nullptr || (std::string_view(v) != "sonar" && std::string_view(v) != "none")) return false;
-      o->range_none = std::string_view(v) == "none";
+      o->range_flag = v;
     } else if (a == "--new-map") {
       o->continue_map = false;
     } else if (a == "--continue-map") {
@@ -524,6 +527,9 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "roverslam: %s\n", refusal);
     return 2;
   }
+  // The range sensor: the real rover has none (rover_conf.hpp range_sensor_is_none says which of the setting, the flag and the profile decided).
+  o.range_none = rover_conf::range_sensor_is_none(o.range_setting, o.range_flag, conf.at("slam_odom_profile") == "twin", !o.sim_sensors.empty(), &o.range_why);
+  std::fprintf(stderr, "roverslam: range sensor: %s (%s)\n", o.range_none ? "none, the camera's floor boundary is the range" : "sonar", o.range_why.c_str());
   if (o.rehearse_real) {
     std::fputs("roverslam: REHEARSAL: simulated sensors with the REAL rover's odometry profile (slam_odom_profile = rover); the twin's camera\n"
                "  geometry comes from the settings (docs/2026-12-07-lab-rehearsal.md). Not a run of the real rover.\n",
@@ -832,6 +838,11 @@ int main(int argc, char** argv) {
   LibjpegDecoder lj_floor;
   if (decoder != nullptr && want_floor) floor_decoder = &lj_floor;
 #endif
+  if (o.range_none && !map_on && o.range_flag.empty() && o.range_setting == "auto") {
+    // The profile's default, on a run with no map: there is no explorer to stop, so there is nothing to refuse (a recorder, a diagnostic run).
+    std::fputs("roverslam: no map, so no explorer: the camera is not set up as the range sensor (slam_range_sensor = auto)\n", stderr);
+    o.range_none = false;
+  }
   if (o.range_none && (floor_decoder == nullptr || !map_on)) {
     // Without the camera layer there is nothing to stop the explorer: it would drive blind. Not a warning.
     std::fputs("roverslam: slam_range_sensor = none needs the camera as the range sensor: it needs the map (no --no-map, no --no-bus) and a JPEG decoder\n", stderr);

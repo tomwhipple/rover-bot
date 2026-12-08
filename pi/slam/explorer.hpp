@@ -419,10 +419,9 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     cam_rx_ = now;
     have_cam_ = true;
     if (cam_used_) ++stats_.camera_frames_used;
-    if (cam_used_ && in.answered) {
-      cam_vouch_pending_ = true;
-      cam_answered_ever_ = true;
-    }
+    if (cam_used_ && in.answered) cam_answered_ever_ = true;
+    // It vouches for the way when the camera saw far enough for a stop at the speed the rover really drives (camera_stop.hpp vouches()).
+    if (cam_used_ && vouches(cfg_.camera, in, effective_speed(cfg_.camera, pose_.v))) cam_vouch_pending_ = true;
   }
   void on_control_state(std::int64_t now, const explore_wire::ControlStateIn& cs) {
     have_cs_ = true;
@@ -1265,7 +1264,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (have_cam_ && cam_.seq != cam_judged_seq_) {  // each frame is counted once
         cam_judged_seq_ = cam_.seq;
         if (centred && since(now, cam_rx_) <= cfg_.camera.fresh_s && cam_used_ && foot_trusted(cfg_.camera, cam_) &&
-            cam_.range_m < stop_range_m(cfg_.camera, pose_.v))
+            cam_.range_m < stop_range_m(cfg_.camera, effective_speed(cfg_.camera, pose_.v)))
           ++stop_count_;
         else
           stop_count_ = 0;
@@ -1314,7 +1313,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     double v = cfg_.camera_range ? speed_cap(cfg_.camera, cfg_.cruise_mps) : cfg_.cruise_mps;
     bool creep = false;
     if (cfg_.camera_range) {
-      if (cam_trusted && cam_.range_m < slow_range_m(cfg_.camera, pose_.v)) creep = true;
+      if (cam_trusted && cam_.range_m < slow_range_m(cfg_.camera, effective_speed(cfg_.camera, pose_.v))) creep = true;
     } else if (have_range && range_cm_ < cfg_.slow_cm + lead_cm) {
       creep = true;
     }

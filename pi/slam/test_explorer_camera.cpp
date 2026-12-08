@@ -45,12 +45,34 @@ constexpr double kCapTrue = 0.115;
 
 void stop_rule_tests() {
   const CameraStopConfig c;
-  check(c.stop_m == 0.62 && c.slow_m == 0.90 && c.trust_m == 1.0 && c.cruise_cap_mps == 0.10 && c.lead_s == 0.4 && c.blind_s == 0.8 &&
-            c.blind_travel_m == 0.30 && c.fresh_s == 0.5,
+  check(c.stop_m == 0.62 && c.slow_m == 0.90 && c.trust_m == 1.0 && c.cruise_cap_mps == 0.10 && c.lead_s == 0.5 && c.blind_s == 0.8 &&
+            c.blind_travel_m == 0.30 && c.fresh_s == 0.5 && c.speed_floor_mps == 0.20 && c.err_m == 0.10,
         "the defaults are the doc's numbers");
   check(std::fabs(stop_range_m(c, 0.0) - 0.62) < 1e-12, "stop range at rest");
-  check(std::fabs(stop_range_m(c, 0.10) - 0.66) < 1e-12, "stop range grows with the speed (0.4 s of run-on)", stop_range_m(c, 0.10), 0.66);
-  check(std::fabs(slow_range_m(c, 0.10) - 0.94) < 1e-12, "slow range grows with the speed", slow_range_m(c, 0.10), 0.94);
+  check(std::fabs(stop_range_m(c, 0.10) - 0.67) < 1e-12, "stop range grows with the speed (0.5 s of run-on)", stop_range_m(c, 0.10), 0.67);
+  check(std::fabs(slow_range_m(c, 0.10) - 0.95) < 1e-12, "slow range grows with the speed", slow_range_m(c, 0.10), 0.95);
+  // The speed it really drives: the filter's, never under the breakaway floor (0.20), never over the ceiling (0.50).
+  check(effective_speed(c, 0.0) == 0.20 && effective_speed(c, 0.10) == 0.20 && effective_speed(c, 0.30) == 0.30 && effective_speed(c, 0.9) == 0.80,
+        "the effective speed is the filter's between the floor and the ceiling");
+  // The table of the doc ("At the speed it really drives"): stop distance, vouching distance and the margin to the 1.0 m trust limit.
+  check(std::fabs(stop_range_m(c, 0.20) - 0.72) < 1e-12 && std::fabs(vouch_need_m(c, 0.20) - 0.8466) < 1e-9, "at 0.20 m/s: stop at 0.72 m, vouch to 0.85 m");
+  check(trust_margin_m(c, 0.20) > 0.15 && trust_margin_m(c, 0.30) > 0.05 && trust_margin_m(c, 0.40) > 0.0 && trust_margin_m(c, 0.50) < 0.0,
+        "the trust margin is 0.15 m at 0.20 m/s, 0.09 at 0.30, 0.03 at 0.40 and gone by 0.50", trust_margin_m(c, 0.40), 0.03);
+  {
+    CameraRangeIn cl;
+    cl.answered = true;
+    cl.clear_to_m = 1.0;
+    check(vouches(c, cl, 0.20) && vouches(c, cl, 0.30) && vouches(c, cl, 0.40), "a picture clear to 1.0 m vouches at 0.20, 0.30 and 0.40 m/s");
+    check(!vouches(c, cl, 0.60), "and does not at 0.60 m/s (the stop distance and the error pass the 1.0 m the camera is trusted to)");
+    cl.clear_to_m = 0.70;
+    check(!vouches(c, cl, 0.20), "a picture clear to 0.70 m does not vouch at 0.20 m/s (needs 0.85)");
+    cl.clear_to_m = 0;
+    cl.foot = true;
+    cl.range_m = 0.9;
+    check(vouches(c, cl, 0.60), "a foot inside 1.0 m vouches at any speed (the stop rule judges it)");
+    cl.range_m = 1.4;
+    check(!vouches(c, cl, 0.60) && vouches(c, cl, 0.20), "a foot beyond 1.0 m is only as good as 1.0 m of clear floor");
+  }
   check(stop_range_m(c, -0.3) == 0.62 && slow_range_m(c, -0.3) == 0.90, "a negative speed adds nothing");
   check(speed_cap(c, 0.15) == 0.10 && speed_cap(c, 0.06) == 0.06 && speed_cap(c, 0.10) == 0.10, "the cruise is capped, a lower one is kept");
   CameraRangeIn in;
@@ -111,6 +133,7 @@ struct Plant {
   double blocked_s = 0, path = 0, min_wall_gap = 1e9;
   bool touched_wall = false, was_blocked = false;
   double contact_speed = -1;  // the speed at the first contact with anything (-1: none yet)
+  double min_speed = 0;       // a plant that will not go slower than this while it is driven forward (the real carpet: 0.2 to 0.3 m/s)
   double max_v = 0;           // the fastest forward speed the body had
   double over_s = 0;          // seconds above 0.103 m/s (the breakaway's first push from rest can go above the level asked)
 
@@ -166,6 +189,11 @@ struct Plant {
     const bool timed_out = cmd_t == 0 || (now - cmd_t) > 300000000;
     if (timed_out) vl = vr = 0;
     else wheel_speeds(cmd_lin, cmd_ang);
+    if (!timed_out && min_speed > 0 && cmd_lin > 0 && (vl + vr) / 2 > 0 && (vl + vr) / 2 < min_speed) {
+      const double up = min_speed - (vl + vr) / 2;
+      vl += up;
+      vr += up;
+    }
     const double d = cmd_pan - pan, m = 62.5 * dt;
     pan += std::fabs(d) <= m ? d : (d > 0 ? m : -m);
     double v = (vl + vr) / 2, w = (vr - vl) / track;
@@ -384,6 +412,64 @@ void wall_test() {
   check(st.camera_frames_used > 100, "wall: the frames were counted", static_cast<double>(st.camera_frames_used), 100);
 }
 
+// ---- the speed it really drives (rover-bot#123, third part): a plant that will not go slower than min_speed ----
+// The real rover's sustained speed on the carpet is 0.2 to 0.3 m/s, whatever 0.10 is asked: the stop and slow-down distances are for the speed the
+// filter says, not under 0.20 (camera_stop.hpp). At 0.25 and 0.30 m/s the stop still comes in time; at 0.60 m/s (a floor much higher than the
+// carpet's) the stop distance and the foot's error pass the 1.0 m the camera is trusted to, so a clear picture no longer vouches and the drive is in
+// short legs (pulses) of at most 0.30 m, each looked at again, instead of trusting a foot beyond 1 m.
+
+void fast_wall_test(double min_speed, double min_lens_gap) {
+  Run r;
+  r.plant.min_speed = min_speed;
+  r.cfg.first_leg_m = 1.0;
+  r.cfg.first_leg_heading_rad = 0;
+  r.plant.poles.push_back(Seg{1.6, 0.3, 1.6, 2.7});
+  r.start();
+  double min_ahead = 1e9, fastest = 0;
+  for (int i = 0; i < 40000 && !r.ex->ended(); ++i) {  // 200 s at most
+    r.tick();
+    if (r.ex->phase() == Explorer::Phase::kDrive && r.plant.last_v > 0.02) {
+      min_ahead = std::min(min_ahead, r.plant.corridor_foot());
+      fastest = std::max(fastest, r.plant.last_v);
+    }
+    if (r.ex->stats().legs >= 3 || r.plant.touched_wall) break;
+  }
+  const ExploreStats& st = r.ex->stats();
+  std::printf("  wall at %.2f m/s: closest the wall came to the lens %.3f m (fastest %.3f), camera stops %llu, blind legs %llu, %llu legs\n", min_speed, min_ahead,
+              fastest, static_cast<unsigned long long>(st.range_stops_camera), static_cast<unsigned long long>(st.camera_blind_legs),
+              static_cast<unsigned long long>(st.legs));
+  check(fastest >= min_speed - 0.02, "fast wall: the plant did drive at its floor", fastest, min_speed);
+  check(!r.plant.touched_wall && r.plant.contact_speed < 0, "fast wall: no contact", r.plant.contact_speed, 0);
+  check(min_ahead >= min_lens_gap, "fast wall: the wall never came nearer to the lens than the pinned gap", min_ahead, min_lens_gap);
+  check(st.range_stops_camera >= 1 || st.camera_blind_legs >= 1, "fast wall: the camera ended a leg (a stop, or no vouching)");
+}
+
+void fast_open_test() {
+  Run r;
+  r.plant.min_speed = 0.60;
+  r.cfg.first_leg_m = 1.0;
+  r.cfg.first_leg_heading_rad = 0;
+  r.cam = CamMode::kClear;
+  r.start();
+  for (int i = 0; i < 12000 && !r.ex->ended(); ++i) r.tick();  // 60 s
+  const ExploreStats& st = r.ex->stats();
+  const double per_leg = st.legs > 0 ? r.plant.path / static_cast<double>(st.legs) : 0;
+  std::printf("  open floor at 0.60 m/s: %llu legs, %llu blind legs, %.2f m, %.2f m a leg\n", static_cast<unsigned long long>(st.legs),
+              static_cast<unsigned long long>(st.camera_blind_legs), r.plant.path, per_leg);
+  check(st.camera_blind_legs >= 1, "0.60 m/s on open floor: legs end for want of vouching (the pulses)", static_cast<double>(st.camera_blind_legs), 1);
+  check(st.legs >= 2 && per_leg <= 0.60, "0.60 m/s on open floor: short legs", per_leg, 0.6);
+  // and at 0.25 m/s, the open floor is vouched for to the end of a long leg
+  Run q;
+  q.plant.min_speed = 0.25;
+  q.cfg.first_leg_m = 1.0;
+  q.cfg.first_leg_heading_rad = 0;
+  q.cam = CamMode::kClear;
+  q.start();
+  for (int i = 0; i < 12000 && !q.ex->ended(); ++i) q.tick();
+  check(q.ex->stats().camera_blind_legs == 0 && q.ex->stats().legs_done >= 1, "0.25 m/s on open floor: vouched for, the leg is driven to its end",
+        static_cast<double>(q.ex->stats().camera_blind_legs), 0);
+}
+
 // ---- (b) open floor: the camera says clear ----
 
 void open_floor_test() {
@@ -522,6 +608,10 @@ int main() {
   stop_rule_tests();
   wall_test();
   open_floor_test();
+  fast_wall_test(0.25, 0.40);
+  fast_wall_test(0.30, 0.38);
+  fast_wall_test(0.60, 0.30);
+  fast_open_test();
   silent_test();
   kerb_test();
   no_evidence_test();
