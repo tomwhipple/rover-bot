@@ -63,6 +63,12 @@ STARTS = {
 }
 
 
+LAB_START = (-2.2, 0.0, 0.0)  # the lab world's own start: 3.0 m from the east wall, facing it
+# The twin's settings of the lab rehearsal (each is a rover_twin.py option; the table is in docs/2026-12-07-lab-rehearsal.md)
+REHEARSAL_TWIN = ("--wheels", "carpet-2026-12-07-pivot","--sonar-faults", "floor-2026-12-07", "--floor-preset", "plain-carpet-2026-12-07",
+                  "--gyro-gaps", "new-bus", "--gyro-vibration")
+
+
 def to_start_frame(start, x, y):
     """World (x, y) in the frame whose origin is the start pose and whose x axis is its heading."""
     sx, sy, yaw = start[0], start[1], math.radians(start[2])
@@ -77,9 +83,22 @@ def from_start_frame(start, x, y):
     return sx + c * x - s * y, sy + s * x + c * y
 
 
-def box_in_start_frame(start, room=ROOM_A, pad=0.1):
+ROOM = ROOM_A  # the room being scored: room A, or the world's own (a numeric twin_room in its model: x0 y0 x1 y1), set by use_world_room()
+
+
+def use_world_room(world):
+    """Scores against the room the world names (its numeric `twin_room`), room A of the doorway worlds when it names none."""
+    global ROOM
+    import mujoco
+    model = mujoco.MjModel.from_xml_path(str(HERE / "worlds" / (world + ".xml")))
+    i = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_NUMERIC, "twin_room")
+    ROOM = tuple(float(v) for v in model.numeric_data[model.numeric_adr[i]:model.numeric_adr[i] + 4]) if i >= 0 else ROOM_A
+    return ROOM
+
+
+def box_in_start_frame(start, room=None, pad=0.1):
     """The room, padded, as the --explore-box of a start whose yaw is a multiple of 90 degrees."""
-    x0, y0, x1, y1 = room
+    x0, y0, x1, y1 = room or ROOM
     pts = [to_start_frame(start, x, y) for x, y in ((x0 - pad, y0 - pad), (x1 + pad, y0 - pad), (x1 + pad, y1 + pad), (x0 - pad, y1 + pad))]
     return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
 
@@ -95,6 +114,14 @@ def world_shapes(world):
         t = line.split()
         shapes.append((t[0],) + tuple(float(v) for v in t[1:]))
     return shapes
+
+
+def world_shape_names(world):
+    """The geoms' names, in the order of world_shapes (for saying what a contact was with)."""
+    import mujoco
+    import world_walls
+    model = mujoco.MjModel.from_xml_path(str(HERE / "worlds" / (world + ".xml")))
+    return [name for name, _line in world_walls.shapes_named(model)]
 
 
 def kerb_box(world):
@@ -119,9 +146,9 @@ def sdf_shapes(shapes, x, y):
     return best
 
 
-def floor_masks(shapes, start, room=ROOM_A):
+def floor_masks(shapes, start, room=None):
     """(xs, ys, floor, reach): cell centres of the room in the world frame and the two masks (see the module doc)."""
-    x0, y0, x1, y1 = room
+    x0, y0, x1, y1 = room or ROOM
     nx, ny = int(round((x1 - x0) / CELL)), int(round((y1 - y0) / CELL))
     xs = x0 + (np.arange(nx) + 0.5) * CELL
     ys = y0 + (np.arange(ny) + 0.5) * CELL
@@ -172,8 +199,9 @@ def score_map(cells_by_tile, shapes, start, masks):
     return dict(coverage=cov, floor_cov=fcov, known=known)
 
 
-def false_free(cells_by_tile, shapes, start, room=ROOM_A):
+def false_free(cells_by_tile, shapes, start, room=None):
     """Free map cells whose true place is inside a shape or outside the room."""
+    room = room or ROOM
     n_free = n_bad = 0
     for (tx, ty), tile in cells_by_tile.items():
         iy, ix = np.nonzero(tile <= FREE_AT)
@@ -361,14 +389,17 @@ def replay_map(tiles_msgs, upto_boot_ns=None):
 
 def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit_s=420.0, wall_limit_s=2400.0,
                 mismatch=0.0, intervene=None, speed=None, leg=None, box=None, slam_extra=(), quiet=False, sensors="none",
-                twin_extra=(), maps_dir=None, tap=None):
+                twin_extra=(), maps_dir=None, tap=None, rehearse=False, seed=0, record=False, jpeg=(10, True)):
     """One exploring run. `sensors`: "none" (the filter without a gyro, as before), "gyro" (the twin's simulated gyro through
     roverslam's --sim-sensors), "truth" (the gyro and the twin's true pose in place of the filter's: a bound on the explorer
     itself). `twin_extra`: more arguments for rover_twin.py (a textured world, the gyro's dropouts). `intervene` = dict(kind="human"|"agent"|"stop", at="sim seconds" or ("legs", n)) plays a second
     controller. `maps_dir`: the run SAVES its map there (roverslam --maps-dir; without it the run saves nothing, --no-save), and
     `slam_extra` may then carry --continue-map (docs/2026-12-07-layers-on-the-bus.md). `tap`: an object with start(ns, endpoints)
     (called once roverd is up and before roverslam starts, so that it has joined before the first map message) and close();
-    a console-side client for the run. Returns a dict of what happened (also written to OUTDIR/NAME/result.json)."""
+    a console-side client for the run. `rehearse`: the REAL odometry profile on the twin's simulated sensors (roverslam --rehearse-real-profile;
+    docs/2026-12-07-lab-rehearsal.md): roverslam gets the real rover's constants except the camera's geometry, which stays the twin's; with `record`
+    the run is also recorded whole (OUTDIR/NAME/rec, replayable) and `seed` seeds the twin's noise; `jpeg` = (quality, grey) of the stream.
+    Returns a dict of what happened (also written to OUTDIR/NAME/result.json)."""
     out = pathlib.Path(outdir) / name
     out.mkdir(parents=True, exist_ok=False)
     ns = "explore" + uuid.uuid4().hex[:8]
@@ -383,14 +414,17 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
     pose_file = str(out / "pose.json")
     twin_cmd = [sys.executable, str(HERE / "rover_twin.py"), "--lib", lib, "--world", world,
                 "--start", *[str(v) for v in start], "--dump-pose-file", pose_file, "--pose-period", "0.05",
-                "--truth-log", str(out / "truth.csv"), "--jpeg-quality", "10", "--jpeg-gray",
-                "--wheel-mismatch", str(mismatch), "--pan-kp", "5.0"]
+                "--truth-log", str(out / "truth.csv"), "--jpeg-quality", str(jpeg[0]),
+                "--wheel-mismatch", str(mismatch), "--pan-kp", "5.0", "--seed", str(seed)]
+    if jpeg[1]:
+        twin_cmd.append("--jpeg-gray")
+    use_world_room(world)
     if sensors != "none":
         twin_cmd += ["--sim-sensors", str(out / "sim_sensors.bin")]
     twin_cmd += list(twin_extra)
     procs = []
     mon = None
-    result = dict(name=name, world=world, start=list(start), mismatch=mismatch, intervene=intervene)
+    result = dict(name=name, world=world, start=list(start), mismatch=mismatch, intervene=intervene, rehearse=rehearse, seed=seed)
     try:
         twin, _ = slam_drive.start(twin_cmd, env, out / "twin.log", stdout=subprocess.PIPE)
         procs.append(twin)
@@ -417,10 +451,16 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
             tap.start(ns, ["tcp/127.0.0.1:%d" % zport])
         slam_env = dict(env, ROBO_ZENOH_LISTEN="tcp/127.0.0.1:%d" % sport)
         conf_path = out / "slam.conf"
-        conf_path.write_text("".join("%s = %s\n" % kv for kv in dict(slam_drive.TWIN_CAMERA, **slam_drive.FAST_HEAD).items()))
+        conf = dict(slam_drive.TWIN_CAMERA, **slam_drive.FAST_HEAD)
+        if rehearse:
+            # the REAL profile: everything the rover's settings say except the camera's own geometry, which is the twin's (its height, its
+            # calibration, its head with no lag); no slam_odom_profile line, so the profile is "rover" and the floor scale, the gain prior and
+            # band and the IMU witness are the real rover's defaults
+            del conf["slam_odom_profile"]
+        conf_path.write_text("".join("%s = %s\n" % kv for kv in conf.items()))
         slam_env["ROVER_CONF"] = str(conf_path)
         bx = box if box is not None else box_in_start_frame(start)
-        args = [roverslam, "--no-record", *(["--maps-dir", str(maps_dir)] if maps_dir else ["--no-save"]), "--require-bus", "--no-imu", "--url", "http://127.0.0.1:%d/mast.mjpg" % http,
+        args = [roverslam, *(["--record", str(out / "rec")] if record else ["--no-record"]), *(["--maps-dir", str(maps_dir)] if maps_dir else ["--no-save"]), "--require-bus", "--no-imu", "--url", "http://127.0.0.1:%d/mast.mjpg" % http,
                 "--bus-connect", "tcp/127.0.0.1:%d" % zport, "--status", "0", "--map-full", "8",
                 "--explore", "--explore-exit", "--explore-box", ",".join("%.3f" % v for v in bx),
                 "--explore-time", "100000", "--explore-trace", str(out / "trace.csv"), "--map-dump", str(out / "map")]
@@ -428,6 +468,10 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
             args += ["--sim-sensors", str(out / "sim_sensors.bin")]
         if sensors == "truth":
             args += ["--sim-true-pose"]
+        if rehearse:
+            if sensors == "none":
+                raise ValueError("a rehearsal needs the simulated sensors (sensors='gyro')")
+            args += ["--rehearse-real-profile"]
         if speed is not None:
             args += ["--explore-speed", str(speed)]
         if leg is not None:
@@ -561,6 +605,10 @@ def score_run(out, result, world, start, tiles, intents, quiet=False):
                                   range_stops=int(m.group(10)), map_abandons=int(m.group(11)), lost_stops=int(m.group(12)),
                                   pivot_stalls=int(m.group(13)), no_progress=int(m.group(14)), creep_ticks=int(m.group(15)), intents=int(m.group(16)))
     write_pictures(out, result, cells, truth, shapes, start, trace, world)
+    if result.get("rehearse"):
+        import rehearsal_score
+        result["rehearsal"] = rehearsal_score.score(out, truth, shapes, world_shape_names(world), start, trace, log,
+                                                       sdf=sdf_shapes, to_start=to_start_frame)
     # the second controller: how fast the body stopped
     req = result.get("request")
     if req:
@@ -582,7 +630,7 @@ def score_run(out, result, world, start, tiles, intents, quiet=False):
 def write_pictures(out, result, cells, truth, shapes, start, trace, world):
     from PIL import Image, ImageDraw
     scale = 6  # pixels per cell
-    x0, y0, x1, y1 = ROOM_A
+    x0, y0, x1, y1 = ROOM
     # the picture is the room, in the start frame's axes: map-frame cells
     corners = [to_start_frame(start, x, y) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
     mx0, my0 = min(c[0] for c in corners) - 0.3, min(c[1] for c in corners) - 0.3
@@ -645,6 +693,13 @@ def named_runs():
     faults = ("--sonar-faults", "floor-2026-12-07")
     runs["softpanel_east"] = dict(world="softpanel", start=STARTS["east"], twin_extra=faults)
     runs["doorway_faulty"] = dict(world="doorway", start=STARTS["east"], twin_extra=faults)
+    # The lab rehearsal (docs/2026-12-07-lab-rehearsal.md): the real odometry profile in closed loop in a room like the lab. The twin: the carpet's
+    # unequal wheels, the sonar's faults, a plain carpet the front end tracks as badly as the real one, the new IMU bus's rare resets, the gyro's
+    # vibration; roverslam: --rehearse-real-profile with the twin's camera geometry; recorded whole, colour JPEGs at 80.
+    runs["lab_rehearsal"] = dict(world="lab_2026_12_07", start=LAB_START, rehearse=True, sensors="gyro", record=True, jpeg=(80, False),
+                                 twin_extra=REHEARSAL_TWIN)
+    # the targeted push: the same with a soft panel across the room 1.2 m from the start (the sonar never answers it)
+    runs["lab_panel"] = dict(runs["lab_rehearsal"], world="lab_2026_12_07_panel", sim_limit_s=150.0)
     runs["mismatch"] = dict(world="doorway", start=STARTS["east"], mismatch=0.08)
     runs["kerb"] = dict(world="kerb", start=STARTS["east"])
     runs["human_takes"] = dict(world="doorway", start=STARTS["east"], intervene=dict(kind="human", at=("moving", 25.0)))
@@ -664,6 +719,7 @@ def main():
     ap.add_argument("--speed", type=float, default=None)
     ap.add_argument("--leg", type=float, default=None)
     ap.add_argument("--mismatch", type=float, default=None)
+    ap.add_argument("--seed", type=int, default=None, help="the twin's seed (noise, sonar faults, gyro): a run is repeatable only in what is seeded")
     ap.add_argument("--sensors", choices=("none", "gyro", "truth"), default=None,
                     help="none: the filter without a gyro; gyro: the twin's simulated gyro; truth: the twin's true pose")
     ap.add_argument("--lived", action="store_true",
@@ -696,6 +752,8 @@ def main():
         spec["sim_limit_s"] = args.sim_limit
     if args.mismatch is not None:
         spec["mismatch"] = args.mismatch
+    if args.seed is not None:
+        spec["seed"] = args.seed
     if args.lived and spec["world"] in ("doorway", "patches"):
         spec["world"] += "_lived"
     if args.sensors:

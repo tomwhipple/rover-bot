@@ -1,5 +1,5 @@
 ##@ roverslam (docs/slam.md): the recorder runs on the Pi, slam-info on recordings here; slam-record, slam-fetch and slam-list act on PI_HOST over ssh
-.PHONY: roverslam roverslam-test slam-cv-test slam-twin-data slam-replay slam-info slam-record slam-fetch slam-list _roverslam_force
+.PHONY: roverslam roverslam-test slam-cv-test slam-twin-data slam-rehearse slam-replay slam-info slam-record slam-fetch slam-list _roverslam_force
 
 # roverslam is built like roverd: CMake, against robo-control's core/ (the bus session) and zenoh-cpp.
 # Here, where there is no turbojpeg.h, it builds without the JPEG decode; the cross-build (make
@@ -184,6 +184,12 @@ build/test/test_explorer_lopsided: pi/slam/test_explorer_lopsided.cpp pi/slam/te
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
+# The explorer on the REAL profile's odometry filter (core_config_from(rover_conf::defaults())) fed by a plant that gives it a poor floor fit
+# (plain carpet), and a push at a soft panel the sonar cannot hear; simulated time only (docs/2026-12-07-lab-rehearsal.md).
+build/test/test_rehearsal_real: pi/slam/test_rehearsal_real.cpp pi/slam/test_wheels.hpp pi/slam/explorer.hpp pi/slam/odometry.hpp pi/slam/gyro_watch.hpp pi/slam/explore_wire.hpp pi/slam/grid_planner.hpp pi/slam/frontier.hpp pi/vision/grid.hpp $(SLAM_HEADERS)
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
 # Station matching: the two-view geometry (synthetic planar rooms, noise, wrong matches), the descriptor matcher and the sonar
 # sweep check, and the station graph's robust solver. -mpopcnt on x86-64 (the Pi's NEON path is compiled there only).
 MATCH_TEST_FLAGS = $(SLAM_TEST_FLAGS) $(if $(filter x86_64,$(shell uname -m)),-mpopcnt)
@@ -198,7 +204,7 @@ build/test/test_explorer_sonar: pi/slam/test_explorer_sonar.cpp pi/slam/test_son
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_map_command_wire build/test/test_explore_service build/test/test_attitude build/test/test_corrector build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_explorer_lopsided build/test/test_explorer_sonar build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_run_recording build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_imu_witness build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_pan_mount_accept build/test/test_pan_mount_fit_accept build/test/test_breakaway build/test/test_breakaway_accept build/test/test_off_limits_accept build/test/test_places_accept
+SLAM_TESTS := build/test/test_map_command_wire build/test/test_explore_service build/test/test_attitude build/test/test_corrector build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_explorer_lopsided build/test/test_explorer_sonar build/test/test_rehearsal_real build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_run_recording build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_imu_witness build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_pan_mount_accept build/test/test_pan_mount_fit_accept build/test/test_breakaway build/test/test_breakaway_accept build/test/test_off_limits_accept build/test/test_places_accept
 # The console's map requests and the mapper's status (no protobuf, zenoh or OpenCV): `--emit` and `--decode` are what
 # sim/tests/test_map_command_wire.py checks against robo-control's Python classes (the robo-control that has MapCommand and MapStatus).
 build/test/test_map_command_wire: pi/slam/test_map_command_wire.cpp pi/slam/map_command_wire.hpp pi/slam/explore_wire.hpp $(SLAM_HEADERS)
@@ -241,6 +247,18 @@ slam-twin-data: $(ROVERSLAM_BIN) $(ROVERD_BIN) rover-core-lib $(_roverd_py)/robo
 	cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-cut >/dev/null
 	MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONPATH=$(abspath $(_roverd_py)) PYTHONDONTWRITEBYTECODE=1 \
 	  $(PY) sim/slam_twin_data.py pi/slam/testdata/twin --slam-cut $(ROVERSLAM_BUILD)/slam-cut
+
+# slam-rehearse: the REAL odometry profile in closed loop on the simulated twin in a room like the lab (docs/2026-12-07-lab-rehearsal.md):
+# make slam-rehearse [REHEARSE_SEED=1] [REHEARSE_SECONDS=420] [REHEARSE_RUN=lab_rehearsal] [REHEARSE_OUT=build/rehearse-out]. Real time (MuJoCo),
+# 5 to 8 minutes a run, one at a time.
+REHEARSE_SEED ?= 1
+REHEARSE_SECONDS ?= 420
+REHEARSE_RUN ?= lab_rehearsal
+REHEARSE_OUT ?= build/rehearse-out
+slam-rehearse: $(ROVERSLAM_BIN) $(ROVERD_BIN) rover-core-lib $(_roverd_py)/robo_v1_pb2.py ## the real odometry profile in closed loop on the twin in the lab world: REHEARSE_SEED=1 REHEARSE_SECONDS=420 REHEARSE_RUN=lab_rehearsal|lab_panel REHEARSE_OUT=dir (docs/2026-12-07-lab-rehearsal.md)
+	@mkdir -p $(REHEARSE_OUT)/seed$(REHEARSE_SEED)
+	MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONPATH=$(abspath $(_roverd_py)) PYTHONDONTWRITEBYTECODE=1 \
+	  nice -n 10 $(PY) sim/explore_run.py $(REHEARSE_RUN) $(REHEARSE_OUT)/seed$(REHEARSE_SEED) --seed $(REHEARSE_SEED) --sim-limit $(REHEARSE_SECONDS)
 
 # slam-replay: runs the library over a recording the way roverslam would (docs/slam.md "Building it
 # without the rover"): make slam-replay REC=name ARGS="--csv out.csv".

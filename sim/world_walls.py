@@ -20,6 +20,11 @@ HERE = pathlib.Path(__file__).resolve().parent
 
 
 def shapes(model):
+    return [line for _name, line in shapes_named(model)]
+
+
+def shapes_named(model):
+    """[(geom name, line)] of the shapes (see shapes())."""
     out = []
     for g in range(model.ngeom):
         if model.geom_bodyid[g] != 0:  # the world body only: the rover is not part of the world
@@ -35,10 +40,11 @@ def shapes(model):
         quat = model.geom_quat[g]
         if abs(abs(quat[0]) - 1.0) > 1e-6:
             raise SystemExit("geom %s is rotated: not supported" % mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g))
+        name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g) or ("geom%d" % g)
         if kind == box:
-            out.append("box %.4f %.4f %.4f %.4f" % (pos[0], pos[1], size[0], size[1]))
+            out.append((name, "box %.4f %.4f %.4f %.4f" % (pos[0], pos[1], size[0], size[1])))
         else:
-            out.append("cyl %.4f %.4f %.4f" % (pos[0], pos[1], size[0]))
+            out.append((name, "cyl %.4f %.4f %.4f" % (pos[0], pos[1], size[0])))
     return out
 
 

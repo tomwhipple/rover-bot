@@ -23,10 +23,16 @@ import rover_twin  # noqa: E402
 ROVERSLAM = pathlib.Path(os.environ.get("ROVERSLAM_BIN", REPO / "build/roverslam/roverslam"))
 
 
-def records(path):
+def records_v2(path):
+    """(boot_ns, gyro_z, flags, gyro_x, gyro_y, x, y, yaw) of each 48-byte record."""
     raw = pathlib.Path(path).read_bytes()
-    assert len(raw) % 40 == 0
-    return [struct.unpack_from("<qfIddd", raw, o) for o in range(0, len(raw), 40)]
+    assert len(raw) % 48 == 0
+    return [struct.unpack_from("<qfIffddd", raw, o) for o in range(0, len(raw), 48)]
+
+
+def records(path):
+    """(boot_ns, gyro_z, flags, x, y, yaw): the record without the two vibration axes."""
+    return [r[:3] + r[5:] for r in records_v2(path)]
 
 
 def drive(tmp_path, seconds, yaw_rate, **kw):
@@ -136,6 +142,9 @@ def test_the_gap_model_is_repeatable_and_checked(tmp_path):
     (["--sim-sensors", "/nonexistent"], ""),                      # the rover's settings: no twin profile
     (["--sim-true-pose"], "slam_odom_profile = twin\n"),          # the pose without a file of sensors
     (["--sim-sensors", "/nonexistent"], "slam_odom_profile = twin\n"),  # twin profile, but a real IMU is not turned off
+    (["--rehearse-real-profile"], ""),                            # the rehearsal switch with no sensors file
+    (["--rehearse-real-profile", "--no-imu", "--sim-sensors", "/nonexistent"], "slam_odom_profile = twin\n"),  # ... on the twin profile
+    (["--rehearse-real-profile", "--sim-sensors", "/nonexistent"], ""),  # ... with the real IMU not turned off
 ])
 def test_roverslam_refuses_the_sim_sensors_outside_the_twin(tmp_path, args, conf):
     c = tmp_path / "rover.conf"

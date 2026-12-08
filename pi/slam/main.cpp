@@ -124,6 +124,9 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   // Refused unless the odometry profile is the twin's (slam_odom_profile = twin) and there is no real IMU.
   std::string sim_sensors;
   bool sim_true_pose = false;
+  // TWIN ONLY: --rehearse-real-profile lets simulated sensors run with the REAL rover's odometry constants (slam_odom_profile = rover):
+  // a rehearsal of the real rover's filter in closed loop (docs/2026-12-07-lab-rehearsal.md). Refused without simulated sensors.
+  bool rehearse_real = false;
 };
 
 const char* const kUsage =
@@ -201,6 +204,9 @@ const char* const kUsage =
     "  --sim-sensors FILE  TWIN ONLY: the twin's simulated gyro from FILE (sim/rover_twin.py --sim-sensors); needs\n"
     "                      slam_odom_profile = twin and --no-imu, refused otherwise\n"
     "  --sim-true-pose     TWIN ONLY, with --sim-sensors: the pose is the twin's true pose, not the filter's\n"
+    "  --rehearse-real-profile  TWIN ONLY, with --sim-sensors and --no-imu: run the simulated sensors with the REAL rover's odometry\n"
+    "                      constants (slam_odom_profile = rover, the default; refused with twin), to rehearse the real filter in closed\n"
+    "                      loop. Never on the rover: it needs the simulated sensors' file. docs/2026-12-07-lab-rehearsal.md\n"
     "  --explore-exit      roverslam ends when the exploring run does\n"
     "  --explore-trace F   a CSV of the run, 10 rows a second, in F\n"
     "  --status S          print a status line every S seconds (default 10; 0 = never)\n"
@@ -314,6 +320,8 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       o->explore = true;
     } else if (a == "--sim-true-pose") {
       o->sim_true_pose = true;
+    } else if (a == "--rehearse-real-profile") {
+      o->rehearse_real = true;
     } else if (a == "--sim-sensors") {
       const char* v = val();
       if (v == nullptr || *v == '\0') return false;
@@ -501,13 +509,15 @@ int main(int argc, char** argv) {
     std::fputs(kUsage, stderr);
     return 2;
   }
-  if (!o.sim_sensors.empty() || o.sim_true_pose) {
-    if (o.sim_sensors.empty() || conf.at("slam_odom_profile") != "twin" || o.imu) {
-      std::fputs("roverslam: --sim-sensors and --sim-true-pose are for the simulated twin only: they need --sim-sensors FILE,\n"
-                 "  slam_odom_profile = twin in the settings, and --no-imu (a real IMU and a simulated one never share a run)\n",
-                 stderr);
-      return 2;
-    }
+  if (const char* refusal = sim_sensors_refusal(!o.sim_sensors.empty(), o.sim_true_pose, o.rehearse_real, o.imu,
+                                                conf.at("slam_odom_profile"))) {
+    std::fprintf(stderr, "roverslam: %s\n", refusal);
+    return 2;
+  }
+  if (o.rehearse_real) {
+    std::fputs("roverslam: REHEARSAL: simulated sensors with the REAL rover's odometry profile (slam_odom_profile = rover); the twin's camera\n"
+               "  geometry comes from the settings (docs/2026-12-07-lab-rehearsal.md). Not a run of the real rover.\n",
+               stderr);
   }
   // --record DIR records the whole process into DIR. slam_record_dir (the service's setting) records each exploring run, and only that,
   // into a directory of its own under it (run_recording.hpp); --record and --no-record each replace it.
