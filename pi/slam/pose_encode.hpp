@@ -131,7 +131,8 @@ inline std::size_t encode_pose(const OdomOut& o, const PoseStamp& st, unsigned c
   const struct {
     std::uint32_t bit;
     const char* name;
-  } flag_names[] = {{kFlagStuck, "STUCK"}, {kFlagSlip, "SLIP"}, {kFlagVisionLost, "VISION_LOST"}, {kFlagLost, "LOST"}};
+  } flag_names[] = {{kFlagStuck, "STUCK"}, {kFlagSlip, "SLIP"}, {kFlagVisionLost, "VISION_LOST"}, {kFlagLost, "LOST"},
+                {kFlagUncertain, "UNCERTAIN"}};
   for (const auto& f : flag_names) {
     if (o.flags & f.bit) w.string_always(kPoseFlags, f.name, std::strlen(f.name));
   }

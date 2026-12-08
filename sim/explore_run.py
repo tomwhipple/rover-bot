@@ -390,7 +390,7 @@ def replay_map(tiles_msgs, upto_boot_ns=None):
 
 def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit_s=420.0, wall_limit_s=2400.0,
                 mismatch=0.0, intervene=None, speed=None, leg=None, box=None, slam_extra=(), quiet=False, sensors="none",
-                twin_extra=(), maps_dir=None, tap=None, rehearse=False, seed=0, record=False, jpeg=(10, True)):
+                twin_extra=(), maps_dir=None, tap=None, rehearse=False, seed=0, record=False, jpeg=(10, True), conf_set=()):
     """One exploring run. `sensors`: "none" (the filter without a gyro, as before), "gyro" (the twin's simulated gyro through
     roverslam's --sim-sensors), "truth" (the gyro and the twin's true pose in place of the filter's: a bound on the explorer
     itself). `twin_extra`: more arguments for rover_twin.py (a textured world, the gyro's dropouts). `intervene` = dict(kind="human"|"agent"|"stop", at="sim seconds" or ("legs", n)) plays a second
@@ -458,6 +458,9 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
             # calibration, its head with no lag); no slam_odom_profile line, so the profile is "rover" and the floor scale, the gain prior and
             # band and the IMU witness are the real rover's defaults
             del conf["slam_odom_profile"]
+        for kv in conf_set:  # --conf-set KEY=VALUE: one more setting for this run (e.g. slam_floor_scale_permille=1000: the twin's floor reads true metres)
+            k, _, v = kv.partition("=")
+            conf[k] = v
         conf_path.write_text("".join("%s = %s\n" % kv for kv in conf.items()))
         slam_env["ROVER_CONF"] = str(conf_path)
         bx = box if box is not None else box_in_start_frame(start)
@@ -735,6 +738,8 @@ def main():
     ap.add_argument("--roverd", default=str(REPO / "build/roverd/roverd"))
     ap.add_argument("--roverslam", default=str(REPO / "build/roverslam/roverslam"))
     ap.add_argument("--lib", default=str(REPO / "build/librover_core.so"))
+    ap.add_argument("--conf-set", action="append", default=[], metavar="KEY=VALUE",
+                    help="a setting of the run's slam.conf (repeatable), e.g. slam_floor_scale_permille=1000")
     ap.add_argument("slam_extra", nargs="*")
     args = ap.parse_args()
     runs = named_runs()
@@ -764,6 +769,8 @@ def main():
         spec["sensors"] = args.sensors
     if args.twin_arg:
         spec["twin_extra"] = tuple(args.twin_arg)
+    if args.conf_set:
+        spec["conf_set"] = tuple(args.conf_set)
     run_explore(args.name, args.outdir, roverd=args.roverd, roverslam=args.roverslam, lib=args.lib, speed=args.speed, leg=args.leg,
                 slam_extra=tuple(args.slam_extra) + (("--explore-blind", str(args.blind)) if args.blind is not None else ()),
                 **spec)

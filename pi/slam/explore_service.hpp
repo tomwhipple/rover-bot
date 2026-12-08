@@ -364,7 +364,7 @@ class ExploreService : private ExploreSink {
       return refuse_start(c, map_wire::kRefRobotUnfit, "the robot is not fit to drive");
     if (!have_pose_ || !pose_in_map_.valid || static_cast<double>(now - pose_rx_) / 1e9 > parts_.config.pose_stale_s)
       return refuse_start(c, map_wire::kRefRobotUnfit, "no pose from the filter");
-    if (pose_in_map_.flags & kFlagLost) return refuse_start(c, map_wire::kRefPoseLost, "the pose is lost");
+    if (pose_in_map_.flags & kFlagLost) return refuse_start(c, map_wire::kRefPoseLost, "the pose is lost (its drift passed the hard limit; a new map starts it again)");
     // The gyro: away over gyro_max_away of the driving seen in the last gyro_window_s (once gyro_min_driven_s of it was seen): the hub is too
     // far gone for the run (the run itself ends on the same share). There is no refusal code for it in the schema: "robot unfit", with the reason.
     if (parts_.config.gyro_max_away > 0 && gyro_seen_.away_share_if(parts_.config.gyro_min_driven_s) > parts_.config.gyro_max_away) {

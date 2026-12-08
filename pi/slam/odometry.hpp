@@ -97,7 +97,9 @@ namespace slam {
 constexpr int kOdomN = 9;  // the state's size: OdometryFilter::OdomIndex names its entries
 
 // Flags in OdomOut::flags, and the events (the same bits, `begin` and `end` of each) in OdomOut::events.
-enum OdomFlag : std::uint32_t { kFlagStuck = 1, kFlagSlip = 2, kFlagVisionLost = 4, kFlagLost = 8 };
+// kFlagUncertain: the position's or the heading's sd has passed the soft limit (the dead reckoning has drifted as far as it is allowed to without
+// a witness, and the map is being drawn a little smeared: the beams are widened by that sd); kFlagLost: the hard limit (nothing drawn, no run starts).
+enum OdomFlag : std::uint32_t { kFlagStuck = 1, kFlagSlip = 2, kFlagVisionLost = 4, kFlagLost = 8, kFlagUncertain = 16 };
 enum OdomEvent : std::uint32_t {
   kEventStuckBegin = 1,
   kEventStuckEnd = 2,
@@ -132,7 +134,8 @@ struct OdomConfig {
 
   // The start: the prior of the states that are not the pose.
   double gain0 = 0.07, gain_sigma0 = 0.04;          // m/s per volt (the left's; the right's prior is gain_right_ratio times it)
-  double gain_right_ratio = 1.0;                    // the real rover's right motor is the draggy one: 0.86 of the left's (docs/2026-12-07-unequal-wheels.md)
+  double gain_sigma_max = 0.04;                     // the gains' sd never grows past this (they are within the band): 0 = no cap; with the gain rules only
+  double gain_right_ratio = 1.0;                   // the real rover's right motor is the draggy one: 0.86 of the left's (docs/2026-12-07-unequal-wheels.md)
   // The deadband, V at the motors. Real carpet (floor-04 and -05, four power levels each way): rolling starts at 1.7 to
   // 1.95 V, a right pivot at 1.8, a left pivot at 2.3 to 2.4 (PWM 52 = 2.0 V: a straight creeps, a right pivot turns 18 deg/s,
   // a left pivot does not move); with one or two power levels in use a gain and a deadband ride a ridge, so it is held near its
@@ -288,8 +291,10 @@ struct OdomConfig {
   int slip_min_inliers = 20;         // and the fit good by its own numbers (0 = any fit that passed the filter's own gate)
   bool gyro_first = true;            // the gyro carries the heading (see "THE GYRO FIRST" above)
   bool gyro_first_fuse = true;       // and the camera's turns still go into w (above)
+  bool gain_turn_diff_only = true;   // a turn measurement (the gyro's, the camera's) teaches the gains' DIFFERENCE only, never their common part (the speed's scale)
   bool gain_rules = true;          // false: the filter as it was before (the gains learn in any frame, any size of step, inside gain_min..gain_max)
-  double lost_pos_sigma_m = 1.0, lost_heading_sigma_rad = 0.5;
+  double lost_pos_sigma_m = 1.0, lost_heading_sigma_rad = 0.5;                  // the hard limit: LOST
+  double uncertain_pos_sigma_m = 0.5, uncertain_heading_sigma_rad = 0.25;       // the soft one: UNCERTAIN (the filter's sd is the whole drift since the start: nothing corrects it)
   double max_dt_s = 1.0;             // a frame interval longer than this has its process noise scaled by dt/max_dt (never less)
 
   // The simulated twin's values where they are not the real rover's (sim/rover.xml): its motors' deadband is 0.8 V and has no
@@ -309,6 +314,8 @@ struct OdomConfig {
     // The twin's floor fit is exact and its pivots are not the straights' (the gains learned in a pivot make the model's turn right
     // where the gyro is absent): the rules that make the filter safe with the real carpet's noisy fit are the rover profile's.
     c.gain_rules = false;
+    c.gain_turn_diff_only = false;
+    c.gain_sigma_max = 0;
     c.fwd_min_inliers = 0;
     c.slip_min_inliers = 0;
     c.imu_rest_rms = 0.0;  // the twin's gyro has no vibration: a moving twin would read quiet
@@ -742,6 +749,14 @@ class OdometryFilter {
     for (int i = 0; i < kOdomN; ++i) k[i] = a[i] / s;
     if (consider || hold_ || !learn_ok_) k[kGL] = k[kGR] = k[kDb] = 0;
     if (!bias_ok_) k[kBias] = 0;  // the gyro's bias is learned at rest only (a moving rover's turn is not known well enough to say it)
+    if (cfg_.gain_rules && cfg_.gain_turn_diff_only && h[kV] == 0 && (h[kW] != 0 || h[kBias] != 0)) {
+      // A turn is the wheels' difference. What a turn measurement can say of their sum (the speed) is the model's error in the turn (the caster, the
+      // scrub, a curve the gains do not make), and it ran both gains, and the deadband, to the edge of their band while the rover drove straight.
+      const double m = 0.5 * (k[kGL] + k[kGR]);
+      k[kGL] -= m;
+      k[kGR] -= m;
+      k[kDb] = 0;
+    }
     if (cfg_.gain_rules && dt_ > 0) {
       // Slowly: a measurement moves a gain by at most gain_step_per_s of a second, the deadband by its own.
       if (cfg_.gain_step_per_s > 0) {
@@ -1034,10 +1049,27 @@ class OdometryFilter {
         hi[k] = std::fmin(hi[k], g0 * cfg_.gain_band_ratio);
       }
     }
+    const double cap2 = cfg_.gain_rules && cfg_.gain_sigma_max > 0 ? cfg_.gain_sigma_max * cfg_.gain_sigma_max : 0.0;
     for (int k = 0; k < 2; ++k) {
-      double& g = x_[k == 0 ? kGL : kGR];
+      const int gi = k == 0 ? kGL : kGR;
+      double& g = x_[gi];
+      const bool clipped = g < lo[k] || g > hi[k];
       if (g < lo[k]) g = lo[k];
       if (g > hi[k]) g = hi[k];
+      if (cap2 > 0) {
+        // The gain is within its band (above), so it is never less known than the band says: its variance does not grow past the prior's (nothing
+        // measures it for a long drive on a floor the fit cannot read, and a random walk of 0.025 m/s/V per second made it 170 % of itself in two
+        // minutes), and a gain the clamp had to pin has a variance of at least that (it is not known better for being at the edge).
+        if (clipped && p_[gi][gi] < cap2) p_[gi][gi] = cap2;
+        if (p_[gi][gi] > cap2) {
+          const double f = std::sqrt(cap2 / p_[gi][gi]);
+          for (int j = 0; j < kOdomN; ++j) {
+            p_[gi][j] *= f;
+            if (j != gi) p_[j][gi] = p_[gi][j];
+          }
+          p_[gi][gi] = cap2;
+        }
+      }
     }
     if (x_[kDb] < 0) x_[kDb] = 0;
     if (x_[kDb] > cfg_.deadband_max) x_[kDb] = cfg_.deadband_max;
@@ -1117,8 +1149,11 @@ class OdometryFilter {
     else if (camera_used) flags_ &= ~kFlagVisionLost;
     // LOST
     const double ps = std::sqrt(std::fmax(p_[kX][kX], p_[kY][kY]));
-    if (ps > cfg_.lost_pos_sigma_m || std::sqrt(p_[kTh][kTh]) > cfg_.lost_heading_sigma_rad) flags_ |= kFlagLost;
+    const double hs = std::sqrt(p_[kTh][kTh]);
+    if (ps > cfg_.lost_pos_sigma_m || hs > cfg_.lost_heading_sigma_rad) flags_ |= kFlagLost;
     else flags_ &= ~kFlagLost;
+    if (ps > cfg_.uncertain_pos_sigma_m || hs > cfg_.uncertain_heading_sigma_rad) flags_ |= kFlagUncertain;
+    else flags_ &= ~kFlagUncertain;
     const std::uint32_t d = before ^ flags_;
     if (d & kFlagStuck) events_ |= (flags_ & kFlagStuck) ? kEventStuckBegin : kEventStuckEnd;
     if (d & kFlagSlip) events_ |= (flags_ & kFlagSlip) ? kEventSlipBegin : kEventSlipEnd;
