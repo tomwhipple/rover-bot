@@ -98,11 +98,13 @@ inline void print_map_summary(std::FILE* f, const Mapper& m, std::uint64_t tiles
   const MapStats& s = m.stats();
   const MapConfig& c = m.config();
   std::fprintf(f, "map              %llu States, %llu with a range; %llu put on the map (%llu with an arc, %llu clear only, %llu arc dropped for turning,"
-               " %llu with free evidence cut at a jump, %llu weakened by pose uncertainty)\n",
+               " %llu with free evidence cut at a jump, %llu weakened by pose uncertainty, %llu shadowed by a wall on the axis,"
+               " %llu with the far free evidence held at the floor)\n",
                static_cast<unsigned long long>(s.states), static_cast<unsigned long long>(s.readings), static_cast<unsigned long long>(s.used),
                static_cast<unsigned long long>(s.hits), static_cast<unsigned long long>(s.clear_only),
                static_cast<unsigned long long>(s.hits_dropped_turn), static_cast<unsigned long long>(s.jumps),
-               static_cast<unsigned long long>(s.weakened));
+               static_cast<unsigned long long>(s.weakened), static_cast<unsigned long long>(s.shadowed),
+               static_cast<unsigned long long>(s.far_limited));
   std::fprintf(f, "map skipped      no pan %llu, no pose %llu, pose gap %llu, LOST %llu, range %llu, turning %llu, uncertain %llu; ring overflow %llu\n",
                static_cast<unsigned long long>(s.skip_no_pan), static_cast<unsigned long long>(s.skip_no_pose),
                static_cast<unsigned long long>(s.skip_pose_gap), static_cast<unsigned long long>(s.skip_lost),

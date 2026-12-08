@@ -33,6 +33,7 @@ import numpy as np  # noqa: E402
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import wheel_model  # noqa: E402
+import sonar_faults  # noqa: E402
 REPO = HERE.parent
 
 # Nominal electrical parameters; none measured.
@@ -369,6 +370,14 @@ def main():
                          "firmware's applied PWM; the truth that a recording of the stream is compared with")
     ap.add_argument("--jpeg-quality", type=int, default=JPEG_QUALITY, metavar="Q",
                     help="quality of the streams' JPEGs (default: %(default)s)")
+    ap.add_argument("--sonar-faults", choices=("off", "floor-2026-12-07"), default="off",
+                    help="the real sonar's faults (sim/sonar_faults.py, docs/2026-12-07-sonar-no-echo.md): geoms named soft* never answer "
+                         "(the firmware's 999: a wall under a desk), a surface seen at more than --sonar-graze degrees off its normal does not "
+                         "answer, and 12.6 %% of the readings (bursts of two) give the next object farther in place of the nearest "
+                         "(default: off, the nearest hit always answers)")
+    ap.add_argument("--sonar-graze", type=float, default=None, metavar="DEG",
+                    help="with --sonar-faults: the angle off a surface's normal beyond which it does not answer (default %s; 90 = never)"
+                         % sonar_faults.GRAZE_DEG)
     ap.add_argument("--jpeg-gray", action="store_true",
                     help="grey JPEGs (a third the size; roverslam decodes to grey anyway); for test data")
     ap.add_argument("--bus-pose", metavar="ROBOT_ID",
@@ -553,6 +562,19 @@ def main():
     ray_gain = [math.cos(0.5 * math.pi * (a - args.beam_axis_offset) / args.beam_half_angle) ** 2
                 if args.beam_half_angle else 1.0 for a in beam_deg]
 
+    faults = sonar_faults.SonarFaults(graze_deg=args.sonar_graze if args.sonar_graze is not None else sonar_faults.GRAZE_DEG) \
+        if args.sonar_faults != "off" else None
+    geom_kind = {int(mujoco.mjtGeom.mjGEOM_BOX): "box", int(mujoco.mjtGeom.mjGEOM_CYLINDER): "cylinder"}
+
+    def ray_incidence_deg(g, origin, d, dist):
+        """The angle off the surface normal where a ray hit geom g (boxes and cylinders; anything else is taken head-on)."""
+        kind = geom_kind.get(int(model.geom_type[g]))
+        if kind is None:
+            return 0.0
+        rot = data.geom_xmat[g].reshape(3, 3)
+        local = rot.T @ (origin + d * dist - data.geom_xpos[g])
+        return sonar_faults.incidence_deg(kind, d, local, model.geom_size[g], rot)
+
     def measure_range():
         mat = data.site_xmat[site_id].reshape(3, 3)
         origin = data.site_xpos[site_id].copy()
@@ -563,11 +585,17 @@ def main():
             dist = mujoco.mj_ray(model, data, origin, d, None, True, rover_bid, gid)
             if dist < 0 or dist * 100 > RANGE_MAX_CM:
                 continue
+            if faults is not None and not faults.ray_answers(
+                    mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, int(gid[0])) or "", ray_incidence_deg(int(gid[0]), origin, d, dist)):
+                continue
             h = hits.setdefault(int(gid[0]), [dist, 0.0])
             h[0] = min(h[0], dist)
             h[1] = max(h[1], gain / (dist * dist))
         if not hits:
             return RANGE_NONE_CM
+        if faults is not None and not echo:  # a jump: the next object farther answers in place of the nearest
+            answer = faults.choose([h[0] for h in hits.values()], rng)
+            return RANGE_NONE_CM if answer is None else int(round(answer * 100))
         if echo:  # one object answers: the strongest echo, its strength redrawn each reading
             nearest = max(hits.values(), key=lambda h: h[1] * math.exp(rng.gauss(0.0, args.echo_noise)))[0]
         else:     # the nearest hit wins

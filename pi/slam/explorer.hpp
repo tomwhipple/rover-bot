@@ -56,6 +56,10 @@
 //                     when the controller says blocked (at its cap and still for blocked_s), or the filter says STUCK
 //                     with the level at the cap, or STUCK for stuck_backstop_s whatever the level; a pivot that is blocked
 //                     ends the same way (the mark is across the heading it could not turn to).
+//   hit               (rover-bot#46, docs/2026-12-07-sonar-no-echo.md) moving over hit_fast_mps on three pose frames, then still for
+//                     hit_still_s (1.2) with the wheels driven and no SLIP: the leg ends as a STUCK one does (a wall the sonar never
+//                     heard). The range stop adds stop_lead_s (0.4) of travel to stop_cm and slow_cm; no valid range for blind_s
+//                     (0.8) with the head centred is the creep. Nothing here penalises floor under furniture: clearance is not judged.
 //   aborted legs      6 legs in a row that did not reach their end (range stop, map changed, stalled) end the run
 #ifndef ROVER_SLAM_EXPLORER_HPP
 #define ROVER_SLAM_EXPLORER_HPP
@@ -232,6 +236,23 @@ struct ExploreConfig {
   // Safety.
   double stop_cm = 32;
   double slow_cm = 55;
+  // The range stop and the slow-down grow with the speed (docs/2026-12-07-sonar-no-echo.md): the rover goes on for about stop_lead_s after the
+  // reading that should stop it (the sonar's 50 to 100 ms between readings, two readings in a row, the Intent period, the coast), so the
+  // range at which it stops is stop_cm + speed * stop_lead_s, and the one at which it slows slow_cm + speed * stop_lead_s. Measured on the
+  // first explorer leg (x-leg1): 0.2 to 0.3 m/s at the level the breakaway ladder gave (not the 0.15 asked), and a thin wooden frame read
+  // 45 cm, then 26 cm, after 95 to 373 cm: the stop came at 26 cm of a 32 cm rule. 0 turns the growth off. (Two readings in a row still
+  // stop it: the real sonar gives a lone near reading now and then, 23 cm in 381 on a leg at 1.4 m.)
+  double stop_lead_s = 0.4;
+  // Hitting what the sonar did not see (a wall that gave no echo, a leg, a low frame): a leg that was moving (the filter's speed over
+  // hit_fast_mps, then reads still) and is still for hit_still_s with the wheels driven (and the level not lowered meanwhile: a creep) has hit
+  // something. It ends as a STUCK leg does (stop, back off, mark, sweep) without waiting for the breakaway ladder to reach its cap and then
+  // for the blocked time (about 3 s of pushing at a level rising to 0.73): that ladder is for a start from rest on carpet. 0 turns it off.
+  double hit_fast_mps = 0.07;  // (three pose frames in a row over this: the filter's speed is noisy, 0.01 to 0.39 on a steady 0.2 m/s in x-leg1)
+  double hit_recent_s = 1.0;
+  double hit_still_s = 1.2;
+  // No echo straight ahead (the firmware's 999 is "no range" on the bus: a wall under a desk, a soft or slanting surface) for blind_s while the
+  // head is centred: the sonar cannot vouch for the way ahead, and the leg goes at the creep. 0 turns it off.
+  double blind_s = 0.8;
   double pan_centred_deg = 12;
   double unknown_ahead_near_m = 0.15, unknown_ahead_far_m = 0.45;
   double backoff_s = 1.2;
@@ -293,6 +314,8 @@ struct ExploreStats {
                 lost_stops = 0, pivot_stalls = 0, no_progress = 0, intents = 0, creep_ticks = 0, frame_changes = 0, frame_replans = 0;
   std::uint64_t gyro_holds = 0;       // times the wheels were held for the gyro (gyro_gate)
   double gyro_hold_s = 0;             // ... and the seconds spent holding them
+  std::uint64_t hit_legs = 0;        // legs ended by the hit rule (moving, then still with the wheels driven)
+  std::uint64_t blind_creep_ticks = 0;  // drive ticks at the creep because the sonar had no echo ahead
   std::uint64_t blocked_legs = 0;    // drive legs given up because the controller said blocked, or STUCK at the cap (a share of `stucks`)
   std::uint64_t breakaways = 0;       // drives in which the level was raised and the rover then moved (a floor was learned)
   std::int64_t plan_ns_sum = 0, plan_ns_max = 0;
@@ -344,6 +367,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const bool seen[kMoveKinds] = {ok && p.v > cfg_.move_v_mps, ok && p.v < -cfg_.move_v_mps, ok && p.w > cfg_.move_w_rps,
                                    ok && p.w < -cfg_.move_w_rps};
     for (std::size_t k = 0; k < kMoveKinds; ++k) mv_frames_[k] = seen[k] ? mv_frames_[k] + 1 : 0;
+    fast_run_ = (p.valid && p.v > cfg_.hit_fast_mps) ? fast_run_ + 1 : 0;
+    if (fast_run_ >= 3) fast_t_ = now;  // three frames in a row: moving, not one noisy frame of the filter's speed
+    if (!(p.valid && std::fabs(p.v) < cfg_.move_v_mps)) still_t_ = 0;
+    else if (still_t_ == 0) still_t_ = now;
     track_gyro(p);
     pose_ = p;
     pose_rx_ = now;
@@ -367,6 +394,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     have_range_ = s.have_range && s.range_cm < 390;
     range_cm_ = s.range_cm;
     if (s.have_pan) pan_applied_ = s.pan_applied_deg;
+    if (s.have_range && std::fabs(pan_applied_) <= cfg_.pan_centred_deg) echo_t_ = now;  // any valid range, a far one too: only "no range" (the firmware's 999) is blind
     if (s.pack_v > 5) pack_v_ = s.pack_v;
     status_ = st;
   }
@@ -1015,6 +1043,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     phase_ = Phase::kDrive;
     t_phase_ = now;
     drive_t0_ = now;
+    fast_t_ = 0;
+    fast_run_ = 0;
+    still_t_ = 0;
+    last_drive_lin_ = 0;
+    echo_t_ = now;  // the sonar's last echo ahead: a leg starts with the benefit of the doubt, blind_s of no echo ahead then makes it creep
     trim_t_ = now;
     drive_ref_t_ = now;
     drive_ref_prog_ = 0;
@@ -1040,6 +1073,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const double ang_loop = rate_level(omega);
     const double dt = std::min(trim_t_ != 0 ? since(now, trim_t_) : 0.0, 0.1);
     trim_t_ = now;
+    if (lin < last_drive_lin_ - 0.03) fast_t_ = 0;  // the level fell (the creep): a rover that stops now was slowed, not stopped by something (the hit rule)
+    last_drive_lin_ = lin;
     if (learn && lin > 0.05) trim_ = clampd(trim_ + (ang_loop / lin) * dt / cfg_.steer_trim_ti_s, -cfg_.steer_trim_max, cfg_.steer_trim_max);
     set_cmd(lin, ang_loop + trim_ * lin, 0);
   }
@@ -1136,6 +1171,14 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // Arrived.
     if (remaining <= 0.03) return leg_done(now);
 
+    // Hit something the sonar did not see: it was moving, and the wheels are driven and it is not.
+    if (cfg_.hit_still_s > 0 && fast_t_ != 0 && still_t_ != 0 && still_t_ - fast_t_ <= static_cast<std::int64_t>(cfg_.hit_recent_s * 1e9) &&
+        since(now, still_t_) >= cfg_.hit_still_s && cmd_lin_ > 0 && !(pose_.flags & kFlagSlip)) {
+      ++stats_.hit_legs;
+      note("explore: moving, then still with the wheels driven: hit something: backing off and marking the way ahead");
+      return give_up_here(now, pose_.heading, false);
+    }
+
     // Pointing the wrong way: turn again.
     if (std::fabs(wrap(leg_hdg_ - pose_.heading)) > cfg_.repivot_deg * kPi / 180.0) {
       note("explore: heading error over %.0f deg: turning again", cfg_.repivot_deg);
@@ -1157,7 +1200,9 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // Sonar stop (head centred and a reading).
     const bool centred = std::fabs(pan_applied_) <= cfg_.pan_centred_deg;
     const bool have_range = centred && have_range_ && state_fresh(now);
-    if (have_range && range_cm_ < cfg_.stop_cm) {
+    const double lead_cm = 100.0 * cfg_.stop_lead_s * std::max(pose_.v, 0.0);
+    const double stop_cm = cfg_.stop_cm + lead_cm;
+    if (have_range && range_cm_ < stop_cm) {
       if (++stop_count_ >= 2) {
         ++stats_.range_stops;
         note("explore: range %.0f cm: stopped, backing off and marking it", range_cm_);
@@ -1185,7 +1230,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // Speed.
     double v = cfg_.cruise_mps;
     bool creep = false;
-    if (have_range && range_cm_ < cfg_.slow_cm) creep = true;
+    if (have_range && range_cm_ < cfg_.slow_cm + lead_cm) creep = true;
+    if (cfg_.blind_s > 0 && centred && since(now, echo_t_) >= cfg_.blind_s) {
+      creep = true;
+      ++stats_.blind_creep_ticks;
+    }
     if (unknown_ahead(grid)) creep = true;
     if (pose_.flags & kFlagSlip) creep = true;
     if (blind_) creep = true;
@@ -1367,6 +1416,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::int64_t drive_t0_ = 0;      // when the drive of this leg began
   std::int64_t bo_t_ = 0;          // the back-off's t_phase_ the heading held was captured at (a fresh back-off: a fresh t_phase_)
   double bo_hdg_ = 0;              // the heading the back-off holds (the one at its first tick, or at the gyro hold's end)
+  std::int64_t fast_t_ = 0;       // the last pose frame of this leg at a speed over hit_fast_mps, the third in a row or later (0: none yet)
+  int fast_run_ = 0;
+  std::int64_t still_t_ = 0;       // since when the pose frames say the speed is under move_v_mps (0: they do not)
+  double last_drive_lin_ = 0;      // the linear level of the last drive command (before the breakaway's raise)
+  std::int64_t echo_t_ = 0;        // the last State with an echo ahead (head centred)
 
   // driving
   std::int64_t drive_ref_t_ = 0, corridor_t_ = 0, stuck_since_ = 0;

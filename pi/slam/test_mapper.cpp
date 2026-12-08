@@ -8,7 +8,9 @@
 //   * two objects in the cone that the reading flips between do not clear each other;
 //   * the sink gets each changed tile once, with its revision, and only the changed ones after that, and the
 //     bounds; the tile files read back the same and the PNGs decode to the cells;
-//   * on_pose, on_state and publish allocate nothing.
+//   * on_pose, on_state and publish allocate nothing;
+//   * real sweeps (pi/slam/testdata/sonar/, clips of the 2026-12-07 recordings): no echo draws nothing, flips to a far wall keep
+//     the near object, a wall on the axis shadows the free evidence beyond it, far floor needs a near look (rover-bot#46).
 // Built with the sanitizers (mk/slam.mk).
 #include <sys/stat.h>
 #include <unistd.h>
@@ -250,6 +252,183 @@ void test_two_objects_flip() {
   const int with = run_case(0.15), without = run_case(10.0);
   check(with >= 0, "the near object is not cleared by the flipping with the rule", with, 0);
   check(without < with, "and without the rule the far readings clear it", without, with);
+}
+
+// ---- far readings and the sonar that gives no echo (docs/2026-12-07-sonar-no-echo.md) ----
+
+// A recorded clip (pi/slam/testdata/sonar/*.txt): "S t_ns pan_deg have_range range_cm" and "P t_ns x_m y_m heading_rad".
+struct ClipStats {
+  int states = 0, no_echo = 0, valid = 0;
+  std::int64_t first_no_echo_ns = 0;
+  int free_at_quiet = 0;  // the free cells 0.5 s after the first no-echo State (a reading waits for the next pose)
+  bool quiet_taken = false;
+  double last_valid_x = 0, last_valid_y = 0, last_valid_h = 0;
+  int last_valid_cm = 0;
+};
+
+int count_free(const TileGrid& g) {
+  int n = 0;
+  for (int cy = -128; cy < 128; ++cy)
+    for (int cx = -128; cx < 128; ++cx)
+      if (g.get(cx, cy) <= -8) ++n;
+  return n;
+}
+
+bool feed_clip(Mapper* m, const char* name, ClipStats* cs) {
+  std::string f = __FILE__;
+  const char* env = std::getenv("ROVERSLAM_TESTDATA_DIR");
+  const std::size_t sl = f.find_last_of('/');
+  const std::string path = (env != nullptr && *env != 0) ? std::string(env) + "/sonar/" + name
+                                                          : (sl == std::string::npos ? std::string(".") : f.substr(0, sl)) + "/testdata/sonar/" + name;
+  std::FILE* fp = std::fopen(path.c_str(), "r");
+  if (fp == nullptr) {
+    std::fprintf(stderr, "FAIL: cannot open %s\n", path.c_str());
+    ++failures;
+    return false;
+  }
+  char line[256];
+  double px = 0, py = 0, ph = 0;
+  while (std::fgets(line, sizeof line, fp) != nullptr) {
+    if (line[0] == 'P') {
+      long long t = 0;
+      double x = 0, y = 0, h = 0;
+      if (std::sscanf(line + 2, "%lld %lf %lf %lf", &t, &x, &y, &h) != 4) continue;
+      PoseIn p;
+      p.t_ns = t;
+      p.valid = true;
+      p.x = px = x;
+      p.y = py = y;
+      p.heading = ph = h;
+      p.var_x = p.var_y = p.var_h = 1e-8;
+      m->on_pose(p);
+      if (cs->first_no_echo_ns != 0 && !cs->quiet_taken && t >= cs->first_no_echo_ns + 500000000) {
+        cs->free_at_quiet = count_free(m->grid());
+        cs->quiet_taken = true;
+      }
+    } else if (line[0] == 'S') {
+      long long t = 0;
+      double pan = 0, cm = 0;
+      int have = 0;
+      if (std::sscanf(line + 2, "%lld %lf %d %lf", &t, &pan, &have, &cm) != 4) continue;
+      ++cs->states;
+      if (have != 0) {
+        ++cs->valid;
+        cs->last_valid_x = px;
+        cs->last_valid_y = py;
+        cs->last_valid_h = ph;
+        cs->last_valid_cm = static_cast<int>(cm);
+      } else {
+        ++cs->no_echo;
+        if (cs->first_no_echo_ns == 0) cs->first_no_echo_ns = t;
+      }
+      m->on_state(t, true, pan, have != 0, cm);
+    }
+  }
+  std::fclose(fp);
+  m->finish();
+  return true;
+}
+
+// tape-leg6: the rover drives at a wall 1.9 m ahead and the sonar reads 193 cm, then, from 5.3 s, nothing: the firmware's 999 (roverd says
+// "no range"; the mapper is never told a range). 276 States with no echo must draw nothing at all: no free cone out to the sensor's reach
+// (that would show open floor through the wall and a frontier behind it), no arc.
+void test_real_no_echo_draws_nothing() {
+  Mapper m{MapConfig()};
+  ClipStats cs;
+  if (!feed_clip(&m, "tape-leg6.txt", &cs)) return;
+  check(cs.no_echo >= 250 && cs.valid >= 90, "the clip has its 276 no-echo States and the readings before them", cs.no_echo, 250);
+  check(m.stats().readings == static_cast<std::uint64_t>(cs.valid), "the mapper was told of the readings only, never of a no-echo State",
+        static_cast<double>(m.stats().readings), cs.valid);
+  check(m.stats().clear_only == 0, "no reading was a clear-only one", static_cast<double>(m.stats().clear_only), 0);
+  check(cs.quiet_taken && count_free(m.grid()) == cs.free_at_quiet, "the no-echo stretch freed no cell (open floor drawn through the wall: none)",
+        count_free(m.grid()), cs.free_at_quiet);
+  // the farthest free cell is within the last reading's reach (the sonar 0.135 m ahead of the axle, the wall 1.9 m beyond that)
+  const TileGrid& g = m.grid();
+  double far_free = 0;
+  for (int cy = -80; cy <= 80; ++cy)
+    for (int cx = -20; cx <= 120; ++cx)
+      if (g.get(cx, cy) <= -8) far_free = std::max(far_free, (cx + 0.5) * 0.05);
+  const double reach = cs.last_valid_x + 0.135 + cs.last_valid_cm * 0.01;
+  check(far_free <= reach + 0.1, "no free cell beyond where the last reading said the wall was", far_free, reach);
+  check(far_free > 0.5, "the map did draw the floor the readings saw (it is not empty)", far_free, 0.5);
+}
+
+// tape-leg1 from 5.3 s: at rest 1.5 m from a bin, the real sonar flips every eighth reading to the wall behind (246 to 262 cm). The bin's
+// cell stays occupied and the floor between the bin and the wall is not made free by the far readings.
+void test_real_flips_keep_the_near_object() {
+  for (int shadow = 0; shadow < 2; ++shadow) {
+    MapConfig c;
+    if (shadow == 0) {
+      c.shadow_scale = 1.0;
+      c.free_trust_m = 0.0;
+    }
+    Mapper m(c);
+    ClipStats cs;
+    if (!feed_clip(&m, "tape-leg1-flips.txt", &cs)) return;
+    check(cs.valid >= 200 && cs.valid == cs.states, "the flipping clip has all its readings", cs.valid, 200);
+    const double h = cs.last_valid_h + c.axis_offset_deg * 3.14159265358979323846 / 180.0;
+    const double sx = cs.last_valid_x + c.head_ahead_m * std::cos(cs.last_valid_h) + c.sonar_ahead_m * std::cos(cs.last_valid_h);
+    const double sy = cs.last_valid_y + c.head_ahead_m * std::sin(cs.last_valid_h) + c.sonar_ahead_m * std::sin(cs.last_valid_h);
+    const TileGrid& g = m.grid();
+    const auto at = [&](double d) {
+      return static_cast<int>(g.get(TileGrid::cell_of(static_cast<float>(sx + d * std::cos(h)), g.cell_m()),
+                                    TileGrid::cell_of(static_cast<float>(sy + d * std::sin(h)), g.cell_m())));
+    };
+    check(at(1.0) <= c.free_at, "the floor in front of the bin is free", at(1.0), c.free_at);
+    int near_max = -100;
+    for (double d = 1.45; d <= 1.60; d += 0.025) near_max = std::max(near_max, at(d));
+    check(near_max >= c.occupied_at, shadow == 0 ? "(rules off) the bin is occupied" : "(rules on) the bin is occupied", near_max, c.occupied_at);
+    check(at(2.1) > c.free_at, shadow == 0 ? "(rules off) the floor between the bin and the wall is not free" : "(rules on) the floor between the bin and the wall is not free",
+          at(2.1), c.free_at);
+  }
+}
+
+// A wall the map already holds, and the sonar then reads past it (the wall seen at a grazing angle, or not at all, from this station): thirty
+// far readings must not carve it away (shadow), where without the rule they do.
+void test_shadow_keeps_a_known_wall() {
+  const auto wall_at = [](double d) { return [d](double pan, double) { return wall_range_cm(d, 0, pan * kPi / 180.0); }; };
+  int kept[2] = {0, 0};
+  for (int rules = 0; rules < 2; ++rules) {
+    MapConfig c = plain();
+    if (rules == 0) c.shadow_scale = 1.0;
+    c.free_trust_m = 0.0;  // the shadow alone
+    Rig r(c);
+    for (int k = 0; k < 8; ++k) {
+      r.run(5.0, 0, 0, 0, 0, -60, 60, 55, wall_at(1.2));
+      r.run(5.0, 0, 0, 0, 0, 60, -60, 55, wall_at(1.2));
+    }
+    r.run(1.5, 0, 0, 0, 0, 0, 0, 0, [](double, double) { return 300.0; });  // 30 readings of a far wall, through the near one
+    r.m.finish();
+    const TileGrid& g = r.m.grid();
+    int top = -100;
+    for (int cy = -3; cy <= 3; ++cy)
+      for (int cx = 22; cx <= 25; ++cx) top = std::max(top, static_cast<int>(g.get(cx, cy)));
+    kept[rules] = top;
+    if (rules == 1) check(r.m.stats().shadowed > 0, "the shadow rule was used", static_cast<double>(r.m.stats().shadowed), 1);
+  }
+  check(kept[1] >= 24, "with the shadow the wall is still occupied after 30 readings through it", kept[1], 24);
+  check(kept[0] < 24, "without it those readings carve the wall away", kept[0], 24);
+}
+
+// A far reading says "floor" only to the trusted range from where it was taken: a cell 2.5 m away is left at the far floor by a reading from
+// the start, and made free by the same reading taken from 1 m closer.
+void test_far_floor_needs_a_near_look() {
+  MapConfig c = plain();
+  c.shadow_scale = 1.0;
+  Rig r(c);
+  const auto open = [](double, double) { return 370.0; };  // open floor to the sensor's reach (the clear-only range in the plain rig is 3.7 m: take 3.6)
+  (void)open;
+  r.run(4.0, 0, 0, 0, 0, 0, 0, 0, [](double, double) { return 360.0; });
+  r.m.finish();
+  const TileGrid& g = r.m.grid();
+  const int near_cell = g.get(g.cell_of(1.0f), 0), mid = g.get(g.cell_of(1.8f), 0), far_cell = g.get(g.cell_of(2.5f), 0);
+  check(near_cell <= c.free_at, "within the trusted range the reading makes floor", near_cell, c.free_at);
+  check(far_cell > c.free_at && far_cell >= c.far_floor, "beyond it, one station only makes 'perhaps' (held at the far floor)", far_cell, c.far_floor);
+  check(mid > c.free_at - 100, "(the middle is read, not asserted)");
+  check(r.m.stats().far_limited > 0, "the far rule was used", static_cast<double>(r.m.stats().far_limited), 1);
+  r.run(4.0, 1.0, 0, 0, 0, 0, 0, 0, [](double, double) { return 260.0; });  // the same floor, from 1 m on
+  r.m.finish();
+  check(g.get(g.cell_of(2.5f), 0) <= c.free_at, "seen from within the trusted range it is floor", g.get(g.cell_of(2.5f), 0), c.free_at);
 }
 
 // A redraw: the grid takes the fresh mapper's picture in one revision (the old wall at 1.8 m goes, the new one at 2.2 m stands), no tile is
@@ -563,6 +742,10 @@ int main() {
   test_saturation_and_carving();
   test_lost_gap_and_turning();
   test_two_objects_flip();
+  test_real_no_echo_draws_nothing();
+  test_real_flips_keep_the_near_object();
+  test_shadow_keeps_a_known_wall();
+  test_far_floor_needs_a_near_look();
   test_redraw_replaces_the_picture();
   test_sink_revisions();
   test_files();

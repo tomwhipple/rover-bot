@@ -1,0 +1,9 @@
+<!-- A panel the sonar does not hear: a desk front with cables hanging, a curtain. A thin box 1.8 m wide across room A, 1.2 m ahead of the doorway
+     world's own start (x -1.2, y -0.9 to 0.9), as tall as the walls, named soft_desk: with --sonar-faults (sim/sonar_faults.py) a geom whose
+     name starts with soft never answers, so the sonar sees through it to the partition at x = 0 (2.5 m from the start) and calls the floor
+     in between open; the camera sees it and the body stops at it. Ways round it at both ends (the room is 4 m across). -->
+<mujoco>
+  <worldbody>
+    <geom name="soft_desk" type="box" pos="-1.2 0 0.3" size="0.03 0.9 0.3" material="wood"/>
+  </worldbody>
+</mujoco>

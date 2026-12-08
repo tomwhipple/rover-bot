@@ -1,0 +1,14 @@
+<!-- A scenario model of sim/tests/test_sonar_faults.py: an open floor, a wall named soft_wall 1.5 m ahead of the start pose (0, 0, 0 deg), 0.6 m
+     wide and taller than the sonar, and a hard wall, side_wall, along the x axis at y = 0.6 (x from 3 to 8). From the start pose only the soft
+     wall is in the cone; from (3.5, 0, 0) only the side wall is, on the left, and the cone's widest left ray (38 degrees left of the heading:
+     the sensor's axis is 8 degrees left of the pan and the beam 30 degrees each side) meets it 52 degrees off its normal. Nothing else within
+     4 m. With --sonar-faults the soft wall never answers; the side wall answers to the rays within --sonar-graze degrees of its normal. -->
+<mujoco model="rover-soft-walls">
+  <include file="../../worlds/parts/base.xml"/>
+  <include file="../../worlds/parts/rover.xml"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="9 6 0.1" material="tile" friction="0.05 0.005 0.0001"/>
+    <geom name="soft_wall" type="box" pos="1.5 0 0.2" size="0.02 0.3 0.2" material="rug"/>
+    <geom name="side_wall" type="box" pos="5.5 0.6 0.2" size="2.5 0.02 0.2" material="stripes"/>
+  </worldbody>
+</mujoco>
