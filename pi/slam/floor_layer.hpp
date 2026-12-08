@@ -86,6 +86,11 @@ struct FloorConfig {
   double snap_step_s = 1.0;
   double snap_max_age_s = 15.0;
   double corridor_m = 0.10;        // the bands whose patch the rover's body covered: within this sideways of its path
+  // With no range sensor (rover-bot#123) nothing certifies a patch by an echo: sonar_certifies = false turns the sonar certificate off, and the
+  // model is started by DECLARATION instead: the patch of the first start_frames frames that have a pose is floor (the rover is put down facing
+  // open floor, the assumption the sonar's 0.8 m certificate made with an echo), and from then on only driving over a patch certifies it.
+  bool sonar_certifies = true;
+  int start_frames = 0;
 };
 
 // What the mapper knows about the frame's time.
@@ -96,12 +101,14 @@ struct FloorContext {
   double pan_rad = 0;                  // the head's direction from the body's, left positive
   double turn_dps = 0;                 // the body's turn and the head's pan, summed, absolute (deg/s)
   bool sonar_clear = false;
+  double sonar_cm = 0;                 // the nearest reading within 250 ms of the frame (0: none; a no-echo 999 is a reading), for the tools
+  int sonar_n = 0;                     // how many readings that was
 };
 
 struct FloorStats {
   std::uint64_t frames = 0, used = 0;
   std::uint64_t skip_no_pose = 0, skip_lost = 0, skip_blur = 0, skip_no_model = 0, skip_mismatch = 0, skip_geometry = 0, dropped_pending = 0;
-  std::uint64_t learned_sonar = 0, learned_drive = 0;
+  std::uint64_t learned_sonar = 0, learned_drive = 0, learned_start = 0, exposure_comp = 0;
   std::uint64_t bands_foot = 0, bands_clear = 0, bands_unknown = 0;
   std::uint64_t cells_free = 0, cells_foot = 0, cells_contested = 0;  // contested: camera free over a sonar cell held at hold_at or more (not lowered)
   std::uint64_t cells_changed = 0;
@@ -115,6 +122,8 @@ class FloorObserver {
   virtual ~FloorObserver() = default;
   // status: "used" or why not; cols is null when the frame was not followed.
   virtual void on_floor_frame(std::int64_t t_ns, const char* status, const FloorColumns* cols, const FloorGeometry& geom) = 0;
+  // Before it, the context the frame was dealt with in (pose, pan, the sonar around it).
+  virtual void on_floor_context(std::int64_t /*t_ns*/, const FloorContext& /*ctx*/) {}
 };
 
 // The fused value of a cell from the sonar's and the camera's.
@@ -125,7 +134,7 @@ inline int floor_fuse(int sonar, int cam, int hold_at) {
 
 class FloorLayer {
  public:
-  explicit FloorLayer(const FloorConfig& c) : cfg_(c), cam_(static_cast<float>(c.cell_m), 256) {}
+  explicit FloorLayer(const FloorConfig& c) : cfg_(c), cam_(static_cast<float>(c.cell_m), 256), comp_() {}
 
   const FloorConfig& config() const { return cfg_; }
   const FloorStats& stats() const { return stats_; }
@@ -147,8 +156,19 @@ class FloorLayer {
   // One frame, at its pose. `sonar` and `fused` are the mapper's grids (fused is the one it publishes). Returns true when the grids changed.
   // note(tx, ty) is told of every tile touched. now() is a clock or null.
   template <class Note>
-  bool process(const FloorFeatures& f, const FloorContext& ctx, TileGrid* sonar, TileGrid* fused, Note&& note, std::int64_t (*now)() = nullptr) {
+  bool process(const FloorFeatures& f_in, const FloorContext& ctx, TileGrid* sonar, TileGrid* fused, Note&& note, std::int64_t (*now)() = nullptr) {
     const std::int64_t t0 = now != nullptr ? now() : 0;
+    const FloorFeatures* fp = &f_in;
+    if (cfg_.follower.expose_pct > 0 && !model_.empty()) {  // the camera's exposure moved: the frame at the gain the model's floor is (off by default)
+      const int g = floor_exposure_gain(f_in, model_, cfg_.follower);
+      if (g != 256) {
+        comp_ = f_in;
+        floor_apply_gain(&comp_, g);
+        fp = &comp_;
+        ++stats_.exposure_comp;
+      }
+    }
+    const FloorFeatures& f = *fp;
     ++stats_.frames;
     last_status_ = "";
     has_columns_ = false;
@@ -174,8 +194,11 @@ class FloorLayer {
     }
     geom_.set_pan(ctx.pan_rad);  // a mounted camera's distances at this pan (nothing for the level model)
     // Learn: a sonar-certified patch refreshes (and, from nothing, makes) prototypes; drives certified earlier add to them.
-    if (ctx.sonar_clear) {
+    if (ctx.sonar_clear && cfg_.sonar_certifies) {
       if (model_.learn(f, cfg_.follower, nullptr, 0, cfg_.follower.patch_rows, model_.empty()) > 0) ++stats_.learned_sonar;
+    } else if (!cfg_.sonar_certifies && model_.empty() && start_used_ < cfg_.start_frames && !ctx.stuck) {
+      ++start_used_;
+      if (model_.learn(f, cfg_.follower, nullptr, 0, cfg_.follower.patch_rows, true) > 0) ++stats_.learned_start;
     }
     certify_by_driving(ctx);
     if (!ctx.stuck) keep_snapshot(f, ctx);
@@ -433,6 +456,8 @@ class FloorLayer {
   FloorStats stats_;
   const char* last_status_ = "";
   bool has_columns_ = false;
+  int start_used_ = 0;
+  FloorFeatures comp_;  // the frame at the model's exposure, when the gain is not 1
   Snap snaps_[kSnaps] = {};
   int snap_next_ = 0;
   std::int64_t snap_order_ = 0;

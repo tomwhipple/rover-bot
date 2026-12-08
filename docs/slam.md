@@ -195,7 +195,11 @@ layer and a careful approach settle those.
 *Status (2026-12-06, #44):* built, in `roverslam --floor` (**off by default**) and `slam-replay --map --floor`
 ([docs/2026-12-06-floor-follower.md](2026-12-06-floor-follower.md)). The camera keeps its own layer, fused with the sonar's so that it never
 lowers a sonar cell held at 8 or more (the planner's occupied); weights are full to 0.7 m, fall with the tilt error beyond, and nothing is
-marked past 1 m. On the real floor: about 85 % of columns right by eye, 13 % stopped early, 1.7 % run on (pale objects on pale carpet).
+marked past 1 m. *The camera as the only range sensor (2026-12-07, #123, [docs/2026-12-07-camera-range.md](2026-12-07-camera-range.md)):* measured against
+the tape and the sonar, the boundary is a range to about 1 m (+-0.1 m inside it) with the measured camera (4.7 degrees up; the level model reads
+0.3 to 0.5 m too near), blind nearer than 0.55 m from the lens, and fails safe on a carpet lit differently from the one it learned (the exposure
+compensation, opt-in, takes most of that back). `slam-replay --range-csv` and `make range-study` reproduce the tables.
+On the real floor: about 85 % of columns right by eye, 13 % stopped early, 1.7 % run on (pale objects on pale carpet).
 On the twin its first design erased walls (a dark skirting taken for floor); the fixed one is neutral in the scores and in one exploration
 run reached 95 % in 60 s against 240 s: not enough evidence to turn it on, so it is off. About 0.4 ms a frame on mira, 3 to 5 ms expected on the Pi, four frames a second. Not run on the Pi.
 

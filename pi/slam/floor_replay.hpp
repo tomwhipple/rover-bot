@@ -52,6 +52,8 @@ inline bool set_floor_param(FloorConfig* c, const std::string& kv) {
   else if (k == "persist_win") p.persist_win = i;
   else if (k == "persist_need") p.persist_need = i;
   else if (k == "patch_rows") p.patch_rows = i;
+  else if (k == "expose_pct") p.expose_pct = i;
+  else if (k == "expose_share_pct") p.expose_share_pct = i;
   else if (k == "max_range_m") p.max_range_m = d;
   else if (k == "period_s") c->period_s = d;
   else if (k == "tilt_sigma_deg") c->tilt_sigma_deg = d;
@@ -68,6 +70,8 @@ inline bool set_floor_param(FloorConfig* c, const std::string& kv) {
   else if (k == "cert_clear_m") c->cert_clear_m = d;
   else if (k == "drive_along_m") c->drive_along_m = d;
   else if (k == "camera_ahead_m") c->camera_ahead_m = d;
+  else if (k == "sonar_certifies") c->sonar_certifies = i != 0;
+  else if (k == "start_frames") c->start_frames = i;
   else return false;
   return true;
 }
