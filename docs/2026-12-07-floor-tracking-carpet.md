@@ -116,10 +116,9 @@ under a pixel except at the highest rates); the plot of the far field's vertical
   samples around the times asked, like the other body inputs). Latency of a result: up to 10 ms more (the gyro's 100 Hz).
 * **Not used** with the mounted camera (`slam_cam_mount = pan`: its poses carry the pan's pitch and roll and the stall clip's STUCK came a second later with both) and not in the twin profile (`CoreConfig::twin_profile`; the twin has no head pitch and no
   rolling shutter, and the twin tests are unchanged).
-* **The scale is refitted: `slam_floor_scale_permille` 1350 -> 2100.** With the noise out the raw metres are about half what the geometry says: the camera looks up (2 to 5 degrees by the earlier measurements, [measured camera](2026-12-07-measured-camera.md)), the floor in the band is farther than the level model puts it, and the
-  fit's metres were being filled by the pitch's noise. The least-squares scale of the five legs is flat from 1.9 to 2.2 (chi-square 5.3, 4.5, 4.5, 7.2), 2.1 is the middle, +-0.2. The physical alternative reads the same legs without a factor: **a tilt of 4.7 degrees up** (`slam_cam_tilt_decideg = -47`,
-  the camera measured on 2026-12-06 from vertical lines, not fitted here) with `--param floor_gap_px=18` (the same rows of the picture) gives 0.97, 0.94, 0.91, 1.12, 1.08 of the tape, chi-square 9.7 (tilts of 3.0 and 3.8 degrees read worse, 29 and 78, measured with the first readout of 33 ms: the filter's end moves by a few cm with the smallest change). It is not made the default:
-  the tilt is also read by the far field's turn, the floor follower and the station matcher, which it would change.
+* **The scale is refitted: `slam_floor_scale_permille` 1350 -> 2100.** With the noise out the raw metres are about half what the geometry says, and the fit's metres were being filled by the pitch's noise before. The least-squares scale of the five legs is flat from 1.9 to 2.2 (chi-square 5.5, 3.7, 4.2 at 2.0, 2.1, 2.2 on the #114 filter), 2.1 is the middle, +-0.2.
+  Whether the camera's up-pitch (4.7 degrees, [measured camera](2026-12-07-measured-camera.md)) explains it was tested and is answered in the next section: not by itself (the near and far halves of the band do not
+  disagree as the level model with that tilt predicts; the measured camera with its own scale of 1.1 is further from the tape and passes fewer good fits). The scale stays one factor of 2.1, with its doubt written down.
 * The STUCK rule's "not moving" speed scales with the factor as before (`slam_config.hpp`).
 * Tests: `test_front_end` (a pitch of 3 px with 20 mm ahead: +88 mm without the gyro, +16 mm with it; a gyro the far field contradicts is not believed), `test_inputs` (`GyroTrack3`: interpolation, gaps, restarts, the wrapped ring, a time that went back),
   `test_odometry_real` (the clips of legs 6, 7 and the new `real-tape-leg3`: within 50 mm of the tape, at least 85 % of the pairs inliers and at least 10 points more than without the rotation, the filter taking the floor on 60 % of the driven frames and at least a sixth of them more than without it),
@@ -127,12 +126,69 @@ under a pixel except at the highest rates); the plot of the far field's vertical
 * `slam-floor-diag DIR OUT.csv [--dump N,M --dumpdir D]`: per frame, the sharpness of the floor's bands, the mean and sd of grey, the shift of the far field and three floor sub-bands against the frame before by phase correlation,
   and the gyro's three axes over the frame's interval at offsets from -40 to +80 ms. `slam-replay --param` takes `derotate`, `shutter_t0_ms`, `readout_ms`, `pitch_scale`, `roll_sign`, `far_check_px`, `shutter_search_ms`; its CSV has `rot_source`, `rot_pitch_deg`, `rot_roll_deg` at the end of the row.
 
+## Is the scale of 2.1 the camera's 4.7 degrees of up-pitch? Tested: not by itself
+
+The hypothesis (asked for before merging #120): the camera looks up 4.7 degrees ([measured camera](2026-12-07-measured-camera.md)), the level model puts a floor point nearer than it is and reads a
+forward move as (Z'/Z)^2 of the true one, so the level model's far points should under-read by more than the near ones (0.16 to 0.25 at rows 166 to 200 against 0.25 to 0.56 at rows 200 to 233, by the arithmetic of
+the request: 0.43 at 1 m, 0.60 at 0.5 m) and one scale cannot fit all depths or speeds. The arithmetic is right: switching the model from level to 4.7 degrees up moves the front end's reading by x2.7 on the
+far half and x1.9 on the near half. The data do not show the predicted disagreement.
+
+**1. Near half against far half, raw forward reading at scale 1** (`slam-replay --param floor_gap_px=.. --param bottom_margin_px=..` with the corner threshold 0.5 so the near rows have points; far half =
+rows 166 to 200, near half = rows 200 to 233; the taped legs' summed reading against the tape, "needs" = the scale that would make it the tape; the legs 2 and 5 are left out of the near half, which has
+fewer than 8 pairs on most of their frames):
+
+| geometry | far half | near half | far / near | creep clip, raw sum over its 62 frames (far / near) |
+|---|---|---|---|---|
+| level (the default), predicted far / near 0.5 | 0.54 of the tape (needs 1.84) | 0.46 (needs 2.16) | 1.17 | 338 / 263 mm |
+| level, camera 3.0 degrees down | 0.39 | 0.36 | 1.08 | |
+| level, 1.5 degrees down | 0.44 | 0.41 | 1.07 | |
+| level, 1.0 degree up | 0.68 | 0.54 | 1.26 | |
+| level, 2.5 degrees up | 0.89 | 0.64 | 1.39 | |
+| 4.7 degrees up (the measured tilt, no roll) | 1.45 (needs 0.69) | 0.86 (needs 1.16) | 1.69 | 891 / 496 mm |
+
+Under the level model the two halves already agree to 17 %, where the request's arithmetic wants a factor of two; no tilt makes them agree exactly (the far half reads higher than the near at every tilt tried,
+by 7 % at 1.5 to 3 degrees down and 69 % at 4.7 up). With the true tilt the far half over-reads by 1.45 and the near half by 0.86: the far half's rows are 1.0 to 2.9 m away there and a metre-a-pixel
+of 0.02 to 0.07 turns every 0.1 px of leftover noise (the head's pitch remainder, the rolling shutter) into 2 to 7 mm, so it reads high; it is the weaker half, not the more truthful one.
+
+**2. The measured camera in the fit** (`slam_cam_mount = pan`, the front end's own mounted model and band, the gyro's pitch and roll taken out as for the level camera, scale refitted; this is a trial, see
+point 4) against the level camera with 2.1, whole recordings through the #114 filter:
+
+| | level, scale 2.1 (this PR) | measured camera, scale 1.1 | measured, 1.0 | measured, 1.2 |
+|---|---|---|---|---|
+| leg 2 / 3 / 5 / 6 / 7 end (tape 368 / 356 / 432 / 800 / 343) | 330 / 353 / 378 / 812 / 348 | 334 / 331 / 363 / 790 / 372 | 328 / 324 / 346 / 753 / 349 | 340 / 337 / 373 / 822 / 395 |
+| chi-square (35 mm) | **3.7** | 6.0 | 9.9 | 6.3 |
+| driven frames passing the good-fit test (of 186) | **112** | 76 | 76 | |
+| frames the filter takes the floor on | **89** | 62 | 62 | |
+| creep clip end pose (lab video: 0.12 to 0.2 m from 3 to 5 cm/s; the first leg of the pivot clip 0.2 to 0.3 m) | 542 mm | 491 mm | 475 mm | 528 mm |
+
+The measured camera needs a scale of 1.1 to 1.2 (chi-square 28.0, 16.6, 9.9, 6.0, 6.3, 13.3 at 0.8, 0.9, 1.0, 1.1, 1.2, 1.4), which is the physical expectation (near 1) rather than 2.1; its legs are within
+-55 to +40 mm, 0.95 to 0.99 in sum. But it passes fewer good fits (its floor band is 42 rows, the carpet there has few corners), and a wider band (30, 20, 10 rows under the horizon) buys good fits (90, 106, 117)
+without buying distance (chi-square 9.2, 9.4, 10.9). It does not bring the creep clip's end pose to the lab's (475 to 528 mm against 120 to 200). So **the measured camera is not better on these truths**: the
+conclusion of the measured-camera record ("as good as the level model, not better") holds on the clean fit too, and its comparison there, made on the noisy fit, was not what hid it (the clean fit
+is about as far from the tape with either camera, 2.1 against 1.1, and the level one is closer). The level profile stays the default with 2.1.
+
+**3. What the picture itself says** (phase correlation of three floor bands against the frame before, the far field's shift taken off as the pitch, driven frames, median over each leg; `slam-floor-diag`): the bands at
+rows 178, 201 and 222 move 0.4 to 1.0, 0.9 to 1.7 and 1.0 to 1.6 px a frame at 11 to 14 mm a frame; the level model predicts 0.7 to 0.85, 1.3 to 1.7 and 2.1 to 2.7, the 4.7-up camera 0.2, 0.6 to 0.8 and
+1.2 to 1.5. The far field's shift carries a parallax bias of about -0.4 px while driving, which is added here, so after correcting for it the measurement sits near the 4.7-up prediction and without it near the level
+one: this measurement cannot separate the two geometries, and it does say the floor motion in the picture is not 2x smaller than either geometry's prediction.
+
+**4. Why the measured camera has no derotation here.** Turning the gyro's pitch and roll out of the mounted camera's pairs works (the pairs are in pixels, before the pose) but the stall clip's STUCK then comes at 2.60 s
+instead of 1.67 s (the head sweeps in that clip and the gyro's axes are not the camera's axes away from pan 0; the far-field check does not catch all of it), so the code leaves it off with the mounted
+camera as before.
+
+**What else could make the scale 2.1** (not tested here; each can be tested on the rover or with new recordings): (a) the tracker reading small displacements low (a 21 px window on faint texture and
+0.4 to 1.5 px moves: a shrinkage towards zero; the synthetic test with strong texture reads 28.7 of 30 mm, the carpet may be worse); (b) the height or focal length being off by a factor that is not 1 (they are
+read by hand and from a calibration of the board at one distance; the scale is the product); (c) frames that repeat (a duplicated frame reads zero and lowers a per-frame mean; the bridged sums here count the gated frames
+only); (d) the creep clip's lab speed being a different quantity from what the floor sees (the slip of the stick-slip drive: the fit sees the rover, the lab the hub). A strip of tape on the floor at a known
+distance, crossed at two speeds, separates (a) and (b) from the creep question: it gives the scale and its dependence on speed without the odometry filter in between.
+
 ## What it did to the explorer's "moving" rule (read this)
 
 `test_moving_rule` pins what the explorer's rule (the filter's speed over 0.03 m/s on 2 frames) teaches the breakaway controller on real clips. Pins that moved, on top of #114's filter:
 * the stall clip (the rover did not move, the head sweeps): the filter now holds the model's speed until the good still fits raise STUCK (1.67 s, unchanged), so with the noise dips gone the false "moving" runs unbroken:
   streak 2 and 4 hear it at 0.27 and 0.40 s (inside the controller's wait, floor taught 0, as on #114's main), streak 8 at 0.67 s (0.45) and streak 12 at 1.53 s (**0.65 where main taught nothing**, 0.14 s before STUCK). The test pins streak 12 at no more than 0.66
-  instead of 0. That is a regression of this change in the explorer rule, caused by the cleaner fit no longer breaking the model's run by chance; the way to remove it is in the filter (the still evidence earlier), not the front end.
+  instead of 0. That is a regression of this change in the explorer rule, caused by the cleaner fit no longer breaking the model's run by chance; the way to remove it is in the filter (the still evidence earlier), not the front end. The truer geometry does not change it: on the stall clip with the measured camera the filter's speed is over 0.03 m/s on 30 of 66 driven frames
+  against 21 with the level camera (and STUCK comes at 2.60 s with the gyro's rotation taken out of the mounted pairs). The pin stays relaxed; the filter's still-evidence rule was not touched.
 * the forward start at 0.35 (`real-start-035`) used to say "moving" at 0.40 s or before: that was the head's jolt at the start (the pitch-noisy fit read 0.2 m/s on the first frames); the cleaner fit says it at **0.80 s**, and the controller then teaches a floor of 0.45 instead of none
   (one step over its 0.35 asked). The test now allows 0.85 s and 0.46. The other starts (forward 0.45, the pivots, the pulses) are unchanged (0.33, 0.13, 0.13, 0.13 s). If a creep start that late matters, the rule's threshold (`move_v_mps`) or the filter's
   start-up (its speed is 0.04 to 0.1 m/s for the first 4 to 6 frames while the rover moves 5 px a frame) is the place to look; this change does not touch the explorer.
@@ -152,7 +208,7 @@ under a pixel except at the highest rates); the plot of the far field's vertical
 1. **Record the exposure.** `rovercam` can ask `rpicam-vid` for ExposureTime and AnalogueGain in the per-frame metadata it already writes (`--metadata-format txt`) and keep them in the recording's meta: one line of parsing, so that the blur above can be put against the shutter. (Not done here: it needs the rover.)
 2. **Fix the shutter, if the metadata says it is long** (`rpicam-vid --shutter 8000 --gain 8` or so at the room's light; the picture is bright enough: mean grey 175 to 190): the blur at the highest turn rates is the one part of the diagnosis the software cannot remove. Look at `slam-floor-diag`'s sharpness ratio after it (0.6 to 0.9 now).
 3. **A strip of tape** (or any contrasty line) laid across the carpet 0.5 to 1 m ahead of the start: a feature the floor band can track at a known distance gives the scale of the fit directly, per leg, without the tape's reading error: drive straight at it and read when it crosses the band's rows.
-4. **The camera's tilt and height with the board** (the tape-drive record's "a better measurement"): with 4.7 degrees up measured by the board at two distances the tilt route above can replace the factor.
+4. **The camera's tilt and height with the board** (the tape-drive record's "a better measurement"): the geometry was tested above and is not what the factor 2.1 is; the board's height and focal length at two distances would settle (b) under "What else could make the scale 2.1".
 5. **Check the gyro against the picture on the rover**: `slam-floor-diag` of a drive, `far_dy` against `gx_o-10` (their regression slope should be 5.5 and the offset -10 ms); a slope far from 5.5 means the IMU's x axis is not the camera's.
 
 The numbers above come from `slam-replay` over the recordings in `~/rover-data/recordings` (`tape-leg2, 3, 5, 6, 7`, `floor-02 .. 06`, `starts-fwd-rev-01`) with `pi/rover.conf`, the truth from `~/rover-data/tape/2026-12-07/truth.md`.
