@@ -259,6 +259,29 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   bool camera_range = false;
   CameraStopConfig camera;
   double camera_evidence_wait_s = 10;  // no frontier and no camera frame has answered yet: wait this long, then end "no camera evidence"
+  // The camera's rate (rover-bot#123, docs/2026-12-08-camera-explore-rate.md). Camera mode only; off here so that nothing else moves.
+  //   fwd_look: after a leg that was driven to its end with the camera vouching for the way, the station is a FORWARD LOOK (settle, the head
+  //     centred, the camera's frames at rest, plan) instead of a sweep of the head: up to fwd_max_in_row of them in a row, then a sweep.
+  //     A sweep is 7.2 s of standing for a leg of 0.3 m; a forward look is 1.1 s. No safety rule is touched: the stop, the speed and the
+  //     0.30 m of unvouched travel are the legs' own.
+  //   retry_passes: "explored" with frontiers that were looked at and given up: once, forget the give-ups and try them again (the map
+  //     has changed since); then the end says what it is (see uncertified_end).
+  //   camera_stops_abort: a camera stop counts toward "no leg could be driven" (max_aborted_legs in a row), as every back-off does. On in the
+  //     camera mode of roverslam too: counting them off kept the rover driving on after each stop, to 2 cm of a wall on the twin.
+  bool camera_stops_abort = true;
+  //   roll_legs: a leg with less than roll_start_m left, while the camera vouches, plans again from where the rover is (every roll_every_s at
+  //     most); a first leg that goes on within roll_max_deg of the heading and is at least roll_min_m long is the same leg, carried on: no
+  //     station, no pivot, no settle between 0.3 m legs. A leg driven on a map that grows ahead of the rover is as long as the camera has seen.
+  //   look_giveup / look_sweep_half_deg: a frontier looked at from the same place is given up at the look_giveup-th look (3 as it was); the
+  //     sweep of a look at a frontier the rover has faced is look_sweep_half_deg each side (0: the station's own). The second look at the same
+  //     place sees what the first saw: the baseline's 18 looks of seed 3 included 6 give-ups, each three sweeps of 12 s.
+  int look_giveup = 3;
+  double look_sweep_half_deg = 0;
+  bool roll_legs = false;
+  double roll_start_m = 0.15, roll_every_s = 0.3, roll_min_m = 0.15, roll_max_deg = 12;
+  bool fwd_look = false;
+  int fwd_max_in_row = 3;
+  int retry_passes = 0;
   double pan_centred_deg = 12;
   double unknown_ahead_near_m = 0.15, unknown_ahead_far_m = 0.45;
   double backoff_s = 1.2;
@@ -336,6 +359,13 @@ struct ExploreStats {
   std::uint64_t camera_blind_legs = 0;   // legs ended because the camera had not vouched for the way for camera.blind_travel_m
   std::uint64_t camera_frames_used = 0;  // camera frames the explorer was given that the follower followed (status "used")
   std::uint64_t blocked_legs = 0;    // drive legs given up because the controller said blocked, or STUCK at the cap (a share of `stucks`)
+  std::uint64_t legs_rolled = 0;     // legs carried on from where the rover was at their end, with no station (ExploreConfig::roll_legs)
+  std::uint64_t fwd_stations = 0;   // stations that were a forward look (no sweep of the head): camera mode, ExploreConfig::fwd_look
+  std::uint64_t giveups = 0;         // frontiers given up: looked at three times (camera mode), or stopped on twice on the way to it
+  std::uint64_t retry_passes = 0;    // times the given-up frontiers were forgotten and tried again
+  std::uint64_t uncertified_ends = 0;  // runs that ended with open floor the camera could not certify (not "explored")
+  std::uint64_t camera_stops_not_aborted = 0;  // camera stops that did not count toward "no leg could be driven"
+  int frontiers_left = 0;            // at the end of a run that ended for want of certified floor: the frontiers there were
   std::uint64_t breakaways = 0;       // drives in which the level was raised and the rover then moved (a floor was learned)
   std::int64_t plan_ns_sum = 0, plan_ns_max = 0;
   double path_m = 0;
@@ -759,6 +789,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   // ---- stations: stop, settle, sweep the head, give the mapper a moment ----
   void begin_station(std::int64_t now, bool lost) {
+    fwd_station_ = false;
     phase_ = Phase::kSettle;
     t_phase_ = now;
     lost_mode_ = lost;
@@ -833,17 +864,23 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     set_cmd(0, 0, 0);
     const bool still = std::fabs(pose_.v) < 0.02 && std::fabs(pose_.w) < 0.05;
     if (since(now, t_phase_) >= cfg_.settle_s && (still || since(now, t_phase_) > 1.5)) {
-      phase_ = Phase::kSweep;
+      phase_ = fwd_station_ ? Phase::kPost : Phase::kSweep;
       t_phase_ = now;
     }
   }
 
+  // The head's half-sweep: a station made to look at a frontier that is straight ahead (the rover has just turned to face it) needs only a
+  // narrow one (ExploreConfig::look_sweep_half_deg; 0: the same as any station's).
+  double sweep_half() const {
+    return look_station_ && cfg_.look_sweep_half_deg > 0 ? std::min(cfg_.look_sweep_half_deg, cfg_.sweep_half_deg) : cfg_.sweep_half_deg;
+  }
+
   double sweep_duration() const {
-    return (cfg_.sweep_half_deg * 4.0) / cfg_.sweep_rate_dps + cfg_.sweep_hold_s;
+    return (sweep_half() * 4.0) / cfg_.sweep_rate_dps + cfg_.sweep_hold_s;
   }
   // The pan angle t seconds into a sweep: centre to one side, across to the other, back to the centre.
   double sweep_pan(double t) const {
-    const double h = cfg_.sweep_half_deg, r = cfg_.sweep_rate_dps;
+    const double h = sweep_half(), r = cfg_.sweep_rate_dps;
     const double t1 = h / r, t2 = t1 + 2 * h / r, t3 = t2 + h / r;
     if (t <= 0) return 0;
     if (t < t1) return -r * t;
@@ -903,6 +940,15 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     lost_backoffs_ = 0;
     lost_resweeps_ = 0;
+    if (fwd_station_) {  // a forward look: the head did not sweep, so nothing is "looked at" (no wedge is given up), and the plan goes on
+      fwd_station_ = false;
+      ++fwd_in_row_;
+      ++stats_.fwd_stations;
+      phase_ = Phase::kPlan;
+      t_phase_ = now;
+      return;
+    }
+    fwd_in_row_ = 0;
     // What this station looked at is done.
     {
       // The sector the sweep covered: frontier cells still in it are what the sonar could not settle from here.
@@ -911,13 +957,14 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       w.y = static_cast<float>(pose_.y);
       w.r = static_cast<float>(cfg_.look_r_m);
       w.heading = static_cast<float>(pose_.heading);
-      w.half_angle = static_cast<float>((cfg_.sweep_half_deg + cfg_.look_beam_deg) * kPi / 180.0);
+      w.half_angle = static_cast<float>((sweep_half() + cfg_.look_beam_deg) * kPi / 180.0);
       if (n_ex_ >= kMaxExhausted) {  // full: the oldest goes (not within the time limit at these sizes)
         std::memmove(exhausted_, exhausted_ + 1, (kMaxExhausted - 1) * sizeof(Wedge));
         --n_ex_;
       }
       exhausted_[n_ex_++] = w;
       have_target_ = false;
+      look_station_ = false;
     }
     phase_ = Phase::kPlan;
     t_phase_ = now;
@@ -1004,6 +1051,38 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         if (since(now, t_phase_) > cfg_.camera_evidence_wait_s) return begin_finish(now, "no camera evidence: nothing seen (no frame answered)");
         return;
       }
+      if (cfg_.camera_range && n_ex_ > 0) {
+        // Frontiers that were looked at and given up are not "explored": the camera could not certify the floor beyond them. Once the
+        // give-ups are forgotten and tried again (the map has changed since); and if there are still frontiers that only the give-ups hide,
+        // the run ends with a reason of its own, which says that there is open floor left that it could not certify.
+        if (passes_ < cfg_.retry_passes) {
+          ++passes_;
+          ++stats_.retry_passes;
+          n_ex_ = 0;
+          range_in_row_ = looks_in_row_ = 0;
+          note("explore: nothing left but frontiers the camera could not settle: trying them again (pass %.0f of %.0f)", static_cast<double>(passes_),
+               static_cast<double>(cfg_.retry_passes));
+          return;
+        }
+        const GridPlanner::Status again = planner_->plan(grid, rect, pose_.x, pose_.y, cfg_.plan, nogo_, n_nogo_, exhausted_, 0);
+        if (again == GridPlanner::kOk) {
+          ++stats_.uncertified_ends;
+          stats_.frontiers_left = planner_->frontiers();
+          char u[140];
+          std::snprintf(u, sizeof u, "open floor the camera could not certify: %d frontiers looked at and given up", planner_->frontiers());
+          return begin_finish(now, u);
+        }
+      }
+      // Frontiers that exist but that no way leads to (the stops' no-go marks, the clearance) are open floor too: the camera has not
+      // certified a way to them, and a room is not "explored" with them in it.
+      if (cfg_.camera_range && st == GridPlanner::kNoReachable && planner_->frontiers() > 0) {
+        ++stats_.uncertified_ends;
+        stats_.frontiers_left = planner_->frontiers();
+        char u[140];
+        std::snprintf(u, sizeof u, "open floor the camera could not certify: %d frontiers, none with a way to them (stops, clearance)",
+                      planner_->frontiers());
+        return begin_finish(now, u);
+      }
       explored_ = true;
       char b[120];
       std::snprintf(b, sizeof b, "explored: %s (%d frontiers, %d unreachable)",
@@ -1044,6 +1123,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       have_leg = planner_->leg(pose_.x, pose_.y, cfg_.leg_max_m, &leg) && leg.length >= 0.08;
     }
     if (have_leg) {
+      look_station_ = false;
       looks_in_row_ = 0;
       leg_ = leg;
       leg_sx_ = pose_.x;
@@ -1057,7 +1137,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // Already where the frontier is looked at from: face it and sweep.
     // With the camera as the only sensor the sweep may not settle the frontier (the camera confirms floor to 0.75 m only, and a view that
     // is not nearer does not make a cell free): the third time in a row at the same place the frontier is given up, as a repeated stop is.
-    if (cfg_.camera_range && ++looks_in_row_ >= 3 && have_target_ && n_ex_ < kMaxExhausted) {
+    if (cfg_.camera_range && ++looks_in_row_ >= cfg_.look_giveup && have_target_ && n_ex_ < kMaxExhausted) {
       Wedge w;
       w.x = static_cast<float>(target_x_);
       w.y = static_cast<float>(target_y_);
@@ -1066,14 +1146,17 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       w.half_angle = static_cast<float>(kPi);
       exhausted_[n_ex_++] = w;
       looks_in_row_ = 0;
+      ++stats_.giveups;
       note("explore: the camera could not settle the frontier after three looks: giving it up");
       have_target_ = false;
       return;
     }
     leg_.last = true;
     leg_.length = 0;
+    look_station_ = cfg_.camera_range;
     const double bearing = std::atan2(target_y_ - pose_.y, target_x_ - pose_.x);
-    note("explore: looking at the frontier from here, bearing %.0f deg", bearing * 180.0 / kPi);
+    note("explore: looking at the frontier from here, bearing %.0f deg, %.2f m away (look %.0f)", bearing * 180.0 / kPi,
+         std::hypot(target_x_ - pose_.x, target_y_ - pose_.y), static_cast<double>(looks_in_row_));
     if (std::fabs(wrap(bearing - pose_.heading)) * 180.0 / kPi > cfg_.face_min_deg) {
       begin_turn(now, bearing, After::kStation);
     } else {
@@ -1150,6 +1233,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   // A leg ended STUCK or blocked: stop, back off, mark a no-go across `heading` (and the map's stuck layer), then sweep and plan again.
   void give_up_here(std::int64_t now, double heading, bool pivot) {
+    range_backoff_ = false;
+    look_station_ = false;
     ++stats_.stucks;
     mark_stuck(heading);
     sink_->stuck_mark(pose_.x, pose_.y, heading, pivot);
@@ -1355,6 +1440,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         ++stats_.range_stops;
         ++stats_.range_stops_camera;
         note("explore: camera range %.0f cm: stopped, backing off and marking it", cam_.range_m * 100.0);
+        range_backoff_ = true;
         mark_range();
         phase_ = Phase::kBackoff;
         t_phase_ = now;
@@ -1378,6 +1464,15 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
     } else {
       stop_count_ = 0;
+    }
+
+    // A leg that is about to end and whose way goes on straight is carried on from where the rover is, without a station (camera mode,
+    // ExploreConfig::roll_legs): the floor ahead was confirmed while it drove (the camera confirms the band 0.55 to 0.75 m from the lens),
+    // so the planner now sees farther than it did at the leg's start. The stop, the speed and the 0.30 m rule are those of any leg.
+    if (cfg_.camera_range && cfg_.roll_legs && remaining < cfg_.roll_start_m && since(now, roll_t_) >= cfg_.roll_every_s && !blind_ &&
+        cam_trusted_or_clear(now)) {
+      roll_t_ = now;
+      if (try_roll(now, grid, along)) return;
     }
 
     // No progress.
@@ -1422,6 +1517,43 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     drive_command(now, v, omega, learn);
   }
 
+  // The camera said something fresh and usable about the way ahead: a frame that vouches (a trusted foot beyond the stop distance, or clear).
+  bool cam_trusted_or_clear(std::int64_t now) const {
+    return have_cam_ && cam_used_ && cam_.answered && since(now, cam_rx_) <= cfg_.camera.fresh_s &&
+           vouches(cfg_.camera, cam_, effective_speed(cfg_.camera, pose_.v)) &&
+           !(cam_.foot && cam_.range_m < slow_range_m(cfg_.camera, effective_speed(cfg_.camera, pose_.v)));
+  }
+
+  // Plan again from here; when the new first leg goes on within roll_max_deg of the heading held, and is longer than what is left, take it on
+  // as the same leg (its origin moves to here). True when it did.
+  bool try_roll(std::int64_t now, const TileGrid& grid, double along) {
+    CellRect rect;
+    rect.min_cx = TileGrid::cell_of(static_cast<float>(cfg_.box_x0), grid.cell_m());
+    rect.min_cy = TileGrid::cell_of(static_cast<float>(cfg_.box_y0), grid.cell_m());
+    rect.max_cx = TileGrid::cell_of(static_cast<float>(cfg_.box_x1), grid.cell_m()) - 1;
+    rect.max_cy = TileGrid::cell_of(static_cast<float>(cfg_.box_y1), grid.cell_m()) - 1;
+    if (planner_->plan(grid, rect, pose_.x, pose_.y, cfg_.plan, nogo_, n_nogo_, exhausted_, n_ex_) != GridPlanner::kOk) return false;
+    Leg nl;
+    if (!planner_->leg(pose_.x, pose_.y, cfg_.leg_max_m, &nl) || nl.length < cfg_.roll_min_m) return false;
+    if (std::fabs(wrap(nl.heading - leg_hdg_)) > cfg_.roll_max_deg * kPi / 180.0) return false;
+    const Frontier& f = planner_->goal_frontier();
+    const double cell = grid.cell_m();
+    target_x_ = (f.near_cx + 0.5) * cell;
+    target_y_ = (f.near_cy + 0.5) * cell;
+    have_target_ = true;
+    ++stats_.legs_rolled;
+    note("explore: leg carried on %.2f m to heading %.0f deg", nl.length, nl.heading * 180.0 / kPi);
+    vouch_along_ -= along;  // the origin moves to here: the distance since a frame last vouched stays what it was
+    leg_ = nl;
+    leg_sx_ = pose_.x;
+    leg_sy_ = pose_.y;
+    leg_hdg_ = nl.heading;
+    leg_len_ = nl.length;
+    drive_ref_t_ = now;
+    drive_ref_prog_ = 0;
+    return true;
+  }
+
   void leg_done(std::int64_t now) {
     ++stats_.legs_done;
     aborted_in_row_ = 0;
@@ -1435,9 +1567,14 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
     }
     begin_station(now, false);
+    // A leg driven to its end with the camera vouching for the way: look forward from here, do not sweep (ExploreConfig::fwd_look).
+    if (cfg_.camera_range && cfg_.fwd_look && fwd_in_row_ < cfg_.fwd_max_in_row && !blind_ && have_cam_ && cam_used_ && cam_.answered &&
+        since(now, cam_rx_) <= cfg_.camera.fresh_s && vouches(cfg_.camera, cam_, effective_speed(cfg_.camera, pose_.v)))
+      fwd_station_ = true;
   }
 
   void abandon_leg(std::int64_t now) {
+    look_station_ = false;
     have_target_ = false;  // not looked at: it may be asked for again
     if (++aborted_in_row_ >= cfg_.max_aborted_legs) return begin_finish(now, "no leg could be driven");
     begin_station(now, false);
@@ -1480,6 +1617,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       w.heading = 0;
       w.half_angle = static_cast<float>(kPi);
       exhausted_[n_ex_++] = w;
+      ++stats_.giveups;
       note(cfg_.camera_range ? "explore: stopped by the camera again on the way to the same frontier: giving that frontier up"
                              : "explore: stopped by the sonar again on the way to the same frontier: giving that frontier up");
     }
@@ -1514,8 +1652,15 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         backing_from_lost_ = false;
         return begin_station(now, true);
       }
-      ++aborted_in_row_;
-      if (aborted_in_row_ >= cfg_.max_aborted_legs) return begin_finish(now, "no leg could be driven");
+      // A camera stop is the camera doing its work (a wall is where it is, and the frontier near it is given up on the second one), not a
+      // leg that could not be driven: it does not count toward "no leg could be driven" (the baseline's seed 3 ended so, 5 of its 6 on camera stops).
+      if (range_backoff_ && cfg_.camera_range && !cfg_.camera_stops_abort) {
+        ++stats_.camera_stops_not_aborted;
+      } else {
+        ++aborted_in_row_;
+        if (aborted_in_row_ >= cfg_.max_aborted_legs) return begin_finish(now, "no leg could be driven");
+      }
+      range_backoff_ = false;
       begin_station(now, false);
     }
   }
@@ -1582,6 +1727,12 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double leg_sx_ = 0, leg_sy_ = 0, leg_hdg_ = 0, leg_len_ = 0;
   int aborted_in_row_ = 0;
   int range_in_row_ = 0;  // sonar stops since a leg was last driven to its end
+  bool look_station_ = false;    // the station in progress is for looking at a frontier the rover has faced (a narrow sweep)
+  std::int64_t roll_t_ = 0;     // when a rolling plan was last tried
+  bool range_backoff_ = false;  // the back-off in progress follows a camera stop (not a STUCK or a hit)
+  bool fwd_station_ = false;     // the station in progress is a forward look (no sweep)
+  int fwd_in_row_ = 0;           // forward looks since the head last swept
+  int passes_ = 0;               // retry passes made (ExploreConfig::retry_passes)
   int looks_in_row_ = 0;  // camera mode: "looking at the frontier from here" since a leg was last planned
 
   // turning
