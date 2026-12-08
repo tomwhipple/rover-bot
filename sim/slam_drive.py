@@ -118,6 +118,11 @@ SCENARIOS: "dict[str, dict[str, typing.Any]]" = {
 SCENARIOS["tour_a_lived"] = dict(SCENARIOS["tour_a"], world="doorway_lived")
 SCENARIOS["tour_b_lived"] = dict(SCENARIOS["tour_b"], world="doorway_lived")
 
+# The rehearsal lab (worlds/lab_2026_12_07.xml; docs/2026-12-07-lab-rehearsal.md): a straight drive across the room at the taped legs' level (0.6),
+# the run's recording is what `sim/floor_stats.py` measures against the real taped legs.
+SCENARIOS["lab_line"] = dict(world="lab_2026_12_07", start=(-2.6, 0.0, 0.0), pan_kp=5.0,
+                             script=[("wait", 1.5), ("fwd_to", L, "x", -0.6), ("wait", 1.5)])  # 2.0 m from the start (-2.6)
+
 # With the twin's head made fast (--pan-kp) its pan follows the command: no lag to model (the default head's servo is tau 0.19 s).
 FAST_HEAD = {"slam_pan_lag_ms": "0", "slam_pan_tau_ms": "0"}
 

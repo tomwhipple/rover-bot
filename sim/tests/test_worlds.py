@@ -47,7 +47,7 @@ def make_twin(lib, tmp_path):
 
 
 def test_the_worlds_are_there():
-    assert WORLDS == ["doorway", "doorway_lived", "floor_clutter", "home", "kerb", "patches", "patches_lived", "softpanel", "surfaces_lived"]
+    assert WORLDS == ["doorway", "doorway_lived", "floor_clutter", "home", "kerb", "lab_2026_12_07", "lab_2026_12_07_panel", "patches", "patches_lived", "softpanel", "surfaces_lived"]
 
 
 def _canon(el, drop=()):
@@ -80,7 +80,8 @@ def test_world_loads(make_twin, world):
     """Each world starts, with the pose the model names, and the range answers from there."""
     twin = make_twin("--world", world)
     p = twin.wait_pose()
-    assert (p["x"], p["y"], p["yaw_deg"]) == pytest.approx((-2.5, 0.0, 0.0), abs=0.01)
+    start = (-2.2, 0.0, 0.0) if world.startswith("lab_") else (-2.5, 0.0, 0.0)  # the lab world's own start (its twin_start)
+    assert (p["x"], p["y"], p["yaw_deg"]) == pytest.approx(start, abs=0.01)
     twin.sim_sleep(0.3)
     p = twin.pose()
     assert 20 < p["range_cm"] < 400, "the range sees the doorway's partition wall or what is in front"

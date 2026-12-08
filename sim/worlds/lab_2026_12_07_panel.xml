@@ -1,0 +1,9 @@
+<!-- The lab of lab_2026_12_07.xml with a soft panel (a curtain, a desk's cabling: the sonar never answers it, the camera sees it, the body stops at
+     it) standing across the room 1.2 m east of the start, from the south wall to the north wall: the targeted push of the rehearsal
+     (docs/2026-12-07-lab-rehearsal.md). The room beyond it is a frontier the explorer will drive for. -->
+<mujoco model="rover-lab-2026-12-07-panel">
+  <include file="lab_2026_12_07.xml"/>
+  <worldbody>
+    <geom name="soft_panel" type="box" pos="-1.0 -0.1 0.4" size="0.03 1.6 0.4" material="lab_fabric"/>
+  </worldbody>
+</mujoco>

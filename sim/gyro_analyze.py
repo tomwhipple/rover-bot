@@ -58,7 +58,7 @@ def load_run(d):
     # the gyro's absence while the wheels were driven
     p = d / "sim_sensors.bin"
     raw = p.read_bytes()
-    recs = [struct.unpack_from("<qfIddd", raw, o) for o in range(0, len(raw) - 39, 40)]
+    recs = [struct.unpack_from("<qfIffddd", raw, o) for o in range(0, len(raw) - 47, 48)]
     gb = np.array([r[0] for r in recs]) / 1e9
     gf = np.array([r[2] & 1 for r in recs])
     drv = np.interp(gb, tb, ((lpwm != 0) | (rpwm != 0)).astype(float)) > 0.5

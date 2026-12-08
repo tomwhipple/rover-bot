@@ -675,16 +675,17 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   // ---- the twin's simulated gyro and true pose (TWIN ONLY: Parts::sim_sensors is set by --sim-sensors, which main.cpp
   // refuses unless the odometry profile is the twin's) ----
-  // The file is appended to by sim/rover_twin.py (--sim-sensors): 40-byte little-endian records, int64 boot_ns, float
+  // The file is appended to by sim/rover_twin.py (--sim-sensors): 48-byte little-endian records, int64 boot_ns, float
   // gyro_z (rad/s, already noisy and quantised like the hub's Q9), uint32 flags (bit 0: the gyro dropped out, no gyro
-  // sample), then float64 x, y, yaw of the true pose in the frame of the twin's start. The gyro goes where the real IMU's
+  // sample), float gyro_x and gyro_y (the roll and pitch rates: 0, or the vibration model's, sim/imu_vibration.py), then
+  // float64 x, y, yaw of the true pose in the frame of the twin's start. The gyro goes where the real IMU's
   // reports go (the recorder and the core) as report 0x02; the true pose goes to the core only, as report 0xF0.
   void sim_sensors_main() {
     name_thread("rs-sim");
     std::FILE* f = nullptr;
     while (!stop_.load(std::memory_order_relaxed) && (f = std::fopen(parts_.sim_sensors.c_str(), "rb")) == nullptr) sleep_for_ns(20000000);
     if (f == nullptr) return;
-    unsigned char rec[40];
+    unsigned char rec[48];
     std::size_t have = 0;
     while (!stop_.load(std::memory_order_relaxed)) {
       const std::size_t n = std::fread(rec + have, 1, sizeof rec - have, f);
@@ -696,15 +697,17 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
       have = 0;
       std::int64_t t_ns;
-      float gyro;
+      float gyro, gyro_x, gyro_y;
       std::uint32_t flags;
       double x, y, yaw;
       std::memcpy(&t_ns, rec, 8);
       std::memcpy(&gyro, rec + 8, 4);
       std::memcpy(&flags, rec + 12, 4);
-      std::memcpy(&x, rec + 16, 8);
-      std::memcpy(&y, rec + 24, 8);
-      std::memcpy(&yaw, rec + 32, 8);
+      std::memcpy(&gyro_x, rec + 16, 4);
+      std::memcpy(&gyro_y, rec + 20, 4);
+      std::memcpy(&x, rec + 24, 8);
+      std::memcpy(&y, rec + 32, 8);
+      std::memcpy(&yaw, rec + 40, 8);
       if ((flags & 1u) == 0) {
         ImuMsg m{};
         m.t_ns = t_ns;
@@ -713,7 +716,11 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         m.report_id = 0x02;
         m.accuracy = 3;
         m.count = 3;
+        m.raw[0] = static_cast<std::int16_t>(std::lround(static_cast<double>(gyro_x) * 512.0));
+        m.raw[1] = static_cast<std::int16_t>(std::lround(static_cast<double>(gyro_y) * 512.0));
         m.raw[2] = static_cast<std::int16_t>(std::lround(static_cast<double>(gyro) * 512.0));
+        m.v[0] = static_cast<float>(m.raw[0] / 512.0);
+        m.v[1] = static_cast<float>(m.raw[1] / 512.0);
         m.v[2] = static_cast<float>(m.raw[2] / 512.0);
         imu_samples_.fetch_add(1, std::memory_order_relaxed);
         if (writer_ != nullptr) {

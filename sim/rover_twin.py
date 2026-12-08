@@ -34,6 +34,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import wheel_model  # noqa: E402
 import sonar_faults  # noqa: E402
+import imu_vibration  # noqa: E402
 REPO = HERE.parent
 
 # Nominal electrical parameters; none measured.
@@ -74,9 +75,18 @@ JPEG_QUALITY = 80
 MAX_CATCHUP_S = 0.1
 
 
+# Floor looks that the camera's floor fit tracks as badly as a real floor, tuned with sim/floor_stats.py against the taped legs and the explorer runs of
+# 2026-12-07 (docs/2026-12-07-lab-rehearsal.md "The floor"): a plain carpet (a faint grain), a soft image (blur, a little noise) and a fixed pattern
+# on every frame (dust, vignetting, codec blocks: points the front end tracks as not moving), which is what pulls the fit's forward reading down.
+FLOOR_PRESETS = {
+    "plain-carpet-2026-12-07": dict(carpet_grain=7.0, carpet_repeat=6.0, image_noise=3.0, image_blur=1.0, image_fixed=2.3),
+}
+
+
 class SimSensors:
-    """The twin's gyro (and its true pose) for roverslam, appended to a file as 40-byte little-endian records:
-    int64 boot_ns, float32 gyro_z (rad/s), uint32 flags (bit 0: dropped out, roverslam takes no gyro sample), then
+    """The twin's gyro (and its true pose) for roverslam, appended to a file as 48-byte little-endian records:
+    int64 boot_ns, float32 gyro_z (rad/s), uint32 flags (bit 0: dropped out, roverslam takes no gyro sample), float32 gyro_x and gyro_y
+    (the roll and pitch rates: zero, or the vibration of sim/imu_vibration.py with `vibration`), then
     float64 x, y, yaw of the true pose in the frame of the twin's start (pi/slam/slam_app.hpp sim_sensors_main).
 
     The gyro is the true yaw rate plus what the real hub does, from the real recordings (read-only, 2026-12-06): white
@@ -107,12 +117,16 @@ class SimSensors:
         #          P(burst), burst mean, calm range,  gap kinds: (cumulative probability, low, high)
         "real": (0.73, 0.30, (2.2, 4.4), ((0.69, 0.29, 0.31), (0.84, 0.4, 1.2), (0.90, 1.2, 4.7), (1.0, 6.0, 6.5)), True),
         "worst": (0.73, 0.30, (2.2, 4.4), ((0.55, 0.29, 0.31), (0.70, 0.4, 1.2), (0.75, 1.2, 4.7), (1.0, 6.0, 6.5)), False),
+        # "new-bus": the IMU on its own bus (docs/2026-12-07-imu-own-bus.md): an occasional hub reset of 0.3 s, 0 to 2 of them in the 6 s of pivots of
+        # each of four runs, none at rest: here one in 10 to 50 driven seconds (mean 30), at any drive, never a burst or a long one
+        "new-bus": (0.0, 0.30, (10.0, 50.0), ((1.0, 0.29, 0.31),), False),
     }
     RAMP_PWM = (40.0, 70.0)  # the hazard's power factor: 0 at 40 counts, ((pwm - 40) / 30)^2 up to 1 at 70 (0.16 at 52)
 
-    def __init__(self, path, start, seed=0, noise=0.0026, bias0=0.0005, bias_rw=0.00005, dropout_rate=0.0, gaps="off"):
+    def __init__(self, path, start, seed=0, noise=0.0026, bias0=0.0005, bias_rw=0.00005, dropout_rate=0.0, gaps="off", vibration=False):
         if gaps != "off" and gaps not in self.GAP_MODELS:
-            raise ValueError("gyro gap model %r: off, real or worst" % (gaps,))
+            raise ValueError("gyro gap model %r: off, real, worst or new-bus" % (gaps,))
+        self.vibration = imu_vibration.Vibration(seed) if vibration else None  # the real gyro's shake (sim/imu_vibration.py): off unless asked
         self.gaps = gaps
         self.gap_wait = None  # driven seconds (power-weighted) until the next gap
         self.f = open(path, "wb", buffering=0)
@@ -126,7 +140,8 @@ class SimSensors:
         self.yaw_prev = None
         self.yaw_unwrapped = 0.0
 
-    def step(self, sim_t, boot_ns, x, y, yaw, yaw_rate, pwm):
+    def step(self, sim_t, boot_ns, x, y, yaw, yaw_rate, pwm, speed=0.0, pan_rate=0.0):
+        """One gyro sample when it is due. `speed` (m/s) and `pan_rate` (rad/s) are the TRUE body's and head's, for the vibration."""
         if sim_t < self.next_t:
             return
         dt = max(sim_t - self.last_t, 1e-6)
@@ -142,7 +157,12 @@ class SimSensors:
             elif self.rng.random() < self.dropout_rate * (min(abs(pwm), 150) / 150.0) ** 2 * dt:
                 self.dropout_until = sim_t + self.rng.uniform(0.3, 3.0)
                 flags = 1
-        g = yaw_rate + self.bias + self.rng.gauss(0.0, self.noise)
+        gx = gy = 0.0
+        vz = 0.0
+        if self.vibration is not None:
+            gx, gy, vz = self.vibration.step(dt, pwm, speed, yaw_rate, pan_rate)
+            gx, gy = round(gx * 512.0) / 512.0, round(gy * 512.0) / 512.0
+        g = yaw_rate + vz + self.bias + self.rng.gauss(0.0, self.noise)
         g = round(g * 512.0) / 512.0
         # the pose in the start frame, the yaw continuous
         c, s = math.cos(-self.yaw0), math.sin(-self.yaw0)
@@ -152,7 +172,7 @@ class SimSensors:
             rel_yaw = self.yaw_unwrapped + (rel_yaw - self.yaw_unwrapped + math.pi) % (2 * math.pi) - math.pi
         self.yaw_prev = True
         self.yaw_unwrapped = rel_yaw
-        self.f.write(struct.pack("<qfIddd", boot_ns, g, flags, c * dx - s * dy, s * dx + c * dy, rel_yaw))
+        self.f.write(struct.pack("<qfIffddd", boot_ns, g, flags, gx, gy, c * dx - s * dy, s * dx + c * dy, rel_yaw))
 
     def _gap_flag(self, sim_t, dt, pwm):
         """1 while the hub is away (a gap is on), else 0; a gap that has begun runs its length whatever the wheels do."""
@@ -309,16 +329,21 @@ class Server(ThreadingHTTPServer):
 
 
 class Encoder(threading.Thread):
-    def __init__(self, streams, quality=JPEG_QUALITY, gray=False):
+    def __init__(self, streams, quality=JPEG_QUALITY, gray=False, blur=0.0, noise=0.0, seed=0, fixed=0.0):
         super().__init__(daemon=True)
         self.q: queue.Queue = queue.Queue(maxsize=4)
         self.streams = streams
         self.quality = quality
         self.gray = gray
+        self.blur = blur    # Gaussian blur of the render, sigma in pixels (a lens and a JPEG that are not the renderer's): 0 = none
+        self.noise = noise  # sensor noise added to every pixel, standard deviation in grey levels of 255, fresh each frame: 0 = none
+        self.nrng = np.random.default_rng(seed)
+        self.fixed = fixed  # a fixed pattern added to every frame, standard deviation in grey levels: 0 = none
+        self.pattern = None
 
     def run(self):
         import io
-        from PIL import Image
+        from PIL import Image, ImageFilter
         while True:
             item = self.q.get()
             if item is None:
@@ -326,6 +351,22 @@ class Encoder(threading.Thread):
             name, rgb, ts, boot = item
             buf = io.BytesIO()
             im = Image.fromarray(rgb)
+            if self.blur > 0:
+                im = im.filter(ImageFilter.GaussianBlur(self.blur))
+            if self.noise > 0 or self.fixed > 0:
+                a = np.asarray(im, dtype=np.float32)
+                if self.noise > 0:
+                    a = a + self.nrng.normal(0.0, self.noise, a.shape).astype(np.float32)
+                if self.fixed > 0:
+                    # the same pattern on every frame, whatever the camera sees (sensor dust, vignetting, a codec's blocks): a "feature"
+                    # that does not move with the floor, which the front end tracks as a point of no motion
+                    if self.pattern is None or self.pattern.shape[:2] != a.shape[:2]:
+                        p = np.random.default_rng(1234).normal(0.0, self.fixed, a.shape[:2]).astype(np.float32)
+                        for ax in (0, 1):  # a little smoothing ([1 2 1] / 4 along each axis): dust and blocks are not single pixels
+                            p = (np.roll(p, 1, ax) + 2.0 * p + np.roll(p, -1, ax)) / 4.0
+                        self.pattern = p * (self.fixed / max(float(p.std()), 1e-6))
+                    a = a + (self.pattern if a.ndim == 2 else self.pattern[:, :, None])
+                im = Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
             if self.gray:
                 im = im.convert("L")
             im.save(buf, "JPEG", quality=self.quality)
@@ -378,6 +419,22 @@ def main():
     ap.add_argument("--sonar-graze", type=float, default=None, metavar="DEG",
                     help="with --sonar-faults: the angle off a surface's normal beyond which it does not answer (default %s; 90 = never)"
                          % sonar_faults.GRAZE_DEG)
+    ap.add_argument("--image-blur", type=float, default=0.0, metavar="PX",
+                    help="Gaussian blur of every rendered frame, sigma in pixels (the real lens and JPEG are softer than the renderer; a floor that "
+                         "the front end tracks as badly as the real carpet is tuned with it, docs/2026-12-07-lab-rehearsal.md); 0 = none (default)")
+    ap.add_argument("--image-noise", type=float, default=0.0, metavar="LEVELS",
+                    help="sensor noise: Gaussian, this standard deviation in grey levels (of 255) on every pixel of every frame; 0 = none (default)")
+    ap.add_argument("--carpet-grain", type=float, default=0.0, metavar="LEVELS",
+                    help="worlds with a material named lab_carpet: noise of this standard deviation (grey levels of 255) on every texel of the "
+                         "carpet's texture, the carpet's own speckle; 0 = the file's texture (default)")
+    ap.add_argument("--carpet-repeat", type=float, default=0.0, metavar="R",
+                    help="lab_carpet's texrepeat (both axes), the size of a texel on the floor; 0 = the file's (default)")
+    ap.add_argument("--floor-preset", choices=sorted(FLOOR_PRESETS), default=None,
+                    help="the settings of --carpet-grain, --carpet-repeat, --image-noise, --image-blur and --image-fixed that make the camera's floor "
+                         "fit track about as badly as the real lab carpet did (docs/2026-12-07-lab-rehearsal.md); needs the lab world's material")
+    ap.add_argument("--image-fixed", type=float, default=0.0, metavar="LEVELS",
+                    help="a fixed pattern on every frame (the same on each: sensor dust, vignetting, codec blocks), this standard deviation in grey "
+                         "levels; the front end tracks it as points that do not move with the floor; 0 = none (default)")
     ap.add_argument("--jpeg-gray", action="store_true",
                     help="grey JPEGs (a third the size; roverslam decodes to grey anyway); for test data")
     ap.add_argument("--bus-pose", metavar="ROBOT_ID",
@@ -410,11 +467,18 @@ def main():
     ap.add_argument("--gyro-dropouts", type=float, default=0.0, metavar="PER_S",
                     help="the hub's pauses under motor load (floor-04, floor-06): the rate per second at full power of a "
                          "gyro dropout of 0.3 to 3 s; 0 = none (default). The first guess; --gyro-gaps is the measured one")
-    ap.add_argument("--gyro-gaps", choices=("off", "real", "worst"), default="off",
+    ap.add_argument("--gyro-gaps", choices=("off", "real", "worst", "new-bus"), default="off",
                     help="the hub's gaps as measured in the real floor recordings (SimSensors.GAP_MODELS): real = bursts of 0.3 s restarts and "
                          "now and then 6 s, from a PWM of about 50 up, the gyro away about half of the driven time; worst = at any drive, "
-                         "about 62 percent away (default: off)")
+                         "about 62 percent away; new-bus = the IMU on its own bus since 2026-12-07: a reset of 0.3 s once in about 30 driven "
+                         "seconds (default: off)")
+    ap.add_argument("--gyro-vibration", action="store_true",
+                    help="the real gyro's vibration (sim/imu_vibration.py, docs/2026-12-07-lab-rehearsal.md): band-limited noise on all three axes "
+                         "whose level follows the true body's speed and turn and the drive, quiet at rest and when the body is held; what the IMU "
+                         "rest witness reads. With --sim-sensors (default: off, the twin's gyro has none)")
     args = ap.parse_args()
+    if args.gyro_vibration and not args.sim_sensors:
+        ap.error("--gyro-vibration needs --sim-sensors")
     if args.world:
         wp = HERE / "worlds" / (args.world + ".xml")
         if not wp.exists():
@@ -423,6 +487,12 @@ def main():
         args.model = str(wp)
     if args.bus_pose and os.environ.get("ROBO_NS", "robo") == "robo":
         ap.error("--bus-pose needs ROBO_NS set to a namespace of its own, never the lab's default")
+    if args.floor_preset:
+        for k, v in FLOOR_PRESETS[args.floor_preset].items():
+            if not getattr(args, k):  # an option given on the command line wins
+                setattr(args, k, v)
+    if args.image_blur < 0 or args.image_noise < 0 or args.image_fixed < 0:
+        ap.error("--image-blur and --image-noise are not negative")
     if args.pan_noise < 0 or args.frame_jitter_ms < 0 or args.echo_noise < 0:
         ap.error("the noise knobs are not negative")
     if not 0 <= args.beam_half_angle < 90:
@@ -451,6 +521,19 @@ def main():
         act = model.actuator("act_pan").id
         model.actuator_gainprm[act, 0] = args.pan_kp
         model.actuator_biasprm[act, 1] = -args.pan_kp
+    if args.carpet_grain or args.carpet_repeat:
+        # the floor's look, set at run time (the lab rehearsal's floor is tuned with these: docs/2026-12-07-lab-rehearsal.md)
+        mid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_MATERIAL, "lab_carpet")
+        if mid < 0:
+            sys.exit("--carpet-grain and --carpet-repeat need a world with a material named lab_carpet")
+        if args.carpet_repeat:
+            model.mat_texrepeat[mid] = (args.carpet_repeat, args.carpet_repeat)
+        if args.carpet_grain:
+            tid = int(model.mat_texid[mid][int(mujoco.mjtTextureRole.mjTEXROLE_RGB)])
+            adr, n = int(model.tex_adr[tid]), int(model.tex_width[tid]) * int(model.tex_height[tid]) * int(model.tex_nchannel[tid])
+            base = model.tex_data[adr:adr + n].astype(np.float32)
+            grain = np.random.default_rng(args.seed + 99).normal(0.0, args.carpet_grain, n // int(model.tex_nchannel[tid]))
+            model.tex_data[adr:adr + n] = np.clip(base + np.repeat(grain, int(model.tex_nchannel[tid])), 0, 255).astype(np.uint8)
     data = mujoco.MjData(model)
     jid = {n: model.joint(n) for n in ("root", "wheel_l", "wheel_r", "pan")}
     qadr = {n: j.qposadr[0] for n, j in jid.items()}
@@ -523,7 +606,8 @@ def main():
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
         renderer = mujoco.Renderer(model, render_h, render_w)
-        encoder = Encoder(streams, args.jpeg_quality, args.jpeg_gray)
+        encoder = Encoder(streams, args.jpeg_quality, args.jpeg_gray, args.image_blur, args.image_noise, args.seed,
+                          args.image_fixed)
         encoder.start()
 
     truth_f = None
@@ -533,7 +617,7 @@ def main():
         truth_f.write("boot_ns,sim_t,x,y,yaw,pan_deg,left_pwm,right_pwm\n")
 
     sensors = SimSensors(args.sim_sensors, args.start, args.seed, noise=args.gyro_noise,
-                         dropout_rate=args.gyro_dropouts, gaps=args.gyro_gaps) if args.sim_sensors else None
+                         dropout_rate=args.gyro_dropouts, gaps=args.gyro_gaps, vibration=args.gyro_vibration) if args.sim_sensors else None
 
     print(f"READY pty={slave_path} http={port}", flush=True)
 
@@ -666,7 +750,9 @@ def main():
                     sensors.step(sim_t, time.clock_gettime_ns(time.CLOCK_BOOTTIME) - int((target - sim_t) * 1e9),
                                  float(data.qpos[qa]), float(data.qpos[qa + 1]),
                                  math.atan2(2 * (w_ * qz_ + qx_ * qy_), 1 - 2 * (qy_ * qy_ + qz_ * qz_)),
-                                 float(data.qvel[vadr["root"] + 5]), max(abs(left.value), abs(right.value)))
+                                 float(data.qvel[vadr["root"] + 5]), max(abs(left.value), abs(right.value)),
+                                 speed=math.hypot(float(data.qvel[vadr["root"]]), float(data.qvel[vadr["root"] + 1])),
+                                 pan_rate=float(data.qvel[vadr["pan"]]))
                 while True:
                     n = core.rc_host_tx(rc, txbuf, len(txbuf))
                     if not n:

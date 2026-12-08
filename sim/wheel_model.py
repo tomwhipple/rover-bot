@@ -58,6 +58,10 @@ WHEELS = {
     "equal": Wheels(Side(G_NOMINAL, 0.02 / WHEEL_R), Side(G_NOMINAL, 0.02 / WHEEL_R), 0.0, 0.0, 0.0),
     # fitted on the twin's own physics (sim/twin_replay.py --fit): the deadbands are 0.60 V (left) and 1.04 V (right)
     "carpet-2026-12-07": Wheels(Side(0.1487, 0.591), Side(0.1376, 0.955), 1.964, 0.0007, 0.033),
+    # The same, with the scrub of a steady pivot on the carpet (a caster dragging sideways, the tyres scuffing): the fit above is of pulses and
+    # straight legs and has almost none, so a pivot at the explorer's 0.45 turned 90 to 95 deg/s in the twin where the real rover's explorer
+    # and drive recordings of the day turn 44 to 53 (x-a, x-leg1). The scrub is tuned on the twin's own pivots (docs/2026-12-07-lab-rehearsal.md).
+    "carpet-2026-12-07-pivot": Wheels(Side(0.1487, 0.591), Side(0.1376, 0.955), 1.964, 0.09, 0.033),
 }
 
 # The same recordings fitted on this module's own Plant (sim/fit_wheels.py --fit), which the explorer's host test mirrors in C++

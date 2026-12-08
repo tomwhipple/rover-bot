@@ -12,6 +12,27 @@
 namespace rover {
 namespace slam {
 
+// The rule for simulated sensors (--sim-sensors, --sim-true-pose, --rehearse-real-profile): nullptr when the combination is allowed, else the
+// refusal's text. A real rover must never run on simulated sensors by accident: they are for the twin, whose profile (slam_odom_profile = twin)
+// is the default way in. The rehearsal switch is the explicit other way: the REAL profile on simulated sensors, only with the sensors' file and no
+// real IMU, and never together with the twin's profile (which would say two things at once).
+inline const char* sim_sensors_refusal(bool sensors_file_given, bool true_pose, bool rehearse_real, bool real_imu, const std::string& profile) {
+  if (!sensors_file_given && !true_pose && !rehearse_real) return nullptr;  // nothing simulated
+  if (!sensors_file_given)
+    return "--sim-true-pose and --rehearse-real-profile are for the simulated twin only: they need --sim-sensors FILE";
+  if (real_imu)
+    return "--sim-sensors is for the simulated twin only: it needs --no-imu (a real IMU and a simulated one never share a run)";
+  if (rehearse_real) {
+    if (profile != "rover")
+      return "--rehearse-real-profile runs the REAL rover's odometry profile on the simulated twin only: it needs slam_odom_profile = rover (the default), not twin";
+    return nullptr;
+  }
+  if (profile != "twin")
+    return "--sim-sensors and --sim-true-pose are for the simulated twin only: they need slam_odom_profile = twin in the settings "
+           "(or --rehearse-real-profile for the real profile on simulated sensors)";
+  return nullptr;
+}
+
 inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
   CoreConfig c;
   if (conf.at("slam_odom_profile") == "twin") c.odom = OdomConfig::twin();
