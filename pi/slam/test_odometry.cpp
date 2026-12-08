@@ -126,6 +126,8 @@ struct Rig {
   bool use_camera = true, use_gyro = false, use_far = true, use_floor = true;
   bool still_flag_when_stopped = true;  // report "no motion seen" when the body does not move
   bool known_wheels = true;
+  bool range_on = false;       // a range reading at both ends of every frame, range_now_m, unchanging
+  double range_now_m = 9.99;   // (the firmware's 999 cm: no echo)
   // What the floor fit says about itself, and an error it makes while moving (the real carpet's fit is noise: docs/2026-12-07-false-stuck.md).
   int floor_inliers = 60;
   double floor_quality = 0.9, floor_rms = 0.0, fwd_bias = 0.0;
@@ -166,6 +168,11 @@ struct Rig {
         in.floor_rms_px = floor_rms;
         in.far_valid = use_far;
         in.far_turn_rad = turn + nz.turn * rng.gauss();
+      }
+      if (range_on) {
+        in.range_valid = true;
+        in.range_m = range_now_m;
+        in.range_prev_m = range_now_m;  // (an unchanging reading)
       }
       if (use_gyro) {
         in.gyro_valid = true;
@@ -338,12 +345,15 @@ void test_rest_lock_holds_a_resting_body_under_a_panning_head() {
 // tour_b, docs/2026-12-07-labeller-test-drift.md). With the model's change of the turn rate uncertain by a share of itself (w_step_rel),
 // the gyro is taken in the first frame.
 void test_a_pivot_from_rest_is_not_ahead_of_the_gyro() {
-  for (int step_rel = 0; step_rel < 2; ++step_rel) {
+  // step_rel 0 and 1: the filter before the gyro-first rule (gyro_first off), which the w_step_rel was made for; 2: the gyro-first rule on, no
+  // w_step_rel: the heading is the gyro's from the first frame whatever the model says (docs/2026-12-08-filter-heading.md).
+  for (int step_rel = 0; step_rel < 3; ++step_rel) {
     OdomConfig c = OdomConfig::twin();
     c.gain0 = 0.18;
     c.gain_sigma0 = 0.005;
     c.deadband_sigma0 = 0.01;
-    if (step_rel == 0) c.w_step_rel = 0;
+    c.gyro_first = step_rel == 2;
+    if (step_rel != 1) c.w_step_rel = 0;
     Rig r(c);
     r.p.gl = r.p.gr = 0.03;
     r.use_gyro = true;
@@ -357,7 +367,9 @@ void test_a_pivot_from_rest_is_not_ahead_of_the_gyro() {
       worst = std::fmax(worst, std::fabs(wrap((r.out.heading - h0) - (r.p.th - p0))));
     }
     r.drive(1.0, 0, 0);
-    if (step_rel == 1) {
+    if (step_rel == 2) {
+      check(worst < 0.005, "a pivot from rest: the gyro carries the heading from the first frame, with no w_step_rel (gyro first)", worst, 0.005);
+    } else if (step_rel == 1) {
       check(worst < 0.03, "a pivot from rest: the heading follows the gyro from the first frame (w_step_rel)", worst, 0.03);
       check(std::fabs(wrap((r.out.heading - h0) - (r.p.th - p0))) < 0.03, "and ends where the body does", wrap((r.out.heading - h0) - (r.p.th - p0)), 0);
     } else {
@@ -1123,7 +1135,33 @@ void test_cost() {
 
 }  // namespace
 
+// With no range sensor the firmware reports 999 cm for ever (no echo). An unchanging out-of-window reading must never be evidence of standing still:
+// a rover driven at speed with the camera giving nothing (no fit, no still flag) and the gyro quiet is not called STUCK by the range, whereas
+// the range is only ever a veto (a reading that changes ends STUCK), never the evidence. An in-window unchanging reading is no evidence either
+// (a wall ahead that the rover drives at changes; one that does not is not proof of rest without the camera).
+void test_a_no_echo_range_is_no_evidence_of_rest() {
+  for (int mode = 0; mode < 3; ++mode) {  // 0 no range at all, 1 the no-echo 999 cm, 2 an in-window reading that does not change
+    Rig r;
+    r.use_camera = false;
+    r.use_gyro = true;
+    r.range_on = mode != 0;
+    r.range_now_m = mode == 1 ? 9.99 : 1.0;
+    r.frame(0, 0);
+    r.drive(8.0, 90, 90);
+    check((r.out.flags & kFlagStuck) == 0, "driving with the camera blind: no STUCK from the range alone (none, no echo or unchanging)", mode, 0);
+  }
+  // and the camera still says what it says: a good still fit with the wheels driven is STUCK, the same with range 999 throughout
+  Rig s;
+  s.p.gl = s.p.gr = 0.0;  // the plant does not move
+  s.range_on = true;
+  s.range_now_m = 9.99;
+  s.frame(0, 0);
+  s.drive(4.0, 90, 90);
+  check((s.out.flags & kFlagStuck) != 0, "a rover that does not move, the camera saying so, is STUCK with the range at 999 cm too", 0, 1);
+}
+
 int main() {
+  test_a_no_echo_range_is_no_evidence_of_rest();
   test_motor_model_reaches_target();
   test_prediction_independent_of_state_cuts();
   test_pose_follows_a_drive();

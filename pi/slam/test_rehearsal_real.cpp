@@ -120,7 +120,8 @@ struct Run {
   TileGrid grid{0.05f, 64};
   Rng rng{0x1234567ULL};
   Camera camera = Camera::kPlainCarpet;
-  double panel_x = -1;                  // a soft panel across the room at this x (the plant stops at it, the sonar does not hear it)
+  double gyro_gap_s = 0, gyro_gap_period_s = 0;
+  double panel_x = -1;                // a soft panel across the room at this x (the plant stops at it, the sonar does not hear it)
   // the room, in the filter's frame (its pose starts at the origin, facing +x): 7 x 5 m, the start 0.6 m from the west wall
   double room_x0 = -0.6, room_y0 = -2.0, room_x1 = 6.4, room_y1 = 3.0;
   std::int64_t ms = 0;
@@ -248,7 +249,8 @@ struct Run {
     // the far field (the walls, the shelf, the posters) tracks better than the floor does: 70 % of the frames, to 6 mrad
     in.far_valid = rng.uni() < 0.7;
     in.far_turn_rad = in.far_valid ? frame_turn + 0.006 * rng.gauss() : 0.0;
-    in.gyro_valid = true;
+    // (gyro_gap_period_s > 0: the gyro is away for gyro_gap_s of every period, as when the hub resets: those frames carry no gyro)
+    in.gyro_valid = gyro_gap_period_s <= 0 || std::fmod(static_cast<double>(ms) * 1e-3, gyro_gap_period_s) >= gyro_gap_s;
     in.gyro_turn_rad = frame_turn + gyro_bias * in.dt_s + 1.0e-4 * rng.gauss();
     in.range_valid = false;
     in.imu_valid = true;
@@ -257,9 +259,9 @@ struct Run {
     filter.step(in, &out);
     ++frames;
     if (std::getenv("REHEARSAL_LOG") != nullptr && out.flags != last_flags) {
-      std::fprintf(stderr, "%8.2f   flags %u -> %u  (true v %.3f om %.2f; filter v %.3f w %.2f, floor %d inl %d far %d, used %u gated %u)\n",
+      std::fprintf(stderr, "%8.2f   flags %u -> %u  (true v %.3f om %.2f; filter v %.3f w %.2f, floor %d inl %d far %d, used %u gated %u; sd x %.3f y %.3f th %.3f)\n",
                    static_cast<double>(ms) * 1e-3, last_flags, out.flags, plant.v, plant.om, out.v, out.w, in.floor_valid ? 1 : 0, in.floor_inliers,
-                   in.far_valid ? 1 : 0, out.used, out.gated);
+                   in.far_valid ? 1 : 0, out.used, out.gated, std::sqrt(out.pose_cov[0]), std::sqrt(out.pose_cov[4]), std::sqrt(out.pose_cov[8]));
       last_flags = out.flags;
     }
     if (out.valid) {
@@ -386,8 +388,12 @@ struct OpenResult {
   double gain_l, gain_r;
   bool ended;
 };
-OpenResult run_open(double seconds, Camera cam) {
-  Run r(kCarpetPivot, real_core());
+OpenResult run_open(double seconds, Camera cam, bool gyro_first = true, double gap_s = 0, double gap_period_s = 0) {
+  CoreConfig core = real_core();
+  core.odom.gyro_first = gyro_first;
+  Run r(kCarpetPivot, core);
+  r.gyro_gap_s = gap_s;
+  r.gyro_gap_period_s = gap_period_s;
   r.camera = cam;
   r.start();
   const std::int64_t n = static_cast<std::int64_t>(seconds * 1000);
@@ -444,7 +450,8 @@ int main(int argc, char** argv) {
 
   {
     const CoreConfig c = real_core();
-    check(std::fabs(c.camera.floor_scale - 1.35) < 1e-9, "the real profile: floor scale 1.35", c.camera.floor_scale, 1.35);
+    // (2.1 since #120; this check had gone stale on main. The plant's floor below still reads at the old 1.35 x 0.65 of the distance: not re-fitted here.)
+    check(std::fabs(c.camera.floor_scale - 2.1) < 1e-9, "the real profile: floor scale 2.1", c.camera.floor_scale, 2.1);
     check(c.odom.imu_rest_rms > 0, "the real profile: the IMU rest witness is on", c.odom.imu_rest_rms, 0);
   }
 
@@ -471,6 +478,24 @@ int main(int argc, char** argv) {
   check(open.legs_done >= 3, "poor floor: legs were done", open.legs_done, 3);
   check(open.false_stuck <= 3, "poor floor: the filter does not call a moving rover STUCK (at most 3 frames)", static_cast<double>(open.false_stuck), 3);
   check(open.worst_head < 25.0, "poor floor: the heading estimate stays within 25 deg of the true one", open.worst_head, 25.0);
+  // The gyro first (docs/2026-12-08-filter-heading.md): with a gyro that integrates to the truth the heading is the gyro's, not the filter's blend of it with
+  // a camera whose turns are 2 to 5 times the gyro's in absolute sum (the twin's rehearsal ended 9 to 58 degrees off). The "before" run is the same plant with the rule off.
+  check(open.worst_head < 3.0, "poor floor: the heading follows the gyro (within 3 deg of the true one)", open.worst_head, 3.0);
+  {
+    const OpenResult before = run_open(150.0, Camera::kPlainCarpet, false);
+    std::printf("open room, poor floor, the filter before the gyro-first rule: heading error mean %.1f worst %.1f deg (gyro first: mean %.1f worst %.1f)\n",
+                before.mean_head, before.worst_head, open.mean_head, open.worst_head);
+    // With the gyro away 1.5 s of every 8 (the hub's resets, at a rate far above the real one), the camera and the model carry those stretches: the
+    // heading is no worse than it was before the rule, and (the gyro delivering the rest) within the bound the old filter kept.
+    const OpenResult gaps = run_open(150.0, Camera::kPlainCarpet, true, 1.5, 8.0);
+    const OpenResult gaps_before = run_open(150.0, Camera::kPlainCarpet, false, 1.5, 8.0);
+    std::printf("open room, poor floor, the gyro away 1.5 s of every 8: heading error mean %.1f worst %.1f deg (before the rule: mean %.1f worst %.1f)\n", gaps.mean_head,
+                gaps.worst_head, gaps_before.mean_head, gaps_before.worst_head);
+    check(gaps.worst_head < 25.0, "poor floor, gyro gaps: the heading stays within 25 deg of the true one", gaps.worst_head, 25.0);
+    // (in this plant the model is the better carrier of the gaps and the filter before the rule kept the camera's turns in its turning rate: 5.9 against 7.6 deg
+    // mean error; fusing the camera's turns into the rate on gyro frames, not into the heading, gives 5.6. The bound allows that difference.)
+    check(gaps.mean_head <= gaps_before.mean_head + 2.5, "poor floor, gyro gaps: the heading is within 2.5 deg of what it was before the rule (mean error)", gaps.mean_head, gaps_before.mean_head);
+  }
   // KNOWN FAULT (finding 1 of docs/2026-12-07-lab-rehearsal.md): with the real profile on a floor that fits this badly, the position's sigma
   // passes 1 m on a leg and the pose is called LOST, which ends the run. When it is fixed this line fails: remove the mark.
   known_fault(open.lost_frames == 0 && !open.ended, "poor floor: the pose is never LOST in 150 s of exploring", static_cast<double>(open.lost_frames));
@@ -481,7 +506,9 @@ int main(int argc, char** argv) {
   };
   const Case cases[] = {{"camera shows the standstill", Camera::kPlainCarpet}, {"the floor shows nothing", Camera::kFarOnly}};
   for (const Case& c : cases) {
-    const PanelResult p = run_panel(c.cam, 2.2);
+    // The panel is across the first leg (the explorer's first leg is 1 m ahead): with the heading following the gyro (docs/2026-12-08-filter-heading.md)
+    // the explorer's later legs are not where they were, and a panel 2.2 m out was no longer reached before the pose was called LOST (finding 3).
+    const PanelResult p = run_panel(c.cam, 0.85);
     std::printf("soft panel, %s: first touch at %.1f s, forward drive ended %.1f s after it, highest level %.2f, touches %d, hit back-offs %d, STUCK calls %d, IMU-witness frames %llu\n",
                 c.name, p.first_touch_s, p.stopped_after_s, p.level_max, p.touches, p.hit_backoffs, p.stucks,
                 static_cast<unsigned long long>(p.imu_stuck_frames));

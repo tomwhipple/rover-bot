@@ -48,6 +48,8 @@ const char* const kUsage =
     "  --set KEY=VALUE a setting of /etc/rover.conf for this run (e.g. slam_pan_lag_ms=40, slam_gyro_sign=-1); may repeat\n"
     "  --param K=V     a front-end parameter (FrontEndParams in front_end.hpp: corner_min_eig, fb_px, still_px,\n"
     "                  ransac_tol_px, min_kept, floor_gap_px, far_gap_px, the cell sizes, lk_levels, lk_window); may repeat\n"
+    "  --odom-param K=V an odometry filter setting for this run (OdomConfig: far_sigma, far_turn_rel, far_parallax_per_m, floor_turn_sigma,\n"
+    "                  floor_turn_rel, gyro_sigma, gyro_scale_sigma, bias_sigma0, q_bias, q_w, w_step_rel, floor_left_sigma, track_m); may repeat\n"
     "  --decoder NAME  tj (libturbojpeg) or libjpeg, whichever this build has (default: tj, else libjpeg)\n"
     "  --map OUT       make the sonar map (pi/slam/mapper.hpp) at the filter's pose and write it to the directory OUT:\n"
     "                  tiles/ (one file per tile, see map_files.hpp), map.txt, map.png and path.png (one pixel a cell),\n"
@@ -77,6 +79,46 @@ bool to_double(const char* s, double* out) {
   char* end = nullptr;
   *out = std::strtod(s, &end);
   return end != s && *end == '\0' && *out >= 0;
+}
+
+// "name=value" for one of the odometry filter's settings (rover::slam::OdomConfig, the ones that decide the heading: sigmas, the bias, the
+// gyro-first rule); false when the name or the value is not one. May be negative or zero (to_double refuses negatives).
+bool set_odom_param(rover::slam::OdomConfig* c, const std::string& kv) {
+  const std::size_t eq = kv.find('=');
+  if (eq == std::string::npos) return false;
+  const std::string k = kv.substr(0, eq);
+  char* end = nullptr;
+  const double d = std::strtod(kv.c_str() + eq + 1, &end);
+  if (end == kv.c_str() + eq + 1 || *end != '\0') return false;
+  struct Entry {
+    const char* name;
+    double* p;
+  };
+  const Entry table[] = {
+      {"far_sigma", &c->far_sigma},
+      {"far_turn_rel", &c->far_turn_rel},
+      {"far_parallax_per_m", &c->far_parallax_per_m},
+      {"floor_turn_sigma", &c->floor_turn_sigma},
+      {"floor_turn_rel", &c->floor_turn_rel},
+      {"gyro_sigma", &c->gyro_sigma},
+      {"gyro_scale_sigma", &c->gyro_scale_sigma},
+      {"bias_sigma0", &c->bias_sigma0},
+      {"q_bias", &c->q_bias},
+      {"q_w", &c->q_w},
+      {"w_step_rel", &c->w_step_rel},
+      {"floor_left_sigma", &c->floor_left_sigma},
+      {"track_m", &c->track_m},
+  };
+  if (k == "gyro_first" || k == "gyro_first_fuse") {
+    (k == "gyro_first" ? c->gyro_first : c->gyro_first_fuse) = d != 0.0;
+    return true;
+  }
+  for (const Entry& e : table)
+    if (k == e.name) {
+      *e.p = d;
+      return true;
+    }
+  return false;
 }
 
 // "name=value" for one of the front end's parameters (rover::slam::FrontEndParams); false when the name
@@ -204,7 +246,7 @@ int main(int argc, char** argv) {
   bool true_pose = false, stations_on = false, keyframes_on = false, floor_on = false;
   std::string floor_overlay_dir, range_csv;
   int floor_every = 1;
-  std::vector<std::string> map_params, station_params, floor_params;
+  std::vector<std::string> map_params, station_params, floor_params, odom_params;
   bool timing = false;
   rover::slam::FrontEndParams front;
   std::vector<std::pair<std::string, std::string>> overrides;
@@ -293,6 +335,14 @@ int main(int argc, char** argv) {
         return 2;
       }
       map_params.emplace_back(v);
+    } else if (a == "--odom-param") {
+      v = val();
+      rover::slam::OdomConfig probe;
+      if (v == nullptr || !set_odom_param(&probe, v)) {
+        std::fputs(kUsage, stderr);
+        return 2;
+      }
+      odom_params.emplace_back(v);
     } else if (a == "--param") {
       v = val();
       if (v == nullptr || !set_param(&front, v)) {
@@ -326,6 +376,7 @@ int main(int argc, char** argv) {
 
   ReplayOptions opt;
   opt.core = core_config_from(conf);
+  for (const std::string& kv : odom_params) set_odom_param(&opt.core.odom, kv);  // (validated above)
   opt.front = front;
   opt.threads = threads >= 0 ? threads : std::stoi(conf.at("slam_cv_threads"));
   opt.timing = timing;
