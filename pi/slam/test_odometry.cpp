@@ -935,6 +935,131 @@ void test_stuck_needs_positive_evidence() {
   check(t_old_noise > 0, "(and on the noise)", t_old_noise, 1.0);
 }
 
+// ---- the IMU's rest witness (docs/2026-12-07-imu-motion-witness.md) ----
+
+// A rover whose camera has nothing to say (fits of 9 inliers, quality 0.2: no evidence of rest or of motion), the wheels driven at 90/90 for
+// `seconds` with the body not moving, and the IMU's band reading rms_of(t) (t: seconds since the drive began; a negative value is a window that was
+// not whole). Returns when STUCK was raised (-1: never); *by_imu says the witness raised it.
+template <class F>
+double imu_run(const OdomConfig& c, double seconds, F rms_of, bool* by_imu = nullptr) {
+  Rig r(c);
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.p.stuck = true;
+  double raised = -1;
+  for (int i = 0; i < static_cast<int>(seconds / r.dt); ++i) {
+    const double t = (i + 1) * r.dt;
+    OdomIn in = r.input(90, 90);
+    in.have_prev = true;
+    in.floor_valid = true;
+    in.floor_fwd_m = 0.003 * r.rng.gauss();
+    in.floor_inliers = 9;
+    in.floor_quality = 0.2;
+    in.floor_rms_px = 0.3;
+    in.floor_calibrated = true;
+    in.gyro_valid = true;
+    in.gyro_turn_rad = 0.0;
+    const double rms = rms_of(t);
+    in.imu_valid = rms >= 0;
+    in.imu_rms = rms >= 0 ? rms : 0.0;
+    r.f.step(in, &r.out);
+    r.t += static_cast<std::int64_t>(r.dt * 1e9);
+    if ((r.out.flags & kFlagStuck) && raised < 0) {
+      raised = t;
+      if (by_imu != nullptr) *by_imu = r.out.imu_stuck;
+    }
+  }
+  return raised;
+}
+
+void test_imu_rest_witness() {
+  const OdomConfig c = rover_rules();
+  // The wheels strain for the first 1.2 s (a loud band), then nothing moves and the band is quiet: STUCK once the wheels have been driven for 1.5 s
+  // and the band quiet for a second (the window is half a second long, so the first quiet frames still hold the strain: the count starts late).
+  bool by_imu = false;
+  const double t_stall = imu_run(c, 6.0, [](double t) { return t < 1.2 ? 0.03 : 0.0025; }, &by_imu);
+  check(t_stall >= 2.2 && t_stall < 2.6 && by_imu, "a quiet band for a second after the strain: STUCK, by the IMU", t_stall, 2.3);
+  // Quiet from the first frame (no strain at all: wheels in the air): not before the wheels have been driven for 1.5 s.
+  const double t_air = imu_run(c, 4.0, [](double) { return 0.002; }, &by_imu);
+  check(t_air >= 1.4 && t_air < 1.8, "a quiet band from the start: not before 1.5 s of drive", t_air, 1.5);
+  // The same stall with the witness off (the twin profile, or slam_imu_rest_mrads = 0): the noisy camera never says it.
+  OdomConfig off = c;
+  off.imu_rest_rms = 0;
+  check(imu_run(off, 8.0, [](double t) { return t < 1.2 ? 0.03 : 0.0025; }) < 0, "witness off: a noisy camera raises nothing", 0, 0);
+  check(OdomConfig::twin().imu_rest_rms == 0, "the twin profile has the witness off", OdomConfig::twin().imu_rest_rms, 0);
+  // A creeping rover (the weakest creep window read 0.014): never quiet, however long.
+  check(imu_run(c, 8.0, [](double) { return 0.014; }) < 0, "a creep's band (0.014) is not quiet", 0, 0);
+  check(imu_run(c, 8.0, [](double) { return 0.06; }) < 0, "a cruise's band is not quiet", 0, 0);
+  // A carpet start: the wheels strain for 0.9 s, quiet, then the rover breaks away and rocks: the count was under a second and starts again.
+  check(imu_run(c, 6.0, [](double t) { return t < 0.4 ? 0.03 : (t < 1.3 ? 0.003 : 0.05); }) < 0, "a start that breaks away after 0.9 s of strain is not STUCK", 0, 0);
+  // IMU dropouts: windows that are not whole every 0.8 s keep the count under a second.
+  check(imu_run(c, 8.0, [](double t) { return std::fmod(t, 0.8) < 0.15 ? -1.0 : 0.002; }) < 0, "a window that is not whole breaks the count", 0, 0);
+  // No IMU at all (never a valid window): nothing changes.
+  check(imu_run(c, 8.0, [](double) { return -1.0; }) < 0, "no IMU window, no STUCK", 0, 0);
+}
+
+void test_imu_rest_ends_and_is_outvoted() {
+  const OdomConfig c = rover_rules();
+  // Raised by the IMU, ended by the band's return (twice 0.008 on two frames); the camera's scattered noise frames do not end it.
+  Rig r(c);
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.p.stuck = true;
+  double t = 0;
+  bool raised = false, ended_by_noise = false;
+  double band = 0.0025;
+  for (int i = 0; i < 160; ++i) {
+    t = (i + 1) * r.dt;
+    OdomIn in = r.input(90, 90);
+    in.have_prev = true;
+    in.floor_valid = true;
+    in.floor_fwd_m = 0.01 * r.rng.gauss();  // noise of 10 mm a frame: far over the still limit, a "moving" frame about half the time
+    in.floor_inliers = 9;
+    in.floor_quality = 0.2;
+    in.floor_rms_px = 0.3;
+    in.floor_calibrated = true;
+    in.gyro_valid = true;
+    in.imu_valid = true;
+    in.imu_rms = t < 1.2 ? 0.03 : band;
+    if (t > 8.0) in.imu_rms = 0.05;  // the rover is pushed free: the band is back
+    r.f.step(in, &r.out);
+    r.t += static_cast<std::int64_t>(r.dt * 1e9);
+    if (r.out.flags & kFlagStuck) raised = true;
+    else if (raised && t < 8.0) ended_by_noise = true;
+    if (t > 8.4) break;
+  }
+  check(raised, "(the noisy camera, quiet band: STUCK)", 0, 1);
+  check(!ended_by_noise, "the camera's noise frames do not end the IMU's STUCK", 0, 0);
+  check(!(r.out.flags & kFlagStuck), "the band's return ends it", r.out.flags, 0);
+
+  // A good fit that reads the body moving outvotes the witness: no STUCK, however quiet the band, and it ends one raised.
+  Rig q(c);
+  q.use_gyro = true;
+  q.frame(0, 0);
+  q.drive(1.0, 0, 0);
+  q.p.stuck = true;
+  bool any = false;
+  for (int i = 0; i < 120; ++i) {
+    OdomIn in = q.input(90, 90);
+    in.have_prev = true;
+    in.floor_valid = true;
+    in.floor_fwd_m = 0.01;  // 0.15 m/s on a good fit
+    in.floor_inliers = 60;
+    in.floor_quality = 0.9;
+    in.floor_rms_px = 0.1;
+    in.floor_calibrated = true;
+    in.gyro_valid = true;
+    in.imu_valid = true;
+    in.imu_rms = 0.002;
+    q.f.step(in, &q.out);
+    q.t += static_cast<std::int64_t>(q.dt * 1e9);
+    if (q.out.flags & kFlagStuck) any = true;
+  }
+  check(!any, "a good fit reading motion outvotes a quiet band", 0, 0);
+}
+
 void test_numerics() {
   // A long noisy drive with turns, gaps and outliers: no NaN, the covariance stays a covariance.
   Rig r;
@@ -1020,6 +1145,8 @@ int main() {
   test_forward_measurement_rules();
   test_the_gate_does_not_open_on_uncertainty();
   test_stuck_needs_positive_evidence();
+  test_imu_rest_witness();
+  test_imu_rest_ends_and_is_outvoted();
   test_numerics();
   test_no_allocation();
   test_cost();

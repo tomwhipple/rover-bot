@@ -28,6 +28,7 @@
 #include "attitude.hpp"
 #include "body_inputs.hpp"
 #include "frame_result.hpp"
+#include "imu_witness.hpp"
 #include "messages.hpp"
 #include "state_decode.hpp"
 
@@ -200,6 +201,9 @@ class Core {
   Core(const CoreConfig& cfg, ImageTracker* tracker, ResultSink* sink)
       : cfg_(cfg), tracker_(tracker), sink_(sink), odom_(cfg.odom) {
     gyro_.configure(cfg.gyro_sign, cfg.gyro_gap_ns);
+    ImuWitnessConfig w;
+    w.gap_ns = cfg.gyro_gap_ns;
+    witness_.configure(w);
   }
 
   // A clock for timing the odometry step (the library has none of its own); without one it is not timed.
@@ -256,6 +260,7 @@ class Core {
       const std::uint64_t before = gyro_.refused();
       gyro_.add_sample(s.t_ns, static_cast<double>(s.v[2]));  // the IMU's up axis is +Z
       r_.gyro_refused += gyro_.refused() - before;
+      witness_.add_gyro(s.t_ns, static_cast<double>(s.v[0]), static_cast<double>(s.v[1]), static_cast<double>(s.v[2]));  // the rest witness reads all three axes
     }
     advance(s.t_ns);
   }
@@ -263,6 +268,7 @@ class Core {
   void on_imu_restart(const ImuRestartIn& e) {
     ++r_.imu_restarts;
     gyro_.add_restart(e.t_ns);
+    witness_.add_restart(e.t_ns);
     advance(e.t_ns);
   }
 
@@ -422,6 +428,7 @@ class Core {
     }
     in.gyro_valid = r.gyro_valid;
     in.gyro_turn_rad = r.gyro_turn_rad;
+    in.imu_valid = cfg_.odom.imu_rest_rms > 0 && witness_.rms_at(r.t_ns, &in.imu_rms);
     in.range_valid = r.range_valid && prev_range_valid_;
     in.range_m = r.range_cm * 0.01;
     in.range_prev_m = prev_range_cm_ * 0.01;
@@ -505,6 +512,7 @@ class Core {
   ImageTracker* tracker_;
   ResultSink* sink_;
   GyroIntegrator gyro_;
+  ImuWitness witness_;
   BusHistory bus_;
   OdometryFilter odom_;
   ClockFn clock_ = nullptr;

@@ -37,6 +37,12 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
     c.odom.gain_band_ratio = std::stod(conf.at("slam_wheel_gain_band_permille")) / 1000.0;
     c.odom.gain_right_ratio = std::stod(conf.at("slam_wheel_gain_right_permille")) / 1000.0;
   }
+  // The IMU's rest witness: the real gyro's vibration, which the twin has none of (its profile keeps the witness off).
+  if (conf.at("slam_odom_profile") != "twin") {
+    c.odom.imu_rest_rms = std::stod(conf.at("slam_imu_rest_mrads")) / 1000.0;
+    c.odom.imu_rest_release_rms = 2.0 * c.odom.imu_rest_rms;
+    c.odom.imu_rest_quiet_s = std::stod(conf.at("slam_imu_rest_quiet_ms")) / 1000.0;
+  }
   if (conf.at("slam_cam_mount") == "pan") {
     PanMount& m = c.camera.mount;
     c.camera.mounted = true;

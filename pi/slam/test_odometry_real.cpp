@@ -56,6 +56,8 @@ const std::string& data_dir() {
 
 bool g_mounted = false;  // the clips again with the camera on its head's tilted axis (slam_cam_mount = pan)
 bool g_legacy = false;   // the filter as it was before docs/2026-12-07-false-stuck.md: the gains learn anywhere, the noisy fit is believed, STUCK on a single frame
+bool g_blind = false;    // a camera with nothing to say for STUCK: no fit is good enough to be evidence (stuck_min_inliers 1000), the real frames otherwise
+bool g_imu_off = false;  // the IMU's rest witness off (slam_imu_rest_mrads = 0)
 
 bool run_clip(GreyDecoder* dec, const char* name, std::vector<FrameResult>* res) {
   ReplayOptions opt;
@@ -73,6 +75,8 @@ bool run_clip(GreyDecoder* dec, const char* name, std::vector<FrameResult>* res)
     o.gain0 = 0.07;
     o.gain_right_ratio = 1.0;
   }
+  if (g_blind) opt.core.odom.stuck_min_inliers = 1000;
+  if (g_imu_off) opt.core.odom.imu_rest_rms = 0;
   VectorSink keep;
   const ReplayResult r = replay_recording(data_dir() + "/" + name, opt, &keep);
   if (!r.ok) {
@@ -206,6 +210,75 @@ void run_x_a(GreyDecoder& dec) {
   g_legacy = false;
 }
 
+// The IMU's rest witness on real clips (docs/2026-12-07-imu-motion-witness.md). "Blind" is a camera that gives no evidence of rest (no fit is good
+// enough: stuck_min_inliers 1000): the real frames still run through the front end and the rest of the filter, as on a floor the camera cannot
+// use. The clips:
+//   * real-stall-imu (floor-03 97.5 to 105.5 s): PWM 52 on the carpet from 98.5 s, the rover did not move (owner, lab camera), the head sweeping.
+//     The camera rule raises STUCK 1.7 s after the drive; blind, the IMU's rule raises it (the hub resets at the motor start: no samples from 100 to
+//     101 s, so the quiet count starts at 101.4 s); with the witness off too, nothing does.
+//   * real-x-a-creep (x-a 24.7 to 28.9 s): the creep at 3 to 5 cm/s: not STUCK by the IMU, the camera blind or not.
+//   * real-starts-low (starts-fwd-rev-01 3.4 to 8.4 s): 1 s pulses at PWM 38 forward and 38 back: the rover does not move and the drive is
+//     short of the witness's 1.5 s: it raises nothing. real-pulses (floor-03: 0.35 s pivots), real-start-035 (floor-05: a carpet start that
+//     moves), real-tape-leg6/7 (taped straight legs at cruise): not STUCK by the IMU, blind or not.
+void run_imu_witness(GreyDecoder& dec) {
+  struct Out {
+    double t_drive = -1, t_stuck = -1, max_quiet = 0;
+    int stuck = 0, imu_stuck = 0, after = 0, after_stuck = 0;
+    bool ok = false;
+  };
+  const auto run = [&dec](const char* clip, bool blind, bool imu_off) {
+    g_blind = blind;
+    g_imu_off = imu_off;
+    std::vector<FrameResult> res;
+    Out o;
+    if (run_clip(&dec, clip, &res)) {
+      o.ok = true;
+      for (const FrameResult& f : res) {
+        const double t = static_cast<double>(f.t_ns) / 1e9;
+        if (o.t_drive < 0 && f.odom.driven) o.t_drive = t;
+        if (f.odom.flags & kFlagStuck) {
+          ++o.stuck;
+          if (o.t_stuck < 0) o.t_stuck = t;
+        }
+        if (f.odom.imu_stuck) ++o.imu_stuck;
+        o.max_quiet = std::max(o.max_quiet, f.odom.imu_quiet_s);
+        if (o.t_stuck >= 0) {
+          ++o.after;
+          if (f.odom.flags & kFlagStuck) ++o.after_stuck;
+        }
+      }
+    }
+    g_blind = g_imu_off = false;
+    return o;
+  };
+  const Out cam = run("real-stall-imu", false, false);
+  const Out blind = run("real-stall-imu", true, false);
+  const Out none = run("real-stall-imu", true, true);
+  std::printf("real-stall-imu camera: STUCK %.2f s after the drive (IMU raised %d frames); blind: STUCK %.2f s after the drive, %d frames, by the IMU on %d; blind and witness off: %d frames\n",
+              cam.t_stuck - cam.t_drive, cam.imu_stuck, blind.t_stuck - blind.t_drive, blind.stuck, blind.imu_stuck, none.stuck);
+  check(cam.ok && cam.t_stuck >= 0 && cam.t_stuck - cam.t_drive <= 2.0, "stall: the camera's rule still raises STUCK within 2 s", cam.t_stuck - cam.t_drive, 2.0);
+  check(cam.imu_stuck == 0, "stall: and the IMU does not claim it", cam.imu_stuck, 0);
+  check(blind.t_stuck >= 0, "stall, blind camera: the IMU's witness raises STUCK", blind.t_stuck, 0);
+  check(blind.t_stuck - blind.t_drive >= 2.0, "stall, blind camera: not within 2 s of the drive (the strain of a carpet start is not rest)", blind.t_stuck - blind.t_drive, 2.0);
+  check(blind.t_stuck - blind.t_drive <= 5.5, "stall, blind camera: within 5.5 s of the drive", blind.t_stuck - blind.t_drive, 5.5);
+  check(blind.imu_stuck > 0 && blind.after > 0 && blind.after_stuck == blind.after, "stall, blind camera: raised by the IMU and held to the end of the clip", blind.after_stuck, blind.after);
+  check(none.ok && none.stuck == 0, "stall, blind camera and witness off: nothing raises STUCK (the gap this closes)", none.stuck, 0);
+
+  const Out creep = run("real-x-a-creep", true, false);
+  const Out creep_cam = run("real-x-a-creep", false, false);
+  std::printf("real-x-a-creep blind: STUCK %d frames, longest IMU quiet %.2f s; with the camera: STUCK %d frames\n", creep.stuck, creep.max_quiet, creep_cam.stuck);
+  check(creep.ok && creep.stuck == 0 && creep_cam.stuck == 0, "x-a creep: not STUCK, the camera blind or not", creep.stuck, 0);
+  check(creep.max_quiet < 0.3, "x-a creep: the band is never quiet for long", creep.max_quiet, 0.3);
+
+  for (const char* clip : {"real-starts-low", "real-pulses", "real-start-035", "real-tape-leg6", "real-tape-leg7"}) {
+    const Out a = run(clip, true, false);
+    const Out b = run(clip, false, false);
+    std::printf("%-16s blind: IMU raised STUCK on %d frames (longest quiet %.2f s); with the camera: %d STUCK frames, %d by the IMU\n", clip, a.imu_stuck, a.max_quiet, b.stuck,
+                b.imu_stuck);
+    check(a.ok && b.ok && a.imu_stuck == 0 && b.imu_stuck == 0, "the IMU raises nothing on this clip", a.imu_stuck + b.imu_stuck, 0);
+  }
+}
+
 void run_clips(GreyDecoder& dec) {
   std::vector<FrameResult> res;
 
@@ -294,6 +367,7 @@ int main() {
   }
   run_tape(&dec);
   run_x_a(dec);
+  run_imu_witness(dec);
   std::puts("the shipped defaults (slam_cam_mount = level):");
   run_clips(dec);
   std::puts("the camera on its tilted pan axis (slam_cam_mount = pan):");

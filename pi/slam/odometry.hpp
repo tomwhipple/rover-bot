@@ -77,7 +77,10 @@
 // the gyro still and the sonar not changing, for stuck_time_s of such frames. While the head sweeps a frame is no evidence either way (the floor fit
 // carries the head's rotation with a scatter of 6 mm a frame, more than a creep): the count holds, and the
 // gyro and the sonar can still end it; the evidence is the quiet frames between sweep strokes. It ends when
-// the camera sees motion on two frames or the wheels have been off for a second. SLIP: the floor's forward motion under slip_ratio of
+// the camera sees motion on two frames or the wheels have been off for a second. The IMU's rest witness (the
+// gyro's 1.5 to 6 Hz band quiet for imu_rest_quiet_s with the wheels driven for imu_rest_drive_s, OdomIn::imu_rms,
+// docs/2026-12-07-imu-motion-witness.md) is a second way to raise it, for a camera that has nothing to say; what it
+// raises is ended only by the band's return or by a good fit that reads motion. SLIP: the floor's forward motion under slip_ratio of
 // what the model, before it learns from this frame, said, for three frames (not stuck); the noise on the
 // speed and gains is raised while it lasts. VISION_LOST: no camera measurement for eight frames.
 // LOST: the pose's standard deviation is over a metre or the heading's over 0.5 rad. Each change of
@@ -246,6 +249,21 @@ struct OdomConfig {
   double stuck_sonar_still_m = 0.02;
   double stuck_sonar_other_m = 0.08;     // a jump over this is another object, not a change the stuck rover would see
   double stuck_release_off_s = 1.0;
+  // THE IMU'S REST WITNESS (docs/2026-12-07-imu-motion-witness.md, pi/slam/imu_witness.hpp): one more piece of positive evidence for STUCK, one that
+  // does not depend on what the camera sees. The input is the gyro's 1.5 to 6 Hz band rms over the last 0.5 s (OdomIn::imu_rms). On the carpet a
+  // rover that rolls rocks in that band: creep at 3 to 5 cm/s 0.014 to 0.12 rad/s (floor-02/03/05, x-a), cruise 0.06 to 0.25, pivots 0.015 to 0.25, and
+  // not one of 330 valid moving windows (14 train and 36 held-out runs) was under 0.008; wheels driven against the carpet with nothing moving read 0.002 to
+  // 0.003 once the first second of strain is over (floor-03, 10 s), wheels in the air the same, a rover at rest 0.000. STUCK from this needs the
+  // wheels driven for imu_rest_drive_s (the breakaway's strain is not rest: carpet starts take up to a second, 0.8 s measured, and the onset's
+  // own jolt keeps the band loud for 1.2 s on floor-03) and the band quiet on every window for imu_rest_quiet_s, with the gyro turn and the sonar
+  // still; a window that is not whole (the IMU's dropouts) breaks the count. A good floor fit that says the body moves (over stuck_floor_speed)
+  // outvotes it, and ends the IMU's STUCK on two frames; the band over imu_rest_release_rms (twice the threshold) on two frames ends it too. It
+  // never moves the pose: it only raises the flag that zeroes v and w with stuck_v_sigma. 0 imu_rest_rms = off (the twin: its gyro has no
+  // vibration, so a moving twin reads quiet; and every caller that gives no IMU window, which never has a valid one).
+  double imu_rest_rms = 0.008;          // rad/s: the band is "quiet" under this (a quarter of the weakest creep window, 3 to 4 times the stall's floor)
+  double imu_rest_release_rms = 0.016;
+  double imu_rest_quiet_s = 1.0;        // quiet on every frame for this long
+  double imu_rest_drive_s = 1.5;        // with the wheels driven for this long
   double slip_ratio = 0.6;
   int slip_frames = 3;
   double slip_release_ratio = 0.8;
@@ -282,6 +300,7 @@ struct OdomConfig {
     c.gain_rules = false;
     c.fwd_min_inliers = 0;
     c.slip_min_inliers = 0;
+    c.imu_rest_rms = 0.0;  // the twin's gyro has no vibration: a moving twin would read quiet
     return c;
   }
 };
@@ -321,6 +340,8 @@ struct OdomIn {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double gyro_turn_rad = 0;
   bool range_valid = false;   // a reading at both ends of the interval
   double range_m = 0, range_prev_m = 0;
+  bool imu_valid = false;     // the gyro's band rms over the half second up to this frame is whole (imu_witness.hpp); false: no evidence
+  double imu_rms = 0;         // rad/s, 1.5 to 6 Hz, the three axes together
 };
 
 struct OdomOut {  // NOLINT(clang-analyzer-optin.performance.Padding)
@@ -336,8 +357,11 @@ struct OdomOut {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double meas_v = 0;        // the floor's forward motion over dt, when one was used
   double slip_ratio = 0;    // meas_v / pred_v while both are over slip_min_speed, else 0
   double stuck_s = 0;       // how long the stuck conditions have held
+  double imu_rms = 0;       // OdomIn::imu_rms when it was valid (else 0)
+  double imu_quiet_s = 0;   // how long the IMU's band has been quiet with the wheels driven (the witness's count)
   std::uint32_t flags = 0, events = 0, used = 0, gated = 0;
   bool driven = false;
+  bool imu_stuck = false;   // the STUCK flag was raised by the IMU's witness (and is held by it)
 };
 
 class OdometryFilter {
@@ -369,6 +393,9 @@ class OdometryFilter {
     flags_ = 0;
     stuck_s_ = off_s_ = steady_s_ = prev_model_v_ = drive_s_ = rest_s_ = 0;
     moving_frames_ = slip_frames_ = slip_ok_frames_ = vision_missing_ = steady_ = 0;
+    imu_quiet_s_ = 0;
+    strong_frames_ = loud_frames_ = 0;
+    strong_motion_ = imu_stuck_ = false;
     for (int i = 0; i < kMeasCount; ++i) refused_[i] = 0;
     learn_s_ = 0;
     pivot_s_ = 1e9;
@@ -428,6 +455,7 @@ class OdometryFilter {
                             std::fabs(in.floor_fwd_m) < cfg_.stuck_floor_speed * dt &&
                             std::fabs(in.floor_turn_rad) < cfg_.stuck_floor_turn * dt);
     nearly_still_ = fit_still_;
+    strong_motion_ = false;
     if (cfg_.stuck_min_inliers > 0) {
       // Positive evidence only: the front end's "nothing moved", or good fits (with the head quiet) whose mean motion is nil.
       good_age_s_ += dt;
@@ -440,6 +468,8 @@ class OdometryFilter {
         good_head_ = (good_head_ + 1) % kGoodMax;
         if (n_good_ < kGoodMax) ++n_good_;
         good_age_s_ = 0;
+        // A good fit that reads the body moving: the camera's say outranks the IMU's quiet (the witness only adds to the evidence of rest).
+        strong_motion_ = !turning_gyro && std::fabs(in.floor_fwd_m) > cfg_.stuck_floor_speed * dt;
         if (n_good_ >= cfg_.stuck_mean_frames) {
           double sf = 0, st = 0;
           for (int i = 0; i < n_good_; ++i) sf += good_fwd_[i], st += good_dt_[i];
@@ -969,17 +999,36 @@ class OdometryFilter {
     } else if (driven_ && gyro_still && sonar_still && head_moving_ && !turning_gyro_) {
       if (flags_ & kFlagStuck) stuck_s_ += dt;
     } else if (!(flags_ & kFlagStuck)) stuck_s_ = driven_ ? std::fmax(0.0, stuck_s_ - cfg_.stuck_decay * dt) : 0.0;
+    // The IMU's witness: the gyro's band quiet on every frame (the window whole), the wheels driven, the gyro turn and the sonar still, no good
+    // fit reading the body moving. A frame that breaks any of that restarts the count; the count is not touched when the witness is off.
+    const bool imu_on = cfg_.imu_rest_rms > 0;
+    if (imu_on) {
+      const bool quiet = driven_ && in.imu_valid && in.imu_rms < cfg_.imu_rest_rms && gyro_still && sonar_still && !strong_motion_;
+      imu_quiet_s_ = quiet ? imu_quiet_s_ + dt : 0.0;
+    }
     if (!(flags_ & kFlagStuck)) {
-      if (stuck_s_ >= cfg_.stuck_time_s && drive_s_ >= cfg_.stuck_drive_s) flags_ |= kFlagStuck;
+      if (stuck_s_ >= cfg_.stuck_time_s && drive_s_ >= cfg_.stuck_drive_s) {
+        flags_ |= kFlagStuck;
+        imu_stuck_ = false;
+      } else if (imu_on && imu_quiet_s_ >= cfg_.imu_rest_quiet_s && drive_s_ >= cfg_.imu_rest_drive_s) {
+        flags_ |= kFlagStuck;
+        imu_stuck_ = true;
+      }
     } else {
       const bool moving = in.have_prev && !fit_still_ && !head_moving_ && (in.floor_valid || in.far_valid);
       moving_frames_ = moving ? moving_frames_ + 1 : 0;
+      strong_frames_ = strong_motion_ ? strong_frames_ + 1 : 0;
+      loud_frames_ = (imu_on && in.imu_valid && in.imu_rms >= cfg_.imu_rest_release_rms) ? loud_frames_ + 1 : 0;
       off_s_ = driven_ ? 0.0 : off_s_ + dt;
-      if (moving_frames_ >= 2 || off_s_ >= cfg_.stuck_release_off_s) {
+      // What the IMU raised only the IMU or a good fit can end: the camera's scattered frames (the noise that this witness is for) cannot.
+      const bool camera_ends = imu_stuck_ ? strong_frames_ >= 2 : moving_frames_ >= 2;
+      if (camera_ends || (imu_stuck_ && loud_frames_ >= 2) || off_s_ >= cfg_.stuck_release_off_s) {
         flags_ &= ~kFlagStuck;
         stuck_s_ = 0;
         off_s_ = 0;
-        moving_frames_ = 0;
+        moving_frames_ = strong_frames_ = loud_frames_ = 0;
+        imu_stuck_ = false;
+        imu_quiet_s_ = 0;
       }
     }
     // SLIP: the floor moved less than the model expected, over a few frames, but it moved
@@ -1033,6 +1082,9 @@ class OdometryFilter {
     o->meas_v = meas_v_;
     o->slip_ratio = ratio_;
     o->stuck_s = stuck_s_;
+    o->imu_rms = in.imu_valid ? in.imu_rms : 0.0;
+    o->imu_quiet_s = imu_quiet_s_;
+    o->imu_stuck = imu_stuck_ && (flags_ & kFlagStuck) != 0;
     o->flags = flags_;
     o->events = events_;
     o->used = used_;
@@ -1055,6 +1107,10 @@ class OdometryFilter {
   double pred_v_ = 0, model_v_ = 0, meas_v_ = 0, ratio_ = 0;
   double stuck_s_ = 0, off_s_ = 0, steady_s_ = 0, prev_model_v_ = 0;
   int moving_frames_ = 0, slip_frames_ = 0, slip_ok_frames_ = 0, vision_missing_ = 0, steady_ = 0;
+  // The IMU's rest witness (see OdomConfig::imu_rest_rms).
+  double imu_quiet_s_ = 0;
+  int strong_frames_ = 0, loud_frames_ = 0;
+  bool strong_motion_ = false, imu_stuck_ = false;
   int refused_[kMeasCount];
   std::uint64_t resets_ = 0;
   // The gains' learning rule and STUCK's evidence.
