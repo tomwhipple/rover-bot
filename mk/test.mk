@@ -147,6 +147,7 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	@build/test/test_planner_accept
 	@build/test/test_explorer
 	@build/test/test_explorer_camera
+	@build/test/test_range_sensor
 	@build/test/test_map_store
 	@build/test/test_map_store_accept
 	@build/test/test_station
@@ -191,7 +192,7 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	            slam_wheel_gain_milli=20 slam_wheel_gain_milli=300 slam_wheel_gain_band_permille=1000 slam_wheel_gain_band_permille=5000 \
 	            slam_wheel_gain_right_permille=500 slam_wheel_gain_right_permille=2000 slam_record_dir= slam_record_keep_mb=1 slam_record_keep_mb=4000 \
 	            slam_imu_rest_mrads=0 slam_imu_rest_mrads=100 slam_imu_rest_quiet_ms=300 slam_imu_rest_quiet_ms=10000 \
-	            slam_range_sensor=sonar slam_range_sensor=none; do \
+	            slam_range_sensor=sonar slam_range_sensor=none slam_range_sensor=auto; do \
 	    printf '%s\n' "$${kv%%=*} = $${kv#*=}" > "$$t/ok.conf"; \
 	    PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/ok.conf" ./pi/rover snap >/dev/null 2>&1 || { echo "FAIL: $$kv should load"; exit 1; }; done
 	@sh pi/test_rovercam.sh

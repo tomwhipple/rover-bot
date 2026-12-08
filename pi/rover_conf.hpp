@@ -85,9 +85,36 @@ inline Conf defaults() {
           // roverslam's explorer: the rectangles the rover must not drive over (pi/slam/off_limits.hpp), fenced before a run. Metres in
           // the map frame, each "x0,y0,x1,y1", ";" between them (the command line's --off-limits overrides); "" = none.
           {"slam_off_limits", ""},
-          // What stops the explorer (rover-bot#123): "sonar" (the ultrasonic sensor, as always) or "none" (no range sensor: the camera is it,
-          // pi/slam/camera_stop.hpp; roverslam then turns the camera's floor on and uses the measured camera, slam_cam_mount = pan).
-          {"slam_range_sensor", "sonar"}};
+          // What stops the explorer (rover-bot#123): "sonar" (the ultrasonic sensor), "none" (no range sensor: the camera is it,
+          // pi/slam/camera_stop.hpp; roverslam then turns the camera's floor on and uses the measured camera, slam_cam_mount = pan) or
+          // "auto" (the default: follow the profile, range_sensor_is_none() below: the real rover has no sonar since 2026-12-07, so none).
+          {"slam_range_sensor", "auto"}};
+}
+
+// Whether roverslam runs with no range sensor, and why (the start-up line says it). `setting` is slam_range_sensor ("sonar", "none" or "auto"),
+// `flag` what --range-sensor said ("" when it was not given): an explicit setting or flag always wins. "auto" follows the profile: the REAL rover
+// (slam_odom_profile = rover, real sensors) has had no range sensor since the Ping))) burned on 2026-12-07 (the owner's decision: the camera
+// alone; a VL53L8CX time-of-flight sensor only if the camera proves not enough, rover-bot#123), so it is "none" there, and nothing has to be
+// edited on a rover whose /etc/rover.conf `make deploy` never overwrites. The twin (slam_odom_profile = twin) and any run on simulated sensors
+// (--sim-sensors: the twin's, and the rehearsals') keep the sonar, which the twin simulates: every twin test is as it was.
+inline bool range_sensor_is_none(const std::string& setting, const std::string& flag, bool twin_profile, bool sim_sensors, std::string* why) {
+  auto say = [&](const char* s) {
+    if (why != nullptr) *why = s;
+  };
+  if (!flag.empty()) {
+    say("--range-sensor");
+    return flag == "none";
+  }
+  if (setting == "none" || setting == "sonar") {
+    say("slam_range_sensor");
+    return setting == "none";
+  }
+  if (twin_profile || sim_sensors) {
+    say("the default on the twin and on simulated sensors: the sonar is simulated");
+    return false;
+  }
+  say("the default on the real rover: its sonar burned on 2026-12-07, the camera is the range sensor");
+  return true;
 }
 
 // Settings that may be negative.
@@ -152,7 +179,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_floor_scale_permille") ok = std::stoi(val) >= 300 && std::stoi(val) <= 3000;
     if (ok && key == "slam_cam_calibrated") ok = val == "0" || val == "1";
     if (ok && key == "slam_cam_mount") ok = val == "level" || val == "pan";
-    if (ok && key == "slam_range_sensor") ok = val == "sonar" || val == "none";
+    if (ok && key == "slam_range_sensor") ok = val == "sonar" || val == "none" || val == "auto";
     if (ok && (key == "slam_mount_axis_pitch_decideg" || key == "slam_mount_axis_roll_decideg" || key == "slam_mount_pitch_decideg" ||
                key == "slam_mount_roll_decideg"))
       ok = std::abs(std::stoi(val)) <= 300;

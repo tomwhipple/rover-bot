@@ -243,17 +243,23 @@ calibration of the camera's pitch per stop (the IMU does not give it: 2.5 degree
 
 ## The mode: `slam_range_sensor = none` (Part 2)
 
-`slam_range_sensor = sonar | none` (`pi/rover.conf`, default `sonar`; `roverslam --range-sensor none`). With `sonar` nothing changes: every test
-that existed passes untouched. With `none` roverslam needs the map and a JPEG decoder (it refuses to start without them) and sets:
+`slam_range_sensor = auto | sonar | none` (`pi/rover.conf`; `roverslam --range-sensor`). **The default (`auto`, a missing key) follows the
+profile**: `none` on the real rover (`slam_odom_profile = rover`: its Ping))) burned on 2026-12-07, the owner's decision is the camera alone,
+with a VL53L8CX time-of-flight sensor only if the camera proves not enough; `make deploy` never overwrites `/etc/rover.conf`, so the default,
+not a file edit, is what makes the first run right), `sonar` on the twin profile and under simulated sensors (every twin test is unchanged).
+An explicit key or `--range-sensor` always wins. The start-up line says which applies and why (`roverslam: range sensor: camera (the default on
+the real rover: ...)`); `make deployed` shows the shipped commented line `# slam_range_sensor = none`. `pi/rover_conf.hpp`
+`range_sensor_is_none()`, tested in `test_range_sensor` for the four cases (real/twin x key present/absent) and the precedence. With `sonar`
+nothing changes: every test that existed passes untouched. With `none` roverslam needs the map and a JPEG decoder (it refuses to start without them) and sets:
 
 | what | value | why |
 |---|---|---|
 | camera layer | on, 7.5 followed frames a second (`period_s` 0.1 against 15 fps), `sonar_certifies` off, declared start from the first 3 frames, exposure compensation 45 % | the sections above: no certificate exists without a sonar, and the plain carpet's exposure decides whether the model holds |
 | camera geometry | the measured mount (`slam_cam_mount = pan`), forced, one line says so (not under the twin's simulated sensors: its camera is level) | the level model reads the floor 0.3 to 0.5 m too near |
 | explorer's range | `camera_stop.hpp`: the nearest foot in the body's corridor (0.16 m each side of the heading, from the lens) | the table in "What this says about driving on the camera alone" |
-| stop | trusted foot (answered, a foot, not farther than 1.0 m) nearer than 0.62 m plus 0.4 s of travel, on two different frames, head centred | the blind strip is 0.55 m; the foot is good to +-0.1 m inside 1 m |
-| slow-down | 0.90 m plus the run-on: creep | the same |
-| speed | 0.10 m/s cap | above the hit rule's 0.07 m/s, so a contact is still told from a stall, and a contact is gentle |
+| stop | trusted foot (answered, a foot, not farther than 1.0 m) nearer than 0.62 m plus 0.5 s of travel **at the speed it really drives** (below), on two different frames, head centred | the blind strip is 0.55 m; the foot is good to +-0.1 m inside 1 m |
+| slow-down | 0.90 m plus the same run-on: creep | the same |
+| speed | 0.10 m/s is asked; the stop is for the larger of the filter's speed and 0.20 m/s | the breakaway controller drives at the larger of the speed asked and its learned floor: 0.2 to 0.3 m/s on the carpet |
 | "the camera cannot vouch" | no answered frame for 0.8 s: creep; over 0.30 m of travel since the last answer: the leg ends | replaces the no-echo creep: the rover never drives more than the blind strip's worth on what it has not seen |
 | mapper | free floor beyond 0.75 m from the lens is held at -6 (not yet free for the planner, which needs -8) until a nearer view confirms it (`far_confirm_m`); at the start the blind strip is declared free where the nearest row beyond it is floor (`declare_strip`, only while the rover has not moved 0.15 m) | the twin's dark-skirting failure: a boundary that runs on paints free floor through a wall with nothing to contradict it; and the planner will not start from a position whose strip is unknown |
 | station sweep | 45 degrees each side at 25 degrees a second (the sonar's: 70 at 55); `look_r_m` 0.4 | the layer drops frames while the head pans faster than 30 degrees a second: the old sweep gave it 475 followed frames of 3136, the new one 2683; the camera confirms floor to 0.75 m only, so a frontier farther than 0.4 m from a station is not settled by its sweep |
@@ -262,6 +268,40 @@ that existed passes untouched. With `none` roverslam needs the map and a JPEG de
 | status and trace | `run.txt` has `range_sensor` (camera or sonar) and the camera counters; a stop's note says "explore: camera range N cm: stopped"; the shutdown line ends `range sensor camera` (appended at the end: `sim/explore_run.py` parses the line before it) | |
 
 The mapper keeps the sonar grid and the camera grid apart as before; with no sonar the sonar grid stays empty and the fused map is the camera's.
+
+### At the speed it really drives (third part)
+
+The 0.10 m/s cap is a request. The real rover's sustained speed is 0.2 to 0.3 m/s (`docs/2026-12-07-sonar-no-echo.md`; the tape legs). So the
+stop and slow-down distances use `effective_speed = min(0.8, max(filter speed, 0.20))` and a run-on of 0.5 s of it (0.04 s exposure to answer,
+0.13 s for the second of two frames, 0.05 s Intent period, 0.28 s wheel coast: the x-leg1 stop came 6 cm after its reading at 0.2 m/s).
+A frame vouches for the way ahead (resets the 0.30 m "blind travel" count) if it shows a trusted foot, or the floor is followed clear for at
+least `need = stop + 0.10 (the foot's error) + v * 0.133 s` (capped by the 1.0 m trust limit). Where `need` would pass 1.0 m, nothing vouches and
+the existing 0.30 m rule makes the drive short legs (pulses) that re-look from where they stand, rather than trusting a foot beyond 1 m.
+
+| speed | stop distance | needs the way clear to | margin to the 1.0 m trust limit |
+|---|---|---|---|
+| 0.10 (asked; real floor 0.20) | 0.72 m (at 0.20) | 0.85 m | 0.15 m |
+| 0.20 | 0.72 m | 0.85 m | 0.15 m |
+| 0.25 | 0.745 m | 0.90 m | 0.10 m |
+| 0.30 | 0.77 m | 0.96 m | 0.04 m |
+| 0.40 | 0.82 m | 1.03 m | -0.03 m: cannot vouch, pulses |
+| 0.60 | 0.92 m | 1.12 m | pulses of at most 0.30 m |
+
+Tests: `test_explorer_camera` (a plant that will not go slower than 0.25, 0.30, 0.60 m/s: stops with no contact, the wall never nearer than
+0.69, 0.70, 0.78 m to the lens; open floor at 0.60 m/s ends in 0.33 m legs, at 0.25 m/s drives a long leg), and `test_camera_range` on the real
+clips at the speed it really drives (tape-leg7 now stops at 0.69 m; open carpet vouched on every frame to 0.40 m/s, on 4 of 69 at 0.50).
+
+### Why `doorway_east` ended "the pose is lost" (third part)
+
+The camera run on the twin profile had no gyro. Runs, seed 1..3, doorway_east, 200 to 300 s, `--range-model none`: no gyro, lost at 72, 85 and 85 s
+(coverage 17, 24, 25 %). With the gyro (`--sensors gyro`, the real profile as the rehearsal runs it), seed 1: 300 s, coverage 49 %, 15 legs, 26
+stations, no loss. With the sonar and no gyro: seed 1 explored in 139 s, seed 2 200 s clean, seed 3 **also lost the pose at 192 s** (3 VISION_LOST
+events, then LOST). The camera mode with the old sweep (70 degrees at 55 per second) lost it at 50 s. So the cause is not the missing range term,
+the slow sweep or the pivots of the explorer: it is the filter's heading with no gyro, which the sonar runs also lose, and which the camera mode
+meets sooner (it drives shorter legs and stands longer at stations, 3 to 4 `VISION_LOST` stops before the loss: the front end loses its tracks on
+the doorway's plain walls while the heading has nothing but the wheels). Evidence for the filter's owner (`fix/42-filter-heading`): runs
+`build/rc/dw_cam_nogyro`, `dw_cam_s2`, `dw_cam_s3` against `dw_sonar_s3` and `dw_cam_gyro` (seed, `--sim-limit`, no `--sensors gyro`). I did not
+touch `odometry.hpp`. Not found in the explorer or the sweep, so nothing changed there.
 
 ### The twin without the sonar
 
