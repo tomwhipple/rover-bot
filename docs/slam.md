@@ -64,7 +64,7 @@ Off the Pi:
 
 Every real drive is a run of the system itself: `roverslam` as its service, started and stopped by the same `MapCommand` the
 console's Map tab sends (`python -m robo.maprun explore --wait` from mira, robo-control#98), recorded by the service and judged
-afterwards from the recording. Not a second `roverslam` with test options, not a script that drives.
+afterwards from the recording (`tools/run_report.py`). Not a second `roverslam` with test options, not a script that drives.
 
 - **What is recorded.** One recording for each exploring run: it opens when a `MapCommand` Explore is accepted and closes 4 s after
   the run ends (any reason). The recorder keeps the latest 4 s of frames and IMU reports (at most 6 MB) in memory all the time, and
@@ -94,8 +94,10 @@ afterwards from the recording. Not a second `roverslam` with test options, not a
   --bench` measures it again). The Pi's SD card takes 0.3 MB a second. If the queue to the recorder fills, frames are dropped and counted
   (`frames_dropped_recorder_queue` in `meta.txt`), the core never waits for the disk.
 - **From mira, one run.** `python -m robo.maprun explore --wait` (robo-control; `make map-run CMD="explore --wait"` there), then
-  `make slam-runs`, `make slam-fetch REC=last` (a stamp instead of `last` fetches that run; the old `~/rover-recordings` place is
-  still searched), and `make slam-info REC=<the stamp>` or `make slam-replay REC=<the stamp>` on it.
+  `make slam-runs`, `make slam-fetch REC=last`, `make slam-report REC=<the stamp>`. The report says how each leg and pivot went, every
+  stuck and range stop with the readings that caused it, the gyro's gaps and the wheel gains, and, when a lab camera session covers the
+  run (`~/lab-sessions/robo/<session>/video/lab-emeet-*`), writes the lab frames at each leg's start and end and at each stop beside it,
+  so a claim of "stuck" can be checked by eye.
 
 ## Time
 

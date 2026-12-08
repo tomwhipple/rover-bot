@@ -218,6 +218,9 @@ def test_it_is_a_recording_the_tools_read(result):
     rp = subprocess.run([str(SLAM_REPLAY), str(d), "--conf", str(conf), "--summary", str(out)], capture_output=True, text=True, timeout=300)
     assert rp.returncode == 0, rp.stderr[-2000:]
     assert out.exists() and out.stat().st_size > 0
+    # and the report reads it (tools/run_report.py) without a lab camera
+    rep = subprocess.run([sys.executable, "-I", str(REPO / "tools/run_report.py"), str(d), "--no-frames"], capture_output=True, text=True, timeout=60)
+    assert rep.returncode == 0 and "TIME LINE" in rep.stdout and "STRAIGHT LEGS" in rep.stdout, rep.stdout + rep.stderr
 
 
 def test_the_budget_removes_the_oldest_and_only_the_recorders_own(result):
