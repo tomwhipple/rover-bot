@@ -627,6 +627,57 @@ void lost_test() {
   check(!r.sink.logged("on the wheels"), "and, by default, it did not drive on the wheels alone");
 }
 
+// The revisit rule (explorer.hpp try_revisit): UNCERTAIN -> go back to a place already swept, sweep, and on when the pose is corrected; a bounded
+// number of trips, then the run goes on as it did; off (revisit_tries 0) it does nothing.
+void revisit_test() {
+  {  // corrected on arrival: the trip clears it and the room is still explored
+    Run r;
+    r.cfg.revisit_tries = 2;
+    r.start();
+    r.run(60);
+    check(r.ex->stats().stations >= 3, "there are places swept to go back to", static_cast<double>(r.ex->stats().stations), 3);
+    r.force_flags = kFlagUncertain;
+    int n = 200000;
+    const std::int64_t end = r.now + static_cast<std::int64_t>(200e9);
+    while (!r.ex->ended() && r.now < end && r.ex->stats().revisit_arrivals == 0) r.tick(n++);
+    check(r.ex->stats().revisit_trips == 1, "UNCERTAIN: one trip to an earlier place", static_cast<double>(r.ex->stats().revisit_trips), 1);
+    check(r.ex->stats().revisit_arrivals >= 1, "the trip arrived and swept", static_cast<double>(r.ex->stats().revisit_arrivals), 1);
+    check(r.sink.logged("going back"), "and said so");
+    r.force_flags = 0;  // the fix came
+    const std::uint64_t legs0 = r.ex->stats().legs;
+    while (!r.ex->ended() && r.now < end && r.ex->stats().legs < legs0 + 2) r.tick(n++);
+    check(r.ex->stats().revisit_cleared >= 1, "corrected: counted as cleared", static_cast<double>(r.ex->stats().revisit_cleared), 1);
+    check(r.ex->stats().revisit_trips == 1, "corrected: no further trip", static_cast<double>(r.ex->stats().revisit_trips), 1);
+    check(!r.ex->ended(), "and the run goes on");
+    check(!r.plant.touched_wall, "without touching a wall");
+  }
+  {  // never corrected: at most revisit_tries trips, then the run goes on to the frontiers (and does not end for it)
+    Run r;
+    r.cfg.revisit_tries = 2;
+    r.start();
+    r.run(60);
+    r.force_flags = kFlagUncertain;
+    int n = 300000;
+    const std::int64_t end = r.now + static_cast<std::int64_t>(300e9);
+    while (!r.ex->ended() && r.now < end) r.tick(n++);
+    std::printf("  revisit, never corrected: %llu trips, %llu arrivals, %s\n", static_cast<unsigned long long>(r.ex->stats().revisit_trips),
+                static_cast<unsigned long long>(r.ex->stats().revisit_arrivals), r.ex->ended() ? r.ex->reason() : "still running");
+    check(r.ex->stats().revisit_trips <= 2, "the trips are bounded", static_cast<double>(r.ex->stats().revisit_trips), 2);
+    check(r.ex->stats().revisit_trips >= 1, "and there was at least one");
+    check(!r.ex->ended() || std::strstr(r.ex->reason(), "lost") == nullptr, "an UNCERTAIN pose that stays so does not end the run as a lost one");
+  }
+  {  // off by default
+    Run r;
+    r.start();
+    r.run(60);
+    r.force_flags = kFlagUncertain;
+    int n = 400000;
+    const std::int64_t end = r.now + static_cast<std::int64_t>(100e9);
+    while (!r.ex->ended() && r.now < end) r.tick(n++);
+    check(r.ex->stats().revisit_trips == 0, "off: no trips", static_cast<double>(r.ex->stats().revisit_trips), 0);
+  }
+}
+
 void blind_option_test() {
   // The option for the twin's blank wall: --explore-blind N goes on at the creep for N legs.
   Run r;
@@ -1098,6 +1149,7 @@ int main() {
   stuck_test();
   pole_test();
   lost_test();
+  revisit_test();
   blind_option_test();
   gyro_hold_test();
   pivot_floor_test();

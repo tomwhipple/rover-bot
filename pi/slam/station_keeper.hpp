@@ -27,6 +27,7 @@
 #include "frame_origin.hpp"
 #include "frame_source.hpp"
 #include "keyframe.hpp"
+#include "fix_slot.hpp"
 #include "live_correction.hpp"
 #include "map_dir.hpp"
 #include "map_service.hpp"
@@ -245,11 +246,24 @@ class Keeper : public StationHandler {
       if (cr.node > 0)
         for (int c = 0; c < 9; ++c) row.leg_cov[c] = live_->corrector().leg_cov_of(cr.node)[c];
       corrected = cr.rep.correction_changed;
+      if (cr.rep.have_fix && fix_slot_ != nullptr) fix_slot_->post(cr.rep.fix);  // the filter's covariance: before the next frame it steps
       if (cr.node > 0)
         std::fprintf(stderr, "roverslam: station %u: %d candidates, %d matched, %d refused by the pair match, %d refused as repeated structure, %d edges, %d rejected by the graph; max move %.3f m %.1f deg%s%s%s%s\n", st.id,
                      cr.rep.candidates, cr.rep.matched, cr.rep.refused, cr.rep.agree_refused, cr.rep.edges_added, cr.rep.edges_rejected, cr.rep.max_move_m,
                      cr.rep.max_turn_rad * 180.0 / 3.14159265358979323846, cr.redraw ? ", redraw" : "", corrected ? ", C changed" : "",
                      cr.rep.why[0] != '\0' ? ", first refusal: " : "", cr.rep.why);
+      // The pose fixes, one line for each pair the matcher accepted (what a person reads in the log and the run report: "pose fix: ...").
+      for (const PairLog& p : cr.rep.pairs) {
+        if (!p.ok || !live_->config().corr.fix.enabled) continue;
+        if (p.fix != 0 && cr.rep.have_fix && &p == &cr.rep.pairs[static_cast<std::size_t>(cr.rep.fix_pair)])
+          std::fprintf(stderr, "roverslam: pose fix: station %u is where station %u was (heading %.1f deg off the gyro's, place %.1f sd, %d inliers): the covariance falls, the map frame moves\n", st.id,
+                       live_->station(static_cast<std::size_t>(p.i)).id, p.gate_head_dev * 180.0 / 3.14159265358979323846, std::sqrt(p.gate_nis), p.inliers);
+        else if (p.fix == 2)
+          std::fprintf(stderr, "roverslam: pose fix (watching only): station %u against station %u would pass the gate\n", st.id, live_->station(static_cast<std::size_t>(p.i)).id);
+        else if (p.fix == 0)
+          std::fprintf(stderr, "roverslam: pose fix refused: station %u against station %u: %s\n", st.id, live_->station(static_cast<std::size_t>(p.i)).id,
+                       p.fix_why[0] != '\0' ? p.fix_why : "other");
+      }
     }
     bool durable = true;
     if (open_) {
@@ -343,6 +357,8 @@ class Keeper : public StationHandler {
   // The corrector (live_correction.hpp), or null. Set before start(); start() puts the saved map's graph into it (and drops it when it
   // cannot: this run then has no corrections).
   void set_live(std::unique_ptr<LiveCorrector> l) { live_ = std::move(l); }
+  // Where the corrector's pose fixes go for the filter (fix_slot.hpp; not owned; null: none are sent).
+  void set_fix_slot(FixSlot* s) { fix_slot_ = s; }
   const LiveCorrector* live() const { return live_.get(); }
 
   // StationHandler: the correction when it changed (read once by the map worker after on_station).
@@ -548,6 +564,7 @@ class Keeper : public StationHandler {
   MapDir md_;
   RevisionInfo info_;
   std::unique_ptr<LiveCorrector> live_;
+  FixSlot* fix_slot_ = nullptr;
   double pend_c_[3] = {0, 0, 0};
   bool pend_ = false, pend_redrawn_ = false;
   bool open_ = false, saved_once_ = false;

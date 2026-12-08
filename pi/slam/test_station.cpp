@@ -38,6 +38,7 @@ struct Drive {
   double pan = 0;
   bool driving = false;
   bool lost = false;
+  bool have_range = true;  // the State carries a sonar reading
 
   explicit Drive(const StationConfig& c = StationConfig()) : det(c) { next_pose = next_state = t; }
 
@@ -76,7 +77,7 @@ struct Drive {
       } else {
         const std::int64_t at = next_state;
         pan = pan_fn(static_cast<double>(at - t0) * 1e-9);
-        det.on_state(at, true, pan, true, 150.0 + 10.0 * std::sin(pan * 0.05));
+        det.on_state(at, true, pan, have_range, 150.0 + 10.0 * std::sin(pan * 0.05));
         next_state += kS / 20;
       }
       collect();
@@ -229,6 +230,57 @@ void lost_ends_a_candidate() {
   check(d.det.stats().lost >= 1, "LOST is counted");
 }
 
+// No range sensor (the real rover): the camera-as-range sweep is +-45 degrees with no sonar reading in State. Before slam_range_sensor = none was
+// taken into account no station was ever made (30 readings never came); with it a +-45 sweep is one, and a LOST pose makes one only when allowed.
+void no_range_sweeps() {
+  auto sweep45 = [](Drive* d) {
+    d->run(9.0, [](double s) {
+      const double r = 30.0;
+      if (s < 1.0) return 0.0;
+      const double u = s - 1.0;
+      if (u < 45 / r) return -r * u;
+      if (u < 135 / r) return -45 + r * (u - 45 / r);
+      if (u < 180 / r) return 45 - r * (u - 135 / r);
+      return 0.0;
+    });
+  };
+  {
+    Drive d;  // the sonar's configuration, no readings: no station (what the real rover got)
+    d.have_range = false;
+    d.still(2.0);
+    sweep45(&d);
+    d.still(3.0);
+    d.finish();
+    check(d.got.empty(), "no readings, the default rule: no station");
+  }
+  {
+    StationConfig c;
+    c.no_range = true;
+    c.sweep_span_deg = 80.0;
+    Drive d(c);
+    d.have_range = false;
+    d.still(2.0);
+    sweep45(&d);
+    d.still(3.0);
+    d.finish();
+    check(d.got.size() == 1, "no range sensor: a +-45 sweep is one station", static_cast<double>(d.got.size()), 1);
+  }
+  for (int allow = 0; allow < 2; ++allow) {
+    StationConfig c;
+    c.no_range = true;
+    c.sweep_span_deg = 80.0;
+    c.lost_ok = allow != 0;
+    Drive d(c);
+    d.have_range = false;
+    d.lost = true;
+    d.still(2.0);
+    sweep45(&d);
+    d.still(3.0);
+    d.finish();
+    check(d.got.size() == (allow != 0 ? 1u : 0u), allow != 0 ? "a LOST pose makes a station when allowed" : "a LOST pose makes none by default", static_cast<double>(d.got.size()), allow);
+  }
+}
+
 void deterministic() {
   const auto run_once = [] {
     Drive d;
@@ -275,6 +327,7 @@ int main() {
   repeat_and_new_places();
   motion_ends_the_sweep();
   lost_ends_a_candidate();
+  no_range_sweeps();
   deterministic();
   continuing_a_map();
   if (failures != 0) {

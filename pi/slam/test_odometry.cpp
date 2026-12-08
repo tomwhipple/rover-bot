@@ -1247,6 +1247,181 @@ void test_uncertain_comes_before_lost() {
   check(sd_at_uncertain >= 0.5 - 0.05 && sd_at_uncertain < 1.0, "UNCERTAIN at the soft limit, short of the hard one", sd_at_uncertain, 0.5);
 }
 
+// ---- pose fixes (odometry.hpp apply_fix, docs/2026-12-08-pose-corrections.md) ----
+
+PoseFix xy_fix(double innov_x, double innov_y, double var) {
+  PoseFix f;
+  f.n = 2;
+  f.rows[0].ax = 1;
+  f.rows[0].innov = innov_x;
+  f.rows[0].var = var;
+  f.rows[1].ay = 1;
+  f.rows[1].innov = innov_y;
+  f.rows[1].var = var;
+  return f;
+}
+
+PoseFixRow heading_row(double innov, double var) {
+  PoseFixRow r;
+  r.ah = 1;
+  r.innov = innov;
+  r.var = var;
+  return r;
+}
+
+struct Snapshot {
+  double x[kOdomN], p[kOdomN][kOdomN];
+  explicit Snapshot(const OdometryFilter& f) {
+    for (int i = 0; i < kOdomN; ++i) {
+      x[i] = f.state()[i];
+      for (int j = 0; j < kOdomN; ++j) p[i][j] = f.cov(i, j);
+    }
+  }
+  bool same_state(const OdometryFilter& f) const {
+    for (int i = 0; i < kOdomN; ++i)
+      if (x[i] != f.state()[i]) return false;
+    return true;
+  }
+  bool same_cov(const OdometryFilter& f) const {
+    for (int i = 0; i < kOdomN; ++i)
+      for (int j = 0; j < kOdomN; ++j)
+        if (p[i][j] != f.cov(i, j)) return false;
+    return true;
+  }
+};
+
+// A rover that drives on the wheels alone (no camera, no gyro) until its position sd is `sd` metres.
+void drift_to(Rig* r, double sd) {
+  r->use_gyro = true;  // (the real rover's heading is the gyro's: the position is what drifts)
+  r->frame(0, 0);
+  r->drive(1.0, 0, 0);
+  r->drive(2.0, 90, 90);
+  r->use_camera = false;
+  for (int i = 0; i < 15 * 900; ++i) {
+    r->frame(90, 90);
+    if (std::sqrt(std::fmax(r->f.cov(kX, kX), r->f.cov(kY, kY))) >= sd) break;
+  }
+}
+
+void test_a_pose_fix_lowers_the_covariance_by_what_it_supports() {
+  Rig r;
+  drift_to(&r, 0.7);
+  check(r.out.flags & kFlagUncertain, "the drifted pose is UNCERTAIN");
+  const double pxx = r.f.cov(kX, kX), pyy = r.f.cov(kY, kY), pxy = r.f.cov(kX, kY);
+  const Snapshot before(r.f);
+  const double var = 0.15 * 0.15;
+  const FixResult res = r.f.apply_fix(xy_fix(0.2, -0.1, var));
+  check(res.applied && res.why == kFixApplied, "a fix inside the gate is applied");
+  check(res.rows_used == 2 && !res.heading_used, "two rows, no heading");
+  check(cov_ok(r.f), "the covariance stays symmetric and positive");
+  check(before.same_state(r.f), "a fix changes the covariance only: the state, the pose included, is exactly as it was");
+  // the two position rows are independent measurements of x and y: with no correlation the posterior is P R / (P + R) on each axis; with it, no worse
+  const double ex = pxx * var / (pxx + var), ey = pyy * var / (pyy + var);
+  std::printf("  fix: sd x %.3f -> %.3f (analytic, uncorrelated %.3f), y %.3f -> %.3f (%.3f), cov xy %.4f -> %.4f; UNCERTAIN %s\n", std::sqrt(pxx), std::sqrt(r.f.cov(kX, kX)),
+              std::sqrt(ex), std::sqrt(pyy), std::sqrt(r.f.cov(kY, kY)), std::sqrt(ey), pxy, r.f.cov(kX, kY), (res.flags_after & kFlagUncertain) ? "stays" : "clears");
+  check(r.f.cov(kX, kX) <= ex * 1.001 && r.f.cov(kX, kX) >= 0.5 * ex, "the x variance falls to what the row supports", r.f.cov(kX, kX), ex);
+  check(r.f.cov(kY, kY) <= ey * 1.001 && r.f.cov(kY, kY) >= 0.5 * ey, "the y variance falls to what the row supports", r.f.cov(kY, kY), ey);
+  check(res.pos_sd_after < 0.25 && res.pos_sd_before > 0.65, "from the soft limit to 0.2 m", res.pos_sd_after, 0.25);
+  check(!(res.flags_after & kFlagUncertain), "UNCERTAIN clears");
+  // the speed and the gains are not changed, and their variances are not made smaller than they were by more than the pose's correlation allows
+  for (int i = kV; i < kOdomN; ++i) check(r.f.cov(i, i) <= before.p[i][i] * 1.0000001, "no other variance grows");
+  // a weaker fix (a bigger variance) lowers it less
+  Rig r2;
+  drift_to(&r2, 0.7);
+  r2.f.apply_fix(xy_fix(0.2, -0.1, 0.5 * 0.5));
+  check(r2.f.cov(kX, kX) > r.f.cov(kX, kX), "a fix that says less lowers the covariance less");
+  // a fix made earlier says less about now: the growth since adds to its variance
+  Rig r3;
+  drift_to(&r3, 0.7);
+  PoseFix stale = xy_fix(0.2, -0.1, var);
+  const double early = 0.4 * 0.4;
+  stale.have_then = true;
+  stale.cov_then[0] = stale.cov_then[4] = early;
+  r3.f.apply_fix(stale);
+  check(r3.f.cov(kX, kX) > r.f.cov(kX, kX), "a stale fix lowers the covariance less than a fresh one", r3.f.cov(kX, kX), r.f.cov(kX, kX));
+}
+
+void test_a_gated_fix_changes_nothing() {
+  Rig r;
+  drift_to(&r, 0.5);
+  const Snapshot before(r.f);
+  const FixResult res = r.f.apply_fix(xy_fix(4.0, 0.0, 0.15 * 0.15));  // 4 m from where the filter thinks it is, sd 0.5: a wrong place
+  check(!res.applied && res.why == kFixGated, "a fix 4 m from the pose the filter believes is gated out");
+  check(res.nis > res.gate, "its innovation is past the gate", res.nis, res.gate);
+  check(before.same_state(r.f) && before.same_cov(r.f), "a gated-out fix changes nothing, not one number");
+  FixResult bad = r.f.apply_fix(PoseFix());
+  check(!bad.applied && bad.why == kFixNoRows && before.same_cov(r.f), "no rows: nothing");
+  PoseFix nan = xy_fix(std::nan(""), 0, 0.01);
+  nan.n = 1;
+  check(!r.f.apply_fix(nan).applied && before.same_cov(r.f), "a non-finite innovation: nothing");
+  PoseFix zero = xy_fix(0, 0, 0.0);
+  check(!r.f.apply_fix(zero).applied && before.same_cov(r.f), "a variance of zero is no fix");
+}
+
+void test_a_fixs_heading_does_not_drag_the_gyros() {
+  // the gyro carries the heading: its sd is tiny, and a picture's 2 degrees must not move it
+  Rig r;
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(3.0, 90, 90);
+  const double hs = std::sqrt(r.f.cov(kTh, kTh));
+  check(hs < 0.02, "the heading's sd is the gyro's: small", hs, 0.02);
+  PoseFix f = xy_fix(0.05, 0.0, 0.15 * 0.15);
+  f.rows[2] = heading_row(0.05, 0.035 * 0.035);  // 2.9 degrees off, sd 2 degrees
+  f.n = 3;
+  const Snapshot before(r.f);
+  const FixResult res = r.f.apply_fix(f);
+  check(res.applied && !res.heading_used && res.rows_used == 2, "the heading row is left out while the gyro's sd is small");
+  check(before.same_state(r.f), "the heading is untouched");
+  check(r.f.cov(kTh, kTh) >= 0.95 * before.p[kTh][kTh], "the heading's variance is not lowered by a row that was not used", r.f.cov(kTh, kTh), before.p[kTh][kTh]);
+  PoseFix only_heading;
+  only_heading.n = 1;
+  only_heading.rows[0] = heading_row(0.05, 0.035 * 0.035);
+  const Snapshot b2(r.f);
+  const FixResult r2 = r.f.apply_fix(only_heading);
+  check(!r2.applied && r2.why == kFixHeadingSkipped && b2.same_cov(r.f), "a heading-only fix on a good gyro changes nothing");
+  // the gyro away: the heading's sd grows past the rule's, and then the picture's heading is let in
+  Rig g;
+  g.use_gyro = false;
+  g.frame(0, 0);
+  g.drive(1.0, 0, 0);
+  g.drive(2.0, 90, 90);
+  g.use_camera = false;
+  for (int i = 0; i < 15 * 600 && std::sqrt(g.f.cov(kTh, kTh)) < 0.06; ++i) g.frame(80, 100);
+  const double hs2 = std::sqrt(g.f.cov(kTh, kTh));
+  check(hs2 >= 0.06, "without a gyro the heading's sd grows", hs2, 0.06);
+  PoseFix both = xy_fix(0.05, 0.0, 0.15 * 0.15);
+  both.rows[2] = heading_row(0.02, 0.035 * 0.035);
+  both.n = 3;
+  const FixResult r3 = g.f.apply_fix(both);
+  check(r3.applied && r3.heading_used && r3.head_sd_after < 0.5 * r3.head_sd_before, "with the gyro away the heading row is used and the heading sd falls", r3.head_sd_after, r3.head_sd_before);
+  check(cov_ok(g.f), "the covariance is sound after");
+}
+
+void test_a_lost_pose_is_found_again_by_a_fix() {
+  Rig r;
+  drift_to(&r, 1.3);
+  check(r.out.flags & kFlagLost, "the pose is LOST");
+  const FixResult res = r.f.apply_fix(xy_fix(0.5, -0.4, 0.2 * 0.2));
+  check(res.applied, "a fix inside the (wide) gate is applied to a LOST pose");
+  check((res.flags_before & kFlagLost) && !(res.flags_after & kFlagLost), "and LOST clears");
+  check(res.pos_sd_after < 0.3, "the position sd is the fix's", res.pos_sd_after, 0.3);
+  r.f.apply_fix(xy_fix(0.0, 0.0, 0.2 * 0.2));
+  r.drive(1.0, 90, 90);  // the next frame's flags are read off the same covariance
+  check(!(r.out.flags & kFlagLost), "the next frame is not LOST either");
+}
+
+void test_pose_fix_costs_nothing_to_allocate() {
+  Rig r;
+  drift_to(&r, 0.6);
+  g_allocs = 0;
+  g_count = true;
+  for (int i = 0; i < 100; ++i) r.f.apply_fix(xy_fix(0.01, 0.0, 0.05));
+  g_count = false;
+  check(g_allocs == 0, "apply_fix allocates nothing", static_cast<double>(g_allocs), 0);
+}
+
 int main() {
   test_a_turn_does_not_teach_the_speed_scale();
   test_the_gains_sd_is_capped();
@@ -1278,6 +1453,12 @@ int main() {
   test_numerics();
   test_no_allocation();
   test_cost();
+  test_uncertain_comes_before_lost();
+  test_a_pose_fix_lowers_the_covariance_by_what_it_supports();
+  test_a_gated_fix_changes_nothing();
+  test_a_fixs_heading_does_not_drag_the_gyros();
+  test_a_lost_pose_is_found_again_by_a_fix();
+  test_pose_fix_costs_nothing_to_allocate();
   if (failures != 0) {
     std::fprintf(stderr, "test_odometry: %d failures\n", failures);
     return 1;

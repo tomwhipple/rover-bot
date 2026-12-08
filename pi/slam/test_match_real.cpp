@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "corrector.hpp"
 #include "keyframe_features_io.hpp"
 #include "match_truth.hpp"
 #include "station_match.hpp"
@@ -127,10 +128,88 @@ void test_real_pairs() {
   check(n_level_ok < 3 || err_mounted <= err_level, "the head's mount does no worse than the level camera on these pairs", err_mounted, err_level);
 }
 
+// The fix gate on the same REAL keyframes (docs/2026-12-08-pose-corrections.md): the three stations enter a Corrector as the filter would have them
+// (the board's true poses as the odometry's, so the right answer is "no correction"); each accepted pair is offered to the gate and whatever
+// passes must be true (the stations are 4 to 12 cm apart: a place fix is right) and its innovation tiny. The same pairs with the odometry 0.9 m
+// away from the truth (a pose that has drifted: the covariance says so) must be refused by the gate: "too far from the odometry's idea of the place"
+// against a small covariance, and passed against one that says the pose is lost.
+void test_real_fix_gate() {
+  std::vector<StoredKeyframe> all;
+  if (!read_keyframe_features(data_path(), &all)) {
+    check(false, "the real keyframes' features are readable (fix gate)");
+    return;
+  }
+  StationMatchParams mounted;
+  mounted.cam.f = 632.0;
+  mounted.mounted = true;
+  mounted.mount.axis_pitch = -2.0 * kRad;
+  mounted.mount.axis_roll = -0.2 * kRad;
+  mounted.mount.mount_pitch = -2.7 * kRad;
+  mounted.mount.mount_roll = 2.3 * kRad;
+  mounted.mount.gain = 1.016;
+  mounted.mount.lens_ahead_m = 0.05;
+  mounted.mount.pivot_height_m = 0.165;
+  for (int pass = 0; pass < 3; ++pass) {
+    CorrectorConfig cfg;
+    cfg.screen = false;
+    cfg.match = mounted;
+    cfg.fix.enabled = true;
+    cfg.fix.min_inliers = 100;  // (the matcher's inliers over the keyframe pairs of a station: 109 to 357 on the real windows)
+    cfg.fix.min_cells = 20;
+    cfg.fix.min_kf_pairs = 1;
+    cfg.fix.min_az_span_deg = 60;
+    Corrector cor(cfg);
+    const double off = pass == 0 ? 0.0 : 0.9;                   // the odometry's error along x
+    const double pvar = pass == 2 ? 1.5 * 1.5 : 0.1 * 0.1;      // the covariance it states
+    int offered = 0, passed = 0, wrong = 0;
+    double worst_innov = 0;
+    std::string reasons;
+    Pose2 first_true;
+    for (int k = 0; k < 3; ++k) {
+      StationRec rec = station(all, kTruth[k].group, mounted.screen_features);
+      const Pose2 tp{kTruth[k].x, kTruth[k].y, kTruth[k].yaw_deg * kRad};
+      if (k == 0) first_true = tp;
+      // odometry: the truth in the first station's frame, drifted from the second station on
+      const double c0 = std::cos(-first_true.h), s0 = std::sin(-first_true.h);
+      const double dx = tp.x - first_true.x, dy = tp.y - first_true.y;
+      const Pose2 odom{c0 * dx - s0 * dy + (k == 2 ? off : 0.0), s0 * dx + c0 * dy, geom::wrap(tp.h - first_true.h)};
+      const double cov[9] = {pvar, 0, 0, 0, pvar, 0, 0, 0, 0.0004};
+      const CorrectionReport rep = cor.add_station(rec, odom, cov);
+      for (const PairLog& p : rep.pairs) {
+        if (!p.ok) continue;
+        ++offered;
+        if (p.fix == 1) {
+          ++passed;
+          if (!(p.heading_only || p.rotation_only)) ++wrong;
+        } else {
+          reasons += std::string(" [") + p.fix_why + "]";
+        }
+      }
+      if (rep.have_fix) {
+        const PoseFixRow* rows = rep.fix.rows;
+        for (int r = 0; r < rep.fix.n; ++r) worst_innov = std::max(worst_innov, std::fabs(rows[r].innov));
+      }
+    }
+    std::printf("fix gate on the real stations, odometry %.1f m off, stated sd %.2f m: %d accepted pairs, %d pass, worst innovation %.3f;%s\n", off, std::sqrt(pvar), offered, passed,
+                worst_innov, reasons.c_str());
+    check(offered >= 2, "the real pairs are accepted by the matcher", offered, 2);
+    check(wrong == 0, "nothing passes the gate that says a place for a pair with parallax", wrong, 0);
+    if (pass == 0) {
+      check(passed >= 1, "the right odometry: a real pair passes the gate", passed, 1);
+      check(worst_innov < 0.12, "and its correction is small (the stations are 4 to 12 cm apart)", worst_innov, 0.12);
+    } else if (pass == 1) {
+      check(passed == 0, "a pose 0.9 m from where the picture says, sd 0.1 m: refused", passed, 0);
+    } else {
+      check(passed >= 1, "the same 0.9 m against a lost pose's sd: the picture finds it", passed, 1);
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
   test_real_pairs();
+  test_real_fix_gate();
   if (failures == 0) std::puts("test_match_real: all passed");
   return failures == 0 ? 0 : 1;
 }

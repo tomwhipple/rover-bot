@@ -90,6 +90,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <utility>
 
 namespace rover {
 namespace slam {
@@ -119,6 +120,39 @@ enum OdomMeasurement : std::uint32_t {
   kMeasSonar = 32,
   kMeasNoMotion = 64,
   kMeasReacquired = 128,  // some measurement was let in with its noise raised after four refusals
+};
+
+// A POSE FIX (docs/2026-12-08-pose-corrections.md): what an accepted station match says about where the rover is, as up to three scalar rows on the
+// pose (x, y, heading in the filter's own frame, which is the odometry frame the stations are in). Row k says  a . (x, y, h) = z_k  with variance var_k;
+// `innov` is what the caller measured against the pose it believes (z_k - a . pose, in the same frame), so that the filter can gate the fix against its
+// OWN covariance without knowing the map frame. The fix changes the filter's COVARIANCE and nothing else: the mean of the correction lives in the map
+// frame's C (corrector.hpp), the filter's pose and the stations stay in one continuous frame (docs/slam.md, "Staying right: correction").
+struct PoseFixRow {
+  double ax = 0, ay = 0, ah = 0;  // the row's Jacobian on (x, y, heading)
+  double innov = 0;
+  double var = 0;                 // the measurement's own variance (the match's, plus the reference station's)
+};
+
+struct PoseFix {
+  int n = 0;
+  PoseFixRow rows[3];
+  // The filter's own covariance of (x, y, heading) when the fix was measured (the station's, row-major): the pose has moved on since, and the
+  // growth since then is added to the fix's variance (a fix of where the rover WAS says less about where it is).
+  double cov_then[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  bool have_then = false;
+  std::uint32_t station = 0, other = 0;  // for the trace
+};
+
+enum FixWhy : int { kFixApplied = 0, kFixGated = 1, kFixDegenerate = 2, kFixNoRows = 3, kFixHeadingSkipped = 4 };
+
+struct FixResult {
+  bool applied = false;
+  int why = kFixNoRows;            // FixWhy
+  int rows_used = 0;
+  bool heading_used = false;
+  double nis = 0, gate = 0;
+  double pos_sd_before = 0, pos_sd_after = 0, head_sd_before = 0, head_sd_after = 0;  // the larger of x and y; heading
+  std::uint32_t flags_before = 0, flags_after = 0;
 };
 
 struct OdomConfig {
@@ -296,6 +330,11 @@ struct OdomConfig {
   double lost_pos_sigma_m = 1.0, lost_heading_sigma_rad = 0.5;                  // the hard limit: LOST
   double uncertain_pos_sigma_m = 0.5, uncertain_heading_sigma_rad = 0.25;       // the soft one: UNCERTAIN (the filter's sd is the whole drift since the start: nothing corrects it)
   double max_dt_s = 1.0;             // a frame interval longer than this has its process noise scaled by dt/max_dt (never less)
+  // POSE FIXES (apply_fix): the gate on the fix's whole innovation, as a multiple of the chi-square 99.7 % point for its number of rows (9.0, 11.8, 14.2),
+  // and the heading's rule: a fix's heading row is used only while the filter's own heading sd is over this (the gyro carries the heading, and its sd is
+  // 0.2 degrees: a heading row of a picture's 2 degrees would only drag it; the sd grows past this when the gyro has been away).
+  double fix_gate_scale = 1.0;
+  double fix_heading_min_sd_rad = 0.02;
 
   // The simulated twin's values where they are not the real rover's (sim/rover.xml): its motors' deadband is 0.8 V and has no
   // left-pivot extra, and its floor fit is exact, so the head's turn comes through whole (gain 1, no forward response) with the
@@ -540,6 +579,101 @@ class OdometryFilter {
     w_prev_ = still_ ? 0.0 : x_[kW];
     pc_prev_ = in.pan_valid ? in.pan_change_rad : 0.0;
     fill(in, out);
+  }
+
+  // A POSE FIX (PoseFix above), between two frames, on the thread that owns the filter. The covariance of the pose (and its correlations with the other
+  // states) falls by what the fix supports, by the Joseph form with a gain on the pose only (a "consider" update: the speeds, the gains, the deadband
+  // and the bias are not changed, and the pose's own mean is not either: that correction lives in the map frame's C, corrector.hpp). The fix is
+  // gated against the filter's own covariance: a fix whose innovation is past the gate, or whose rows are degenerate, changes NOTHING. The heading
+  // row is used only while the filter's heading sd is over cfg.fix_heading_min_sd_rad (the gyro had gaps), so a picture's heading never drags the
+  // gyro's. LOST and UNCERTAIN are read off the new covariance at once (a station is where a LOST pose can be found again).
+  FixResult apply_fix(const PoseFix& f) {
+    FixResult r;
+    r.flags_before = r.flags_after = flags_;
+    r.pos_sd_before = r.pos_sd_after = std::sqrt(std::fmax(p_[kX][kX], p_[kY][kY]));
+    r.head_sd_before = r.head_sd_after = std::sqrt(p_[kTh][kTh]);
+    if (!init_) {
+      r.why = kFixDegenerate;
+      return r;
+    }
+    const bool head_ok = r.head_sd_before >= cfg_.fix_heading_min_sd_rad;
+    double H[3][3], iv[3], R[3];
+    int m = 0;
+    for (int k = 0; k < f.n && k < 3; ++k) {
+      const PoseFixRow& w = f.rows[k];
+      if (!(w.var > 0) || !std::isfinite(w.var) || !std::isfinite(w.innov)) continue;
+      if (w.ah != 0 && !head_ok) {
+        r.why = kFixHeadingSkipped;
+        continue;
+      }
+      H[m][0] = w.ax;
+      H[m][1] = w.ay;
+      H[m][2] = w.ah;
+      iv[m] = w.innov;
+      double extra = 0;  // the pose's growth since the fix was measured
+      if (f.have_then)
+        for (int i = 0; i < 3; ++i) extra += H[m][i] * H[m][i] * std::fmax(p_[i][i] - f.cov_then[i * 3 + i], 0.0);
+      R[m] = w.var + extra;
+      ++m;
+    }
+    if (m == 0) {
+      if (r.why != kFixHeadingSkipped) r.why = kFixNoRows;
+      return r;
+    }
+    double A[3][kOdomN], S[3][3];
+    for (int k = 0; k < m; ++k)
+      for (int j = 0; j < kOdomN; ++j) A[k][j] = H[k][0] * p_[0][j] + H[k][1] * p_[1][j] + H[k][2] * p_[2][j];
+    for (int k = 0; k < m; ++k)
+      for (int l = 0; l < m; ++l) S[k][l] = H[l][0] * A[k][0] + H[l][1] * A[k][1] + H[l][2] * A[k][2] + (k == l ? R[k] : 0.0);
+    double Si[3][3];
+    if (!invert_small(S, m, Si)) {
+      r.why = kFixDegenerate;
+      return r;
+    }
+    double nis = 0;
+    for (int k = 0; k < m; ++k)
+      for (int l = 0; l < m; ++l) nis += iv[k] * Si[k][l] * iv[l];
+    static const double kChi[3] = {9.0, 11.8, 14.2};
+    r.nis = nis;
+    r.gate = kChi[m - 1] * cfg_.fix_gate_scale;
+    r.rows_used = m;
+    for (int k = 0; k < m; ++k)
+      if (H[k][2] != 0) r.heading_used = true;
+    if (!(nis <= r.gate)) {
+      r.why = kFixGated;
+      return r;
+    }
+    double K[3][3];  // pose rows only
+    for (int i = 0; i < 3; ++i)
+      for (int l = 0; l < m; ++l) {
+        double t = 0;
+        for (int k = 0; k < m; ++k) t += (H[k][0] * p_[i][0] + H[k][1] * p_[i][1] + H[k][2] * p_[i][2]) * Si[k][l];
+        K[i][l] = t;
+      }
+    double np[kOdomN][kOdomN];
+    for (int i = 0; i < kOdomN; ++i)
+      for (int j = 0; j < kOdomN; ++j) {
+        double v = p_[i][j];
+        for (int k = 0; k < m; ++k) {
+          if (i < 3) v -= K[i][k] * A[k][j];
+          if (j < 3) v -= A[k][i] * K[j][k];
+        }
+        if (i < 3 && j < 3)
+          for (int k = 0; k < m; ++k)
+            for (int l = 0; l < m; ++l) v += K[i][k] * S[k][l] * K[j][l];
+        np[i][j] = v;
+      }
+    for (int i = 0; i < kOdomN; ++i)
+      for (int j = 0; j <= i; ++j) p_[i][j] = p_[j][i] = 0.5 * (np[i][j] + np[j][i]);
+    for (int i = 0; i < kOdomN; ++i)
+      if (p_[i][i] < 1e-14) p_[i][i] = 1e-14;
+    sd_flags();
+    r.applied = true;
+    r.why = kFixApplied;
+    r.flags_after = flags_;
+    r.pos_sd_after = std::sqrt(std::fmax(p_[kX][kX], p_[kY][kY]));
+    r.head_sd_after = std::sqrt(p_[kTh][kTh]);
+    return r;
   }
 
   // For the tests: the state and covariance.
@@ -802,6 +936,31 @@ class OdometryFilter {
   }
 
   static double sq(double v) { return v * v; }
+
+  // The inverse of the m x m (m <= 3) symmetric positive matrix s by Gauss-Jordan; false when it is singular or not finite.
+  static bool invert_small(const double (&s)[3][3], int m, double (&out)[3][3]) {
+    double a[3][6];
+    for (int i = 0; i < m; ++i)
+      for (int j = 0; j < 2 * m; ++j) a[i][j] = j < m ? s[i][j] : (j - m == i ? 1.0 : 0.0);
+    for (int c = 0; c < m; ++c) {
+      int piv = c;
+      for (int i = c + 1; i < m; ++i)
+        if (std::fabs(a[i][c]) > std::fabs(a[piv][c])) piv = i;
+      if (!(std::fabs(a[piv][c]) > 1e-18) || !std::isfinite(a[piv][c])) return false;
+      if (piv != c)
+        for (int j = 0; j < 2 * m; ++j) std::swap(a[c][j], a[piv][j]);
+      const double d = a[c][c];
+      for (int j = 0; j < 2 * m; ++j) a[c][j] /= d;
+      for (int i = 0; i < m; ++i) {
+        if (i == c) continue;
+        const double f = a[i][c];
+        for (int j = 0; j < 2 * m; ++j) a[i][j] -= f * a[c][j];
+      }
+    }
+    for (int i = 0; i < m; ++i)
+      for (int j = 0; j < m; ++j) out[i][j] = a[i][m + j];
+    return true;
+  }
 
   // The body is at rest (still_, the wheels not driven): its turn over the frame is nil, so the gyro's reading is the bias. The zero update on w
   // alone (0.01 rad/s) is three times looser than the gyro's own noise, which is why the bias is measured here and not through w.
@@ -1076,6 +1235,16 @@ class OdometryFilter {
   }
 
   // ---- the flags ----
+  // LOST and UNCERTAIN are read off the covariance every frame (and after a fix): nothing in the filter latches them.
+  void sd_flags() {
+    const double ps = std::sqrt(std::fmax(p_[kX][kX], p_[kY][kY]));
+    const double hs = std::sqrt(p_[kTh][kTh]);
+    if (ps > cfg_.lost_pos_sigma_m || hs > cfg_.lost_heading_sigma_rad) flags_ |= kFlagLost;
+    else flags_ &= ~kFlagLost;
+    if (ps > cfg_.uncertain_pos_sigma_m || hs > cfg_.uncertain_heading_sigma_rad) flags_ |= kFlagUncertain;
+    else flags_ &= ~kFlagUncertain;
+  }
+
   void update_flags(const OdomIn& in, double dt, bool camera_used) {
     const std::uint32_t before = flags_;
     // STUCK
@@ -1147,13 +1316,7 @@ class OdometryFilter {
     vision_missing_ = camera_used ? 0 : vision_missing_ + 1;
     if (vision_missing_ >= cfg_.vision_lost_frames) flags_ |= kFlagVisionLost;
     else if (camera_used) flags_ &= ~kFlagVisionLost;
-    // LOST
-    const double ps = std::sqrt(std::fmax(p_[kX][kX], p_[kY][kY]));
-    const double hs = std::sqrt(p_[kTh][kTh]);
-    if (ps > cfg_.lost_pos_sigma_m || hs > cfg_.lost_heading_sigma_rad) flags_ |= kFlagLost;
-    else flags_ &= ~kFlagLost;
-    if (ps > cfg_.uncertain_pos_sigma_m || hs > cfg_.uncertain_heading_sigma_rad) flags_ |= kFlagUncertain;
-    else flags_ &= ~kFlagUncertain;
+    sd_flags();
     const std::uint32_t d = before ^ flags_;
     if (d & kFlagStuck) events_ |= (flags_ & kFlagStuck) ? kEventStuckBegin : kEventStuckEnd;
     if (d & kFlagSlip) events_ |= (flags_ & kFlagSlip) ? kEventSlipBegin : kEventSlipEnd;

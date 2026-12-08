@@ -32,11 +32,29 @@
 #include <utility>
 #include <vector>
 
+#include "odometry.hpp"
 #include "pose_graph.hpp"
 #include "station_match.hpp"
 
 namespace rover {
 namespace slam {
+
+// The gate on using an accepted match as a FIX of the pose (and of the filter's covariance): docs/2026-12-08-pose-corrections.md says where each number
+// comes from. enabled = false: no fixes, no near edges, the corrector as it was.
+struct FixGateConfig {
+  bool enabled = false;
+  // With the fixes on, ONLY a match that passes the gate reaches the graph (the near edge): the twin's camera-only runs took 93 matches with a
+  // direction, 26 of 119 accepted pairs had a heading 3 to 20 degrees wrong, and the map-frame pose error at the end of a run rose from 0.22 to 0.35 m.
+  bool only = true;
+  bool act = true;              // false (shadow): the gate is evaluated and traced, nothing is used
+  int min_inliers = 120;         // real accepted heading-only pairs: 72 to 368 inliers
+  int min_cells = 30;             // distinct 81-pixel cells holding an inlier
+  int min_kf_pairs = 2;           // keyframe pairs with at least 10 inliers each: a second, different pair of views must agree
+  double min_az_span_deg = 60.0;  // the inliers' azimuth span (the matcher's own floor is 60; the twin's +-45 deg sweep gives 62 to 96)
+  double head_k = 3.0, head_floor_deg = 4.0;  // the match's heading against the gyro's: within k sd (the match's and the legs'), at least this
+  double near_sd_m = 0.15;        // a heading-only match: the cameras within this per axis (1 sd); the real pairs' baselines were 0.003 to 0.128 m
+  double nis_gate = 11.8;         // the place against the odometry's idea of it, chi-square (2 dof) at 99.7 %
+};
 
 struct CorrectorConfig {
   StationMatchParams match;
@@ -50,6 +68,7 @@ struct CorrectorConfig {
   double odo_sd_floor_rad = 0.005;
   // What a leg really costs, added to the filter's covariance (corrector.hpp add_station): per metre of path, per leg and per radian turned.
   double odo_m_per_m = 0.03, odo_rad_per_leg = 0.05, odo_rad_per_rad = 0.10;
+  FixGateConfig fix;
 };
 
 struct Pose2 {
@@ -69,13 +88,35 @@ inline Pose2 between(const Pose2& a, const Pose2& b) {
   return {c * dx + s * dy, -s * dx + c * dy, geom::wrap(b.h - a.h)};
 }
 
+// One candidate pair as the matcher and the gate saw it (the trace, docs/2026-12-08-pose-corrections.md): the graph's own relative pose of the
+// stations (j in i's frame) when the pair was matched, what the matcher said, and what the gate made of it.
+struct PairLog {
+  int i = 0;
+  double rel_x = 0, rel_y = 0, rel_h = 0;
+  bool ok = false;
+  const char* why = "";
+  double delta = 0, sd_delta = 0, alpha = 0, sd_alpha = 0;
+  bool translation = false, heading_only = false, rotation_only = false;
+  int inliers = 0, matches = 0, cells = 0, second_inliers = 0, kf_pairs = 0, raw = 0, unique = 0;
+  double az_span_deg = 0, rot_fraction = 0;
+  bool sweep_conclusive = false, sweep_veto = false;
+  // the gate (corrector.hpp FixGate): 1 = used as a fix, 0 = not; the reason when not
+  int fix = 0;
+  const char* fix_why = "";
+  double gate_head_dev = 0, gate_nis = 0;
+};
+
 struct CorrectionReport {
+  std::vector<PairLog> pairs;    // every candidate pair of this station, in order
   int node = -1;                 // the new station's index
   int candidates = 0, matched = 0, refused = 0, edges_added = 0, edges_rejected = 0;
   const char* why = "";          // the first reason a candidate pair was refused (a static string)
   int agree_refused = 0;        // matches that passed and were dropped because another candidate disagreed with them (repeated structure)
   bool solved = false;
   double max_move_m = 0, max_turn_rad = 0;   // over all stations
+  bool have_fix = false;         // a pair passed the fix gate and its near edge was kept by the graph: `fix` is for the filter (odometry.hpp apply_fix)
+  PoseFix fix;
+  int fix_pair = -1;             // its index in `pairs`
   std::vector<int> moved;        // stations whose map pose changed by more than moved_m / moved_rad
   bool correction_changed = false;  // C changed: the pose message says "corrected" for a while
 };
@@ -121,6 +162,8 @@ class Corrector {
       guess = to_map(odom);
     }
     Entry e;
+    e.pvar = std::max(rec.cov[0], rec.cov[4]);
+    e.hvar = rec.cov[8];
     e.rec = std::move(rec);
     e.odom = odom;
     entries_.push_back(std::move(e));
@@ -169,11 +212,45 @@ class Corrector {
       Pose2 implied;       // the new station as this match puts it, in the graph's frame
       bool has_pos;
       bool keep = true;
+      int log = -1;        // its index in rep.pairs
+      bool fix = false;    // passed the fix gate: the graph gets a near edge, the filter a fix
+      int edge = -1;       // the graph edge made for it
+      double inno_x = 0, inno_y = 0, inno_h = 0;  // what the match moves station j by, in the map frame (pre-solve), heading in rad
     };
+    const Pose2 c_before = c_;
     std::vector<Acc> acc;
     for (const Cand& c : cands) {
       const Pose2 rel = between(map_pose_of(c.i), map_pose_of(j));
       PairMatch pm = match_(entries_[static_cast<std::size_t>(c.i)].rec, entries_[static_cast<std::size_t>(j)].rec, true, rel.h, rel.x, rel.y);
+      {
+        PairLog pl;
+        pl.i = c.i;
+        pl.rel_x = rel.x;
+        pl.rel_y = rel.y;
+        pl.rel_h = rel.h;
+        pl.ok = pm.ok;
+        pl.why = pm.why;
+        pl.delta = pm.tv.delta;
+        pl.sd_delta = pm.tv.sd_delta;
+        pl.alpha = pm.tv.alpha;
+        pl.sd_alpha = pm.tv.sd_alpha;
+        pl.translation = pm.tv.translation;
+        pl.heading_only = pm.tv.heading_only;
+        pl.rotation_only = pm.tv.rotation_only;
+        pl.inliers = pm.tv.n_inliers;
+        pl.matches = pm.tv.n_matches;
+        pl.cells = pm.inlier_cells;
+        pl.second_inliers = pm.tv.second_inliers;
+        pl.raw = pm.raw_matches;
+        pl.unique = pm.unique_matches;
+        pl.az_span_deg = pm.tv.az_span_deg;
+        pl.rot_fraction = pm.tv.rot_fraction;
+        pl.sweep_conclusive = pm.sweep.conclusive;
+        pl.sweep_veto = pm.sweep.veto;
+        for (const PairMatch::Used& u : pm.used)
+          if (u.inliers >= 10) ++pl.kf_pairs;
+        rep.pairs.push_back(pl);
+      }
       if (!pm.ok) {
         ++rep.refused;
         if (rep.why[0] == '\0') rep.why = pm.why;
@@ -181,6 +258,7 @@ class Corrector {
       }
       ++rep.matched;
       Acc a{c.i, rel, std::move(pm), Pose2(), false};
+      a.log = static_cast<int>(rep.pairs.size()) - 1;
       const Pose2 gi = map_pose_of(c.i);
       a.implied.h = geom::wrap(gi.h + a.pm.tv.delta);
       // (a sonar-derived length is only used where the image geometry and the graph both say the stations are apart: the real pair
@@ -204,15 +282,39 @@ class Corrector {
         const bool turned = std::fabs(geom::wrap(acc[p].implied.h - acc[q].implied.h)) > cfg_.match.agree_deg * 3.14159265358979323846 / 180.0;
         if (far || turned) acc[p].keep = acc[q].keep = false;
       }
-    for (const Acc& a : acc) {
+    for (Acc& a : acc) {
       if (!a.keep) {
         ++rep.agree_refused;
+        if (a.log >= 0) rep.pairs[static_cast<std::size_t>(a.log)].fix_why = "repeated structure";
         continue;
       }
       const bool far_enough = std::hypot(a.rel.x, a.rel.y) >= cfg_.min_baseline_m;
       const bool dir = a.pm.tv.translation && !a.pm.tv.heading_only && !a.pm.tv.rotation_only && far_enough;
-      graph_.add_match(a.i, j, a.pm.tv.delta, a.pm.tv.sd_delta * cfg_.sigma_inflate, dir, a.pm.tv.alpha, a.pm.tv.sd_alpha * cfg_.sigma_inflate,
-                       static_cast<std::uint32_t>(a.i) << 16 | static_cast<std::uint32_t>(j));
+      // The fix gate (FixGateConfig): a heading-only match is a statement that the stations are the same place; believed only when the picture is
+      // rich enough, the heading agrees with the gyro's, and the place is where the filter's own covariance allows.
+      a.fix = false;
+      if (cfg_.fix.enabled && a.log >= 0) {
+        PairLog& pl = rep.pairs[static_cast<std::size_t>(a.log)];
+        pl.fix_why = fix_gate(a.i, j, a.rel, a.pm, &pl.gate_head_dev, &pl.gate_nis);
+        const bool passes = pl.fix_why[0] == '\0';
+        a.fix = passes && cfg_.fix.act;
+        pl.fix = passes ? (cfg_.fix.act ? 1 : 2) : 0;  // 2: would pass, the gate only watching (shadow mode: the trace and the evidence)
+        if (a.fix) {
+          const Pose2 gi = map_pose_of(a.i), gj = map_pose_of(j);
+          const double hh = cfg_.solve.head_ahead_m;
+          const double cix = gi.x + std::cos(gi.h) * hh, ciy = gi.y + std::sin(gi.h) * hh;
+          const double cjx = gj.x + std::cos(gj.h) * hh, cjy = gj.y + std::sin(gj.h) * hh;
+          a.inno_x = cix - cjx;
+          a.inno_y = ciy - cjy;
+          a.inno_h = geom::wrap(gi.h + a.pm.tv.delta - gj.h);
+        }
+      }
+      if (cfg_.fix.enabled && cfg_.fix.act && cfg_.fix.only && !a.fix) {  // fixes only: a match that did not pass the gate does not touch the map either
+        ++rep.agree_refused;
+        continue;
+      }
+      a.edge = graph_.add_match(a.i, j, a.pm.tv.delta, a.pm.tv.sd_delta * cfg_.sigma_inflate, a.fix ? false : dir, a.pm.tv.alpha, a.pm.tv.sd_alpha * cfg_.sigma_inflate,
+                                static_cast<std::uint32_t>(a.i) << 16 | static_cast<std::uint32_t>(j), a.fix ? cfg_.fix.near_sd_m : 0.0);
       ++rep.edges_added;
     }
     if (rep.edges_added == 0) {
@@ -239,7 +341,86 @@ class Corrector {
     const Pose2 old_c = c_;
     c_ = correction_from(map_pose_of(j), odom);
     rep.correction_changed = std::hypot(c_.x - old_c.x, c_.y - old_c.y) > 1e-4 || std::fabs(geom::wrap(c_.h - old_c.h)) > 1e-5;
+    {  // the fix for the filter: the best passing match whose near edge the graph kept
+      int best = -1;
+      for (std::size_t k = 0; k < acc.size(); ++k) {
+        const Acc& a = acc[k];
+        if (!a.fix || a.edge < 0) continue;
+        if (graph_.edges()[static_cast<std::size_t>(a.edge)].rejected) {
+          rep.pairs[static_cast<std::size_t>(a.log)].fix = 0;
+          rep.pairs[static_cast<std::size_t>(a.log)].fix_why = "rejected by the graph";
+          continue;
+        }
+        if (best < 0 || entries_[static_cast<std::size_t>(a.i)].pvar < entries_[static_cast<std::size_t>(acc[static_cast<std::size_t>(best)].i)].pvar) best = static_cast<int>(k);
+      }
+      if (best >= 0) {
+        const Acc& a = acc[static_cast<std::size_t>(best)];
+        const Entry& ei = entries_[static_cast<std::size_t>(a.i)];
+        const double ch = std::cos(-c_before.h), sh = std::sin(-c_before.h);
+        const double dx = ch * a.inno_x - sh * a.inno_y, dy = sh * a.inno_x + ch * a.inno_y;  // map -> odometry axes
+        const double vp = cfg_.fix.near_sd_m * cfg_.fix.near_sd_m + ei.pvar;
+        const double sdh = a.pm.tv.sd_delta * cfg_.sigma_inflate;
+        const double vh = sdh * sdh + ei.hvar;
+        PoseFix& f = rep.fix;
+        f = PoseFix();
+        f.n = 3;
+        f.rows[0].ax = 1;
+        f.rows[0].innov = dx;
+        f.rows[0].var = vp;
+        f.rows[1].ay = 1;
+        f.rows[1].innov = dy;
+        f.rows[1].var = vp;
+        f.rows[2].ah = 1;
+        f.rows[2].innov = a.inno_h;
+        f.rows[2].var = vh;
+        const Entry& ej = entries_.back();
+        for (int k = 0; k < 9; ++k) f.cov_then[k] = ej.rec.cov[k];
+        f.have_then = true;
+        f.station = ej.rec.id;
+        f.other = ei.rec.id;
+        rep.have_fix = true;
+        rep.fix_pair = a.log;
+        entries_.back().pvar = vp;
+        entries_.back().hvar = vh;
+      }
+    }
     return rep;
+  }
+
+  // The gate for using an accepted match as a FIX (a statement that station j is where station i was): "" when it passes, else the reason.
+  // `rel`: the graph's own relative pose of j in i's frame BEFORE the match (the odometry's, carried by the corrections so far).
+  const char* fix_gate(int i, int j, const Pose2& rel, const PairMatch& pm, double* head_dev, double* nis) const {
+    const FixGateConfig& g = cfg_.fix;
+    // 1. the picture must say "no baseline to speak of": a match with parallax carries a direction, and the direction is not trusted (the real
+    // table: up to 33 degrees wrong at 5 to 16 cm, claimed 5 to 14)
+    if (!(pm.tv.heading_only || pm.tv.rotation_only)) return "has parallax: a direction, no place";
+    if (pm.tv.n_inliers < g.min_inliers) return "too few inliers";
+    if (pm.inlier_cells < g.min_cells) return "inliers in too few places";
+    int kfp = 0;
+    for (const PairMatch::Used& u : pm.used)
+      if (u.inliers >= 10) ++kfp;
+    if (kfp < g.min_kf_pairs) return "not confirmed by a second pair of views";
+    if (pm.tv.az_span_deg < g.min_az_span_deg) return "inliers span too little of the view";
+    // 2. the heading agrees with the gyro's: the graph's relative heading is the filter's, and the filter's heading is the gyro's
+    double sh2 = 0, sp2 = 0;
+    for (int k = i + 1; k <= j; ++k) {
+      const double* lc = entries_[static_cast<std::size_t>(k)].leg_cov;
+      sh2 += lc[8];
+      sp2 += std::max(lc[0], lc[4]);
+    }
+    const double sdm = pm.tv.sd_delta * cfg_.sigma_inflate;
+    const double dev = std::fabs(geom::wrap(pm.tv.delta - rel.h));
+    const double tol = std::max(g.head_floor_deg * 3.14159265358979323846 / 180.0, g.head_k * std::sqrt(sdm * sdm + sh2));
+    if (head_dev != nullptr) *head_dev = dev;
+    if (dev > tol) return "heading disagrees with the gyro's";
+    // 3. the place is where the odometry's own covariance allows: the cameras within near_sd, the legs between them allow the rest
+    const double hh = cfg_.solve.head_ahead_m;
+    const double tx = rel.x + (std::cos(rel.h) - 1.0) * hh, ty = rel.y + std::sin(rel.h) * hh;
+    const double var = g.near_sd_m * g.near_sd_m + sp2;
+    const double n2 = (tx * tx + ty * ty) / var;
+    if (nis != nullptr) *nis = n2;
+    if (n2 > g.nis_gate) return "too far from the odometry's idea of the place";
+    return "";
   }
 
   // The leg that ended at station i (its covariance as the graph has it: floored), for saving.
@@ -251,6 +432,8 @@ class Corrector {
   void restore_station(StationRec rec, const Pose2& odom, const Pose2& map, const double* leg_cov) {
     const int j = static_cast<int>(entries_.size());
     Entry e;
+    e.pvar = std::max(rec.cov[0], rec.cov[4]);
+    e.hvar = rec.cov[8];
     e.rec = std::move(rec);
     e.odom = odom;
     entries_.push_back(std::move(e));
@@ -273,6 +456,9 @@ class Corrector {
     StationRec rec;
     Pose2 odom;
     double leg_cov[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    // How well the station's own pose is known (the filter's covariance when it was made, or what the fix that placed it left): position variance
+    // (the larger axis) and heading variance. A fix to this station says no more than this plus the match's own.
+    double pvar = 0, hvar = 0;
   };
 
   // C with C o odom = last

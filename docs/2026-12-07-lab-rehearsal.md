@@ -30,11 +30,21 @@ on the rover.
 default); with the twin profile, without the file or with a real IMU it exits 2 with a message that says "twin only". It prints a "REHEARSAL"
 banner. The refusal rules are tested in `test_rehearsal_real` (C++) and `sim/tests/test_sim_sensors.py` (the binary).
 
+**The floor scale of a rehearsal (2026-12-08).** The real profile reads the floor through the carpet's scale (`slam_floor_scale_permille` 2100, the
+real carpet's), and the twin's floor reads true metres, so a rehearsal that kept it over-read every distance by about 2 and polluted every pose
+number (the earlier like-for-like runs used 1.0 by hand). `--rehearse-real-profile` now sets the floor scale itself, from
+`--rehearse-floor-scale-permille N` (300 to 3000, default **1000**; the run's `slam_floor_scale_permille` is not used in a rehearsal, and
+`sim/explore_run.py --conf-set slam_floor_scale_permille=N` is turned into the switch). It was measured two ways on the twin, and they disagree:
+a scripted 2 m straight leg reads 0.71 of the true metres raw (so the leg needs about 1.4), while over whole exploring runs (the filter's path against the
+true one in 2 s drive windows, `build/h`-style script of the PR) the filter at 1000 reads 1.09 of the true path and at 1400 reads 1.38. The leg is one
+slow straight drive from rest; the exploring runs are short legs, turns and stops, which is what a rehearsal exists to rehearse, so 1000 is the default
+and the leg's 1.4 is the number to use only for a scripted straight leg. The numbers are in `docs/2026-12-08-pose-corrections.md`.
+
 ### Which settings come from which side
 
 | setting | side | where it is set |
 |---|---|---|
-| floor scale 1.35 | real | `slam_floor_scale_permille` default (no `slam_odom_profile` line in the run's conf) |
+| floor scale | twin (since 2026-12-08) | `--rehearse-floor-scale-permille`, default 1000 (the real carpet's `slam_floor_scale_permille` is NOT used in a rehearsal; see above) |
 | wheel-gain prior 0.115, right ratio 0.88, band 1.45 | real | `slam_wheel_gain_*` defaults |
 | IMU rest witness (8 mrad/s, 1000 ms quiet) | real | `slam_imu_rest_*` defaults |
 | every other `OdomConfig` constant (the `rover` ones, not `OdomConfig::twin()`) | real | `OdomConfig()` |

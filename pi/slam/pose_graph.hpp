@@ -54,6 +54,9 @@ struct Edge {
   double delta = 0, sd_delta = 0.05;
   bool has_dir = false;
   double alpha = 0, sd_alpha = 0.2;
+  // near: the match says the two cameras are within near_sd (per axis, 1 sd) of each other (a heading-only match: no parallax, so no baseline to
+  // speak of; the gate in corrector.hpp decides when that may be believed). 0 = no such statement.
+  double near_sd = 0;
   // after a solve
   double weight = 1.0;        // the kernel's weight at the solution (1 for odometry)
   double chi = 0;             // the whitened residual norm at the solution
@@ -120,7 +123,7 @@ class PoseGraph {
     return static_cast<int>(edges_.size()) - 1;
   }
 
-  int add_match(int i, int j, double delta, double sd_delta, bool has_dir, double alpha, double sd_alpha, std::uint32_t tag = 0) {
+  int add_match(int i, int j, double delta, double sd_delta, bool has_dir, double alpha, double sd_alpha, std::uint32_t tag = 0, double near_sd = 0) {
     Edge e;
     e.kind = Edge::kMatch;
     e.i = i;
@@ -130,6 +133,7 @@ class PoseGraph {
     e.has_dir = has_dir;
     e.alpha = alpha;
     e.sd_alpha = sd_alpha;
+    e.near_sd = near_sd;
     e.tag = tag;
     edges_.push_back(e);
     return static_cast<int>(edges_.size()) - 1;
@@ -170,6 +174,11 @@ class PoseGraph {
       const double tx = lx + (std::cos(dh) - 1.0) * o.head_ahead_m, ty = ly + std::sin(dh) * o.head_ahead_m;
       if (std::hypot(tx, ty) > 0.05) r[n++] = wrap(std::atan2(ty, tx) - e.alpha) / e.sd_alpha;
       else r[n++] = 0.0;
+    }
+    if (e.near_sd > 0 && n == 1) {  // (never with a direction: the callers' residual arrays hold three) the cameras, not the axles: the heading change moves the camera about the axle
+      const double dh = b.h - a.h;
+      r[n++] = (lx + (std::cos(dh) - 1.0) * o.head_ahead_m) / e.near_sd;
+      r[n++] = (ly + std::sin(dh) * o.head_ahead_m) / e.near_sd;
     }
     return n;
   }

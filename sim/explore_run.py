@@ -458,8 +458,12 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
             # calibration, its head with no lag); no slam_odom_profile line, so the profile is "rover" and the floor scale, the gain prior and
             # band and the IMU witness are the real rover's defaults
             del conf["slam_odom_profile"]
-        for kv in conf_set:  # --conf-set KEY=VALUE: one more setting for this run (e.g. slam_floor_scale_permille=1000: the twin's floor reads true metres)
+        rehearse_scale = None
+        for kv in conf_set:  # --conf-set KEY=VALUE: one more setting for this run
             k, _, v = kv.partition("=")
+            if rehearse and k == "slam_floor_scale_permille":
+                rehearse_scale = v  # a rehearsal's floor scale is the switch's own (--rehearse-floor-scale-permille), not the carpet's setting
+                continue
             conf[k] = v
         conf_path.write_text("".join("%s = %s\n" % kv for kv in conf.items()))
         slam_env["ROVER_CONF"] = str(conf_path)
@@ -476,6 +480,8 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
             if sensors == "none":
                 raise ValueError("a rehearsal needs the simulated sensors (sensors='gyro')")
             args += ["--rehearse-real-profile"]
+            if rehearse_scale is not None:
+                args += ["--rehearse-floor-scale-permille", rehearse_scale]
         if speed is not None:
             args += ["--explore-speed", str(speed)]
         if leg is not None:
@@ -739,7 +745,9 @@ def main():
     ap.add_argument("--roverslam", default=str(REPO / "build/roverslam/roverslam"))
     ap.add_argument("--lib", default=str(REPO / "build/librover_core.so"))
     ap.add_argument("--conf-set", action="append", default=[], metavar="KEY=VALUE",
-                    help="a setting of the run's slam.conf (repeatable), e.g. slam_floor_scale_permille=1000")
+                    help="a setting of the run's slam.conf (repeatable); for a rehearsal slam_floor_scale_permille=N becomes "
+                         "--rehearse-floor-scale-permille N (default 1000, the twin floor's: docs/2026-12-08-pose-corrections.md)")
+    ap.add_argument("--maps-dir", default=None, help="the run saves its map here (roverslam --maps-dir): stations get keyframes, which --corrections needs")
     ap.add_argument("slam_extra", nargs="*")
     args = ap.parse_args()
     runs = named_runs()
@@ -771,6 +779,8 @@ def main():
         spec["twin_extra"] = tuple(args.twin_arg)
     if args.conf_set:
         spec["conf_set"] = tuple(args.conf_set)
+    if args.maps_dir:
+        spec["maps_dir"] = pathlib.Path(args.maps_dir)
     run_explore(args.name, args.outdir, roverd=args.roverd, roverslam=args.roverslam, lib=args.lib, speed=args.speed, leg=args.leg,
                 slam_extra=tuple(args.slam_extra) + (("--explore-blind", str(args.blind)) if args.blind is not None else ()),
                 **spec)
