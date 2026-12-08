@@ -285,7 +285,7 @@ slam-record: ## record on PI_HOST into ~/rover-recordings/REC (default: the time
 
 # The service records each exploring run into SLAM_RUNS_DIR/<UTC stamp> (slam_record_dir, pi/rover.conf), one directory per run
 # with run.txt (the MapCommand's limits, the map, how it ended), explore-trace.csv and the replay files. `make slam-runs` lists
-# them, `make slam-fetch REC=<stamp>` or REC=last copies one.
+# them, `make slam-fetch REC=<stamp>` or REC=last copies one, `make slam-report REC=<stamp>` reads it.
 SLAM_RUNS_DIR ?= /var/lib/rover/recordings
 
 slam-runs: ## the exploring runs the roverslam service recorded on PI_HOST (SLAM_RUNS_DIR): stamp, length, how it ended, size
@@ -311,7 +311,13 @@ slam-fetch: build/slam-info ## copy the recording REC (a run's stamp, last, or a
 	  name=$$(basename "$$src"); mkdir -p $(SLAM_LOCAL) && \
 	  echo "slam-fetch: $(PI_HOST):$$src -> $(SLAM_LOCAL)/$$name" && \
 	  rsync -a --partial $(PI_HOST):"$$src"/ $(SLAM_LOCAL)/"$$name"/ && \
-	  build/slam-info $(SLAM_LOCAL)/"$$name"
+	  build/slam-info $(SLAM_LOCAL)/"$$name" && echo "slam-fetch: report with: make slam-report REC=$$name"
+
+slam-report: ## a plain-text report of a fetched run (REC=<stamp> under ~/rover-data/recordings, or DIR=path): legs, pivots, stops, gyro, gains, and lab-camera frames beside it (tools/run_report.py; ARGS="--session NAME --no-frames")
+	@d='$(if $(DIR),$(DIR),$(if $(REC),$(SLAM_LOCAL)/$(REC)))'; \
+	  [ -n "$$d" ] || { echo "slam-report: REC=<stamp> (fetched with make slam-fetch) or DIR=recording-directory"; exit 2; }; \
+	  python3 -I tools/run_report.py "$$d" $(ARGS)
+
 slam-list: ## the recordings on PI_HOST and their sizes
 	ssh $(PI_HOST) 'cd $(SLAM_REC_DIR) 2>/dev/null && du -sh * || echo "no recordings in ~/$(SLAM_REC_DIR)"'
 

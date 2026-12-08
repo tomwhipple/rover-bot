@@ -167,7 +167,7 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   about 19 MB a minute (the camera's JPEGs as they come; 15 a second) and, measured on this machine, 0.14 ms of
   CPU for each second of input on the recorder's thread, none on the map's or the core's: docs/slam.md
   "A recording of each exploring run". From mira: `make slam-runs` lists them, `make slam-fetch REC=last`
-  (or a stamp) fetches one. `--record DIR`
+  (or a stamp) fetches one, `make slam-report REC=<stamp>` reads it (`tools/run_report.py`). `--record DIR`
   still records the whole process and `--no-record` nothing, as before.
   The recording is `pi/vision/recording.hpp`'s
   format; its events are described in `pi/slam/messages.hpp`. `meta.txt` holds the counts (frames
