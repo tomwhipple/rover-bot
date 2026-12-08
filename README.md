@@ -55,7 +55,10 @@ and has not run on the Pi yet).
   stream with these times (its `docs/recording.md`, Video).
 - `/etc/rover.conf` on the Pi holds the camera settings for both (rotation, sizes, frame rate, port)
   and `roverd`'s `drive_trim`; `pi/rover.conf` is the copy `make deploy` installs when the Pi has none,
-  so an existing Pi's file lacks any key added since, and a missing key keeps its default.
+  so an existing Pi's file lacks any key added since, and a missing key keeps its default. `make deploy`
+  keeps this repo's copy beside the record as `rover.conf.shipped`, and `make deployed` reports how the
+  Pi's file differs from it: values that changed, keys the shipped file knows nowhere, and keys the
+  Pi's file lacks.
   `drive_trim` is the wheel trim that makes the rover drive straight: tenths of a percent,
   -300..300, default 0; positive slows the left wheel, negative the right. Edit it on the Pi and
   `sudo systemctl restart roverd`; no rebuild or deploy. How to set it:

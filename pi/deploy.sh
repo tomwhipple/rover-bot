@@ -15,8 +15,10 @@
 #   * a roverslam built without OpenCV (no roverslam_front_end=1 in the manifest, or `--version` without "opencv yes");
 #   * a program the loader cannot link on this Pi (a library missing: ldd says "not found").
 #
-# Then: installs each program, unit file, the time-source drop-in, the manifest and the deployed
-# record only where it differs from what is installed (programs by their sha256 against the manifest);
+# Then: installs each program, unit file, the time-source drop-in, the manifest, the deployed
+# record and the shipped settings copy ($PREFIX/share/rover/rover.conf.shipped, which `make deployed`
+# compares the rover's $CONF with; an existing $CONF is never touched) only where it differs from what
+# is installed (programs by their sha256 against the manifest);
 # sets up the aLaMode's battery-backed clock (pi/board-clock.sh) and the IMU's I2C bus
 # (pi/board-imu.sh); restarts a service only when its program, unit or record changed. The services are
 # roverd, rovercam and roverslam (the rover's pose from camera, wheels and IMU, published on the bus; no
@@ -137,6 +139,11 @@ else
   echo "deploy: this Pi has no i2c group: roverslam reaches the IMU only if /dev/i2c-3 is open to robot" >&2
 fi
 test -e "$CONF" || $sudo install -m 644 "$src/rover.conf" "$CONF"
+# The shipped settings beside the record, so `make deployed` can say how the rover's file differs from
+# this repo's. An existing $CONF is still never touched; the shipped copy is replaced only when it
+# differs. put returns 1 when the two files are identical and exits the script itself when an install
+# fails, so the `|| true` swallows only the "identical" return (as the deployed.json's below does).
+put "$src/rover.conf" "$share/rover.conf.shipped" 644 || true
 
 # roverslam's saved maps (docs/2026-12-06-stations-keyframes-saving.md): a directory the service account owns, so that
 # the rover boots able to save its map with no step by hand. Made once; its contents (the maps) are never touched here.
