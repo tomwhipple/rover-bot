@@ -18,6 +18,13 @@ cores, not controlled):
 (The fourth run is refused with `END_REFUSED` / "the pose is lost" when the third ended lost.) The failures came at ambient load
 1.5 and 2.5 as well as at 7: 4 of the first 12 iterations at a load average of 1.5 to 7.4. No run needed load.
 
+Did #117 (the sonar rules, e6cfd35) raise the rate? Same no-gyro sequence, the two builds alternating, four `nice -n 10` busy loops beside
+them (load 5.7 to 11.7), 8 sequences each: before #117 (4bdcb19) **1 of 8** lost the pose (the fourth run); after (e6cfd35) **4 of 8**
+(the third run twice, the fourth once, the second once). Together with the unloaded runs above (before: 6 of 12 on 1b41c96, which is the
+same slam code as 4bdcb19; after: 2 of 4) that is 7 of 20 before and 6 of 12 after: the rate was already high and the samples are too
+small to say #117 changed it. It is not shown to be the cause of the failures reported since it merged; the gyro-less rig loses the pose at
+this rate with or without it.
+
 ## The cause, from the odometry log
 
 With the service's per-run recordings on (`odom.csv`, one directory per run) the filter's heading sd at the start of each run, and the
