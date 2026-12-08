@@ -640,6 +640,11 @@ def named_runs():
     for world in ("doorway", "patches"):
         for sname, st in STARTS.items():
             runs["%s_%s" % (world, sname)] = dict(world=world, start=st)
+    # The real sonar's faults (sim/sonar_faults.py, docs/2026-12-07-sonar-no-echo.md): a panel it does not hear across room A, and the plain
+    # doorway with the grazing misses and the jumps to the object behind.
+    faults = ("--sonar-faults", "floor-2026-12-07")
+    runs["softpanel_east"] = dict(world="softpanel", start=STARTS["east"], twin_extra=faults)
+    runs["doorway_faulty"] = dict(world="doorway", start=STARTS["east"], twin_extra=faults)
     runs["mismatch"] = dict(world="doorway", start=STARTS["east"], mismatch=0.08)
     runs["kerb"] = dict(world="kerb", start=STARTS["east"])
     runs["human_takes"] = dict(world="doorway", start=STARTS["east"], intervene=dict(kind="human", at=("moving", 25.0)))

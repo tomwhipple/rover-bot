@@ -53,6 +53,10 @@
 //                             nothing moves): it frees only up to the nearer reading's range, so the far reading cannot
 //                             clear the near object. Its own arc is marked as usual.
 //   a gap in the poses        no interpolation across more than 250 ms between two frames: the reading is dropped.
+//   a far reading             beyond a cell the map holds as occupied on the axis the free evidence is scaled by shadow_scale (1/3), and no
+//                             cell farther than free_trust_m (2 m) from the sonar is freed below far_floor (-6) by a reading alone (see
+//                             MapConfig and docs/2026-12-07-sonar-no-echo.md). The firmware's 999 (no echo) never gets here: roverd
+//                             turns it into "no range" on the bus, on_state() is told have_range = false, and nothing is drawn.
 //
 // WHAT IT SAYS ABOUT THE MAP. Every tile has a revision (the grid's): the map's revision is bumped by each
 // reading that is applied, and the tiles it changed are stamped with it. publish() gives a MapSink the tiles
@@ -125,6 +129,20 @@ struct MapConfig {
   double min_range_m = 0.04;     // nearer than this is the body, not the world
   double no_echo_m = 3.70;       // a reading at or beyond this is "no echo": it clears and marks nothing (real: 373 cm, 13 of 2094)
   double clear_reach_m = 3.00;   // free evidence stops here (the sensor's rated reach)
+  // What a far reading may say (docs/2026-12-07-sonar-no-echo.md). The real sonar answers with one object of the cone and flips between
+  // a near one and a far one (151 <-> 260 cm, 12.6 % of the readings, with nothing moving, 2026-12-07), and with no echo at all (the
+  // firmware's 999, which roverd turns into "no range": the mapper never sees it) off a wall under a desk. A far reading therefore
+  // says less than a near one:
+  //   shadow      beyond a cell the map already holds as occupied (occupied_at) on the beam's axis, the free evidence is scaled by
+  //               shadow_scale (a wall seen square-on is not carved away by the readings of the far wall that the sonar saw past it
+  //               where it saw the near wall at a grazing angle or not at all; a wrong mark still goes, in about three times as many
+  //               readings). 1 turns it off.
+  //   far floor   a cell farther than free_trust_m from the sonar is not freed below far_floor (-6: not yet free for the planner, which
+  //               wants -8) by a reading alone: it takes a reading from within free_trust_m of it, i.e. from another station nearer by,
+  //               to make it floor the rover drives on. free_trust_m of 0 turns it off.
+  double shadow_scale = 1.0 / 3.0;
+  double free_trust_m = 2.0;
+  int far_floor = -6;
 
   // Cells.
   float cell_m = 0.05f;
@@ -236,6 +254,8 @@ struct MapStats {
   std::uint64_t hits_dropped_turn = 0;  // used, but the beam turned too fast for an arc
   std::uint64_t jumps = 0;           // used, with free evidence cut at the nearer reading
   std::uint64_t weakened = 0;        // used, with its evidence scaled down by pose uncertainty
+  std::uint64_t shadowed = 0;        // used, with free evidence scaled down beyond an occupied cell on its axis
+  std::uint64_t far_limited = 0;     // used, with free evidence beyond free_trust_m held at far_floor
   std::uint64_t skip_no_pan = 0, skip_no_pose = 0, skip_pose_gap = 0, skip_lost = 0, skip_range = 0, skip_turn = 0,
                 skip_uncertain = 0;
   std::uint64_t runs_two_edges = 0, runs_one_edge = 0, runs_unplaced = 0;  // windows put on the map as an arc (both ends seen, one end seen) and runs read reading by reading
@@ -688,7 +708,31 @@ class Mapper {
     if (jumped) ++stats_.jumps;
     if (wgt < 1.0) ++stats_.weakened;
 
+    // The far readings' rules (see MapConfig::shadow_scale, free_trust_m): where, along the axis, the map already holds a wall.
+    if (cfg_.shadow_scale < 1.0 && free_to > 0.1) {
+      const TileGrid& g = sonar_grid();
+      const double step = 0.5 * static_cast<double>(cfg_.cell_m);
+      const double ux = std::cos(bearing), uy = std::sin(bearing);
+      const int steps = static_cast<int>(std::ceil((free_to - 0.10) / step));
+      for (int si = 0; si < steps; ++si) {
+        const double d = 0.10 + si * step;
+        const int cx = TileGrid::cell_of(static_cast<float>(sx + ux * d), cfg_.cell_m);
+        const int cy = TileGrid::cell_of(static_cast<float>(sy + uy * d), cfg_.cell_m);
+        if (g.get(cx, cy) >= cfg_.occupied_at) {
+          shadow2_ = d * d;
+          shadow_k_ = cfg_.shadow_scale;
+          ++stats_.shadowed;
+          break;
+        }
+      }
+    }
+    if (cfg_.free_trust_m > 0.0 && free_to > cfg_.free_trust_m) {
+      far2_ = cfg_.free_trust_m * cfg_.free_trust_m;
+      ++stats_.far_limited;
+    }
     cone_update(sx, sy, bearing, free_to, 0.0, fk, no_hit, 0);
+    shadow2_ = far2_ = 1e30;
+    shadow_k_ = 1.0;
     if (arc) {
       RunPt pt;
       pt.t = tt;
@@ -786,6 +830,10 @@ class Mapper {
           delta += is_free ? -fk[i] : hk[i];
         }
         if (delta == 0) continue;
+        if (is_free && d2 >= shadow2_) {
+          delta = -static_cast<int>(std::lround(static_cast<double>(-delta) * shadow_k_));
+          if (delta == 0) continue;
+        }
         if (cx < tcx0 || cx > tcx1 || TileGrid::tile_of(cy) != tty) {
           flush();
           cur_tx = TileGrid::tile_of(cx);
@@ -803,6 +851,7 @@ class Mapper {
         const int k = TileGrid::in_tile(cy) * TileGrid::kTileSide + TileGrid::in_tile(cx);
         std::int8_t& c = tile[k];
         int v = static_cast<int>(c) + delta;
+        if (is_free && d2 >= far2_) v = std::max(v, std::min(static_cast<int>(c), cfg_.far_floor));  // too far to make floor: no lower than far_floor
         v = std::min(cfg_.clamp_hi, std::max(cfg_.clamp_lo, v));
         if (v != static_cast<int>(c)) {
           c = static_cast<std::int8_t>(v);
@@ -1050,6 +1099,9 @@ class Mapper {
   std::int64_t prev_t_ = 0;
   double prev_r_ = 0, prev_pan_ = 0;
   double near_r_ = 0, near_pan_ = 0;  // the nearest range of the last jump_dt (the jump rule's near object)
+  // Set by apply() for the free cone of one reading, and put back: the squared distances (from the sonar) beyond which the free evidence is
+  // scaled (shadow) and held at far_floor (far), the scale as a number. Beyond everything when the rules are off.
+  double shadow2_ = 1e30, far2_ = 1e30, shadow_k_ = 1.0;
   std::int64_t near_t_ = 0;
   MapBounds bounds_;
   std::uint64_t published_rev_ = 0;  // the occupancy grid's revision at the last publish

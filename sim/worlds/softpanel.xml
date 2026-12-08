@@ -1,0 +1,9 @@
+<!-- The doorway world with a panel across room A that the real sonar would not hear (parts/softpanel.xml): run it with --sonar-faults
+     floor-2026-12-07 (rover_twin.py), or the sonar sees the panel like any wall. Start in room A facing the panel and, beyond it, the doorway. -->
+<mujoco model="rover-softpanel">
+  <include file="parts/base.xml"/>
+  <include file="parts/rover.xml"/>
+  <include file="parts/rooms.xml"/>
+  <include file="parts/furniture.xml"/>
+  <include file="parts/softpanel.xml"/>
+</mujoco>

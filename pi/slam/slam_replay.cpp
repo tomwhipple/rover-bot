@@ -53,7 +53,7 @@ const char* const kUsage =
     "                  and the mapper's counts in the summary\n"
     "  --map-param K=V a mapper setting (mapper.hpp MapConfig: pan_lag_ms, pose_offset_ms, axis_offset_deg, sonar_ahead_m,\n"
     "                  hit_rate_max_dps, free_rate_max_dps, sigma0_m, sigma1_m, rel_window_s, jump_m, no_echo_m,\n"
-    "                  clear_reach_m, clamp_lo, clamp_hi, layers, layerN_half, layerN_free, layerN_hit for N 0..4, run_one_edge_scale, run_step_m,\n"
+    "                  clear_reach_m, shadow_scale, free_trust_m, far_floor, clamp_lo, clamp_hi, layers, layerN_half, layerN_free, layerN_hit for N 0..4, run_one_edge_scale, run_step_m,\n"
     "                  run_min_width_deg, run_max_width_deg); may repeat\n"
     "  --floor         with --map: the camera's floor as well (pi/slam/floor_layer.hpp): learned from the frames, followed up the image, put in\n"
     "                  the map beside the sonar's; the published map is the fusion, the sonar's own and the camera's are written to OUT/sonar and\n"
@@ -150,6 +150,9 @@ bool set_map_param(rover::slam::MapConfig* m, const std::string& kv) {
   else if (k == "jump_m") m->jump_m = d;
   else if (k == "no_echo_m") m->no_echo_m = d;
   else if (k == "clear_reach_m") m->clear_reach_m = d;
+  else if (k == "shadow_scale") m->shadow_scale = d;
+  else if (k == "free_trust_m") m->free_trust_m = d;
+  else if (k == "far_floor") m->far_floor = static_cast<int>(d);
   else if (k == "run_one_edge_scale") m->run_one_edge_scale = d;
   else if (k == "run_step_m") m->run_step_m = d;
   else if (k == "run_span_m") m->run_span_m = d;

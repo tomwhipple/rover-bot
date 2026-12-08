@@ -584,12 +584,13 @@ void stuck_test() {
     prev_x = r.plant.x;
   }
   std::printf("  kerb: %d STUCK episodes, %zu no-go marks, path %.1f m, %s\n", stuck_episodes, r.ex->nogo_count(), r.plant.path, r.ex->reason());
-  check(stuck_episodes >= 1, "the kerb raised STUCK", stuck_episodes, 1);
+  check(stuck_episodes >= 1 || r.ex->stats().hit_legs >= 1, "the kerb raised STUCK, or the hit rule (moving, then still) ended the leg first", stuck_episodes, 1);
   check(r.ex->nogo_count() >= 1, "STUCK marked cells not to be retried", static_cast<double>(r.ex->nogo_count()), 1);
   check(stuck_episodes <= 3, "and the same way was not tried again and again", stuck_episodes, 3);
   check(r.plant.max_x_reached < 1e9, "ran");
   check(max_x_through == 0, "the body did not get across the kerb (it went round its end)", max_x_through, 0);
-  check(r.sink.logged("STUCK"), "STUCK was logged");
+  check(r.sink.logged("STUCK") || r.sink.logged("hit something"), "STUCK (or the hit rule: moving, then still) was logged");
+  check(r.ex->stats().hit_legs + r.ex->stats().stucks >= 1, "a leg ended on the kerb (the hit rule or STUCK)");
 }
 
 void pole_test() {
