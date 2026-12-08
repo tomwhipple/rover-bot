@@ -13,12 +13,19 @@
 //   kept clear  a driven cell is more than body_radius + margin (0.10 + 0.08 m) from the centre of every
 //               occupied cell, and no unknown cell lies within unknown_near (0.10 m, the body's footprint) of it;
 //               cells outside the rectangle count as unknown
+//   off limits  a driven cell is no nearer than body_radius + margin to an off-limits rectangle either (off_limits.hpp: the ones
+//               the operator fenced before the run, set_off_limits: the rectangle grown by that clearance); a frontier whose cell
+//               nearest its middle and whose middle lie in it is not gone for (it counts as unreachable), one whose middle is outside
+//               it is gone for from a cell outside it, and no leg's straight line enters it
 //   preferred   a cell within a further soft_extra (0.10 m) of an occupied cell costs soft_penalty (12) more
 //   under it    the floor within self_free (0.15 m) of the rover is free, unless occupied: it is standing there
 //   a way out   the rover may start inside the cleared distance of an occupied cell (it was put down there, or
 //               it backed away from a STUCK): a step may go to a free cell outside the body's own radius of any
 //               occupied cell, whatever its clearance, as long as it is farther from the occupied cells than the
-//               cell it leaves (distances to the occupied cells count up to the preferred ring, and no further)
+//               cell it leaves (distances to the occupied cells count up to the preferred ring, and no further).
+//               The same from inside the clearance of an off-limits rectangle (the operator fenced the spot the rover stands
+//               on): a step may go to a free cell outside the body's own radius of any occupied cell that is nearer to leaving
+//               that clearance (fewer steps to a cell outside it) than the cell it leaves; from outside, no step goes back in
 //   steps      the eight neighbours, 10 a straight step and 14 a diagonal one; a diagonal step does not pass
 //               between two occupied cells' corners (neither of its two side cells is occupied)
 //   where to    a frontier is looked at from a reachable cell within approach_max (0.60 m) of the frontier's cell
@@ -40,6 +47,7 @@
 
 #include "../vision/grid.hpp"
 #include "frontier.hpp"
+#include "off_limits.hpp"
 
 namespace rover {
 namespace slam {
@@ -102,6 +110,8 @@ class GridPlanner {
     heap_.reset(new std::int32_t[n]);
     pos_.reset(new std::int32_t[n]);
     path_.reset(new std::int32_t[max_path_ == 0 ? 1 : max_path_]);
+    off_depth_.reset(new std::uint16_t[n]);
+    off_queue_.reset(new std::int32_t[n]);
   }
 
   GridPlanner(const GridPlanner&) = delete;
@@ -113,6 +123,10 @@ class GridPlanner {
     surface_ = surface;
     stuck_ = stuck;
   }
+
+  // The rectangles the rover must not drive over (off_limits.hpp), kept clear of by plan() as the rules above say; null or
+  // empty for none, and then nothing changes. The list is read on the thread that plans, and must outlive the planner's use of it.
+  void set_off_limits(const OffLimits* off) { off_ = off; }
 
   // Plans from (sx, sy) metres over `rect` (cells, both ends included). The rectangle must be no larger than
   // the planner was built for (kTooLarge) and hold the rover's cell (kStartOutside).
@@ -138,6 +152,7 @@ class GridPlanner {
     classify(grid, nogo, n_nogo, sx, sy);
     layer_costs();
     distances();
+    off_zone();
     shortest_paths();
 
     // The frontiers, and the best cell to look at each from.
@@ -156,12 +171,18 @@ class GridPlanner {
     for (int k = 0; k < frontiers_; ++k) {
       const Frontier& f = finder_.at(static_cast<std::size_t>(k));
       bool any = false;
+      // A frontier inside the clearance of an off-limits rectangle (the cell nearest its middle, and its middle) is not gone for. One
+      // whose middle is outside it (a frontier that curves past a fence) is gone for from a cell outside it, by the cells below.
+      if (off_depth_[index(f.near_cx, f.near_cy)] != 0 && off_->near(f.x_m, f.y_m, off_clear_)) {
+        ++frontiers_unreachable_;
+        continue;
+      }
       const int x0 = std::max(rect.min_cx, f.near_cx - win), x1 = std::min(rect.max_cx, f.near_cx + win);
       const int y0 = std::max(rect.min_cy, f.near_cy - win), y1 = std::min(rect.max_cy, f.near_cy + win);
       for (int cy = y0; cy <= y1; ++cy) {
         for (int cx = x0; cx <= x1; ++cx) {
           const std::int32_t c = index(cx, cy);
-          if (cost_[c] == kInf) continue;
+          if (cost_[c] == kInf || off_depth_[c] != 0) continue;  // not reachable, or inside that clearance (no goal there)
           const double dx = cx - f.near_cx, dy = cy - f.near_cy;
           const double dist = std::sqrt(dx * dx + dy * dy);
           if (dist > approach_c) continue;
@@ -365,13 +386,81 @@ class GridPlanner {
     }
   }
 
-  bool passable(std::int32_t c) const { return cls_[c] == kFree && d2_[c] > hard2_ && near_unknown_[c] == 0; }
+  // off_depth_: 0 for a cell more than body_radius + margin from every off-limits rectangle (set_off_limits; when there are none
+  // nothing is marked), and inside that clearance the steps to the nearest cell outside it, counted over the cells the rover may
+  // stand on (escape(): free floor clear of the occupied cells' own radius), so that a rover which starts inside one only moves
+  // to a cell with fewer of them. A cell of the clearance that is not on such a way keeps kOffIn: never entered, and as deep as
+  // it gets. The queue is off_queue_, which holds each cell of the clearance once.
+  static constexpr std::uint16_t kOffIn = 0xffff;
+  void off_zone() {
+    const int n = w_ * h_;
+    for (int i = 0; i < n; ++i) off_depth_[i] = 0;
+    off_clear_ = std::fmax(p_.body_radius_m + p_.margin_m, 0.0);  // as OffLimits::near reads a margin: never below 0
+    if (off_ == nullptr || off_->size() == 0) return;
+    const double clear = off_clear_;
+    std::size_t in_zone = 0;
+    for (std::size_t k = 0; k < off_->size(); ++k) {
+      const OffRect& r = off_->at(k);
+      // Only the cells of the rectangle grown by the clearance can be in it (near() itself asks every rectangle).
+      const int x0 = std::max(rect_.min_cx, TileGrid::cell_of(static_cast<float>(r.x0 - clear), cell_m_));
+      const int x1 = std::min(rect_.max_cx, TileGrid::cell_of(static_cast<float>(r.x1 + clear), cell_m_));
+      const int y0 = std::max(rect_.min_cy, TileGrid::cell_of(static_cast<float>(r.y0 - clear), cell_m_));
+      const int y1 = std::min(rect_.max_cy, TileGrid::cell_of(static_cast<float>(r.y1 + clear), cell_m_));
+      for (int cy = y0; cy <= y1; ++cy) {
+        for (int cx = x0; cx <= x1; ++cx) {
+          if (!off_->near((cx + 0.5) * cell_m_, (cy + 0.5) * cell_m_, clear)) continue;
+          const std::int32_t c = index(cx, cy);
+          if (off_depth_[c] != 0) continue;  // already listed (rectangles may overlap)
+          off_depth_[c] = kOffIn;
+          off_queue_[in_zone++] = c;
+        }
+      }
+    }
+    // The cells the rover may stand on, next to one outside the clearance it may also stand on, are one step from leaving. They
+    // start the sweep, written over the start of the list (a cell is written at or before the place it was read from).
+    std::size_t tail = 0;
+    for (std::size_t i = 0; i < in_zone; ++i) {
+      const std::int32_t c = off_queue_[i];
+      const int cx = rect_.min_cx + c % w_, cy = rect_.min_cy + c / w_;
+      if (!escape(c)) continue;
+      for (int k = 0; k < 8; ++k) {
+        const int nx = cx + kDx[k], ny = cy + kDy[k];
+        if (nx < rect_.min_cx || nx > rect_.max_cx || ny < rect_.min_cy || ny > rect_.max_cy) continue;
+        const std::int32_t nb = index(nx, ny);
+        if (off_depth_[nb] == 0 && escape(nb)) {
+          off_depth_[c] = 1;
+          off_queue_[tail++] = c;
+          break;
+        }
+      }
+    }
+    // Every other cell of the clearance the rover may stand on: one step more than the first around it that was set.
+    for (std::size_t head = 0; head < tail; ++head) {
+      const std::int32_t c = off_queue_[head];
+      if (off_depth_[c] + 1 >= kOffIn) continue;
+      const int cx = rect_.min_cx + c % w_, cy = rect_.min_cy + c / w_;
+      for (int k = 0; k < 8; ++k) {
+        const int nx = cx + kDx[k], ny = cy + kDy[k];
+        if (nx < rect_.min_cx || nx > rect_.max_cx || ny < rect_.min_cy || ny > rect_.max_cy) continue;
+        const std::int32_t nb = index(nx, ny);
+        if (off_depth_[nb] != kOffIn || !escape(nb)) continue;
+        off_depth_[nb] = static_cast<std::uint16_t>(off_depth_[c] + 1);
+        off_queue_[tail++] = nb;
+      }
+    }
+  }
+
+  // passable(): a cell the rover may drive through. Inside the clearance of an off-limits rectangle (off_depth_ over 0) a cell
+  // never is; escape(c) still holds there when the floor is free and clear of the occupied cells' own radius.
+  bool passable(std::int32_t c) const { return cls_[c] == kFree && d2_[c] > hard2_ && near_unknown_[c] == 0 && off_depth_[c] == 0; }
   bool escape(std::int32_t c) const { return cls_[c] == kFree && d2_[c] > body2_; }
 
   // Whether the step a -> b (neighbours, b = a + (dx, dy)) is allowed.
   bool allowed(std::int32_t a, std::int32_t b, int dx, int dy) const {
     if (cls_[b] == kOcc) return false;
-    if (!(passable(b) || (escape(b) && d2_[b] > d2_[a]))) return false;
+    // Into the clearance of an off-limits rectangle only from further inside it: a way out, never back in.
+    if (off_depth_[b] > off_depth_[a]) return false;
+    if (!(passable(b) || (escape(b) && (d2_[b] > d2_[a] || off_depth_[b] < off_depth_[a])))) return false;
     if (dx != 0 && dy != 0) {
       if (cls_[a + dx] == kOcc || cls_[a + dy * w_] == kOcc) return false;
     }
@@ -459,6 +548,7 @@ class GridPlanner {
     const int sx = x < x1 ? 1 : -1, sy = y < y1 ? 1 : -1;
     int err = dx + dy;
     std::uint16_t prev = d2_[a];  // the rover's own cell may be inside the cleared distance: it is left, never checked
+    std::uint16_t prev_off = off_depth_[a];  // ... and inside the clearance of an off-limits rectangle: the line only leaves it
     for (;;) {
       if (x == x1 && y == y1) return true;
       const int e2 = 2 * err;
@@ -473,8 +563,10 @@ class GridPlanner {
       }
       if (nx != x && ny != y && (cls_[y * w_ + nx] == kOcc || cls_[ny * w_ + x] == kOcc)) return false;
       const std::int32_t c = ny * w_ + nx;
-      if (!(passable(c) || (escape(c) && d2_[c] >= prev))) return false;
+      if (off_depth_[c] > prev_off) return false;
+      if (!(passable(c) || (escape(c) && (d2_[c] >= prev || off_depth_[c] < prev_off)))) return false;
       prev = d2_[c];
+      prev_off = off_depth_[c];
       x = nx;
       y = ny;
     }
@@ -489,6 +581,10 @@ class GridPlanner {
   const TileGrid* surface_ = nullptr;
   const TileGrid* stuck_ = nullptr;
   bool layered_ = false;
+  const OffLimits* off_ = nullptr;
+  double off_clear_ = 0.0;                     // the clearance the off-limits rectangles are grown by, of the last plan()
+  std::unique_ptr<std::uint16_t[]> off_depth_;  // the off-limits clearance: 0 outside it, the steps to leave it inside (off_zone())
+  std::unique_ptr<std::int32_t[]> off_queue_;   // its cells, once each: the queue of off_zone()'s sweep
   std::unique_ptr<std::int32_t[]> cost_, parent_, heap_, pos_, path_;
 
   CellRect rect_;

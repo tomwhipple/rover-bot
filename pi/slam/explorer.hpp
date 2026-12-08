@@ -39,6 +39,10 @@
 //   pose or State     no pose for 0.4 s or no State for 0.5 s zeroes motion; 5 s of it ends the run
 //   limits            max_run_s (600) of run time and max_path_m (40) of path ends the run; the area is a box (box_*, in
 //                     the map frame, origin where the rover started): nothing outside it is planned
+//   off limits        the rectangles the operator fenced before the run (ExploreConfig::off_limits, from --off-limits or
+//                     slam_off_limits; off_limits.hpp): the planner keeps its clearance from them (grid_planner.hpp), a frontier
+//                     in it is not gone for, and a leg whose body's width meets one is abandoned. A rover that starts inside one
+//                     does not refuse to move: it leaves by the shortest way out, says so once, and keeps out from then on
 //   breakaway         every level the explorer asks for goes through the breakaway controller (breakaway.hpp), per kind of
 //                     move (forward, reverse, pivot left, pivot right): the level is raised while it is asked for and the
 //                     rover is not seen to move, never above the kind's cap (forward and reverse max_pwm / 150 = 0.73,
@@ -55,9 +59,11 @@
 #define ROVER_SLAM_EXPLORER_HPP
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 
@@ -71,6 +77,53 @@
 
 namespace rover {
 namespace slam {
+
+// The operator's text for the off-limits rectangles (roverslam's --off-limits and slam_off_limits): rectangles in the map
+// frame, each "x0,y0,x1,y1" in metres, separated by ";", for example "1.2,-0.5,2.0,0.4;-0.3,0.8,0.5,1.5". Read the way
+// --explore-box is: strtod for each number, and what follows a number is its separator or the end (white space, which strtod
+// skips, is allowed before a number and nowhere else). Empty is none, and the text may end with one ";". The corners go in
+// either order and each side is at least 0.02 m: what OffLimits::add() makes of them (it swaps the corners into order).
+// True and `out` holds the list (empty for an empty text). False, `out` is as it was, and `why` (when given) says which
+// rectangle is wrong and how. At most OffLimits::kMax rectangles. Allocates nothing.
+inline bool parse_off_limits(const char* text, OffLimits* out, char* why = nullptr, std::size_t why_cap = 0) {
+  const int saved_errno = errno;
+  OffLimits list;
+  int n = 0;  // the rectangle being read, from 1
+  const auto fault = [&](const char* what) {
+    if (why != nullptr && why_cap > 0) std::snprintf(why, why_cap, "rectangle %d: %s", n, what);
+    errno = saved_errno;
+    return false;
+  };
+  for (const char* p = text; *p != '\0';) {
+    ++n;
+    double v[4];
+    char* end = nullptr;
+    for (int k = 0; k < 4; ++k) {
+      errno = 0;
+      v[k] = std::strtod(p, &end);
+      if (end == p || errno == ERANGE || !std::isfinite(v[k])) {
+        // what should have been the number, to its separator (the first 24 characters of it)
+        const std::size_t len = std::strcspn(p, ",;");
+        if (why != nullptr && why_cap > 0)
+          std::snprintf(why, why_cap, "rectangle %d: \"%.*s%s\" is not a finite number", n,
+                        static_cast<int>(std::min<std::size_t>(len, 24)), p, len > 24 ? "..." : "");
+        errno = saved_errno;
+        return false;
+      }
+      // after the first three numbers a comma; after the fourth a semicolon or the end
+      if (*end != (k < 3 ? ',' : ';') && !(k == 3 && *end == '\0'))
+        return fault("four numbers x0,y0,x1,y1 were expected, separated by commas, the rectangles by semicolons");
+      p = end + 1;
+    }
+    if (list.size() >= OffLimits::kMax) return fault("more rectangles than the rover keeps (at most 64)");
+    if (list.add(v[0], v[1], v[2], v[3]) == 0)
+      return fault("not a rectangle the rover keeps: each side at least 0.02 m, each coordinate within 1000 m");
+    if (*end == '\0' || end[1] == '\0') break;  // the last rectangle, or a trailing ";"
+  }
+  *out = list;
+  errno = saved_errno;
+  return true;
+}
 
 // What the pose message of one frame says that the explorer needs.
 struct ExplorePose {
@@ -123,6 +176,9 @@ struct ExploreConfig {
   double max_run_s = 600;
   double max_path_m = 40;
   double box_x0 = -3, box_y0 = -3, box_x1 = 3, box_y1 = 3;  // metres in the map frame
+  // The rectangles the rover must not drive over (off_limits.hpp; --off-limits, slam_off_limits): the planner, the frontiers it
+  // goes for and every leg keep the planner's clearance (PlanParams: body_radius_m + margin_m) from them. Empty: none.
+  OffLimits off_limits;
 
   // Legs and speeds.
   double leg_max_m = 1.0;
@@ -250,6 +306,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const double cell = 0.05;
     max_cells_ = static_cast<std::size_t>(std::ceil(std::max(cfg_.box_x1 - cfg_.box_x0, cfg_.box_y1 - cfg_.box_y0) / cell)) + 4;
     planner_.reset(new GridPlanner(max_cells_, max_cells_, 32, 4096));
+    planner_->set_off_limits(&cfg_.off_limits);  // the operator's rectangles (cfg_ outlives the planner); none: an empty list
     BreakawayParams bp = cfg_.ba;
     bp.cap[static_cast<int>(MoveKind::kForward)] = bp.cap[static_cast<int>(MoveKind::kReverse)] =
         static_cast<float>(cfg_.max_pwm / cfg_.pwm_max_firmware);
@@ -341,6 +398,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double elapsed_s(std::int64_t now) const { return started_ ? static_cast<double>(now - t_start_) / 1e9 : 0; }
   std::size_t nogo_count() const { return n_nogo_; }
   const NoGo& nogo(std::size_t k) const { return nogo_[k]; }
+  // The frontier the last plan goes for: the cell of it nearest its middle, in metres (until the leg is abandoned; for the tests).
+  bool have_target() const { return have_target_; }
+  double target_x() const { return target_x_; }
+  double target_y() const { return target_y_; }
   static const char* phase_name(Phase p) {
     static const char* const n[] = {"waiting", "taking", "settle", "sweep", "post", "plan", "turn", "drive", "backoff", "finish", "ended"};
     return n[static_cast<int>(p)];
@@ -808,6 +869,12 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       std::snprintf(b, sizeof b, "the planner cannot plan (status %d: the rover is outside the box?)", static_cast<int>(st));
       return begin_finish(now, b);
     }
+    // Inside an off-limits rectangle (the operator fenced the spot the rover stands on): the planner's way out is planned like any
+    // path; it is said once, and from then on nothing goes back in.
+    if (!inside_noted_ && cfg_.off_limits.near(pose_.x, pose_.y, 0.0)) {
+      inside_noted_ = true;
+      note("explore: the rover stands inside an off-limits rectangle: leaving by the shortest way out, and keeping out from then on");
+    }
     // The frontier this plan is for: looked at from where the path ends.
     const Frontier& f = planner_->goal_frontier();
     target_x_ = (f.near_cx + 0.5) * cell;
@@ -987,11 +1054,14 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return false;
   }
 
-  // The map under the rest of the leg: an occupied cell or a no-go within the body's width, up to corridor_len_m.
+  // The map under the rest of the leg: an occupied cell or a no-go within the body's width, up to corridor_len_m; and an off-limits
+  // rectangle there too (the planner keeps a leg's cells the clearance from one: this is for a rover that has drifted toward it). A
+  // rover whose body is in a rectangle is on its way out (grid_planner.hpp "a way out"): that leg is not abandoned for being there.
   bool corridor_blocked(const TileGrid& grid, double from_x, double from_y, double hdg, double len) const {
     const double step = 0.025;
     const double ux = std::cos(hdg), uy = std::sin(hdg);
     const double lat[3] = {-cfg_.plan.body_radius_m, 0.0, cfg_.plan.body_radius_m};
+    const bool leaving = cfg_.off_limits.near(from_x, from_y, cfg_.plan.body_radius_m);
     const int n_steps = static_cast<int>(len / step);
     for (int k = 0; k <= n_steps; ++k) {
       const double s = k * step;
@@ -1000,6 +1070,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         const int cx = TileGrid::cell_of(static_cast<float>(x), grid.cell_m()), cy = TileGrid::cell_of(static_cast<float>(y), grid.cell_m());
         if (grid.get(cx, cy) >= cfg_.plan.occupied_min) return true;
         if (in_nogo(x, y)) return true;
+        if (!leaving && cfg_.off_limits.near(x, y, 0.0)) return true;
       }
     }
     return false;
@@ -1232,6 +1303,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::size_t n_nogo_ = 0;
   Wedge exhausted_[kMaxExhausted];
   std::size_t n_ex_ = 0;
+  bool inside_noted_ = false;  // said once that the rover stood inside an off-limits rectangle
   bool have_target_ = false;
   double target_x_ = 0, target_y_ = 0;
   Leg leg_;

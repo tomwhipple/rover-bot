@@ -15,7 +15,9 @@
 // explored (every cell the stand-in can reveal) with the true body never touching a wall; a leg is held to within a
 // stated cross-track error with an 8 % wheel mismatch and a curve to the right; a pivot that stalls raises the level, per
 // direction, and never above the cap; the kerb -> STUCK, back off, a no-go that is not retried; the pole -> stopped by the
-// sonar before contact; LOST -> stop and sweep, and the run ends when it does not clear; a stale pose or State zeroes motion.
+// sonar before contact; LOST -> stop and sweep, and the run ends when it does not clear; a stale pose or State zeroes motion;
+// off-limits rectangles the operator fenced before the run: the good and the bad of their text, a frontier inside one is never gone
+// for and the track never enters it, and a rover started inside one leaves by the shortest way, says so once and keeps out.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -937,6 +939,153 @@ void board_test() {
   check(r.plant.stall_s_max < 4.5, "the push against the board ended within the backstop", r.plant.stall_s_max, 4.5);
 }
 
+// ---- off-limits rectangles the operator fenced before the run (ExploreConfig::off_limits: --off-limits, slam_off_limits) ----
+
+// The operator's text: good values, none, and each kind of a bad one. A text that is refused leaves the list as it was.
+void off_limits_parse_test() {
+  OffLimits off;
+  char why[200] = "";
+  const auto ok = [&](const char* text) { return parse_off_limits(text, &off, why, sizeof why); };
+  check(ok("") && off.size() == 0, "off-limits text: empty is none");
+  check(ok("1.2,-0.5,2.0,0.4;-0.3,0.8,0.5,1.5") && off.size() == 2 && off.at(0).x0 == 1.2 && off.at(0).y0 == -0.5 && off.at(0).x1 == 2.0 &&
+            off.at(0).y1 == 0.4 && off.at(1).x0 == -0.3 && off.at(1).y0 == 0.8 && off.at(1).x1 == 0.5 && off.at(1).y1 == 1.5,
+        "off-limits text: two rectangles, as written");
+  check(ok("1.2,-0.5,2.0,0.4;") && off.size() == 1 && off.at(0).x1 == 2.0, "off-limits text: a trailing semicolon is allowed");
+  check(ok("1.2,-0.5,2.0,0.4; -0.3,0.8,0.5,1.5") && off.size() == 2, "off-limits text: white space before a number is allowed");
+  check(ok("2.0,0.4,1.2,-0.5") && off.size() == 1 && off.at(0).x0 == 1.2 && off.at(0).y0 == -0.5 && off.at(0).x1 == 2.0 && off.at(0).y1 == 0.4,
+        "off-limits text: x0 > x1 is swapped into order, as OffLimits::add does");
+  check(ok("3.0,1.5,0.5,0.5") && off.size() == 1 && off.at(0).x0 == 0.5 && off.at(0).y0 == 0.5 && off.at(0).x1 == 3.0 && off.at(0).y1 == 1.5,
+        "off-limits text: both corners swapped");
+  check(ok("0,0,0.02,1") && off.size() == 1, "off-limits text: a side of exactly 0.02 m");
+  std::string sixty_four;
+  for (int i = 0; i < static_cast<int>(OffLimits::kMax); ++i) sixty_four += std::to_string(i) + ",0," + std::to_string(i + 1) + ",1;";
+  check(ok(sixty_four.c_str()) && off.size() == OffLimits::kMax, "off-limits text: as many rectangles as the rover keeps");
+
+  // what a refused text must leave: one rectangle
+  off = OffLimits();
+  off.add(9, 9, 10, 10);
+  const auto bad = [&](const char* text, int rectangle, const char* words) {
+    why[0] = '\0';
+    const bool parsed = parse_off_limits(text, &off, why, sizeof why);
+    check(!parsed, "off-limits text: a malformed value is refused", static_cast<double>(static_cast<int>(parsed)), 0);
+    check(off.size() == 1 && off.at(0).x0 == 9 && off.at(0).x1 == 10, "off-limits text: refused, and the list is as it was");
+    char who[32];
+    std::snprintf(who, sizeof who, "rectangle %d: ", rectangle);
+    check(std::strstr(why, who) == why, "off-limits text: the reason names the rectangle", 0, 0);
+    check(std::strstr(why, words) != nullptr, "off-limits text: the reason says what is wrong", 0, 0);
+  };
+  const std::string sixty_five = sixty_four + "100,0,101,1";
+  bad(sixty_five.c_str(), 65, "more rectangles than the rover keeps");
+  bad("1.2,-0.5,2.0", 1, "four numbers");              // three numbers
+  bad("1.2,-0.5,2.0,0.4,0.9", 1, "four numbers");      // five
+  bad("1.2,-0.5,2.0,0.4;1,2,3", 2, "four numbers");    // the second rectangle has three
+  bad("1,2;3,4", 1, "four numbers");                   // a semicolon for a comma
+  bad("1 2 3 4", 1, "four numbers");                   // spaces for commas
+  bad("1,2,3,4 ", 1, "four numbers");                  // a space before the end
+  bad("a,0,1,1", 1, "\"a\" is not a finite number");   // a letter
+  bad("1.2,b,2.0,0.4", 1, "\"b\" is not a finite number");
+  bad("1.2,-0.5,2.0,0.4;x,0,1,1", 2, "\"x\" is not a finite number");
+  bad("1.2,-0.5,2.0,0.4;;1,2,3,4", 2, "not a finite number");  // an empty rectangle in the middle
+  bad("1.2,-0.5,2.0,0.4;;", 2, "not a finite number");
+  bad(";1,2,3,4", 1, "not a finite number");           // a leading semicolon
+  bad(";", 1, "not a finite number");
+  bad(",", 1, "not a finite number");
+  bad("0,0,0.0199,1", 1, "each side at least 0.02 m");  // too thin: what OffLimits::add refuses
+  bad("0,0,0,1", 1, "each side at least 0.02 m");
+  bad("0,0,1000.0001,1", 1, "within 1000 m");
+  bad("0,0,1e999,1", 1, "\"1e999\" is not a finite number");
+  bad("nan,0,1,1", 1, "\"nan\" is not a finite number");
+  // a bad text of more than 24 characters is cut in the reason, and still refused
+  bad("0,0,xxxxxxxxxxxxxxxxxxxxxxxxxxx,1", 1, "...\" is not a finite number");
+}
+
+// The planner's clearance from an off-limits rectangle (grid_planner.hpp).
+double off_clearance(const ExploreConfig& cfg) { return cfg.plan.body_radius_m + cfg.plan.margin_m; }
+
+// The room's north-east corner fenced before the run (1.1 by 1.3 m), with floor already seen well inside it: a frontier inside and
+// the others outside. Over a whole run only an outside frontier is gone for, and the rover's track never enters the rectangle.
+void off_limits_room_test() {
+  Run r;
+  r.cfg.max_run_s = 600;
+  r.cfg.max_path_m = 80;
+  check(parse_off_limits("1.9,1.7,3.0,3.0", &r.cfg.off_limits, nullptr, 0), "off limits: the fence is read");
+  // floor seen in a pocket at (2.6, 2.6), further from everywhere the rover may stand than the stand-in's 1.2 m reach: a frontier
+  // inside the fence that no sweep from outside settles
+  for (int cx = 50; cx < 54; ++cx)
+    for (int cy = 50; cy < 54; ++cy) r.world.grid.add(cx, cy, -30);
+  r.start();
+  const double clear = off_clearance(r.cfg);
+  const OffLimits& off = r.cfg.off_limits;
+  const auto gap = [&](double x, double y) {  // the distance from a point to the fence (0 in it)
+    const double dx = std::max(std::max(1.9 - x, 0.0), x - 3.0), dy = std::max(std::max(1.7 - y, 0.0), y - 3.0);
+    return std::sqrt(dx * dx + dy * dy);
+  };
+  int n = 0, plans = 0, targets_in = 0, first_frontiers = 0;
+  double closest = 1e9;
+  const std::int64_t end = r.now + static_cast<std::int64_t>(600e9);
+  while (!r.ex->ended() && r.now < end) {
+    r.tick(n++);
+    if (r.ex->stats().plans > static_cast<std::uint64_t>(plans)) {
+      if (plans == 0) first_frontiers = r.ex->frontiers();
+      plans = static_cast<int>(r.ex->stats().plans);
+      if (r.ex->have_target() && off.near(r.ex->target_x(), r.ex->target_y(), clear)) ++targets_in;
+    }
+    closest = std::min(closest, gap(r.plant.x, r.plant.y));
+  }
+  std::printf("  off limits, a fence over the room's north-east corner: %s after %.0f s; plans %d (the first saw %d frontiers), legs done %llu, "
+              "path %.1f m, closest the rover came to the fence %.3f m\n",
+              r.ex->reason(), r.sim_s, plans, first_frontiers, static_cast<unsigned long long>(r.ex->stats().legs_done), r.plant.path, closest);
+  check(first_frontiers >= 2, "off limits: the first plan had a frontier inside the fence and others outside", first_frontiers, 2);
+  check(plans >= 3, "off limits: the run went on", plans, 3);
+  check(targets_in == 0, "off limits: over the whole run no plan went for a frontier inside the fence's clearance", targets_in, 0);
+  check(closest > 0.0, "off limits: the rover's track never entered the rectangle (every pose of the run)", closest, 0.0);
+  check(r.ex->ended() && r.ex->explored(), "off limits: the floor outside the fence is explored, and the run ends", r.sim_s, 0.0);
+  check(!r.plant.touched_wall, "off limits: and it touched no wall", r.plant.min_wall_gap, 0.0);
+}
+
+// The operator fenced the spot the rover stands on: it says so once, leaves by the shortest way out, and does not come back.
+void off_limits_start_inside_test() {
+  Run r;
+  r.cfg.max_run_s = 600;
+  r.cfg.max_path_m = 80;
+  check(parse_off_limits("0.2,1.2,0.9,1.8", &r.cfg.off_limits, nullptr, 0), "off limits: the fence is read");
+  r.start();
+  const auto gap = [&](double x, double y) {  // the distance from a point to the fence (0 in it)
+    const double dx = std::max(std::max(0.2 - x, 0.0), x - 0.9), dy = std::max(std::max(1.2 - y, 0.0), y - 1.8);
+    return std::sqrt(dx * dx + dy * dy);
+  };
+  int n = 0;
+  bool left = false, clear_of_it = false;
+  double path_at_exit = -1.0, closest_after = 1e9;
+  const std::int64_t end = r.now + static_cast<std::int64_t>(600e9);
+  while (!r.ex->ended() && r.now < end) {
+    r.tick(n++);
+    const double g = gap(r.plant.x, r.plant.y);
+    if (!left) {
+      if (g > 0.0) {
+        left = true;
+        path_at_exit = r.plant.path;
+      }
+    } else if (clear_of_it) {
+      closest_after = std::min(closest_after, g);
+    } else if (g > off_clearance(r.cfg)) {
+      clear_of_it = true;  // out of the rectangle's clearance as well: from here on it must keep out of the rectangle
+    }
+  }
+  int notes = 0;
+  for (const auto& line : r.sink.log_lines)
+    if (line.find("inside an off-limits rectangle") != std::string::npos) ++notes;
+  std::printf("  off limits, started on a fenced spot: %s after %.0f s; left it after %.2f m of path and, once clear of it, came no closer than "
+              "%.3f m; said so %d times; legs done %llu, path %.1f m\n",
+              r.ex->reason(), r.sim_s, path_at_exit, closest_after, notes, static_cast<unsigned long long>(r.ex->stats().legs_done), r.plant.path);
+  check(left && path_at_exit > 0.0, "off limits: a start inside the rectangle does not refuse to move: it left", path_at_exit, 0.0);
+  check(path_at_exit < 0.8, "off limits: by the shortest way out", path_at_exit, 0.8);
+  check(notes == 1, "off limits: it said so once, in its notes", notes, 1);
+  check(clear_of_it && closest_after > 0.0, "off limits: and never came back into the rectangle", closest_after, 0.0);
+  check(r.ex->ended() && r.ex->explored(), "off limits: the room is explored all the same", r.sim_s, 0.0);
+  check(!r.plant.touched_wall, "off limits: touched no wall", r.plant.min_wall_gap, 0.0);
+}
+
 }  // namespace
 
 int main() {
@@ -956,6 +1105,9 @@ int main() {
   floors_restored_test();
   blocked_pivot_test();
   board_test();
+  off_limits_parse_test();
+  off_limits_room_test();
+  off_limits_start_inside_test();
   if (failures == 0) std::printf("test_explorer: ok\n");
   return failures == 0 ? 0 : 1;
 }
