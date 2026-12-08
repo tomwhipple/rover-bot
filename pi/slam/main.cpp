@@ -1296,7 +1296,7 @@ int main(int argc, char** argv) {
       std::uint64_t free_c = 0, held_c = 0, occ_c = 0;
       mp.grid().for_each_tile([&](int, int, const std::int8_t* cells) {
         for (std::size_t k = 0; k < rover::TileGrid::kTileCells; ++k) {
-          const int v = cells[k];
+          const std::int8_t v = cells[k];
           if (v <= -8) ++free_c;
           else if (v <= -5) ++held_c;
           else if (v >= 8) ++occ_c;
