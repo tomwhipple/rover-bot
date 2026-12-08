@@ -122,7 +122,9 @@ class Client(explore_run.Monitor):
 class Chain:
     """The twin, roverd and roverslam (no --explore), and a Client on their session. Close it with .close()."""
 
-    def __init__(self, out, *, world, start, roverd, roverslam, lib, maps_dir=None, slam_extra=(), twin_extra=()):
+    def __init__(self, out, *, world, start, roverd, roverslam, lib, maps_dir=None, slam_extra=(), twin_extra=(),
+                 record_dir=None, record_keep_mb=None):
+        """record_dir: the service's slam_record_dir (a recording for each exploring run), in its conf, and without --no-record."""
         self.out = pathlib.Path(out)
         self.out.mkdir(parents=True, exist_ok=False)
         self.world, self.start = world, start
@@ -167,9 +169,14 @@ class Chain:
             self.client = Client(ns, ["tcp/127.0.0.1:%d" % zport])
             slam_env = dict(env, ROBO_ZENOH_LISTEN="tcp/127.0.0.1:%d" % sport)
             conf_path = self.out / "slam.conf"
-            conf_path.write_text("".join("%s = %s\n" % kv for kv in dict(slam_drive.TWIN_CAMERA, **slam_drive.FAST_HEAD).items()))
+            conf = dict(slam_drive.TWIN_CAMERA, **slam_drive.FAST_HEAD)
+            if record_dir is not None:
+                conf["slam_record_dir"] = str(record_dir)
+            if record_keep_mb is not None:
+                conf["slam_record_keep_mb"] = str(record_keep_mb)
+            conf_path.write_text("".join("%s = %s\n" % kv for kv in conf.items()))
             slam_env["ROVER_CONF"] = str(conf_path)
-            args = [roverslam, "--no-record", "--require-bus", "--no-imu", "--url", "http://127.0.0.1:%d/mast.mjpg" % http,
+            args = [roverslam, *([] if record_dir is not None else ["--no-record"]), "--require-bus", "--no-imu", "--url", "http://127.0.0.1:%d/mast.mjpg" % http,
                     "--bus-connect", "tcp/127.0.0.1:%d" % zport, "--status", "0", "--map-full", "8",
                     "--explore-trace", str(self.out / "trace.csv")]
             args += ["--maps-dir", str(maps_dir), "--no-keyframes"] if maps_dir else ["--no-save"]

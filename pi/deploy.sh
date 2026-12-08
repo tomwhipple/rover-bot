@@ -145,6 +145,14 @@ $sudo mkdir -p "$maps" || die "could not make $maps"
 $sudo chown robot:robot "$maps" || die "could not give $maps to robot"
 $sudo chmod 755 "$maps" || die "could not set the mode of $maps"
 
+# The recordings of exploring runs (roverslam, slam_record_dir; pi/slam/run_recording.hpp): the same, made once and given to the
+# service account. Its contents (recordings) are never touched here. The value is roverslam's own default (rover_conf.hpp), so it
+# holds on a Pi whose /etc/rover.conf is older than the setting.
+recs=${RECORDINGS_DIR:-/var/lib/rover/recordings}
+$sudo mkdir -p "$recs" || die "could not make $recs"
+$sudo chown robot:robot "$recs" || die "could not give $recs to robot"
+$sudo chmod 755 "$recs" || die "could not set the mode of $recs"
+
 # Time from the lab server (robo-control#44), through systemd-timesyncd, Raspberry Pi OS's own client,
 # once the lab server answers with synchronised time (SNTP: leap indicator not 3, stratum 1-15): a Pi
 # pointed at a server that does not serve would have no time source. A Pi running another NTP client

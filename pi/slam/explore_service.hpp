@@ -39,6 +39,7 @@
 #include "frame_origin.hpp"
 #include "map_command_wire.hpp"
 #include "messages.hpp"
+#include "run_observer.hpp"
 #include "spsc_ring.hpp"
 
 namespace rover {
@@ -96,7 +97,7 @@ class ExploreService : private ExploreSink {
     if (!parts.trace_path.empty()) {
       trace_ = std::fopen(parts.trace_path.c_str(), "w");
       if (trace_ != nullptr) {
-        std::fputs("t_s,phase,x,y,heading,v,w,flags,range_cm,pan,cmd_lin,cmd_ang,legs,stations,stucks,holding,gyro,gyro_away\n", trace_);
+        std::fputs(kTraceHeader, trace_);
       } else {
         std::fprintf(stderr, "roverslam: cannot write the explore trace %s\n", parts.trace_path.c_str());
       }
@@ -104,6 +105,7 @@ class ExploreService : private ExploreSink {
   }
   ~ExploreService() override {
     if (trace_ != nullptr) std::fclose(trace_);
+    if (run_trace_ != nullptr) std::fclose(run_trace_);
   }
   ExploreService(const ExploreService&) = delete;
   ExploreService& operator=(const ExploreService&) = delete;
@@ -114,6 +116,9 @@ class ExploreService : private ExploreSink {
 
   void set_clock(ClockFn c) { clock_ = c; }
   void set_actions(MapActions* a) { actions_ = a; }
+  // Told when a run begins and ends (run_observer.hpp): the run's recording. Before the thread starts. A run that began with a command
+  // asking for "exploring" says in the answer when the observer could not record it.
+  void set_run_observer(RunObserver* o) { observer_ = o; }
   // The map's layers (read by the planner as a soft cost) and where a STUCK or blocked leg is marked (the mapper's stuck layer). Before
   // the thread starts; all of it is rs-map's. Each run's Explorer is given them as it is made.
   void set_layers(const TileGrid* surface, const TileGrid* stuck) {
@@ -377,7 +382,7 @@ class ExploreService : private ExploreSink {
       cfg.cruise_mps = std::min(cfg.cruise_mps, static_cast<double>(c.limits.speed_cap_mps));
       cfg.creep_mps = std::min(cfg.creep_mps, static_cast<double>(c.limits.speed_cap_mps));
     }
-    begin_run(now, cfg, &c);
+    begin_run(now, cfg, &c);  // (the trace of this run and the observer's note go in the answer)
   }
 
   // ---- a run ----
@@ -415,9 +420,55 @@ class ExploreService : private ExploreSink {
     status_.frontiers_left = 0;
     status_.explore_time_s = 0;
     status_.path_m = 0;
-    if (by != nullptr) answer(*by, true, map_wire::kRefNone, "exploring");
+    std::string note;
+    if (observer_ != nullptr) {  // the run's recording (and its own trace file): a failure to make it never stops the run
+      RunBegin rb;
+      rb.boot_ns = now;
+      rb.by_command = by != nullptr;
+      if (by != nullptr) {
+        rb.request_id = by->request_id;
+        rb.requester = by->requester;
+        rb.has_box_asked = by->limits.has_box;
+        rb.box_asked[0] = by->limits.box_min_x;
+        rb.box_asked[1] = by->limits.box_min_y;
+        rb.box_asked[2] = by->limits.box_max_x;
+        rb.box_asked[3] = by->limits.box_max_y;
+        rb.time_asked_s = by->limits.time_limit_s;
+        rb.speed_asked_mps = by->limits.speed_cap_mps;
+      }
+      rb.box[0] = cfg.box_x0;
+      rb.box[1] = cfg.box_y0;
+      rb.box[2] = cfg.box_x1;
+      rb.box[3] = cfg.box_y1;
+      rb.time_limit_s = cfg.max_run_s;
+      rb.cruise_mps = cfg.cruise_mps;
+      rb.creep_mps = cfg.creep_mps;
+      const std::string dir = observer_->run_begin(rb, &note);
+      if (!dir.empty()) run_trace_ = open_trace((dir + "/explore-trace.csv").c_str());
+    }
+    if (by != nullptr) {
+      char b[map_wire::kMaxText + 1];
+      if (note.empty()) std::snprintf(b, sizeof b, "exploring");
+      else std::snprintf(b, sizeof b, "exploring (%s)", note.c_str());
+      answer(*by, true, map_wire::kRefNone, b);
+    }
     last_trace_ = 0;
   }
+
+  static std::FILE* open_trace(const char* path) {
+    std::FILE* f = std::fopen(path, "w");
+    if (f == nullptr) {
+      std::fprintf(stderr, "roverslam: cannot write the explore trace %s\n", path);
+      return nullptr;
+    }
+    std::fputs(kTraceHeader, f);
+    return f;
+  }
+
+  // heading, v, w are the estimate's (rad, m/s, rad/s); want is the heading the explorer wants (a pivot's target, a leg's line), leg_m
+  // the leg's planned length; both count only in the phases turn, drive and backoff (tools/run_report.py reads them).
+  static constexpr const char* kTraceHeader =
+      "t_s,phase,x,y,heading,v,w,flags,range_cm,pan,cmd_lin,cmd_ang,legs,stations,stucks,holding,gyro,gyro_away,want,leg_m\n";
 
   // What the Explorer's reason says, as the schema's words.
   void end_run(std::int64_t now) {
@@ -448,10 +499,47 @@ class ExploreService : private ExploreSink {
     status_.refusal = refusal;
     map_wire::set_text(status_.end_text, map_wire::kMaxText, r);
     fill_progress(now);
+    if (observer_ != nullptr) {
+      RunEnd re;
+      re.boot_ns = now;
+      re.end = end;
+      re.end_name = end_name(end);
+      re.text = r;
+      re.elapsed_s = ex_->elapsed_s(now);
+      const ExploreStats& es = ex_->stats();
+      re.path_m = es.path_m;
+      re.legs = es.legs;
+      re.legs_done = es.legs_done;
+      re.stations = es.stations;
+      re.stucks = es.stucks;
+      re.range_stops = es.range_stops;
+      re.plans = es.plans;
+      observer_->run_end(re);
+    }
+    if (run_trace_ != nullptr) {
+      std::fclose(run_trace_);
+      run_trace_ = nullptr;
+    }
     running_ = false;
     holding_flag_.store(false, std::memory_order_release);
     ended_flag_.store(true, std::memory_order_release);
     running_flag_.store(false, std::memory_order_release);
+  }
+
+  static const char* end_name(std::uint32_t e) {
+    switch (e) {
+      case map_wire::kEndDone: return "done";
+      case map_wire::kEndStoppedByRequest: return "stopped_by_request";
+      case map_wire::kEndStoppedByPerson: return "stopped_by_person";
+      case map_wire::kEndBlocked: return "blocked";
+      case map_wire::kEndPoseLost: return "pose_lost";
+      case map_wire::kEndTimeLimit: return "time_limit";
+      case map_wire::kEndDistanceLimit: return "distance_limit";
+      case map_wire::kEndRefused: return "refused";
+      case map_wire::kEndRobotUnfit: return "robot_unfit";
+      case map_wire::kEndShutdown: return "shutdown";
+      default: return "other";
+    }
   }
 
   static std::uint32_t activity_of(Explorer::Phase p) {
@@ -547,17 +635,20 @@ class ExploreService : private ExploreSink {
   }
 
   void write_trace(std::int64_t now) {
-    if (trace_ == nullptr || !ex_->active()) return;
+    if ((trace_ == nullptr && run_trace_ == nullptr) || !ex_->active()) return;
     if (last_trace_ != 0 && now - last_trace_ < 100000000) return;
     last_trace_ = now;
     const ExplorePose& p = ex_->last_pose();
     const ExploreStats& st = ex_->stats();
-    std::fprintf(trace_, "%.3f,%s,%.4f,%.4f,%.4f,%.3f,%.3f,%u,%.0f,%.1f,%.3f,%.3f,%llu,%llu,%llu,%d,%d,%.2f\n", static_cast<double>(now) / 1e9,
-                 Explorer::phase_name(ex_->phase()), p.x, p.y, p.heading, p.v, p.w, static_cast<unsigned>(p.flags),
-                 ex_->range_cm(), ex_->cmd_pan(), ex_->cmd_linear(), ex_->cmd_angular(),
-                 static_cast<unsigned long long>(st.legs), static_cast<unsigned long long>(st.stations),
-                 static_cast<unsigned long long>(st.stucks), ex_->holding() ? 1 : 0, p.gyro_valid ? 1 : 0, ex_->gyro_away_share());
-    std::fflush(trace_);
+    for (std::FILE* f : {trace_, run_trace_}) {  // (--explore-trace's file, and the run's own in its recording)
+      if (f == nullptr) continue;
+      std::fprintf(f, "%.3f,%s,%.4f,%.4f,%.4f,%.3f,%.3f,%u,%.0f,%.1f,%.3f,%.3f,%llu,%llu,%llu,%d,%d,%.2f,%.4f,%.3f\n", static_cast<double>(now) / 1e9,
+                   Explorer::phase_name(ex_->phase()), p.x, p.y, p.heading, p.v, p.w, static_cast<unsigned>(p.flags), ex_->range_cm(),
+                   ex_->cmd_pan(), ex_->cmd_linear(), ex_->cmd_angular(), static_cast<unsigned long long>(st.legs),
+                   static_cast<unsigned long long>(st.stations), static_cast<unsigned long long>(st.stucks), ex_->holding() ? 1 : 0,
+                   p.gyro_valid ? 1 : 0, ex_->gyro_away_share(), ex_->wanted_heading(), ex_->leg_length_m());
+      std::fflush(f);
+    }
   }
 
   void (*stuck_mark_)(void*, double, double, double) = nullptr;
@@ -600,6 +691,8 @@ class ExploreService : private ExploreSink {
   std::uint64_t seq_req_ = 0, seq_home_ = 0, seq_intent_ = 0;
   std::atomic<bool> synced_{false}, end_requested_{false}, ended_flag_{false}, holding_flag_{false}, running_flag_{false}, restart_flag_{false};
   std::FILE* trace_ = nullptr;
+  std::FILE* run_trace_ = nullptr;  // the run's own, in its recording's directory
+  RunObserver* observer_ = nullptr;
   std::int64_t last_trace_ = 0;
 };
 

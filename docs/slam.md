@@ -44,8 +44,9 @@ and frames from `rovercam`. The firmware's limits stay where they are.
                                              saved maps on the Pi, copied to the lab server
 
 *Status 2026-12-06: `roverslam` is a systemd service, `pi/roverslam.service`, installed and enabled by
-`make deploy` (after `roverd` and `rovercam`, restarted on failure, never recording; docs/2026-12-06-slam-pose-on-the-bus.md).
-Only one `roverslam` may use the IMU's I2C bus, so `make slam-record` stops the service for the length of a
+`make deploy` (after `roverd` and `rovercam`, restarted on failure; since #46 it records each exploring run, see
+"A recording of each exploring run" below; docs/2026-12-06-slam-pose-on-the-bus.md).
+Only one `roverslam` may use the IMU's I2C bus, so `make slam-record` (the hand recording) stops the service for the length of a
 recording and starts it again after. Not yet run on the Pi.*
 
 The estimator, the map and the planner are one library with no bus, camera or clock inside it:
@@ -58,6 +59,43 @@ Off the Pi:
 - **The labeller** (robo-control, on the lab server or a laptop) names what the keyframes show.
 - **The recorder** stores the new messages with the session, so History shows the map and the
   estimated path beside the lab cameras' pose of the rover.
+
+## A recording of each exploring run
+
+Every real drive is a run of the system itself: `roverslam` as its service, started and stopped by the same `MapCommand` the
+console's Map tab sends (`python -m robo.maprun explore --wait` from mira, robo-control#98), recorded by the service and judged
+afterwards from the recording. Not a second `roverslam` with test options, not a script that drives.
+
+- **What is recorded.** One recording for each exploring run: it opens when a `MapCommand` Explore is accepted and closes 4 s after
+  the run ends (any reason). The recorder keeps the latest 4 s of frames and IMU reports (at most 6 MB) in memory all the time, and
+  the recording starts with them. Nothing else is written while the service idles (`pi/slam/run_recording.hpp`, `RunWriter`).
+  `--explore` (a run begun by the service itself) records too; `--record DIR` still records the whole process, `--no-record` nothing.
+- **Where.** `slam_record_dir` (`/var/lib/rover/recordings` in `pi/rover.conf` and in the code's default; `make deploy` creates it, owned
+  by `robot`, and never empties it; an installed `/etc/rover.conf` from before has not got the line and gets the default; an empty
+  value turns it off). `<dir>/<UTC stamp>/` (`20261208-101500`, `-2` if two begin in a second):
+  - the replay files (`frames.bin`, `frames.idx`, `events.bin`, `meta.txt`), which `slam-replay` and `slam-info` read;
+  - `run.txt`: `key=value` lines: the limits the MapCommand asked for and those in force (box, time limit, cruise speed), the map's id and
+    directory name, `end_reason`, `end_text`, `run_seconds`, path, legs, stucks, range stops, and `state=running` until it ends;
+  - `explore-trace.csv`, what `--explore-trace` writes (10 rows a second; headings and rates in radians; the columns `want` and
+    `leg_m` are the heading it wants and the leg's planned length);
+  - `odom.csv`, the filter's row for each camera frame in the recording;
+  - `.rover-run`, the marker.
+- **The budget.** `slam_record_keep_mb` (4000). Before a run's recording opens, the oldest run directories are removed until the total
+  is under it. Only directories with the marker, named like a stamp, are counted or removed; a symlink is never followed, a directory
+  without the marker or a file in a run's directory it did not write is left alone.
+- **A failure never stops the run.** When the directory cannot be made (a read-only disk, no space), the answer to the start says
+  `exploring (NOT recorded: ...)`, the log says it, and the failure counts are printed when the service stops. A write that fails mid-run
+  is counted and logged, and the run goes on. The service never exits because of the recording.
+- **What it costs on the Pi.** The camera's JPEGs are written as they come, not re-encoded: the bytes are the stream's, about 19.5 KB a frame
+  at 15 a second, so about 18 to 19 MB a minute with the IMU reports (measured on the recording of a 30 s run: 9.8 MB in 31.7 s with
+  `odom.csv`); the trace and `odom.csv` add under 0.3 MB a minute. 4000 MB holds about 3.5 hours of runs. The work is on the recorder's
+  thread (`rs-rec`), off the core's and the map's: the pre-roll while idle is a copy into a ring (0.05 ms of CPU for each second of input
+  on this machine) and recording is a write to the page cache (0.14 ms for each second of input, 0.01 % of a core; `test_run_recording
+  --bench` measures it again). The Pi's SD card takes 0.3 MB a second. If the queue to the recorder fills, frames are dropped and counted
+  (`frames_dropped_recorder_queue` in `meta.txt`), the core never waits for the disk.
+- **From mira, one run.** `python -m robo.maprun explore --wait` (robo-control; `make map-run CMD="explore --wait"` there), then
+  `make slam-runs`, `make slam-fetch REC=last` (a stamp instead of `last` fetches that run; the old `~/rover-recordings` place is
+  still searched), and `make slam-info REC=<the stamp>` or `make slam-replay REC=<the stamp>` on it.
 
 ## Time
 

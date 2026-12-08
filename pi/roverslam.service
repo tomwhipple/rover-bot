@@ -2,9 +2,11 @@
 # It reads the camera's stream (rovercam), the rover's State and commands (roverd) and the IMU, and
 # publishes the rover's pose on the bus (robot/rover/pose) for every frame; docs/slam.md.
 #
-# No recording: --no-record stops slam_record_dir in /etc/rover.conf from filling the disk. To record a
-# drive, `make slam-record` stops this service, records, and starts it again: only one roverslam may use
-# the IMU's I2C bus (a second one refuses to start, so the order does not matter, it only has to be one).
+# Recording: each exploring run (a MapCommand, as the console's Map tab and robo-control's `make map-run` send it) is
+# recorded by this service into its own directory under slam_record_dir (/var/lib/rover/recordings), the oldest removed
+# to keep slam_record_keep_mb (pi/rover.conf, pi/slam/run_recording.hpp). An idle service records nothing, so the disk does
+# not fill. `make slam-record` (a recording of the whole process, for work without a run) stops this service, records, and
+# starts it again: only one roverslam may use the IMU's I2C bus (a second one refuses to start).
 # --require-bus: without roverd's bus the program exits and systemd starts it again.
 [Unit]
 Description=roverslam, the rover's pose from its camera, wheels and IMU
@@ -17,7 +19,7 @@ StartLimitIntervalSec=0
 
 [Service]
 User=robot
-ExecStart=/usr/local/bin/roverslam --no-record --require-bus --status 60
+ExecStart=/usr/local/bin/roverslam --require-bus --status 60
 Restart=on-failure
 RestartSec=2
 # roverd and rovercam have the Pi's cores first (not measured: a precaution).

@@ -1,0 +1,42 @@
+// pi/slam/run_observer.hpp: what the explore service (explore_service.hpp) tells whoever keeps a recording of each run
+// (run_recording.hpp RunRecorder): a run began, a run ended. No dependencies: the service does not know about recordings.
+#ifndef ROVER_SLAM_RUN_OBSERVER_HPP
+#define ROVER_SLAM_RUN_OBSERVER_HPP
+
+#include <cstdint>
+#include <string>
+
+namespace rover {
+namespace slam {
+
+struct RunBegin {
+  std::int64_t boot_ns = 0;
+  bool by_command = false;  // a MapCommand (else roverslam's --explore)
+  std::uint64_t request_id = 0;
+  std::string requester;
+  bool has_box_asked = false;  // what the command asked for (0 = the default of each)
+  float box_asked[4] = {0, 0, 0, 0}, time_asked_s = 0, speed_asked_mps = 0;
+  double box[4] = {0, 0, 0, 0}, time_limit_s = 0, cruise_mps = 0, creep_mps = 0;  // what is in force
+};
+
+struct RunEnd {
+  std::int64_t boot_ns = 0;
+  std::uint32_t end = 0;  // map_wire::kEnd*
+  std::string end_name, text;
+  double elapsed_s = 0, path_m = 0;
+  std::uint64_t legs = 0, legs_done = 0, stations = 0, stucks = 0, range_stops = 0, plans = 0;
+};
+
+class RunObserver {
+ public:
+  virtual ~RunObserver() = default;
+  // A run begins (the map thread). Returns the directory for the run's own files, such as the trace ("" when the run is not
+  // recorded); *note gets the words to add to the answer to the start when it is not (why).
+  virtual std::string run_begin(const RunBegin& b, std::string* note) = 0;
+  virtual void run_end(const RunEnd& e) = 0;
+};
+
+}  // namespace slam
+}  // namespace rover
+
+#endif  // ROVER_SLAM_RUN_OBSERVER_HPP

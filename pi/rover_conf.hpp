@@ -30,8 +30,11 @@ inline Conf defaults() {
           {"slam_imu_poll_ms", "4"},        // how often the reader polls the hub, ms; never above the report interval (a software bus busy-waits per bit; 10 was tried on the rover on 2026-12-07: little saved; hub resets at motor starts happened at 10 and at 4)
           {"slam_imu_addr", "75"},          // its address, decimal (75 = 0x4B)
           {"slam_imu_hz", "100"},           // game rotation vector, gyroscope and accelerometer rate; 0 = no IMU
-          {"slam_record_dir", ""},          // "" = record only on --record; else each run records to a
-                                            // new directory named by the time, under this one
+          {"slam_record_dir", "/var/lib/rover/recordings"},  // each exploring run (a MapCommand's, or --explore's) records to a new directory
+                                            // named by the UTC time, under this one (pi/slam/run_recording.hpp; deploy makes it); "" (written
+                                            // `slam_record_dir =`) records only on --record. Like the maps' directory: the default is here, so
+                                            // a rover whose /etc/rover.conf is older than this setting records too
+          {"slam_record_keep_mb", "4000"},  // before a run's recording opens, the oldest run directories there are removed until they total under this
           // roverslam's front end (rover-bot#42). The camera's height and tilt are NOT measured yet
           // (rover-bot#39): the defaults are placeholders, and slam_cam_calibrated = 0 says so in every
           // output that depends on them. Set it to 1 only with numbers from a calibration.
@@ -124,7 +127,7 @@ inline Conf read(const char* prog) {
     const std::string digits = is_signed_key(key) && !val.empty() && val[0] == '-' ? val.substr(1) : val;
     bool ok = conf.count(key) && !digits.empty() && val.size() <= 5 &&
               digits.find_first_not_of("0123456789") == std::string::npos;
-    if (conf.count(key) && is_text_key(key)) ok = !val.empty() && val.size() <= 200;
+    if (conf.count(key) && is_text_key(key)) ok = (!val.empty() || key == "slam_record_dir") && val.size() <= 200;
     // slam_off_limits is the one text setting that may be written empty (none), and a list of rectangles (at most 64 of four numbers:
     // under 3000 characters), so longer than the others. Its form is not read here: roverslam alone uses it, and says what is wrong.
     if (conf.count(key) && key == "slam_off_limits") ok = val.size() <= 4096;
@@ -161,6 +164,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_http_port") ok = std::stoi(val) <= 65535;
     if (ok && key == "slam_map_start") ok = val == "new" || val == "continue";
     if (ok && key == "slam_maps_dir") ok = val[0] == '/';
+    if (ok && key == "slam_record_keep_mb") ok = std::stoi(val) >= 1;
     if (ok && key == "stream_fps") ok = val != "0";
     if (ok && key == "stream_capture_times") ok = val == "0" || val == "1";
     if (!ok) {
