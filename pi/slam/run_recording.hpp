@@ -279,7 +279,6 @@ class RunWriter {
       report("this run is NOT recorded: " + err);
       return;
     }
-    std::string text;
     bool ok = true;
     const std::int64_t t_open = boot_ns();
     for (const auto& kv : r.meta) ok = ok && w_.meta(kv.first, kv.second);
@@ -382,8 +381,8 @@ inline bool is_run_name(const char* n) {
   for (std::size_t k = 0; k < 6; ++k, ++i)
     if (n[i] < '0' || n[i] > '9') return false;
   if (n[i] == '\0') return true;
-  if (n[i++] != '-' || n[i] == '\0') return false;
-  for (; n[i] != '\0'; ++i)
+  if (n[i] != '-' || n[i + 1] == '\0') return false;
+  for (++i; n[i] != '\0'; ++i)
     if (n[i] < '0' || n[i] > '9') return false;
   return true;
 }
