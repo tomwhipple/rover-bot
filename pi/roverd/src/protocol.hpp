@@ -21,6 +21,9 @@ enum Flag : uint32_t {
     FLAG_CMD_TIMEOUT = 8,
     FLAG_BAD_LINE = 16,
     FLAG_SLOWED = 32,
+    // Firmware 2.2.0: the board's 5 V rail has read outside rail_min..rail_max (the hello) for 200 ms.
+    // A report: the firmware drives on.
+    FLAG_RAIL = 64,
 };
 
 // Name of a single flag bit; "FLAG_<bit>" for bits the protocol does not define.
@@ -80,6 +83,10 @@ struct Hello {
     std::map<std::string, std::string> limits;  // key=value tokens
     int pwm_max = DEFAULT_PWM_MAX;
     int timeout_ms = DEFAULT_TIMEOUT_MS;
+    // Firmware 2.2.0's rail_cal: false only when the hello says rail_cal=0, a board whose rail constant
+    // (BANDGAP_MV) is not yet set, so that the rail it reports is not to be believed. A hello without
+    // the key (older firmware, which reports no rail) leaves it true.
+    bool rail_calibrated = true;
 };
 
 struct Telemetry {
@@ -92,6 +99,9 @@ struct Telemetry {
     uint32_t flags = 0;
     int64_t loop_us = 0;
     int64_t seq = 0;
+    // Firmware 2.2.0: the board's 5 V rail in mV, the eleventh field (0 = the firmware has not
+    // measured it yet). Nullopt on a line of ten fields (firmware 2.1.0 and earlier).
+    std::optional<int64_t> rail_mv;
 };
 
 struct FirmwareError {

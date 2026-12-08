@@ -184,7 +184,8 @@ class Twin:
 def parse_t(payload):
     f = payload.split()
     return dict(ms=int(f[1]), mv=int(f[2]), cm=int(f[3]), left=int(f[4]), right=int(f[5]),
-                pan=int(f[6]), flags=int(f[7]), loop_us=int(f[8]), seq=int(f[9]))
+                pan=int(f[6]), flags=int(f[7]), loop_us=int(f[8]), seq=int(f[9]),
+                rail=int(f[10]) if len(f) > 10 else None)
 
 
 class PoseLog(threading.Thread):
@@ -271,6 +272,20 @@ def test_hello(twin):
         hs = [p for _, p, ok in twin.lines if p.startswith("H rover") and ok]
     assert hs
     assert "pwm_max=150" in hs[-1] and "slow_cm=80" in hs[-1] and "creep_cm=10" in hs[-1]
+    # The twin's rail is exact, so its board is a calibrated one.
+    assert "rail_min=4750" in hs[-1] and "rail_max=5250" in hs[-1] and hs[-1].endswith("rail_cal=1")
+
+
+def test_rail_field_and_flag(make_twin):
+    """The T line's eleventh field is the rail; RAIL (64) is raised on a sagging rail and only on one."""
+    healthy = make_twin()
+    sag = make_twin("--rail-mv", "4500")
+    healthy.sim_sleep(1.0)
+    sag.sim_sleep(1.0)
+    th, ts = healthy.last_t(), sag.last_t()
+    assert th is not None and ts is not None
+    assert th["rail"] == 5000 and not th["flags"] & 64
+    assert ts["rail"] == 4500 and ts["flags"] & 64
 
 
 def test_state_lines(twin):

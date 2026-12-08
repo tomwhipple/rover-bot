@@ -324,6 +324,16 @@ private:
         pack->set_value(static_cast<float>(t.mv) / 1000.0f);
         pack->set_valid(link && has_t_);
         m.set_pack_v(link ? static_cast<float>(t.mv) / 1000.0f : 0.0f);
+        // The board's 5 V rail (firmware 2.2.0) in volts, as the firmware reports it. Only when it is
+        // known: an older firmware sends no such field, and a 0 says the firmware has not measured it.
+        // A board whose hello says rail_cal=0 reports the rail against an unset constant: the value
+        // goes out (the calibration reads it) but is not valid.
+        if (t.rail_mv && *t.rail_mv > 0) {
+            pb::Sensor* rail = m.add_sensors();
+            rail->set_name("rail");
+            rail->set_value(static_cast<float>(*t.rail_mv) / 1000.0f);
+            rail->set_valid(link && has_t_ && (!hello_ || hello_->rail_calibrated));
+        }
         for (uint32_t bit = 1; bit != 0 && bit <= flags; bit <<= 1) {
             if (flags & bit) m.add_flags(flag_name(bit));
         }
@@ -416,6 +426,11 @@ private:
             event(pb::SEVERITY_INFO, "FIRMWARE_HELLO", hello_->name + " " + hello_->version);
         }
         hello_seen_on_port_ = true;
+        if (!hello_->rail_calibrated && !logged_uncalibrated_) {
+            logged_uncalibrated_ = true;  // once per start: the hello comes again at every firmware reset
+            log("the firmware's 5 V rail is uncalibrated (hello rail_cal=0): the rail sensor is not valid "
+                "and the firmware judges nothing on it; to calibrate see docs/2026-12-07-rail-telemetry.md");
+        }
         if (changed) publish_info();
     }
 
@@ -667,6 +682,7 @@ private:
 
     std::optional<Hello> hello_;
     bool hello_seen_on_port_ = false;
+    bool logged_uncalibrated_ = false;
     Telemetry last_t_;
     bool has_t_ = false;
     bool no_link_reported_ = false;

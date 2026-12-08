@@ -9,6 +9,20 @@
 // are fixed by the hardware they use: Timer1's OC1A, and pin-change interrupt PCINT2.
 const int PIN_SERVO = 9, PIN_VBAT = A0;
 
+// This chip's bandgap reference, the ADC's yardstick for the 5 V rail (the RAIL constants below): 1.0
+// to 1.2 V from chip to chip, steady on one. Set it once per board, in the same edit as
+// BANDGAP_CALIBRATED below.
+const int BANDGAP_MV = 1100;
+// Whether the measured rail is to be trusted: set it to true in the same edit that sets BANDGAP_MV from
+// the meter. To calibrate: with the rover idle on the bench, put a meter on the 5 V pin, read the rail
+// the firmware reports (T's last field, mV), and set
+// BANDGAP_MV = BANDGAP_MV * meter_mV / reported_mV. While it is false the rail is still measured and
+// still reported — so the calibration can be done from it — but nothing is judged on its level: RAIL is
+// not raised on it, and packMv() goes on using 5000, so an unset constant can neither raise a false
+// RAIL nor drag the pack reading, and the low-pack refusal that comes with it, out of true. Until it is
+// set the reported rail is off by this chip's share of the 1.0 to 1.2 V spread, as much as 10 %.
+const bool BANDGAP_CALIBRATED = false;
+
 // Pan servo calibration, measured on the rover with firmware/pan_cal: the pulse width that points
 // the camera straight ahead, and the change in pulse width for 90 degrees to the left (9.8 degrees
 // per 100 us, from camera images across 1450..2400 us). The edges the pan stops at are
@@ -25,10 +39,80 @@ const unsigned long PING_US_PER_CM = 58;        // round trip at 345 m/s
 const unsigned long PACK_PERIOD_MS = 20;
 
 AF_DCMotor leftMotor(3), rightMotor(4);  // M3/M4: PWM on D5/D6, keeps D11 free
-rover::Core core;
+// The core is built with the calibration flag: the hello (queued by this constructor, before setup())
+// carries it, so it cannot be set later.
+rover::Core core(BANDGAP_CALIBRATED);
 
-long packMv() {  // 10k over 4.7k divider on A0
-  return (long)analogRead(PIN_VBAT) * 5000 / 1023 * 147 / 47;
+// The 5 V rail. The pack is read on A0 against AVcc, the rail itself, so a sagging rail reads as a
+// high pack (docs/2026-12-07-rail-telemetry.md). The chip can measure its own supply: the rail stays
+// the ADC's reference and the bandgap becomes its input, rail_mv = BANDGAP_MV * 1023 / adc. One count
+// is 1/225 of the rail near 5 V, about 22 mV; the average of eight conversions shows a change to
+// about 5 mV. So it sees a change well; the level is only as good as BANDGAP_MV.
+const unsigned long RAIL_PERIOD_MS = 1000;
+// The bandgap has a high source impedance. The mux selects it, this long passes with no conversion,
+// and the first conversion after it is thrown away. A first value, not checked on the board.
+const unsigned long RAIL_SETTLE_US = 2000;
+const uint8_t RAIL_SAMPLES = 8;
+
+// The measurement takes a step per loop pass, and no pass waits longer than a pack reading already
+// does (one conversion). SETTLE only waits. Its end throws the first conversion away. SAMPLE takes
+// one conversion per pass. RELEASE gives A0 back: analogRead() selects the channel itself, but the
+// first reading there after the bandgap is disturbed, so it is taken here and thrown away.
+enum RailState { RAIL_IDLE, RAIL_SETTLE, RAIL_SAMPLE, RAIL_RELEASE };
+RailState railState = RAIL_IDLE;
+unsigned long railAtMs = 0;  // when the last measurement began: the period runs from it
+unsigned long railAtUs = 0;  // when the mux went over to the bandgap
+uint16_t railSum = 0;
+uint8_t railN = 0;
+uint16_t railMv = 0;         // 0 until the first measurement
+
+// One conversion of the channel ADMUX selects. analogRead() cannot take it: it rewrites ADMUX with a
+// pin's channel, and the bandgap is no pin. It waits for the conversion, 13 ADC clocks, 104 us at the
+// 125 kHz the Arduino core sets, with the interrupts running.
+uint16_t adcConvert() {
+  ADCSRA |= _BV(ADSC);
+  while (ADCSRA & _BV(ADSC)) {}
+  const uint8_t low = ADCL;  // ADCL first: it holds its byte until ADCH is read
+  return (uint16_t)(ADCH << 8 | low);
+}
+
+// Called right after a pack reading, so the next is a PACK_PERIOD_MS off and the measurement (about
+// 5 ms) has the ADC to itself.
+void railBegin(unsigned long ms) {
+  ADMUX = _BV(REFS0) | _BV(MUX3) | _BV(MUX2) | _BV(MUX1);  // AVcc the reference, the bandgap the input
+  railAtMs = ms ? ms : 1;  // 0 means "never measured"
+  railAtUs = micros();
+  railState = RAIL_SETTLE;
+}
+
+void serviceRail() {
+  if (railState == RAIL_SETTLE) {
+    if (micros() - railAtUs < RAIL_SETTLE_US) return;
+    adcConvert();  // the first conversion after the switch: thrown away
+    railSum = 0;
+    railN = 0;
+    railState = RAIL_SAMPLE;
+  } else if (railState == RAIL_SAMPLE) {
+    railSum += adcConvert();  // worst case 8 * 1023 = 8184
+    if (++railN < RAIL_SAMPLES) return;
+    const uint16_t avg = railSum / RAIL_SAMPLES;  // about 225 counts at 5 V
+    // A count of 0 cannot happen while the chip runs on the rail it measures; the division is guarded.
+    if (avg != 0) {
+      // Worst case: 1100 * 1023 = 1,125,300, and a count of 1 makes the quotient as much: 32 bits, both.
+      const uint32_t mv = (uint32_t)BANDGAP_MV * 1023 / avg;
+      railMv = mv > 0xFFFF ? 0xFFFF : (uint16_t)mv;
+    }
+    railState = RAIL_RELEASE;
+  } else if (railState == RAIL_RELEASE) {
+    analogRead(PIN_VBAT);  // selects A0 again; this first reading there is thrown away
+    railState = RAIL_IDLE;
+  }
+}
+
+long packMv() {  // 10k over 4.7k divider on A0, against the measured rail; 5000 while uncalibrated
+  // Worst case: 1023 * 65535 = 67,043,505, and after /1023, 65535 * 147 = 9,633,645: 32 bits, both.
+  const uint16_t ref = (BANDGAP_CALIBRATED && railMv != 0) ? railMv : 5000;
+  return (long)analogRead(PIN_VBAT) * ref / 1023 * 147 / 47;
 }
 
 // Range from the Ping))): its one signal pin is D10 (PB2, pin-change interrupt PCINT2). A ping is a
@@ -143,14 +227,21 @@ void loop() {
   while (Serial.available()) core.rx((uint8_t)Serial.read());
 
   servicePing();
+  serviceRail();  // a measurement that ends here gives A0 back first
   unsigned long ms = millis();
-  if (ms - packAt >= PACK_PERIOD_MS || packAt == 0) {
-    packAt = ms ? ms : 1;
+  const bool packDue = ms - packAt >= PACK_PERIOD_MS || packAt == 0;
+  if (packDue) packAt = ms ? ms : 1;
+  // While the rail is measured the ADC is the measurement's: a pack reading would switch the mux
+  // back under it. One that falls due then is skipped, and the next comes PACK_PERIOD_MS later.
+  if (packDue && railState == RAIL_IDLE) {
     long mv = packMv();
     packReading = mv > 0xFFFF ? 0xFFFF : (uint16_t)mv;
+    if (railAtMs == 0 || ms - railAtMs >= RAIL_PERIOD_MS) {
+      railBegin(ms);
+    }
   }
 
-  rover::Inputs in = {ms, packReading, rangeCm, (uint32_t)lastLoopUs};
+  rover::Inputs in = {ms, packReading, railMv, BANDGAP_CALIBRATED, rangeCm, (uint32_t)lastLoopUs};
   rover::Outputs out = core.tick(in);
 
   if (out.left != appliedL) { appliedL = out.left; spin(leftMotor, appliedL); }

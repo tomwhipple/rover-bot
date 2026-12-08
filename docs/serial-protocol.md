@@ -29,16 +29,17 @@ malformed.
 
 | Payload | Meaning |
 |---|---|
-| `H rover 2.1.0 pwm_max=150 slow_cm=80 creep_cm=10 creep_pwm=60 min_mv=10500 timeout_ms=300` | Hello, at boot and on `?`. |
-| `T <ms> <mv> <cm> <left> <right> <pan> <flags> <loop_us> <seq>` | State, every 50 ms. |
+| `H rover 2.2.0 pwm_max=150 slow_cm=80 creep_cm=10 creep_pwm=60 min_mv=10500 timeout_ms=300 rail_min=4750 rail_max=5250 rail_cal=0` | Hello, at boot and on `?`. `rail_cal` is 1 on a board whose rail constant is set. |
+| `T <ms> <mv> <cm> <left> <right> <pan> <flags> <loop_us> <seq> <rail_mv>` | State, every 50 ms. |
 | `E <code> <text>` | A command was malformed or refused. |
 
 `T` fields: `millis()`; pack mV; range cm (999 = no echo); PWM applied per side after the limits; pan
 degrees; flags; the longest loop iteration since the previous `T`, in us; `seq` of the last well-formed
-`V` (0 before any).
+`V` (0 before any); the 5 V rail in mV as the sketch last measured it (0 = not yet; firmware 2.2.0, before it
+a `T` had nine fields after the `T`). On a board with `rail_cal=0` it is reported but not to be believed.
 
 `T` is scheduled on a 50 ms grid (no drift); with a loop slower than 1 ms it goes out at the first
-loop pass at or after each grid time. The longest line is under 100 bytes (the hello).
+loop pass at or after each grid time. The longest line is under 160 bytes (the hello, 133 framed).
 
 Flags (bit mask):
 
@@ -50,6 +51,7 @@ Flags (bit mask):
 | 8 | `CMD_TIMEOUT` | the last motion ended by timeout; cleared by the next `V` or `S` |
 | 16 | `BAD_LINE` | a line was rejected since the previous `T` |
 | 32 | `SLOWED` | the range cap is scaling the applied PWM below the command |
+| 64 | `RAIL` | a calibrated board's 5 V rail has read outside 4750 to 5250 mV for 200 ms (a report only: nothing stops) |
 
 Error codes: 1 unknown command, 2 bad arguments, 3 unused, 4 refused for low pack.
 Code 4 is sent once when a refusal begins, not on every `V`.
@@ -112,11 +114,13 @@ The same source builds as a host library (`make rover-core-lib` gives
 `build/librover_core.dylib` or `.so`) with this C ABI:
 
 ```c
-void*  rc_host_new(void);
+void*  rc_host_new(void);                       /* an uncalibrated board: the hello says rail_cal=0 */
+void*  rc_host_new_calibrated(uint8_t on);      /* on=1: the hello says rail_cal=1 (the twin's rail is exact) */
 void   rc_host_free(void* rc);
 void   rc_host_rx(void* rc, const uint8_t* data, size_t n);
-void   rc_host_tick(void* rc, uint32_t now_ms, uint16_t pack_mv, uint16_t range_cm, uint32_t loop_us,
-                    int16_t* left_pwm, int16_t* right_pwm, uint8_t* pan_deg);
+void   rc_host_tick(void* rc, uint32_t now_ms, uint16_t pack_mv, uint16_t rail_mv, uint8_t rail_trusted,
+                    uint16_t range_cm, uint32_t loop_us,
+                    int16_t* left_pwm, int16_t* right_pwm, int8_t* pan_deg);
 size_t rc_host_tx(void* rc, uint8_t* buf, size_t cap);
 ```
 

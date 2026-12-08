@@ -87,7 +87,7 @@ From the switch:
 
 - **5 V 3 A buck, [AKEYSRC module](https://www.amazon.com/dp/B0GYJDP96Q)** (4–30 V in per the listing bullets, 5–30 V per its title; fixed 5 V ±0.1 V; 3 A maximum, 1.6–1.8 A recommended without a heatsink; soft-start, undervoltage lockout and thermal shutdown). The listing's photos show two different regulator chips and it has no datasheet, so meter the output under load before connecting the Pi. It is a bare 17.6×12.3 mm module with four pads, `IN+`, `IN-`, `OUT+` and `OUT-`: solder wires for VBAT/GND in and for the cut USB-A-to-C cable out (A end cut off), which goes to the Pi 4's USB-C port. [assembly.md](assembly.md) has the steps. The aLaMode, the shield's logic and the pan servo take 5 V from the Pi through the stacked headers.
 - **Shield EXT\_PWR, PWR jumper removed:** straight from VBAT. The shield runs motors on 4.5–25 V ([Adafruit](https://www.adafruit.com/product/81)).
-- **A0 divider:** 10 k over 4.7 k, 4.0 V at a full pack (0.320 × pack; the ADC saturates only above 15.6 V). Both values are spares from the biped power board's parts order; 3.3 k, the first choice, is not on hand.
+- **A0 divider:** 10 k over 4.7 k, 4.0 V at a full pack (0.320 × pack; the ADC saturates only above 15.6 V). Both values are spares from the biped power board's parts order; 3.3 k, the first choice, is not on hand. The ADC reads the divider against the board's 5 V rail, which the firmware measures and scales the reading by (below).
 
 Run the EXT\_PWR GND and the buck's IN− straight to the pack negative, in wire as heavy as the positive side. Otherwise motor current returns through the header pins and the USB cable's ground. On the cut USB cable, red is +5 V and black is GND; meter it before plugging it into the Pi.
 
@@ -106,6 +106,8 @@ Battery alternatives considered:
 
 **Under-voltage is not protected.** With no BMS, nothing disconnects a low pack. The aLaMode reads pack voltage on A0 and refuses to drive below 10.5 V, and the status command reports it, but the switch has to be turned off by hand. A left-on rover will ruin the pack.
 
+**The 5 V rail is measured and reported** (firmware 2.2.0; [docs/2026-12-07-rail-telemetry.md](2026-12-07-rail-telemetry.md)). The aLaMode reads the pack on A0 against its own 5 V supply, so the sketch measures that supply once a second with the chip's internal bandgap and reports it in the `T` line. The bandgap is 1.0 to 1.2 V from chip to chip, so each board has its own constant, `BANDGAP_MV` in `rover.ino`, set once from a meter, together with `BANDGAP_CALIBRATED`. **An uncalibrated board** (`BANDGAP_CALIBRATED` false, as shipped; the hello says `rail_cal=0`) reports the rail and judges nothing: no `RAIL` flag, and the pack reading uses 5000 mV as before, so an unset constant cannot make a healthy pack read under the 10.5 V cutoff. To calibrate: (1) flash; (2) with the rover idle, put a meter on the 5 V pin; (3) read the reported rail (the `T` line's last field, or the `rail` sensor); (4) set `BANDGAP_MV = 1100 * meter_mV / reported_mV` and `BANDGAP_CALIBRATED = true`; (5) flash again; (6) check the reported rail against the meter within 20 mV and the pack within 1 % of a meter. On a **calibrated board** the pack reading is scaled by the measured rail, and `RAIL` is set while the rail has read outside 4750 to 5250 mV for 200 ms and clears 200 ms after it is back inside; it is a report only, since nothing on the board can hold the rail up, and the low-pack rule stays the only one that refuses to drive.
+
 ## Software
 
 Two small programs: an Arduino sketch on the aLaMode and `rover`, a C++ command-line tool on the Pi that Claude runs over SSH. Both live in the new `rover-cam` repo.
@@ -118,6 +120,7 @@ Firmware serial commands, one per line:
 | `P deg`           | Pan the camera to 0 to 180 degrees                           |
 | `S`               | Stop now                                                     |
 | `?`               | Report pack millivolts and front range in cm                 |
+| `T` (sent 20 times a second, unasked) | State: pack millivolts, front range in cm, the 5 V rail in millivolts (its last field) and the flags, `RAIL` among them (Power) |
 
 Pi commands:
 

@@ -5,7 +5,10 @@ namespace rover {
 namespace {
 
 struct LineBuf {
-  char b[96];
+  // 160 holds the longest line, the hello (133 bytes framed with the rail limits and rail_cal), with
+  // room for a longer version number. c() drops what does not fit, which would cut a line without a
+  // sign of it, so the host test compares every hello with its whole text.
+  char b[160];
   uint8_t n = 1;  // b[0] is reserved for '$'
 
   void c(char ch) {
@@ -65,14 +68,14 @@ int16_t clamp_pwm(int v) {
 
 }  // namespace
 
-Core::Core()
+Core::Core(bool rail_calibrated)
     : rx_n_(0), in_line_(false), overflow_(false), garbage_(false),
       tx_head_(0), tx_n_(0), tx_dropped_(0), bad_count_(0),
       cmd_l_(0), cmd_r_(0), seq_(0), last_v_ms_(0), next_t_ms_(0),
       loop_max_us_(0), have_cmd_(false), v_pending_(false), timed_out_(false),
-      bad_seen_(false), t_started_(false),
+      bad_seen_(false), t_started_(false), rail_calibrated_(rail_calibrated),
       pan_(PAN_DEFAULT), pan_target_(PAN_DEFAULT), refusing_(0), pan_moving_(false), pan_ms_(0),
-      applied_l_(0), applied_r_(0) {
+      applied_l_(0), applied_r_(0), rail_bad_(false), rail_seen_(false), rail_since_ms_(0) {
   rxbuf_[0] = 0;
   send_hello();
 }
@@ -114,6 +117,12 @@ void Core::send_hello() {
   l.u(MIN_PACK_MV);
   l.str(" timeout_ms=");
   l.u(CMD_TIMEOUT_MS);
+  l.str(" rail_min=");
+  l.u(RAIL_MIN_MV);
+  l.str(" rail_max=");
+  l.u(RAIL_MAX_MV);
+  l.str(" rail_cal=");
+  l.c(rail_calibrated_ ? '1' : '0');
   l.finish();
   queue(l.b, l.n);
 }
@@ -128,10 +137,10 @@ void Core::send_error(uint8_t code, const char *text) {
   queue(l.b, l.n);
 }
 
-void Core::send_state(const Inputs &in, bool moving, bool low, bool slowed) {
+void Core::send_state(const Inputs &in, bool moving, bool low, bool slowed, bool rail) {
   uint8_t flags = (moving ? F_MOVING : 0) | (slowed ? F_SLOWED : 0) |
                   (low ? F_LOW_PACK : 0) | (timed_out_ ? F_CMD_TIMEOUT : 0) |
-                  (bad_seen_ ? F_BAD_LINE : 0);
+                  (bad_seen_ ? F_BAD_LINE : 0) | (rail ? F_RAIL : 0);
   LineBuf l;
   l.str("T ");
   l.u(in.now_ms);
@@ -151,6 +160,8 @@ void Core::send_state(const Inputs &in, bool moving, bool low, bool slowed) {
   l.u(loop_max_us_);
   l.c(' ');
   l.u(seq_);
+  l.c(' ');
+  l.u(in.rail_mv);  // eleventh field, firmware 2.2.0: the rail in mV, 0 when not measured
   l.finish();
   queue(l.b, l.n);
   bad_seen_ = false;
@@ -240,6 +251,24 @@ void Core::command(const char *p) {
 Outputs Core::tick(const Inputs &in) {
   if (in.loop_us > loop_max_us_) loop_max_us_ = in.loop_us;
 
+  // F_RAIL follows the rail once it has read the other way for RAIL_HOLD_MS. A change of the input
+  // shorter than that never reaches the flag (a dip, or a brief recovery); a longer one only has its
+  // edges delayed. The sketch measures the rail once a second and each measurement stands for the
+  // next, so from it the hold delays the edges and filters nothing
+  // (docs/2026-12-07-rail-telemetry.md). A rail of 0 (not measured) is not outside the limits, and
+  // while the rail is untrusted (rail_trusted false: BANDGAP_MV unset, the reading off by up to 10 %)
+  // nothing is judged on it: outside stays false, so a flag already up clears after the hold and
+  // stays clear.
+  const bool outside = in.rail_trusted && in.rail_mv != 0 &&
+                       (in.rail_mv < RAIL_MIN_MV || in.rail_mv > RAIL_MAX_MV);
+  if (!rail_seen_ || outside == rail_bad_) {
+    rail_seen_ = true;
+    rail_since_ms_ = in.now_ms;  // the rail agrees with the flag: nothing is pending
+  } else if ((uint32_t)(in.now_ms - rail_since_ms_) >= (uint32_t)RAIL_HOLD_MS) {
+    rail_bad_ = outside;
+    rail_since_ms_ = in.now_ms;
+  }
+
   if (v_pending_) {
     v_pending_ = false;
     have_cmd_ = true;
@@ -299,7 +328,7 @@ Outputs Core::tick(const Inputs &in) {
     next_t_ms_ = in.now_ms;
   }
   if ((int32_t)(in.now_ms - next_t_ms_) >= 0) {
-    send_state(in, applied_l_ || applied_r_, low, slowed);
+    send_state(in, applied_l_ || applied_r_, low, slowed, rail_bad_);
     next_t_ms_ += T_PERIOD_MS;
     if ((int32_t)(in.now_ms - next_t_ms_) >= 0) next_t_ms_ = in.now_ms + T_PERIOD_MS;
   }
@@ -318,7 +347,14 @@ Outputs Core::tick(const Inputs &in) {
 
 #define RC_EXPORT extern "C" __attribute__((visibility("default")))
 
-RC_EXPORT void *rc_host_new(void) { return new (std::nothrow) rover::Core(); }
+// The hello is queued by the constructor, so whether the board is calibrated (the hello's rail_cal)
+// is chosen here, not by a setter after it. rc_host_new() is the uncalibrated board, as the sketch's
+// default; the twin's rail is exact, so it makes a calibrated one.
+RC_EXPORT void *rc_host_new(void) { return new (std::nothrow) rover::Core(false); }
+
+RC_EXPORT void *rc_host_new_calibrated(uint8_t calibrated) {
+  return new (std::nothrow) rover::Core(calibrated != 0);
+}
 
 RC_EXPORT void rc_host_free(void *rc) { delete static_cast<rover::Core *>(rc); }
 
@@ -327,11 +363,11 @@ RC_EXPORT void rc_host_rx(void *rc, const uint8_t *data, size_t n) {
   for (size_t i = 0; i < n; i++) core->rx(data[i]);
 }
 
-RC_EXPORT void rc_host_tick(void *rc, uint32_t now_ms, uint16_t pack_mv,
-                            uint16_t range_cm, uint32_t loop_us,
+RC_EXPORT void rc_host_tick(void *rc, uint32_t now_ms, uint16_t pack_mv, uint16_t rail_mv,
+                            uint8_t rail_trusted, uint16_t range_cm, uint32_t loop_us,
                             int16_t *left_pwm, int16_t *right_pwm,
                             int8_t *pan_deg) {
-  rover::Inputs in = {now_ms, pack_mv, range_cm, loop_us};
+  rover::Inputs in = {now_ms, pack_mv, rail_mv, rail_trusted != 0, range_cm, loop_us};
   rover::Outputs o = static_cast<rover::Core *>(rc)->tick(in);
   *left_pwm = o.left;
   *right_pwm = o.right;
