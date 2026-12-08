@@ -52,6 +52,7 @@ std::string flag_name(uint32_t bit) {
         case FLAG_CMD_TIMEOUT: return "CMD_TIMEOUT";
         case FLAG_BAD_LINE: return "BAD_LINE";
         case FLAG_SLOWED: return "SLOWED";
+        case FLAG_RAIL: return "RAIL";
         default: return "FLAG_" + std::to_string(bit);
     }
 }
@@ -106,6 +107,7 @@ std::optional<Hello> parse_hello(std::string_view payload) {
     if (auto it = h.limits.find("timeout_ms"); it != h.limits.end()) {
         if (auto v = to_int(it->second); v && *v > 0 && *v <= 60000) h.timeout_ms = static_cast<int>(*v);
     }
+    if (auto it = h.limits.find("rail_cal"); it != h.limits.end()) h.rail_calibrated = it->second != "0";
     return h;
 }
 
@@ -131,6 +133,11 @@ std::optional<Telemetry> parse_telemetry(std::string_view payload) {
     t.flags = static_cast<uint32_t>(v[6]);
     t.loop_us = v[7];
     t.seq = v[8];
+    // An eleventh field (firmware 2.2.0) is the rail, a uint16. Anything after it is not ours.
+    if (tok.size() >= 11) {
+        t.rail_mv = to_int(tok[10]);
+        if (!t.rail_mv || *t.rail_mv < 0 || *t.rail_mv > 0xFFFF) return std::nullopt;
+    }
     return t;
 }
 

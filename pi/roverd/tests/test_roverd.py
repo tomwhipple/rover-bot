@@ -16,7 +16,7 @@ import pytest
 
 import robo_v1_pb2 as pb
 from conftest import ROVERD_BIN, Bus, start_roverd, stop_roverd
-from fake_firmware import BAD_LINE, CMD_TIMEOUT, LOW_PACK, MOVING, FakeFirmware, frame
+from fake_firmware import BAD_LINE, CMD_TIMEOUT, LOW_PACK, MOVING, RAIL, FakeFirmware, frame
 
 pytestmark = pytest.mark.timeout(60)
 
@@ -170,6 +170,72 @@ def test_mode_priority_and_flags(rig):
     bus.wait("state", lambda m: m.mode == "LOW_PACK")
     fake.silent = True
     bus.wait("state", lambda m: m.mode == "NO_LINK", timeout=2)
+
+
+def test_rail_sensor_and_flag(rig_factory):
+    """Firmware 2.2.0: T's eleventh field is the board's 5 V rail, a `rail` sensor in volts once it is
+    known. RAIL is a flag like the others, a report that makes no mode. Firmware 2.1.0's ten fields:
+    no rail."""
+    rig = rig_factory(fake={"version": "2.2.0-fake", "rail": 4980})
+    fake, bus = rig.fake, rig.bus
+    info = bus.wait("info", lambda m: m.firmware_version == "2.2.0-fake")
+    assert info.limits["rail_min"] == "4750" and info.limits["rail_max"] == "5250"
+    s = bus.wait("state", lambda m: any(x.name == "rail" for x in m.sensors))
+    assert [x.name for x in s.sensors] == ["range", "pack", "rail"]
+    assert sensor(s, "rail").value == pytest.approx(4.98) and sensor(s, "rail").valid
+    assert s.mode == "IDLE" and list(s.flags) == []
+    # The pack is the firmware's own figure, as the range is: roverd corrects nothing.
+    assert sensor(s, "pack").value == pytest.approx(11.1) and s.pack_v == pytest.approx(11.1)
+    # A sag the firmware reports: the sensor follows it. The flag is the firmware's to raise.
+    fake.rail = 4600
+    s = bus.wait("state", lambda m: sensor(m, "rail").value == pytest.approx(4.6), since=time.monotonic())
+    assert sensor(s, "rail").valid and "RAIL" not in s.flags
+    # The firmware's 0 says it has not measured the rail: no reading, not a reading of 0 V.
+    fake.rail = 0
+    t = time.monotonic()
+    bus.wait("state", lambda m: all(x.name != "rail" for x in m.sensors), since=t)
+    # NO_LINK: the last rail is there, invalid, like the pack.
+    fake.rail = 4980
+    bus.wait("state", lambda m: any(x.name == "rail" for x in m.sensors), since=t)
+    fake.silent = True
+    off = bus.wait("state", lambda m: m.mode == "NO_LINK", since=t, timeout=2)
+    assert not sensor(off, "rail").valid and not sensor(off, "pack").valid
+    # RAIL is a flag with one event when it rises, and nothing else: the mode stays IDLE.
+    fake.extra_flags = RAIL
+    fake.silent = False
+    t = time.monotonic()
+    s = bus.wait("state", lambda m: list(m.flags) == ["RAIL"], since=t)
+    assert s.mode == "IDLE" and sensor(s, "rail").valid
+    ev = bus.wait_event("RAIL", since=t)
+    assert ev.severity == pb.SEVERITY_WARNING and ev.text == "firmware flag set"
+    time.sleep(0.5)
+    assert len(bus.events("RAIL", since=t)) == 1
+    fake.extra_flags = 0
+    bus.wait("state", lambda m: list(m.flags) == [], since=t)
+    # Firmware 2.1.0: ten fields, so no rail sensor, and a hello without the rail limits.
+    old = rig_factory(fake={"version": "2.1.0-fake"})
+    s = old.bus.wait("state", lambda m: m.mode == "IDLE")
+    assert [x.name for x in s.sensors] == ["range", "pack"]
+    old_info = old.bus.wait("info", lambda m: m.firmware_version == "2.1.0-fake")
+    assert "rail_min" not in old_info.limits and "rail_max" not in old_info.limits
+
+
+def test_rail_uncalibrated_is_not_valid(rig_factory):
+    """A hello that says rail_cal=0: the rail's value goes out, not valid; one log line says why and
+    how to calibrate. rail_cal=1: valid, and no such line."""
+    rig = rig_factory(fake={"version": "2.2.0-fake", "rail": 4650, "rail_cal": 0})
+    info = rig.bus.wait("info", lambda m: m.firmware_version == "2.2.0-fake")
+    assert info.limits["rail_cal"] == "0"
+    s = rig.bus.wait("state", lambda m: any(x.name == "rail" for x in m.sensors))
+    assert sensor(s, "rail").value == pytest.approx(4.65) and not sensor(s, "rail").valid
+    assert sensor(s, "pack").valid  # the pack is the firmware's, and the firmware's own: not in question
+    time.sleep(0.5)
+    assert rig.log_text().count("rail is uncalibrated") == 1
+    assert "docs/2026-12-07-rail-telemetry.md" in rig.log_text()
+    cal = rig_factory(fake={"version": "2.2.0-fake", "rail": 4980, "rail_cal": 1})
+    s = cal.bus.wait("state", lambda m: any(x.name == "rail" for x in m.sensors))
+    assert sensor(s, "rail").valid
+    assert "rail is uncalibrated" not in cal.log_text()
 
 
 def test_commanded_vs_applied(rig):

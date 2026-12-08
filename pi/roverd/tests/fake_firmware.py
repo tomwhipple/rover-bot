@@ -9,7 +9,8 @@ import time
 import tty
 from pathlib import Path
 
-MOVING, LOW_PACK, CMD_TIMEOUT, BAD_LINE, SLOWED = 1, 4, 8, 16, 32
+MOVING, LOW_PACK, CMD_TIMEOUT, BAD_LINE, SLOWED, RAIL = 1, 4, 8, 16, 32, 64
+RAIL_MIN_MV, RAIL_MAX_MV = 4750, 5250  # firmware 2.2.0's limits, in its hello
 
 
 def checksum(payload: bytes) -> int:
@@ -50,7 +51,7 @@ class FakeFirmware:
 
     def __init__(self, link: Path, *, version: str = "2.0.0-fake", pwm_max: int = 150,
                  slow_cm: int = 80, creep_cm: int = 10, creep_pwm: int = 60, min_mv: int = 10500, timeout_ms: int = 300,
-                 millis_start: int = 0) -> None:
+                 millis_start: int = 0, rail: int | None = None, rail_cal: int | None = None) -> None:
         self.link = Path(link)
         self.version = version
         self.pwm_max = pwm_max
@@ -59,6 +60,11 @@ class FakeFirmware:
         self.creep_pwm = creep_pwm
         self.min_mv = min_mv
         self.timeout_ms = timeout_ms
+        # The 5 V rail in mV (firmware 2.2.0): with a value, T has an eleventh field and the hello the
+        # rail limits; with None (the default), T has ten fields and the hello none, as firmware 2.1.0.
+        self.rail = rail
+        # The hello's rail_cal (0 or 1) when the rail is reported; None leaves the key out of the hello.
+        self.rail_cal = rail_cal
         self.lock = threading.RLock()
         self.rx: list[tuple[float, str]] = []
         self.rx_bad: list[bytes] = []
@@ -172,9 +178,14 @@ class FakeFirmware:
             pass
 
     def _send_hello(self) -> None:
-        self._send(f"H rover {self.version} pwm_max={self.pwm_max} slow_cm={self.slow_cm} "
-                   f"creep_cm={self.creep_cm} creep_pwm={self.creep_pwm} min_mv={self.min_mv} "
-                   f"timeout_ms={self.timeout_ms}")
+        hello = (f"H rover {self.version} pwm_max={self.pwm_max} slow_cm={self.slow_cm} "
+                 f"creep_cm={self.creep_cm} creep_pwm={self.creep_pwm} min_mv={self.min_mv} "
+                 f"timeout_ms={self.timeout_ms}")
+        if self.rail is not None:
+            hello += f" rail_min={RAIL_MIN_MV} rail_max={RAIL_MAX_MV}"
+            if self.rail_cal is not None:
+                hello += f" rail_cal={self.rail_cal}"
+        self._send(hello)
 
     def _error(self, code: int, text: str) -> None:
         self._send(f"E {code} {text}")
@@ -247,7 +258,10 @@ class FakeFirmware:
         ms = raw & 0xFFFFFFFF
         self.t_sent.append(ms)
         self.t_stamped[raw] = (self.boots, mono_ns)
-        self._send(f"T {ms} {self.mv} {self.cm} {left} {right} {self._pan} {flags} {self.loop_us} {self._seq}")
+        line = f"T {ms} {self.mv} {self.cm} {left} {right} {self._pan} {flags} {self.loop_us} {self._seq}"
+        if self.rail is not None:
+            line += f" {self.rail}"
+        self._send(line)
 
     def _run(self) -> None:
         next_tick = time.monotonic()

@@ -19,6 +19,13 @@ constexpr int CREEP_PWM = 60;
 static_assert(CREEP_CM >= 0 && CREEP_CM < SLOW_CM, "CREEP_CM must be below SLOW_CM");
 static_assert(CREEP_PWM > 0 && CREEP_PWM <= PWM_MAX, "CREEP_PWM must be in 1..PWM_MAX");
 constexpr int MIN_PACK_MV = 10500;
+// The 5 V rail the board runs on (AVcc, the ADC's reference). A measured rail that has read outside
+// RAIL_MIN_MV to RAIL_MAX_MV for RAIL_HOLD_MS sets F_RAIL, and one back inside for as long clears
+// it. The hold is on what arrives in Inputs: a change shorter than it is filtered out, and a longer
+// one only has its edges delayed.
+constexpr int RAIL_MIN_MV = 4750;
+constexpr int RAIL_MAX_MV = 5250;
+constexpr int RAIL_HOLD_MS = 200;
 constexpr int CMD_TIMEOUT_MS = 300;
 constexpr int T_PERIOD_MS = 50;
 constexpr int NO_ECHO_CM = 999;
@@ -29,7 +36,7 @@ constexpr int PAN_EDGE_LEFT = 75;
 constexpr int PAN_EDGE_RIGHT = -75;
 constexpr int PAN_DEFAULT = 0;
 constexpr int PAN_MS_PER_DEG = 16;  // the pan moves to a commanded angle at 62.5 deg/s
-#define ROVER_VERSION "2.1.0"
+#define ROVER_VERSION "2.2.0"
 
 enum Flag : uint8_t {
   F_MOVING = 1,
@@ -38,6 +45,10 @@ enum Flag : uint8_t {
   F_CMD_TIMEOUT = 8,
   F_BAD_LINE = 16,
   F_SLOWED = 32,
+  // The 5 V rail has read outside RAIL_MIN_MV..RAIL_MAX_MV for RAIL_HOLD_MS. It only reports: it
+  // stops no motor and changes no output. The pack's low-voltage rule stays the only one that
+  // refuses to drive.
+  F_RAIL = 64,
 };
 
 enum ErrCode : uint8_t {
@@ -50,6 +61,12 @@ enum ErrCode : uint8_t {
 struct Inputs {
   uint32_t now_ms;
   uint16_t pack_mv;
+  uint16_t rail_mv;   // the 5 V rail as the sketch measured it; 0 = not measured
+  // Whether the rail's level is to be judged: the sketch sets it from its BANDGAP_CALIBRATED. While it
+  // is false the measured rail is reported but nothing is raised on it (F_RAIL can only be raised on a
+  // trusted rail), because BANDGAP_MV is unset and the reading is off by the chip's share of the
+  // 1.0 to 1.2 V bandgap spread.
+  bool rail_trusted;
   uint16_t range_cm;  // NO_ECHO_CM (or more) = nothing in range
   uint32_t loop_us;   // duration of the previous loop iteration
 };
@@ -65,7 +82,11 @@ class Core {
   static constexpr uint8_t RX_MAX = 40;    // payload + "*HH"
   static constexpr uint8_t TX_SIZE = 160;
 
-  Core();
+  // rail_calibrated is the sketch's BANDGAP_CALIBRATED, and it must arrive here: the hello is queued
+  // by this constructor, at global construction, before setup() runs, so a setter called later would
+  // be too late for the hello that is already in the queue. It only picks the hello's rail_cal digit;
+  // what the rail is trusted for on each tick is Inputs::rail_trusted.
+  explicit Core(bool rail_calibrated = false);
   void rx(uint8_t byte);
   Outputs tick(const Inputs &in);
 
@@ -82,7 +103,7 @@ class Core {
   void command(const char *p);
   void send_hello();
   void send_error(uint8_t code, const char *text);
-  void send_state(const Inputs &in, bool moving, bool low, bool slowed);
+  void send_state(const Inputs &in, bool moving, bool low, bool slowed, bool rail);
   void queue(const char *line, uint8_t n);
 
   char rxbuf_[RX_MAX + 1];
@@ -96,11 +117,15 @@ class Core {
   int16_t cmd_l_, cmd_r_;
   uint32_t seq_, last_v_ms_, next_t_ms_, loop_max_us_;
   bool have_cmd_, v_pending_, timed_out_, bad_seen_, t_started_;
+  bool rail_calibrated_;  // the sketch's BANDGAP_CALIBRATED, for the hello's rail_cal digit
   int8_t pan_, pan_target_;
   uint8_t refusing_;
   bool pan_moving_;
   uint32_t pan_ms_;
   int16_t applied_l_, applied_r_;
+  // F_RAIL, and since when the rail has read the other way (so a change waits RAIL_HOLD_MS).
+  bool rail_bad_, rail_seen_;
+  uint32_t rail_since_ms_;
 };
 
 }  // namespace rover

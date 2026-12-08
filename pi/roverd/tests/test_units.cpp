@@ -71,6 +71,11 @@ static void test_parse_hello() {
     CHECK(h->limits.at("creep_pwm") == "60");
     auto d = parse_hello("H rover 2 pwm_max=abc");
     CHECK(d && d->pwm_max == DEFAULT_PWM_MAX);
+    CHECK(h->rail_calibrated);  // no rail_cal key (firmware before 2.2.0): nothing is said against it
+    auto c0 = parse_hello("H rover 2.2.0 pwm_max=150 rail_min=4750 rail_max=5250 rail_cal=0");
+    CHECK(c0 && !c0->rail_calibrated && c0->limits.at("rail_cal") == "0");
+    auto c1 = parse_hello("H rover 2.2.0 pwm_max=150 rail_min=4750 rail_max=5250 rail_cal=1");
+    CHECK(c1 && c1->rail_calibrated && c1->limits.at("rail_cal") == "1");
     CHECK(!parse_hello("H rover"));
     CHECK(!parse_hello("T rover 1"));
 }
@@ -92,6 +97,24 @@ static void test_parse_telemetry() {
     CHECK(!parse_telemetry("T -1 2 3 4 5 6 7 8 9"));
     CHECK(!parse_telemetry("T 4294967296 2 3 4 5 6 7 8 9"));
     CHECK(!parse_telemetry("T 1 2 3 4 5 6 7 8 99999999999999999999999"));
+    // Firmware 2.2.0: an eleventh field, the 5 V rail in mV. Ten fields still parse, the rail unknown.
+    CHECK(!t->rail_mv.has_value());
+    auto r = parse_telemetry("T 4294967295 11100 999 -150 150 90 64 1234 65535 4980");
+    CHECK(r.has_value());
+    if (!r) return;
+    CHECK(r->rail_mv == std::optional<int64_t>(4980));
+    CHECK(r->ms == 4294967295u && r->mv == 11100 && r->cm == 999);
+    CHECK(r->left == -150 && r->right == 150 && r->pan == 90 && r->flags == 64);
+    CHECK(r->loop_us == 1234 && r->seq == 65535);
+    auto z = parse_telemetry("T 1 2 3 4 5 6 7 8 9 0");
+    CHECK(z && z->rail_mv == std::optional<int64_t>(0));  // the firmware has not measured it yet
+    CHECK(parse_telemetry("T 1 2 3 4 5 6 7 8 9 65535"));
+    // A malformed rail field makes the line bad, like any other field; a twelfth field is not ours.
+    CHECK(!parse_telemetry("T 1 2 3 4 5 6 7 8 9 x"));
+    CHECK(!parse_telemetry("T 1 2 3 4 5 6 7 8 9 -1"));
+    CHECK(!parse_telemetry("T 1 2 3 4 5 6 7 8 9 65536"));
+    auto m = parse_telemetry("T 1 2 3 4 5 6 7 8 9 4980 77");
+    CHECK(m && m->rail_mv == std::optional<int64_t>(4980));
 }
 
 static void test_trim() {
@@ -180,6 +203,7 @@ static void test_flag_names() {
     CHECK(flag_name(FLAG_MOVING) == "MOVING");
     CHECK(flag_name(FLAG_BAD_LINE) == "BAD_LINE");
     CHECK(flag_name(FLAG_SLOWED) == "SLOWED");
+    CHECK(flag_name(FLAG_RAIL) == "RAIL");
     CHECK(flag_name(2) == "FLAG_2");
     CHECK(flag_name(128) == "FLAG_128");
 }

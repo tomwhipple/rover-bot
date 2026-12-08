@@ -14,6 +14,7 @@ struct Core {
   int16_t l = 0, r = 0;
   uint8_t pan = 90;
   uint32_t now = 0, last_v = 0, last_t = 0, seq = 0, loop_max = 0;
+  bool cal = false;  // the hello's rail_cal
   bool have_v = false, timeout = false, slowed = false, low = false, bad = false, started = false;
   int16_t cmd_l = 0, cmd_r = 0;
 };
@@ -26,7 +27,10 @@ void send(Core* c, const std::string& p) {
   c->tx += "$" + p + tail;
 }
 
-void hello(Core* c) { send(c, "H rover stub pwm_max=150 slow_cm=80 creep_cm=10 creep_pwm=60 min_mv=10500 timeout_ms=300"); }
+void hello(Core* c) {
+  send(c, std::string("H rover stub pwm_max=150 slow_cm=80 creep_cm=10 creep_pwm=60 min_mv=10500 timeout_ms=300 "
+                      "rail_min=4750 rail_max=5250 rail_cal=") + (c->cal ? "1" : "0"));
+}
 
 int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -57,7 +61,8 @@ void line(Core* c, const std::string& s, uint32_t now) {
 }  // namespace
 
 extern "C" {
-void* rc_host_new(void) { Core* c = new Core; hello(c); return c; }
+void* rc_host_new_calibrated(uint8_t on) { Core* c = new Core; c->cal = on != 0; hello(c); return c; }
+void* rc_host_new(void) { return rc_host_new_calibrated(0); }
 void rc_host_free(void* rc) { delete (Core*)rc; }
 void rc_host_rx(void* rc, const uint8_t* d, size_t n) {
   Core* c = (Core*)rc;
@@ -66,8 +71,8 @@ void rc_host_rx(void* rc, const uint8_t* d, size_t n) {
     else if (d[i] != '\r' && c->rx.size() < 200) c->rx += (char)d[i];
   }
 }
-void rc_host_tick(void* rc, uint32_t now, uint16_t mv, uint16_t cm, uint32_t loop_us,
-                  int16_t* lp, int16_t* rp, uint8_t* pan) {
+void rc_host_tick(void* rc, uint32_t now, uint16_t mv, uint16_t rail_mv, uint8_t rail_trusted, uint16_t cm,
+                  uint32_t loop_us, int16_t* lp, int16_t* rp, int8_t* pan) {
   Core* c = (Core*)rc;
   c->now = now;
   if (loop_us > c->loop_max) c->loop_max = loop_us;
@@ -86,12 +91,16 @@ void rc_host_tick(void* rc, uint32_t now, uint16_t mv, uint16_t cm, uint32_t loo
   if (now - c->last_t >= 50) {
     c->last_t = now;
     int flags = ((l || r) ? 1 : 0) | (c->low ? 4 : 0) | (c->timeout ? 8 : 0) | (c->bad ? 16 : 0) | (c->slowed ? 32 : 0);
+    // The real core holds a change for 200 ms before the flag moves; the stub follows the rail at once.
+    if (rail_trusted && rail_mv != 0 && (rail_mv < 4750 || rail_mv > 5250)) flags |= 64;
     char buf[128];
-    snprintf(buf, sizeof buf, "T %u %u %u %d %d %u %d %u %u", now, mv, cm, l, r, c->pan, flags, c->loop_max, c->seq);
+    // Eleventh field: the rail as given.
+    snprintf(buf, sizeof buf, "T %u %u %u %d %d %u %d %u %u %u", now, mv, cm, l, r, c->pan, flags, c->loop_max, c->seq,
+             rail_mv);
     send(c, buf);
     c->bad = false; c->loop_max = 0;
   }
-  *lp = c->l; *rp = c->r; *pan = c->pan;
+  *lp = c->l; *rp = c->r; *pan = (int8_t)c->pan;
 }
 size_t rc_host_tx(void* rc, uint8_t* buf, size_t cap) {
   Core* c = (Core*)rc;

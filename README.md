@@ -12,7 +12,9 @@ Status: runs in simulation. On hardware the sketch runs on the aLaMode and `rove
 console receives the rover's state (2026-11-27); it has not been driven. With the drive motors unpowered,
 the command path passes `make hw-check` (2026-11-28). `roverd`, `rovercam` and `roverslam` run there as
 services, installed by `make deploy` (`roverslam`'s service is built and tested on the twin and the cross-build,
-and has not run on the Pi yet).
+and has not run on the Pi yet). Firmware 2.2.0 measures and reports the board's 5 V rail
+([docs/2026-12-07-rail-telemetry.md](docs/2026-12-07-rail-telemetry.md)); it compiles and passes the host's and the
+twin's tests, but has not run on the board: a bench check with a meter, and the board's calibration, are still to come.
 
 ## Layout
 
@@ -328,7 +330,8 @@ gate by hand with `rover-gate -C <checkout>`. `make lint` runs all the analysis;
 | D5, D6 | PWM for M3 (left) and M4 (right) |
 | D9 | pan servo signal (shield header S2) |
 | D10 | Ping))) ultrasonic sensor, trigger and echo on one pin (shield header S1) |
-| A0 | pack voltage, 10k over 4.7k divider |
+| A0 | pack voltage, 10k over 4.7k divider, read against the 5 V rail (AVcc, the ADC's reference) |
+| AVcc | the board's 5 V rail, on no header: the ADC's reference, which the firmware measures through the chip's internal bandgap and reports. Each board's `BANDGAP_MV` and `BANDGAP_CALIBRATED` (`rover.ino`) are set from a meter once (see Use) |
 | D2, D3 | reserved for wheel encoders (odometry, for self-driving and SLAM later) |
 | A1 / A2 | free (a 4-pin HC-SR04 would use them: trigger / echo) |
 
@@ -357,3 +360,20 @@ its launcher names. What does not depend on the robo-control checkout (the firmw
 PWM is capped at 150, a drive command lasts 300 ms unless refreshed, forward speed falls from 150 at 80 cm to 60 at 10 cm
 and stays at 60 below that (the range never stops the rover), and nothing drives below 10.5 V on the pack. With no divider on A0 the pack check fails, so wire
 it (or lower `MIN_PACK_MV`) for bench tests.
+
+The 5 V rail is reported: the last field of the firmware's status line, the `rail` sensor on the bus. `RAIL` is set
+while a calibrated board's rail stays outside 4750 to 5250 mV for 200 ms. That is a report only: it stops nothing, and the
+low-pack rule stays the only one that refuses to drive.
+
+**An uncalibrated board** (`BANDGAP_CALIBRATED` false in `rover.ino`, as shipped; its hello says `rail_cal=0`) reports
+the rail but judges nothing: `RAIL` is never set, the pack reading is scaled by 5000 mV exactly as before, and `roverd`
+marks the `rail` sensor not valid and logs one line. To calibrate it, once per board:
+
+1. Flash the firmware.
+2. With the rover idle on the bench, put a meter on the 5 V pin.
+3. Read the reported rail: the status line's last field, or the `rail` sensor.
+4. Set `BANDGAP_MV = 1100 * meter_mV / reported_mV` and `BANDGAP_CALIBRATED = true` in `rover.ino`, in one edit.
+5. Flash again.
+6. Check that the reported rail now equals the meter within 20 mV and the pack reading is within 1 % of a meter on the pack.
+
+Details and what is not verified: [docs/2026-12-07-rail-telemetry.md](docs/2026-12-07-rail-telemetry.md).

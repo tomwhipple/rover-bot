@@ -258,8 +258,14 @@ def load_core(path):
     lib.rc_host_new.restype = ctypes.c_void_p
     lib.rc_host_free.argtypes = [ctypes.c_void_p]
     lib.rc_host_rx.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
+    # The hello's rail_cal is fixed when the core is built (the hello is queued by its constructor).
+    lib.rc_host_new_calibrated.restype = ctypes.c_void_p
+    lib.rc_host_new_calibrated.argtypes = [ctypes.c_uint8]
+    # (rc, now_ms, pack_mv, rail_mv, rail_trusted, range_cm, loop_us, left_pwm*, right_pwm*, pan_deg*):
+    # firmware 2.2.0's ABI
     lib.rc_host_tick.argtypes = [
-        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint32,
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint8, ctypes.c_uint16,
+        ctypes.c_uint32,
         ctypes.POINTER(ctypes.c_int16), ctypes.POINTER(ctypes.c_int16), ctypes.POINTER(ctypes.c_int8)]
     lib.rc_host_tx.restype = ctypes.c_size_t
     lib.rc_host_tx.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
@@ -378,6 +384,10 @@ def main():
     ap.add_argument("--pty-link", help="symlink to create/replace, pointing at the pty slave")
     ap.add_argument("--http-port", type=int, default=0, help="MJPEG port on 127.0.0.1 (0 = free port)")
     ap.add_argument("--pack-mv", type=int, default=11800)
+    ap.add_argument("--rail-mv", type=int, default=5000,
+                    help="the board's 5 V rail, as the firmware measures it and reports in T's last field (mV; "
+                         "the firmware raises RAIL when it stays outside 4750..5250). Below 4750 or above 5250 "
+                         "simulates a sagging or surging rail; 0 = not measured (default: %(default)s)")
     ap.add_argument("--no-render", action="store_true")
     ap.add_argument("--start", nargs=3, type=float, metavar=("X", "Y", "YAW_DEG"), default=None,
                     help="start pose; default: the world's own (twin_start in its model), else 0 0 0")
@@ -504,6 +514,8 @@ def main():
         ap.error("--wheel-mismatch must be in -1..1: both wheels keep a gain")
     if args.wheels != "equal" and args.wheel_mismatch:
         ap.error("--wheels %s sets each wheel's gain: not with --wheel-mismatch" % args.wheels)
+    if not 0 <= args.rail_mv <= 0xFFFF:
+        ap.error("--rail-mv must be in 0..65535 (0 = not measured)")
 
     libpath = args.lib
     if not libpath:
@@ -515,7 +527,7 @@ def main():
     if not libpath or not pathlib.Path(libpath).exists():
         sys.exit("firmware library not found; run: make rover-core-lib")
     core = load_core(libpath)
-    rc = core.rc_host_new()
+    rc = core.rc_host_new_calibrated(1)  # the twin's rail is exact: its hello says rail_cal=1
 
     model = mujoco.MjModel.from_xml_path(args.model)
     if args.pan_kp is not None:
@@ -737,7 +749,7 @@ def main():
                 if sim_t >= next_range:
                     range_cm = RANGE_NONE_CM if args.range_model == "none" else measure_range()  # none: the sensor is gone (burned), no echo for ever
                     next_range = sim_t + RANGE_PERIOD_S
-                core.rc_host_tick(rc, int(sim_t * 1000) & 0xFFFFFFFF, args.pack_mv, range_cm, LOOP_US,
+                core.rc_host_tick(rc, int(sim_t * 1000) & 0xFFFFFFFF, args.pack_mv, args.rail_mv, 1, range_cm, LOOP_US,
                                   ctypes.byref(left), ctypes.byref(right), ctypes.byref(pan))
                 drive.apply(data, left.value, right.value, v_motor)
                 if args.pan_noise:  # an Ornstein-Uhlenbeck wander of the actual angle, rms pan_noise
