@@ -6,7 +6,8 @@
 // Each is mapped twice (docs/2026-12-06-sonar-map.md): with the twin's true pose, which scores the mapper
 // alone, and with the filter's pose, which adds the odometry's error. The map is scored on:
 //   * the share of the wall points on the sonar's axis (within 3 m) that have an occupied cell within 5 cm;
-//   * the occupied cells farther than 10 cm from any surface, as a share of the occupied cells;
+//   * the occupied cells farther than 10 cm from any surface, as a share of the occupied cells, and (tighter in kind: a wall
+//     where there is none, not a thick one) farther than 20 cm;
 //   * the thickness of the occupied band on the free side of the walls (90th percentile).
 // The bounds are the measured values with margin. map_a is the clip the mapper's few parameters were tuned
 // on; map_b was held out of the tuning (it still says the mapper does not regress, not that it generalises
@@ -48,6 +49,7 @@ struct Case {
   bool true_pose;
   double min_axis_recall10;  // fraction of axis points with an occupied cell within 10 cm
   double max_false_frac;     // of the occupied cells, farther than 10 cm from any surface
+  double max_false_far_frac; // of the occupied cells, farther than 20 cm from any surface (a wall where there is none, not a thick one)
   double max_thick_p90_cm;
   std::size_t min_occupied;
   std::uint64_t min_used;  // readings the mapper must have put on the map
@@ -59,13 +61,17 @@ struct Case {
 // are printed and are in docs/2026-12-06-sonar-map.md; they are limited by the twin, not asserted.
 const Case kCases[] = {
     // measured 2026-12-06: 92.7 %, 5.6 %, 8.8 cm, 36 cells; 409 readings used
-    {"map_a", true, 0.80, 0.12, 12.0, 25, 300},
+    {"map_a", true, 0.80, 0.12, 0.12, 12.0, 25, 300},
     // filter pose: 45 readings used
-    {"map_a", false, 0, 0, 0, 0, 25},
+    {"map_a", false, 0, 0, 0, 0, 0, 25},
     // held out: 21.7 %, 18.9 %, 12.5 cm, 37 cells; 439 used
-    {"map_b", true, 0.15, 0.30, 18.0, 25, 300},
+    // rover-bot#46 (docs/2026-12-07-sonar-no-echo.md, "the twin map test"): the 10 cm share went from 18.9 % to 34.0 % with the far readings'
+    // rules (shadow_scale, free_trust_m), each alone 31.8 % and 34.8 %: 9 cells more, all 11 to 17 cm in front of the wall's face at x = 3.2 m
+    // (the wall's thick edge that a far reading used to clear), none farther than 20 cm. The 20 cm share, a wall where there is none, is
+    // 8.1 % before and 8.5 % after: that one is asserted tight, and this one is held at 0.40.
+    {"map_b", true, 0.15, 0.40, 0.15, 18.0, 25, 300},
     // filter pose: 139 used
-    {"map_b", false, 0, 0, 0, 0, 80},
+    {"map_b", false, 0, 0, 0, 0, 0, 80},
 };
 
 const std::string& data_dir() {
@@ -111,6 +117,10 @@ int main() {
     opt.core.camera.height_m = 0.267;
     opt.core.camera.calibrated = true;
     MapConfig mc = map_config_from(opt.core);
+    // For finding which rule moves a number (rover-bot#46): MAPPER_TWIN_SHADOW_SCALE=1 and MAPPER_TWIN_FREE_TRUST_M=0 switch the far
+    // readings' rules (docs/2026-12-07-sonar-no-echo.md) off. Unset: the defaults, which is what the gate checks.
+    if (const char* e = std::getenv("MAPPER_TWIN_SHADOW_SCALE")) mc.shadow_scale = std::atof(e);
+    if (const char* e = std::getenv("MAPPER_TWIN_FREE_TRUST_M")) mc.free_trust_m = std::atof(e);
     mc.floor.enabled = cam != 0;
     mc.floor.camera = opt.core.camera;
     Mapper mapper(mc);
@@ -130,7 +140,25 @@ int main() {
     ScoreConfig sc;
     sc.occupied_at = mapper.config().occupied_at;
     const MapScore s = score_map(mapper.grid(), world, feed.frames(), feed.origin(), sc);
+    ScoreConfig sc_far = sc;
+    sc_far.false_dist_m = 0.20;  // the wall-thickness tolerance (max_thick_p90_cm is 18): what is left is a wall where there is none
+    const MapScore far = score_map(mapper.grid(), world, feed.frames(), feed.origin(), sc_far);
     const MapStats& st = mapper.stats();
+    std::printf("       false occupied farther than 20 cm from any surface: %zu of %zu (%.1f %%)\n", far.false_occupied, far.occupied, 100 * far.false_frac);
+    if (std::getenv("MAPPER_TWIN_LIST_FALSE") != nullptr && c.true_pose && cam == 0) {
+      const double cw = std::cos(feed.origin().yaw), sw = std::sin(feed.origin().yaw), cell = static_cast<double>(mapper.grid().cell_m());
+      mapper.grid().for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
+        for (int j = 0; j < rover::TileGrid::kTileSide; ++j)
+          for (int i = 0; i < rover::TileGrid::kTileSide; ++i) {
+            const int cx = tx * rover::TileGrid::kTileSide + i, cy = ty * rover::TileGrid::kTileSide + j, v = cells[j * rover::TileGrid::kTileSide + i];
+            if (v < sc.occupied_at) continue;
+            const double mx = (cx + 0.5) * cell, my = (cy + 0.5) * cell;
+            const double sd = world.sdf(feed.origin().x + cw * mx - sw * my, feed.origin().y + sw * mx + cw * my);
+            if (sd <= sc.false_dist_m) continue;
+            std::printf("  FALSE %s cell (%.2f, %.2f) v=%d surface %.2f m from any surface\n", c.name, mx, my, v, sd);
+          }
+      });
+    }
     std::printf("%-6s %-6s %-6s %8llu %8llu %8zu %8.1f %9.1f %8.1f %6llu %6llu %5zu/%-4zu\n", c.name, c.true_pose ? "true" : "filter", cam != 0 ? "on" : "off",
                 static_cast<unsigned long long>(st.readings), static_cast<unsigned long long>(st.used), s.occupied, 100 * s.false_frac,
                 100 * s.axis_recall10, s.thick_p90_cm, static_cast<unsigned long long>(st.runs_two_edges),
@@ -182,6 +210,7 @@ int main() {
     if (!c.true_pose) continue;  // see the note by kCases: the filter-pose numbers are printed, not asserted
     check(s.axis_recall10 >= c.min_axis_recall10, "axis recall within 10 cm", s.axis_recall10, c.min_axis_recall10);
     check(s.false_frac <= c.max_false_frac, "false occupied share", s.false_frac, c.max_false_frac);
+    check(far.false_frac <= c.max_false_far_frac, "false occupied share (farther than 20 cm from any surface)", far.false_frac, c.max_false_far_frac);
     check(s.thick_p90_cm <= c.max_thick_p90_cm, "wall thickness p90", s.thick_p90_cm, c.max_thick_p90_cm);
     check(s.occupied >= c.min_occupied, "occupied cells", static_cast<double>(s.occupied), static_cast<double>(c.min_occupied));
   }

@@ -20,7 +20,7 @@ hooks: ## enable the pre-push hook for every worktree of this clone (git config 
 	@echo "pre-push hook enabled (core.hooksPath = .githooks); make prepush runs the same checks by hand"
 
 # tools/prepush.sh is the body: `make generated`, then the gates (host, sim-test, roverd-test,
-# pi-test, cppcheck, tidy, mypy; `make test` and `make lint` are the same ones) side by side, each
+# roverslam-test, slam-cv-test, pi-test, opencv-test, cppcheck, tidy, mypy; `make test` and `make lint` are the same ones) side by side, each
 # with its own log, the skip switches (ROVER_HOOK_SKIP) and a missing-tool report.
 prepush: ## every gate the pre-push hook runs, in its order: common-rules, compile, test, cppcheck, tidy, mypy (tools/prepush.sh)
 	sh tools/prepush.sh
