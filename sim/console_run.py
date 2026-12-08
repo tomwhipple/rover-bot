@@ -123,8 +123,12 @@ class Chain:
     """The twin, roverd and roverslam (no --explore), and a Client on their session. Close it with .close()."""
 
     def __init__(self, out, *, world, start, roverd, roverslam, lib, maps_dir=None, slam_extra=(), twin_extra=(),
-                 record_dir=None, record_keep_mb=None):
-        """record_dir: the service's slam_record_dir (a recording for each exploring run), in its conf, and without --no-record."""
+                 record_dir=None, record_keep_mb=None, gyro=True):
+        """record_dir: the service's slam_record_dir (a recording for each exploring run), in its conf, and without --no-record.
+        gyro: the twin's simulated gyro (sim/rover_twin.py --sim-sensors, no dropouts) goes to roverslam, as the real rover's hub gives
+        its own. Without it the filter turns on the wheels and the camera alone, and in the twin's blank-walled rooms a pivot facing a wall
+        loses the camera: the heading's sd (never reduced by anything) adds up over the runs of one process until the pose is LOST on the
+        third or fourth (rover-bot#77, docs/2026-12-08-third-run-pose-lost.md). gyro=False is that worst case, for a test that wants it."""
         self.out = pathlib.Path(out)
         self.out.mkdir(parents=True, exist_ok=False)
         self.world, self.start = world, start
@@ -141,6 +145,10 @@ class Chain:
         env.setdefault("MUJOCO_GL", "egl")
         env.setdefault("PYOPENGL_PLATFORM", "egl")
         self.pose_file = str(self.out / "pose.json")
+        sensors_file = str(self.out / "sim_sensors.bin")
+        if gyro:
+            twin_extra = (*twin_extra, "--sim-sensors", sensors_file)
+            slam_extra = (*slam_extra, "--sim-sensors", sensors_file)
         twin_cmd = [sys.executable, str(HERE / "rover_twin.py"), "--lib", lib, "--world", world,
                     "--start", *[str(v) for v in start], "--dump-pose-file", self.pose_file, "--pose-period", "0.05",
                     "--truth-log", str(self.out / "truth.csv"), "--jpeg-quality", "10", "--jpeg-gray",
