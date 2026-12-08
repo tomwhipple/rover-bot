@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <thread>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -351,6 +352,7 @@ void test_observer() {
   // the budget at the next start: the run above is over 6000 bytes of frames, so it goes
   check(c.frames * 600 > 6000, "(the first run is over the budget)");
   RunBegin b2 = b;
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));  // (a new stamp: two runs in one second would share a name)
   const std::string dir2 = rec.run_begin(b2, &note);
   check(!dir2.empty() && !exists(dir), "the oldest run was removed before the next one opened");
   w.close();
