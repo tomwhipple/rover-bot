@@ -136,6 +136,25 @@ error any more (section 4). What remains of the heading error (seeds 2, 3 and 7:
 with its own IMU events, the raw gyro integral is 15 degrees from the truth over the run (11 of them at rest: the twin's bias drifts 0.03 deg/s),
 and the filter's heading 5 (the bias learned at rest, a few degrees from the gyro's motion noise and vibration: moving +3, rest +2).
 
+### The camera alone (no range sensor: `lab_norange --range-sensor none`, main at d93c60b, 420 s limit; seeds 1, 3, 5)
+
+The real rover runs with no range for the foreseeable future, so these matter most. Before = main, after = this branch, one run each (real time, noisy).
+
+| seed | coverage before / after | pose error end / worst (m) before | pose error end / worst (m) after | heading end / worst (deg) before | heading end / worst (deg) after | legs: heading error mean (deg) before / after | legs done before / after | explorer LOST stops before / after |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 39.0 / 54.4 % | 1.00 / 1.32 | 0.51 / 0.55 | -25.1 / 28.6 | +1.6 / 7.5 | 7.5 / 2.0 | 9 / 12 | 0 / 11 |
+| 3 | 50.2 / 47.0 % | 0.74 / 0.95 | 0.64 / 0.74 | -36.1 / 36.2 | -5.0 / 9.4 | 18.9 / 1.8 | 19 / 13 | 3 / 0 |
+| 5 | 50.9 / 39.3 % | 1.12 / 1.13 | 0.76 / 0.83 | -41.5 / 43.6 | +1.5 / 6.9 | 17.2 / 1.4 | 12 / 15 | 12 / 14 |
+
+On the camera alone the heading error goes from 25 to 42 degrees at the end to 1.5 to 5, and the pose error at the end falls in all three (0.74 to 1.12 m to 0.51 to 0.76 m). The
+coverage does not follow (the three runs all reach the 420 s limit or nearly, and the explorer's own pace with no range decides it: 39 to 54 %, 50 to 47 %, 51 to 39 %): not
+a result of the filter. The explorer's LOST stops are as many as before (finding 3 is unchanged: the position's sd, not the heading's).
+
+`doorway_east --range-sensor none` (the camera-range agent's case, seed 1): ends "the pose is lost" before (79 s) and after (48 s). In that run the twin's trace says the gyro is
+absent for the whole run (`gyro 0, gyro_away 1.00`): the rule has nothing to act on and the filter is the old one, so this change cannot have changed how the pose's sd grows
+there (it does not change the position's covariance when the gyro is missing; with the gyro it adds the gyro's noise to the heading's variance only). It is a run without gyro:
+what loses the pose there is not this fix's to say.
+
 ### Without the gyro, and with gaps
 
 * **No gyro** (the recording replayed with the gyro never accepted, `real-fast-pivots`, and the twin's C++ plant): the heading is what it was before, to 0.5 degrees
