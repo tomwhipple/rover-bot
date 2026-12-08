@@ -60,7 +60,7 @@ inline void csv_header(std::FILE* f, bool timing) {
       "kept_total,median_shift_px,no_motion,far_valid,far_turn_deg,far_spread_deg,floor_valid,floor_fwd_mm,floor_left_mm,"
       "floor_turn_deg,floor_pairs,floor_inliers,floor_quality,floor_rms_px,gyro_valid,gyro_covered,gyro_turn_deg,pan_valid,"
       "pan_deg,pan_change_deg,body_turn_valid,cam_minus_head_deg,state_valid,drive_pwm,range_valid,range_cm,command_valid,"
-      "cmd_linear,cmd_angular,floor_calibrated",
+      "cmd_linear,cmd_angular,floor_calibrated,rot_source,rot_pitch_deg,rot_roll_deg",
       f);
   if (timing) std::fputs(",us_total,us_pyramid,us_corners,us_lk_forward,us_lk_back,us_fits", f);
   std::fputc('\n', f);
@@ -72,7 +72,7 @@ inline void csv_row(std::FILE* f, const FrameResult& r, bool timing) {
   const double dt_ms = r.prev_t_ns != 0 ? static_cast<double>(r.t_ns - r.prev_t_ns) / 1e6 : 0.0;
   std::fprintf(f,
                "%lld,%llu,%.3f,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.4f,%d,%d,%.4f,%.4f,%d,%.3f,%.3f,%.4f,%d,%d,%.3f,%.3f,%d,%.3f,%.4f,"
-               "%d,%.3f,%.4f,%d,%.4f,%d,%.1f,%d,%.0f,%d,%.3f,%.3f,%d",
+               "%d,%.3f,%.4f,%d,%.4f,%d,%.1f,%d,%.0f,%d,%.3f,%.3f,%d,%d,%.4f,%.4f",
                static_cast<long long>(r.t_ns), static_cast<unsigned long long>(r.index), dt_ms, c.have_prev ? 1 : 0,
                c.far.points, c.far.tracked, c.far.kept, c.far.fresh, c.floor.points, c.floor.tracked, c.floor.kept,
                c.floor.fresh, c.kept_total, c.median_shift_px, c.no_motion ? 1 : 0, c.far_valid ? 1 : 0, c.far_turn_rad * d,
@@ -80,7 +80,8 @@ inline void csv_row(std::FILE* f, const FrameResult& r, bool timing) {
                c.floor_turn_rad * d, c.floor_pairs, c.floor_inliers, c.floor_quality, c.floor_rms_px, r.gyro_valid ? 1 : 0,
                r.gyro_covered, r.gyro_turn_rad * d, r.pan_valid ? 1 : 0, r.pan_deg, r.pan_change_rad * d,
                r.body_turn_valid ? 1 : 0, r.cam_minus_head_rad * d, r.state_valid ? 1 : 0, r.drive_pwm, r.range_valid ? 1 : 0,
-               r.range_cm, r.command_valid ? 1 : 0, r.cmd_linear, r.cmd_angular, r.floor_calibrated ? 1 : 0);
+               r.range_cm, r.command_valid ? 1 : 0, r.cmd_linear, r.cmd_angular, r.floor_calibrated ? 1 : 0, c.rot_source,
+               c.rot_pitch_rad * d, c.rot_roll_rad * d);
   if (timing) {
     std::fprintf(f, ",%.0f,%.0f,%.0f,%.0f,%.0f,%.0f", static_cast<double>(c.ns_total) / 1e3, static_cast<double>(c.ns_pyramid) / 1e3,
                  static_cast<double>(c.ns_corners) / 1e3, static_cast<double>(c.ns_lk_forward) / 1e3,
@@ -147,7 +148,9 @@ inline ReplayResult replay_recording(const std::string& dir, const ReplayOptions
   cv::setNumThreads(opt.threads);
 
   std::vector<unsigned char> grey(kMaxGrey);
-  CvTracker tracker(opt.core.camera, opt.front);
+  FrontEndParams front = opt.front;
+  if (opt.core.twin_profile) front.derotate = false;  // the twin's gyro has no head pitch and no rolling shutter
+  CvTracker tracker(opt.core.camera, front);
   if (opt.timing) tracker.set_clock(&boot_ns);
   Core core(opt.core, &tracker, sink);
   if (opt.timing) core.set_clock(&boot_ns);

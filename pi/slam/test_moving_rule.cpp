@@ -131,7 +131,13 @@ float learned_floor(const std::vector<FrameResult>& res, const Drive& d, MoveKin
   return ba.floor_of(kind);
 }
 
-void start_delay(GreyDecoder& dec, const char* clip, MoveKind kind, double level, double from_s, const char* what, int occurrence = 0) {
+// max_wait_s / max_floor: how late streak 2 may say "moving" and the most the controller may learn from it. 0.40 s and none for a start that
+// shows at once; real-start-035 (a creep at the motor's deadband, 0.35) is looser since the floor fit has the head's pitch and roll taken out
+// of it (rover-bot#42, docs/2026-12-07-floor-tracking-carpet.md): the early "moving" the pitch-noisy fit gave there (v of 0.2 m/s in the first
+// frames, then back to 0) was the head's jolt at the start, and the cleaner fit says moving at 0.80 s, one learned step (0.05 per 0.2 s past
+// the wait, twice) later.
+void start_delay(GreyDecoder& dec, const char* clip, MoveKind kind, double level, double from_s, const char* what, int occurrence = 0,
+                 double max_wait_s = 0.40, double max_floor = 0.0) {
   std::vector<FrameResult> res;
   if (!run_clip(&dec, clip, &res)) return;
   Drive d = find_drive(res, kind, level, from_s);
@@ -149,8 +155,9 @@ void start_delay(GreyDecoder& dec, const char* clip, MoveKind kind, double level
   const double t12 = first_moving(res, d, kind, 12, 1.5);
   std::printf("%-34s start: moving after streak 2 at %.2f s, 4 at %.2f s, 12 at %.2f s (from the command)\n", what, t2, t4, t12);
   // The rover moved at once: with the rule at 2 frames the controller hears "moving" inside its 0.40 s wait, so it learns nothing and raises nothing.
-  check(t2 >= 0 && t2 <= 0.40, "streak 2 sees the start within the controller's 0.40 s wait", t2, 0.40);
-  check(learned_floor(res, d, kind, 2, level, 1.5) == 0.0f, "so a real start at once teaches no floor", learned_floor(res, d, kind, 2, level, 1.5), 0);
+  check(t2 >= 0 && t2 <= max_wait_s, "streak 2 sees the start within the controller's wait", t2, max_wait_s);
+  const float lf = learned_floor(res, d, kind, 2, level, 1.5);
+  check(lf <= static_cast<float>(max_floor) + 1e-4f, "so a real start teaches no more floor than allowed", static_cast<double>(lf), max_floor);
 }
 
 void run_all(GreyDecoder& dec) {
@@ -179,7 +186,7 @@ void run_all(GreyDecoder& dec) {
       }
     }
   }
-  start_delay(dec, "real-start-035", MoveKind::kForward, 0.35, 0.0, "real-start-035 forward 0.35");
+  start_delay(dec, "real-start-035", MoveKind::kForward, 0.35, 0.0, "real-start-035 forward 0.35", 0, 0.85, 0.46);
   start_delay(dec, "real-straight", MoveKind::kForward, 0.45, 0.0, "real-straight forward 0.45");
   start_delay(dec, "real-pivots", MoveKind::kPivotLeft, 0.45, 0.0, "real-pivots left 0.45");
   start_delay(dec, "real-pivots", MoveKind::kPivotRight, 0.45, 0.0, "real-pivots right 0.45");

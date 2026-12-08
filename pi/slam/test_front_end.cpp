@@ -176,6 +176,71 @@ void test_floor_motion() {
   }
 }
 
+// A gyro that has turned the head's pitch at a steady rate: the pitch (content moving down) of `px` pixels over one frame interval.
+class SteadyPitch : public RotationSource {
+ public:
+  SteadyPitch(double px, double focal_px) : rate_(px / focal_px / 0.066666667) {}
+  bool rotation_between(std::int64_t t0, std::int64_t t1, double out[3]) const override {
+    out[0] = rate_ * static_cast<double>(t1 - t0) * 1e-9;
+    out[1] = out[2] = 0;
+    return true;
+  }
+  bool covers(std::int64_t) const override { return true; }
+  bool alive(std::int64_t) const override { return true; }
+
+ private:
+  double rate_;
+};
+
+// The head pitches 3 pixels between two frames while the rover moves 20 mm: the fit without the gyro reads the pitch as forward motion
+// (the floor moves down the picture as the rover advances: 3 px is 40 to 90 mm of floor in the band), with the gyro's pitch taken out it
+// reads the 20 mm; and a gyro that disagrees with the far field (a spike the picture does not show) is not believed.
+void test_pitch_taken_out() {
+  CameraConfig cc = default_camera();
+  const CameraModel cam(cc, kW, kH);
+  const cv::Mat far_field = noise_image(kW, kH, 21);
+  const cv::Mat a = render(cam, Motion(), far_field);
+  Motion m;
+  m.fwd = 0.02;
+  const cv::Mat moved = render(cam, m, far_field);
+  const double pitch_px = 3.0;
+  cv::Mat down, M = cv::Mat::eye(2, 3, CV_64F);
+  M.at<double>(1, 2) = pitch_px;  // the content moves down
+  cv::warpAffine(moved, down, M, moved.size(), cv::INTER_CUBIC, cv::BORDER_REFLECT_101);
+
+  CvTracker plain(cc);
+  TrackerOut op;
+  plain.track(frame_of(a, 0, 0), &op);
+  plain.track(frame_of(down, 66666667, 1), &op);
+  check(!op.fit_pending, "without a gyro the fit is made at once");
+  const double err_plain = std::fabs(op.floor_fwd_m - 0.02);
+
+  const SteadyPitch gyro(pitch_px, cam.focal());
+  CvTracker withg(cc);
+  withg.set_rotation(&gyro);
+  TrackerOut o1, o2;
+  withg.track(frame_of(a, 0, 0), &o1);
+  withg.track(frame_of(down, 66666667, 1), &o2);
+  check(o2.fit_pending && !o2.floor_valid && o2.fit_ahead_ns > 0, "with a gyro the fit waits for it");
+  withg.finish_fit(&o2);
+  check(!o2.fit_pending && o2.floor_valid && o2.rot_source == 1, "and is made, with the gyro's rotation", o2.rot_source, 1);
+  near(o2.rot_pitch_rad * cam.focal(), pitch_px, 0.2, "the pitch taken out is the gyro's");
+  std::printf("  pitch of 3 px with 20 mm ahead: fit without the gyro %+.1f mm, with it %+.1f mm\n", 1000 * op.floor_fwd_m, 1000 * o2.floor_fwd_m);
+  check(err_plain > 0.03, "the pitch alone throws the fit by over 30 mm", err_plain, 0.03);
+  near(o2.floor_fwd_m, 0.02, 0.006, "with the gyro's rotation taken out the fit reads the 20 mm (6 mm)");
+
+  // The gyro says 9 px of pitch and the picture 3: the far field wins, and its own shift is what is taken out.
+  const SteadyPitch spike(9.0, cam.focal());
+  CvTracker bad(cc);
+  bad.set_rotation(&spike);
+  TrackerOut b1, b2;
+  bad.track(frame_of(a, 0, 0), &b1);
+  bad.track(frame_of(down, 66666667, 1), &b2);
+  bad.finish_fit(&b2);
+  check(b2.rot_source == 2, "a gyro the far field contradicts is not believed", b2.rot_source, 2);
+  near(b2.floor_fwd_m, 0.02, 0.008, "and the fit uses the far field's pitch instead (8 mm)");
+}
+
 void test_still_and_blank() {
   const CameraModel cam(default_camera(), kW, kH);
   const cv::Mat far_field = noise_image(kW, kH, 21);
@@ -297,6 +362,7 @@ int main() {
   cv::setNumThreads(2);
   test_far_turn();
   test_floor_motion();
+  test_pitch_taken_out();
   test_still_and_blank();
   test_bands_and_grid();
   test_size_change();

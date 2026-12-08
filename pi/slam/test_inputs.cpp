@@ -216,6 +216,51 @@ void test_gyro() {
   }
 }
 
+// The three axes as a running integral (rotation_source.hpp): the rotation between two times, with the gaps and restarts left out.
+void test_gyro3() {
+  const auto fill = [](GyroTrack3* g, std::int64_t from, std::int64_t to, std::int64_t step, double wx, double wy, double wz) {
+    for (std::int64_t t = from; t <= to; t += step) g->add_sample(t, wx, wy, wz);
+  };
+  double w[3] = {0, 0, 0};
+  {
+    GyroTrack3 g;
+    fill(&g, 0, 1000 * ms, 10 * ms, 0.5, -0.25, 1.0);
+    check(g.rotation_between(100 * ms, 600 * ms, w), "a rotation across a steady stretch is known");
+    near(w[0], 0.25, 1e-9, "x: 0.5 rad/s for 0.5 s");
+    near(w[1], -0.125, 1e-9, "y: -0.25 rad/s for 0.5 s");
+    near(w[2], 0.5, 1e-9, "z: 1 rad/s for 0.5 s");
+    check(g.rotation_between(103 * ms, 607 * ms, w), "and between times that are not samples'");
+    near(w[2], 1.0 * 0.504, 1e-9, "interpolated between the samples around each time");
+    check(!g.rotation_between(900 * ms, 1100 * ms, w), "a time after the newest sample is not known yet");
+    check(!g.rotation_between(-10 * ms, 100 * ms, w), "nor one before the first");
+    check(g.covers(1000 * ms) && !g.covers(1001 * ms), "covers: a sample at or after the time");
+    check(g.alive(1200 * ms) && !g.alive(1400 * ms), "alive: a sample within 0.3 s");
+  }
+  {
+    GyroTrack3 g;
+    g.configure(50 * ms);
+    fill(&g, 0, 200 * ms, 10 * ms, 0.0, 0.0, 1.0);
+    fill(&g, 400 * ms, 600 * ms, 10 * ms, 0.0, 0.0, 1.0);  // a gap of 200 ms
+    check(!g.rotation_between(150 * ms, 450 * ms, w), "a question across a gap has no answer");
+    check(!g.rotation_between(250 * ms, 300 * ms, w), "nor one inside it");
+    check(g.rotation_between(450 * ms, 550 * ms, w), "but one after it does");
+    near(w[2], 0.1, 1e-9, "z: 0.1 rad over 100 ms");
+    g.add_restart(650 * ms);
+    fill(&g, 660 * ms, 700 * ms, 10 * ms, 0.0, 0.0, 1.0);
+    check(!g.rotation_between(600 * ms, 680 * ms, w), "a restart between two samples cuts the stretch");
+    check(g.rotation_between(660 * ms, 700 * ms, w), "and the stretch after it is fine");
+  }
+  {
+    GyroTrack3 g(16);  // a ring that wraps keeps the newest
+    fill(&g, 0, 500 * ms, 10 * ms, 0.0, 0.0, 1.0);
+    check(g.rotation_between(400 * ms, 500 * ms, w), "after the ring wrapped the recent times are known");
+    check(!g.rotation_between(100 * ms, 200 * ms, w), "and the ones it dropped are not");
+    g.add_sample(490 * ms, 0, 0, 0);  // a time that went back is refused and changes nothing
+    check(g.rotation_between(400 * ms, 500 * ms, w), "a sample whose time went back changes nothing");
+    near(w[2], 0.1, 1e-9, "z still 0.1 rad over 100 ms");
+  }
+}
+
 // ---- the bus history ----
 
 void test_history() {
@@ -560,6 +605,7 @@ void test_correlation() {
 int main() {
   test_decode();
   test_gyro();
+  test_gyro3();
   test_history();
   test_core();
   test_wait_and_flush();

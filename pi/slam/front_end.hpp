@@ -81,6 +81,20 @@ struct FrontEndParams {
   double still_px = 0.05;
   // At least this many far points for a turn.
   int min_far_points = 8;
+  // The head's pitch and roll taken out of the floor pairs before the fit (rover-bot#42): the gyro's rotation between the two
+  // exposures of each point (a rolling shutter: a row is exposed shutter_t0_ms + readout_ms x row / height after the frame's
+  // stamp; fitted to the far field's vertical shift against the gyro on the 2026-12-07 carpet recordings, docs/2026-12-07-
+  // floor-tracking-carpet.md). Needs the gyro (ImageTracker::set_rotation, which Core does); without it the fit is as it was.
+  bool derotate = true;
+  double shutter_t0_ms = -14.0;  // the first row's exposure, from the frame's stamp
+  double readout_ms = 16.0;      // from the first row's to the last row's
+  double pitch_scale = 1.0;      // the gyro's pitch against the image's (f x angle): 1 when the sensor's axis is the camera's
+  double roll_sign = 1.0;        // the gyro's y rate (about the optical axis) in the image's roll; 0 leaves the roll alone
+  // The gyro's pitch against the far field's vertical shift: when they differ by more than this (pixels, at the far band) the gyro
+  // is not believed for that frame (one frame of leg 5 had a 13 degree spike the picture did not show) and the far field's shift is the pitch.
+  double far_check_px = 1.5;
+  double shutter_search_ms = 6.0;       // the frame-to-frame jitter of the camera's stamp against the gyro's clock that is searched for (0: none)
+  double shutter_search_step_ms = 2.0;
 };
 
 class CvTracker : public ImageTracker {
@@ -91,6 +105,20 @@ class CvTracker : public ImageTracker {
   }
 
   void set_clock(ClockFn c) { clock_ = c; }
+  void set_rotation(const RotationSource* rot) override { rot_ = rot; }
+
+  // The floor fit that track() left waiting for the gyro (out->fit_pending): the pairs are put through the gyro's rotation over each
+  // row's exposure and fitted. A ticket whose slot was reused (the result waited for more than 16 frames) is fitted without the gyro.
+  void finish_fit(TrackerOut* out) override {
+    if (!out->fit_pending) return;
+    out->fit_pending = false;
+    const std::int64_t t = now();
+    Slot& s = slots_[static_cast<std::size_t>((out->fit_ticket - 1) % slots_.size())];
+    if (s.ticket != out->fit_ticket) return;
+    fit_floor(s.pairs.data(), s.n, s.t_prev, s.t_cur, s.pose_prev, s.pose_cur, s.far_ok, s.far_dy, rot_ != nullptr, out);
+    out->ns_fits += now() - t;
+    out->ns_total += now() - t;
+  }
   const CameraModel& model() const { return model_; }
   const FrontEndParams& params() const { return prm_; }
   int capacity() const { return static_cast<int>(pts_.capacity()); }
@@ -115,6 +143,8 @@ class CvTracker : public ImageTracker {
       out->pan_known = f.pan_valid;
       out->pan_used_rad = pan_last_;
     }
+    t_prev_ = t_cur_;
+    t_cur_ = f.t_ns;
     const cv::Mat img(h_, w_, CV_8UC1, const_cast<unsigned char*>(f.grey));
     std::vector<cv::Mat>& cur = pyr_[cur_];
     std::vector<cv::Mat>& prev = pyr_[1 - cur_];
@@ -146,6 +176,21 @@ class CvTracker : public ImageTracker {
     std::uint8_t band;   // 0 far, 1 floor
   };
 
+  // A tracked floor point, in pixels: where it was in the frame before (p) and where it is now (q).
+  struct PxPair {
+    float px, py, qx, qy;
+  };
+  // A frame's floor pairs kept until the gyro covers the time its rows were exposed (finish_fit).
+  struct Slot {
+    std::uint64_t ticket = 0;
+    std::int64_t t_prev = 0, t_cur = 0;
+    int n = 0;
+    bool far_ok = false;
+    float far_dy = 0;
+    CameraModel::Pose pose_prev, pose_cur;
+    std::vector<PxPair> pairs;
+  };
+
   std::int64_t now() const { return clock_ != nullptr ? clock_() : 0; }
 
   void init(int width, int height) {
@@ -172,6 +217,12 @@ class CvTracker : public ImageTracker {
     shift_far_.assign(cap, 0.f);
     shift_floor_.assign(cap, 0.f);
     pairs_.assign(cap, FloorPair{0, 0, 0, 0, 0});
+    far_dy_.assign(cap, 0.f);
+    fpx_.assign(cap, PxPair{0, 0, 0, 0});
+    slots_.assign(16, Slot());
+    for (Slot& s : slots_) s.pairs.assign(cap, PxPair{0, 0, 0, 0});
+    ticket_ = 0;
+    t_prev_ = t_cur_ = 0;
     ransac_ = RigidRansac(cap);
     seed_ = 1;
     // Warm-up: let OpenCV make its buffers on a blank frame (two pyramids, and a tracking call), so
@@ -263,7 +314,7 @@ class CvTracker : public ImageTracker {
     t = now();
     const bool mounted = model_.mounted();
     std::fill(occupied_.begin(), occupied_.end(), std::uint8_t{0});
-    int n_far = 0, n_pairs = 0, n_shift_far = 0, n_shift_floor = 0;
+    int n_far = 0, n_fpx = 0, n_shift_far = 0, n_shift_floor = 0;
     std::size_t keep = 0;
     // pts_ is rewritten in place with this frame's positions, so the earlier positions needed for the
     // fits go into pairs_ and far_d_ first.
@@ -290,22 +341,11 @@ class CvTracker : public ImageTracker {
       if (band_prev == 0) shift_far_[static_cast<std::size_t>(n_shift_far++)] = shift;
       else shift_floor_[static_cast<std::size_t>(n_shift_floor++)] = shift;
       if (band_prev == 0) {
+        far_dy_[static_cast<std::size_t>(n_far)] = q.y - p.y;
         far_d_[static_cast<std::size_t>(n_far++)] = static_cast<float>(
             mounted ? model_.turn_from_shift(pose_cur_, p.x, p.y, q.x, q.y) : model_.turn_from_shift(p.x, q.x));
       } else {
-        double ax, ay, bx, by;  // now (q), before (p)
-        const bool ok = mounted ? (model_.pixel_to_floor(pose_cur_, q.x, q.y, &ax, &ay, prm_.floor_max_range_m) &&
-                                   model_.pixel_to_floor(pose_prev_, p.x, p.y, &bx, &by, prm_.floor_max_range_m))
-                                : (model_.pixel_to_floor(q.x, q.y, &ax, &ay, prm_.floor_max_range_m) &&
-                                   model_.pixel_to_floor(p.x, p.y, &bx, &by, prm_.floor_max_range_m));
-        if (ok) {
-          FloorPair& fp = pairs_[static_cast<std::size_t>(n_pairs++)];
-          fp.ax = static_cast<float>(ax);
-          fp.ay = static_cast<float>(ay);
-          fp.bx = static_cast<float>(bx);
-          fp.by = static_cast<float>(by);
-          fp.tol = static_cast<float>(prm_.ransac_tol_px * (mounted ? model_.metres_per_pixel(pose_prev_, bx, by) : model_.metres_per_pixel(bx)));
-        }
+        fpx_[static_cast<std::size_t>(n_fpx++)] = PxPair{p.x, p.y, q.x, q.y};
       }
       pts_[keep++] = q;
     }
@@ -323,12 +363,121 @@ class CvTracker : public ImageTracker {
       out->no_motion = out->kept_total >= prm_.min_kept && (n_shift_far >= kMinBand || n_shift_floor >= kMinBand) &&
                        out->median_shift_px < prm_.still_px;
     }
+    const bool far_dy_ok = n_far >= prm_.min_far_points;
+    const float far_dy = far_dy_ok ? median_inplace(far_dy_.data(), n_far) : 0.0f;
     if (n_far >= prm_.min_far_points) {
       const float med = median_inplace(far_d_.data(), n_far);
       for (int i = 0; i < n_far; ++i) far_d_[static_cast<std::size_t>(i)] = std::fabs(far_d_[static_cast<std::size_t>(i)] - med);
       out->far_valid = true;
       out->far_turn_rad = static_cast<double>(med);
       out->far_spread_rad = 1.4826 * static_cast<double>(median_inplace(far_d_.data(), n_far));
+    }
+    // (Not with the mounted camera, slam_cam_mount = pan: its poses already carry the head's pan-dependent attitude, the gyro's axes are
+    // not its axes, and the stall clip's STUCK came a second later with both; the level model is the shipped one.)
+    if (rot_ != nullptr && prm_.derotate && !mounted) {
+      // The fit waits for the gyro to cover the rows' exposure (Core calls finish_fit): the pairs are kept in a slot.
+      Slot& s = slots_[static_cast<std::size_t>(ticket_ % slots_.size())];
+      s.ticket = ++ticket_;
+      s.n = n_fpx;
+      std::copy(fpx_.begin(), fpx_.begin() + n_fpx, s.pairs.begin());
+      s.t_prev = t_prev_;
+      s.t_cur = t_cur_;
+      s.far_ok = far_dy_ok;
+      s.far_dy = far_dy;
+      s.pose_prev = pose_prev_;
+      s.pose_cur = pose_cur_;
+      out->fit_pending = true;
+      out->fit_ticket = s.ticket;
+      out->fit_ahead_ns = static_cast<std::int64_t>((prm_.shutter_t0_ms + prm_.readout_ms + 2.0) * 1e6);
+    } else {
+      fit_floor(fpx_.data(), n_fpx, t_prev_, t_cur_, pose_prev_, pose_cur_, far_dy_ok, far_dy, false, out);
+    }
+    out->ns_fits = now() - t;
+  }
+
+  // The time after the frame's stamp that a row is exposed.
+  std::int64_t row_offset_ns(double y) const {
+    return static_cast<std::int64_t>((prm_.shutter_t0_ms + prm_.readout_ms * y / static_cast<double>(h_)) * 1e6);
+  }
+
+  // The floor pairs (pixels) to the rigid fit: through the camera model to metres, with the head's pitch and roll taken out first
+  // when `use_rot` (the gyro between the two exposures of each point, or the far field's shift: see FrontEndParams).
+  void fit_floor(const PxPair* v, int n, std::int64_t t_prev, std::int64_t t_cur, const CameraModel::Pose& pose_prev,
+                 const CameraModel::Pose& pose_cur, bool far_ok, float far_dy, bool use_rot, TrackerOut* out) {
+    const bool mounted = model_.mounted();
+    const double f = model_.focal(), cx = model_.cx(), cy = model_.cy();
+    int src = 0;
+    std::int64_t shift_ns = 0;  // the gyro window's shift for this frame (src == 1)
+    double pitch_far = 0;       // used when src == 2
+    if (use_rot) {
+      const double y_far = 0.5 * static_cast<double>(far_y0_ + far_y1_), y_fl = 0.5 * static_cast<double>(floor_y0_ + floor_y1_);
+      const double y_chk = far_ok ? y_far : y_fl;
+      double w[3];
+      const std::int64_t off = row_offset_ns(y_chk);
+      bool gyro_ok = rot_->rotation_between(t_prev + off, t_cur + off, w);
+      double best = gyro_ok ? std::fabs(f * prm_.pitch_scale * w[0] - static_cast<double>(far_dy)) : 1e9;
+      // The clocks of the camera and the gyro differ by a few ms from frame to frame, and the head's pitch moves 10 to 30 degrees a
+      // second: a shift of the gyro's window by up to search_ms that brings its pitch to the far field's is kept for the frame's rows.
+      if (far_ok && gyro_ok && prm_.shutter_search_ms > 0) {
+        const int steps = prm_.shutter_search_step_ms > 0 ? static_cast<int>(prm_.shutter_search_ms / prm_.shutter_search_step_ms + 1e-9) : 0;
+        for (int k = -steps; k <= steps; ++k) {
+          const double tau = k * prm_.shutter_search_step_ms;
+          const std::int64_t d = static_cast<std::int64_t>(tau * 1e6);
+          double w2[3];
+          if (!rot_->rotation_between(t_prev + off + d, t_cur + off + d, w2)) continue;
+          const double e = std::fabs(f * prm_.pitch_scale * w2[0] - static_cast<double>(far_dy)) + 0.02 * std::fabs(tau);  // a small pull to no shift
+          if (e < best - 1e-9) {
+            best = e;
+            shift_ns = d;
+          }
+        }
+      }
+      if (gyro_ok && (!far_ok || best <= prm_.far_check_px)) {
+        src = 1;
+      } else if (far_ok) {
+        src = 2;
+        pitch_far = static_cast<double>(far_dy) / f;
+      }
+    }
+    int n_pairs = 0;
+    double sum_pitch = 0, sum_roll = 0;
+    for (int i = 0; i < n; ++i) {
+      const PxPair& pr = v[i];
+      double qx = pr.qx, qy = pr.qy;
+      if (src != 0) {
+        double pitch = pitch_far, roll = 0;
+        bool have = true;
+        if (src == 1) {
+          double w[3];
+          have = rot_->rotation_between(t_prev + shift_ns + row_offset_ns(pr.py), t_cur + shift_ns + row_offset_ns(pr.qy), w);
+          pitch = prm_.pitch_scale * w[0];
+          roll = prm_.roll_sign * w[1];
+        }
+        if (have) {  // the image motion a rotation makes at q (small angles): pitch moves the content down, roll turns it about the axis
+          const double xn = (qx - cx) / f, yn = (qy - cy) / f;
+          qx -= f * (roll * yn + pitch * xn * yn);
+          qy -= f * (pitch * (1.0 + yn * yn) - roll * xn);
+          sum_pitch += pitch;
+          sum_roll += roll;
+        }
+      }
+      double ax, ay, bx, by;  // now (q), before (p)
+      const bool ok = mounted ? (model_.pixel_to_floor(pose_cur, qx, qy, &ax, &ay, prm_.floor_max_range_m) &&
+                                 model_.pixel_to_floor(pose_prev, static_cast<double>(pr.px), static_cast<double>(pr.py), &bx, &by, prm_.floor_max_range_m))
+                              : (model_.pixel_to_floor(qx, qy, &ax, &ay, prm_.floor_max_range_m) &&
+                                 model_.pixel_to_floor(static_cast<double>(pr.px), static_cast<double>(pr.py), &bx, &by, prm_.floor_max_range_m));
+      if (!ok) continue;
+      FloorPair& fp = pairs_[static_cast<std::size_t>(n_pairs++)];
+      fp.ax = static_cast<float>(ax);
+      fp.ay = static_cast<float>(ay);
+      fp.bx = static_cast<float>(bx);
+      fp.by = static_cast<float>(by);
+      fp.tol = static_cast<float>(prm_.ransac_tol_px * (mounted ? model_.metres_per_pixel(pose_prev, bx, by) : model_.metres_per_pixel(bx)));
+    }
+    out->rot_source = src;
+    if (src != 0 && n > 0) {
+      out->rot_pitch_rad = sum_pitch / n;
+      out->rot_roll_rad = sum_roll / n;
     }
     out->floor_pairs = n_pairs;
     RigidFitParams fp;
@@ -343,7 +492,6 @@ class CvTracker : public ImageTracker {
       out->floor_quality = fit.quality;
       out->floor_rms_px = fit.rms_px;
     }
-    out->ns_fits = now() - t;
   }
 
   int band_of(float y) const {
@@ -421,6 +569,12 @@ class CvTracker : public ImageTracker {
   std::vector<float> err_;
   std::vector<float> far_d_, shift_far_, shift_floor_;
   std::vector<FloorPair> pairs_;
+  std::vector<float> far_dy_;
+  std::vector<PxPair> fpx_;
+  std::vector<Slot> slots_;
+  std::uint64_t ticket_ = 0;
+  std::int64_t t_prev_ = 0, t_cur_ = 0;
+  const RotationSource* rot_ = nullptr;
   RigidRansac ransac_;
   std::uint32_t seed_ = 1;
   std::vector<unsigned char> blank_;

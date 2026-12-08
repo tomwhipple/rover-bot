@@ -204,6 +204,8 @@ class Core {
     ImuWitnessConfig w;
     w.gap_ns = cfg.gyro_gap_ns;
     witness_.configure(w);
+    gyro3_.configure(cfg.gyro_gap_ns);
+    if (tracker_ != nullptr) tracker_->set_rotation(&gyro3_);
   }
 
   // A clock for timing the odometry step (the library has none of its own); without one it is not timed.
@@ -261,6 +263,7 @@ class Core {
       gyro_.add_sample(s.t_ns, static_cast<double>(s.v[2]));  // the IMU's up axis is +Z
       r_.gyro_refused += gyro_.refused() - before;
       witness_.add_gyro(s.t_ns, static_cast<double>(s.v[0]), static_cast<double>(s.v[1]), static_cast<double>(s.v[2]));  // the rest witness reads all three axes
+      gyro3_.add_sample(s.t_ns, static_cast<double>(s.v[0]), static_cast<double>(s.v[1]), static_cast<double>(s.v[2]));
     }
     advance(s.t_ns);
   }
@@ -269,6 +272,7 @@ class Core {
     ++r_.imu_restarts;
     gyro_.add_restart(e.t_ns);
     witness_.add_restart(e.t_ns);
+    gyro3_.add_restart(e.t_ns);
     advance(e.t_ns);
   }
 
@@ -318,7 +322,12 @@ class Core {
     const std::int64_t lag = std::min(cfg_.pan_lag_ns, static_cast<std::int64_t>(cfg_.odom.wheel_lag_ns));
     while (pending_n_ > 0) {
       const std::int64_t need = pending_[0].r.t_ns - lag;
-      if (bus_.state_after(need) || latest_ns_ >= need + cfg_.result_wait_ns) {
+      // A floor fit that waits for the gyro (the rows are exposed after the frame's stamp) is complete when the gyro has a sample
+      // past the time it needs, or the gyro is not reporting, or the inputs have moved on by the wait.
+      const FrameResult& head = pending_[0].r;
+      const bool gyro_ready = !head.cam.fit_pending || gyro3_.covers(head.t_ns + head.cam.fit_ahead_ns) || !gyro3_.alive(head.t_ns) ||
+                              latest_ns_ >= head.t_ns + cfg_.result_wait_ns;
+      if (gyro_ready && (bus_.state_after(need) || latest_ns_ >= need + cfg_.result_wait_ns)) {
         finalize(0);
       } else {
         break;
@@ -330,6 +339,7 @@ class Core {
     FrameResult r = pending_[k].r;
     for (std::size_t i = k + 1; i < pending_n_; ++i) pending_[i - 1] = pending_[i];
     --pending_n_;
+    if (r.cam.fit_pending && tracker_ != nullptr) tracker_->finish_fit(&r.cam);
     const TrackerOut& c = r.cam;
     r.floor_calibrated = cfg_.camera.calibrated;
 
@@ -513,6 +523,7 @@ class Core {
   ResultSink* sink_;
   GyroIntegrator gyro_;
   ImuWitness witness_;
+  GyroTrack3 gyro3_;  // the three axes, for a tracker that takes the head's pitch and roll out of its floor fit (rotation_source.hpp)
   BusHistory bus_;
   OdometryFilter odom_;
   ClockFn clock_ = nullptr;

@@ -35,7 +35,8 @@ inline const char* sim_sensors_refusal(bool sensors_file_given, bool true_pose, 
 
 inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
   CoreConfig c;
-  if (conf.at("slam_odom_profile") == "twin") c.odom = OdomConfig::twin();
+  c.twin_profile = conf.at("slam_odom_profile") == "twin";
+  if (c.twin_profile) c.odom = OdomConfig::twin();
   c.camera.focal_px_full = std::stod(conf.at("slam_cam_focal_px"));
   c.camera.full_width = std::stoi(conf.at("stream_width"));
   c.camera.height_m = std::stod(conf.at("slam_cam_height_mm")) / 1000.0;
@@ -103,7 +104,7 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
 inline std::string scale_text(const CameraConfig& c) {
   if (c.floor_scale == 1.0) return "";
   char b[160];
-  std::snprintf(b, sizeof b, "; floor scale x%.2f, fitted to taped drives 2026-12-07 (+-0.15, cause not separated: docs/2026-12-07-tape-drive.md)",
+  std::snprintf(b, sizeof b, "; floor scale x%.2f, fitted to taped drives 2026-12-07 (+-0.2, cause not separated: docs/2026-12-07-floor-tracking-carpet.md)",
                 c.floor_scale);
   return b;
 }
