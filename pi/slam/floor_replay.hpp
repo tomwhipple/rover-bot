@@ -70,6 +70,10 @@ inline bool set_floor_param(FloorConfig* c, const std::string& kv) {
   else if (k == "cert_clear_m") c->cert_clear_m = d;
   else if (k == "drive_along_m") c->drive_along_m = d;
   else if (k == "camera_ahead_m") c->camera_ahead_m = d;
+  else if (k == "far_confirm_m") c->far_confirm_m = d;
+  else if (k == "far_floor") c->far_floor = i;
+  else if (k == "corridor_half_m") c->corridor_half_m = d;
+  else if (k == "declare_strip") c->declare_strip = i != 0;
   else if (k == "sonar_certifies") c->sonar_certifies = i != 0;
   else if (k == "start_frames") c->start_frames = i;
   else return false;

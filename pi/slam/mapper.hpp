@@ -76,6 +76,7 @@
 #include "body_inputs.hpp"
 #include <memory>
 
+#include "camera_range.hpp"
 #include "floor_layer.hpp"
 #include "odometry.hpp"
 #include "surface_layer.hpp"
@@ -364,6 +365,8 @@ class Mapper {
   bool floor_set_image(int w, int h) { return floor_ && floor_->set_image(w, h); }
   const FloorGeometry* floor_geometry() const { return floor_ ? &floor_->geometry() : nullptr; }
   const FloorLayer* floor() const { return floor_.get(); }
+  // What the camera said straight ahead of the body at the last frame dealt with (camera_range.hpp; seq 0 until there is one).
+  const CameraRangeIn& camera_range() const { return cam_range_; }
   // The sonar's own grid (the published one is the fusion of it with the camera's): the same grid when the camera is off.
   const TileGrid& sonar_grid() const { return sonar_ ? *sonar_ : grid_; }
   void set_floor_observer(FloorObserver* o) { floor_observer_ = o; }
@@ -1015,12 +1018,42 @@ class Mapper {
       FloorContext c;
       if (pose_in) fill_floor_context(s.t, &c);
       floor_->process(s.f, c, sonar_.get(), &grid_, [&](int tx, int ty) { note_tile(tx, ty); }, clock_);
+      make_camera_range(s.t, c);
       if (floor_observer_ != nullptr) floor_observer_->on_floor_context(s.t, c);
       if (floor_observer_ != nullptr)
         floor_observer_->on_floor_frame(s.t, floor_->last_status(), floor_->last_has_columns() ? &floor_->last_columns() : nullptr, floor_->geometry());
       fp_head_ = (fp_head_ + 1) % kFloorPending;
       --fp_n_;
     }
+  }
+
+  // What the frame just dealt with says straight ahead of the body (camera_range.hpp).
+  void make_camera_range(std::int64_t t, const FloorContext& c) {
+    CameraRangeIn r;
+    r.seq = cam_range_.seq + 1;
+    r.t_ns = t;
+    r.pan_rad = c.pan_rad;
+    r.status = floor_->last_status();
+    if (floor_->last_has_columns() && std::strcmp(r.status, "used") == 0) {
+      const FloorGeometry& g = floor_->geometry();
+      BandPoint pts[kFloorBands];
+      camera_band_points(floor_->last_columns(), g, g.cam, pts);
+      const double rel = (g.cam.mounted() ? g.cam.config().mount.gain : 1.0) * c.pan_rad;
+      const CorridorRange cr = corridor_range(pts, floor_->last_columns().bands, rel, 0.0, cfg_.floor.corridor_half_m);
+      r.answered = cr.bands_foot + cr.bands_clear > 0;
+      r.foot = cr.foot;
+      r.range_m = cr.range_m;
+      r.clear_to_m = cr.clear_to_m;
+      r.bands_foot = cr.bands_foot;
+      r.bands_clear = cr.bands_clear;
+      for (int b = 0; b < floor_->last_columns().bands; ++b) {
+        if (pts[b].kind == kFloorFoot && pts[b].at_bottom) {
+          const double ay = std::sin(rel) * pts[b].x + std::cos(rel) * pts[b].y;
+          if (std::fabs(ay) <= cfg_.floor.corridor_half_m) r.at_bottom = true;
+        }
+      }
+    }
+    cam_range_ = r;
   }
 
   // The pose, the head and the sonar around a frame's time.
@@ -1086,6 +1119,7 @@ class Mapper {
   std::unique_ptr<FloorLayer> floor_;
   std::unique_ptr<FloorPend[]> fp_;
   FloorObserver* floor_observer_ = nullptr;
+  CameraRangeIn cam_range_;
   std::size_t fp_head_ = 0, fp_n_ = 0;
   TileGrid grid_;
   TimeRing<PoseIn> poses_;

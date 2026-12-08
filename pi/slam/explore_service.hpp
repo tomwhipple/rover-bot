@@ -159,6 +159,12 @@ class ExploreService : private ExploreSink {
   // The status as it stands (the map thread, or after it has ended): for the tests.
   const map_wire::StatusOut& status() const { return status_; }
 
+  // What the camera says straight ahead for a new frame (the mapper's camera_range(); rs-map, when its seq changed): to the run that is on,
+  // which looks at it only with ExploreConfig::camera_range.
+  void on_camera_range(std::int64_t now, const CameraRangeIn& in) {
+    if (running_) ex_->on_camera_range(now, in);
+  }
+
   // One pass: the inputs go to the Explorer of the run that is on, the requests are answered, and it is ticked on `grid`. True
   // when it did something.
   bool step(std::int64_t now, const TileGrid& grid) {
@@ -442,6 +448,8 @@ class ExploreService : private ExploreSink {
       rb.box[3] = cfg.box_y1;
       rb.time_limit_s = cfg.max_run_s;
       rb.cruise_mps = cfg.cruise_mps;
+      rb.range_sensor = cfg.camera_range ? "camera" : "sonar";
+      range_sensor_ = rb.range_sensor;
       rb.creep_mps = cfg.creep_mps;
       const std::string dir = observer_->run_begin(rb, &note);
       if (!dir.empty()) run_trace_ = open_trace((dir + "/explore-trace.csv").c_str());
@@ -513,6 +521,9 @@ class ExploreService : private ExploreSink {
       re.stations = es.stations;
       re.stucks = es.stucks;
       re.range_stops = es.range_stops;
+      re.range_stops_camera = es.range_stops_camera;
+      re.camera_blind_legs = es.camera_blind_legs;
+      re.range_sensor = range_sensor_;
       re.plans = es.plans;
       observer_->run_end(re);
     }
@@ -659,6 +670,7 @@ class ExploreService : private ExploreSink {
   float floors_[4] = {0, 0, 0, 0};
   ExploreParts parts_;
   std::unique_ptr<Explorer> ex_;
+  const char* range_sensor_ = "sonar";  // the run's (static text): in the run's recording and its summary
   bool running_ = false, stopping_ = false, shutdown_ = false, granted_ = false;
   bool start_pending_ = false;
   ClockFn clock_ = nullptr;

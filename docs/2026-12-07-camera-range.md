@@ -6,7 +6,7 @@ run on the rover. Code: `pi/slam/camera_range.hpp` (the floor follower's columns
 `floor_range_study.hpp` (`slam-replay --floor --range-csv`), `tools/range_study_run.sh` and `tools/range_study.py` (`make range-study` runs
 both and prints the tables below), `floor_follower.hpp` / `floor_layer.hpp` (two opt-in additions the measurement needed: the exposure
 compensation and the declared start, below). Test: `test_camera_range` (geometry, corridor, exposure, and what the follower says on the
-real taped clips). The base is PR #120 (floor tracking on carpet, not yet merged when this began: the branch is on top of it).
+real taped clips). The base is PR #120 (floor tracking on carpet, merged while this was built). Part 2, the mode, is the section "The mode" below.
 
 ## The short answer
 
@@ -241,6 +241,52 @@ most 0.5 m, every leg into floor already seen clear, a stop at 0.8 m. What would
 of the rover (a time-of-flight sensor 0.1 to 0.5 m down) or a camera that sees the floor from 0.2 m (a lower pitch, or a mirror), and a
 calibration of the camera's pitch per stop (the IMU does not give it: 2.5 degrees unexplained).
 
+## The mode: `slam_range_sensor = none` (Part 2)
+
+`slam_range_sensor = sonar | none` (`pi/rover.conf`, default `sonar`; `roverslam --range-sensor none`). With `sonar` nothing changes: every test
+that existed passes untouched. With `none` roverslam needs the map and a JPEG decoder (it refuses to start without them) and sets:
+
+| what | value | why |
+|---|---|---|
+| camera layer | on, 7.5 followed frames a second (`period_s` 0.1 against 15 fps), `sonar_certifies` off, declared start from the first 3 frames, exposure compensation 45 % | the sections above: no certificate exists without a sonar, and the plain carpet's exposure decides whether the model holds |
+| camera geometry | the measured mount (`slam_cam_mount = pan`), forced, one line says so (not under the twin's simulated sensors: its camera is level) | the level model reads the floor 0.3 to 0.5 m too near |
+| explorer's range | `camera_stop.hpp`: the nearest foot in the body's corridor (0.16 m each side of the heading, from the lens) | the table in "What this says about driving on the camera alone" |
+| stop | trusted foot (answered, a foot, not farther than 1.0 m) nearer than 0.62 m plus 0.4 s of travel, on two different frames, head centred | the blind strip is 0.55 m; the foot is good to +-0.1 m inside 1 m |
+| slow-down | 0.90 m plus the run-on: creep | the same |
+| speed | 0.10 m/s cap | above the hit rule's 0.07 m/s, so a contact is still told from a stall, and a contact is gentle |
+| "the camera cannot vouch" | no answered frame for 0.8 s: creep; over 0.30 m of travel since the last answer: the leg ends | replaces the no-echo creep: the rover never drives more than the blind strip's worth on what it has not seen |
+| mapper | free floor beyond 0.75 m from the lens is held at -6 (not yet free for the planner, which needs -8) until a nearer view confirms it (`far_confirm_m`); at the start the blind strip is declared free where the nearest row beyond it is floor (`declare_strip`, only while the rover has not moved 0.15 m) | the twin's dark-skirting failure: a boundary that runs on paints free floor through a wall with nothing to contradict it; and the planner will not start from a position whose strip is unknown |
+| station sweep | 45 degrees each side at 25 degrees a second (the sonar's: 70 at 55); `look_r_m` 0.4 | the layer drops frames while the head pans faster than 30 degrees a second: the old sweep gave it 475 followed frames of 3136, the new one 2683; the camera confirms floor to 0.75 m only, so a frontier farther than 0.4 m from a station is not settled by its sweep |
+| livelock guard | the third "looking at the frontier from here" in a row gives that frontier up | the camera cannot always settle a frontier; the first twin run looked at one 30 times in a row |
+| end reason | with no frame ever answered the run waits 10 s and ends "no camera evidence: nothing seen (no frame answered)"; it is never "explored" | on main, a run with no range sensor ended 8 s in as "explored: no frontier left", the map empty |
+| status and trace | `run.txt` has `range_sensor` (camera or sonar) and the camera counters; a stop's note says "explore: camera range N cm: stopped"; the shutdown line ends `range sensor camera` (appended at the end: `sim/explore_run.py` parses the line before it) | |
+
+The mapper keeps the sonar grid and the camera grid apart as before; with no sonar the sonar grid stays empty and the fused map is the camera's.
+
+### The twin without the sonar
+
+`rover_twin.py --range-model none` (the lab-rehearsal option; the firmware sees 999 for ever), the real filter profile (`--rehearse-real-profile`),
+420 s of simulated time, seed 1, `lab_norange` against `lab_rehearsal` (sonar with its faults), and `doorway_east` (the twin's profile) both ways.
+`false free` is the twin scorer's (`sim/explore_run.py`, free cells that are not floor in the world's truth, in the filter's frame, so the pose
+drift of the rehearsal is in it for both).
+
+| run | sim time | coverage | contacts | legs (done) | stations | false free |
+|---|---|---|---|---|---|---|
+| lab_rehearsal, sonar | 292 s (explored) | 98.2 % | 0 | 27 | 28 | 2907 of 7560 (38 %) |
+| lab_norange, camera, first build | 421 s | 26.7 % | 0 | 10 | 56 | |
+| lab_norange, camera, sweep 45 degrees at 25 per second | 421 s | 33.6 % | 0 | 10 | 43 | |
+| lab_norange, camera, with the frontier give-up (shipped) | 420 s | 42.1 % | 0 | 23 (12) | 39 | 384 of 2267 (17 %) |
+| doorway_east, sonar | 139 s (explored) | 75.5 % | 0 | 9 | 12 | 102 of 3383 (3 %) |
+| doorway_east, camera | 106 s (ended: the pose is lost) | 25.0 % | 0 | 4 | 8 | 0 of 1034 |
+
+The first runs of the mode ended after 8 s with nothing driven because the planner cannot plan from a position whose blind strip is unknown (the
+strip is now declared at the start), then drove into a corridor and stopped as "explored" with 20 % of the room, because the sonar-sized station
+sweep settled every frontier the camera had not been able to confirm (`look_r_m`), then lost most of its frames to the head's pan.
+
+What the twin says: **the camera mode drives, makes no contact, and maps no more false free floor than the sonar does, but it explores at about a
+third of the sonar's rate: 42 % of the lab in 420 s against 98 % in 292 s**. It is a mode for short, supervised legs, as Part 1 said, not a
+replacement. The runs end on the time limit, not on "explored".
+
 ## What is not established
 
 * **The pitch at a stop** (4.9 degrees at the end of leg 7, 2.2 at the end of leg 6, the mount's 4.7): it makes the foot 0.2 to 0.35 m late at
@@ -250,6 +296,17 @@ calibration of the camera's pitch per stop (the IMU does not give it: 2.5 degree
 * **Any other carpet, other light, another day**: every number is one carpet, one room, one evening.
 * **The model's declared start**: `none` and `exp` assume the rover is put down facing open floor; nothing checks it (a wall within 0.6 m
   is learned as floor and then every wall is "floor").
+* **What the missing range does to the filter and the matcher.** The filter's sonar term needs a reading of 0.2 to 3.5 m: the firmware's 999 is
+  outside it, so the term is simply off; its STUCK test reads an unchanging range as "sonar still", which is no evidence either way, so STUCK
+  rests on the gyro and the floor fit. The matcher's sonar veto (`sweep_check.hpp`) gets no points and says "inconclusive": no veto, no support, so
+  a loop-closure match stands on the picture alone. Neither breaks; the veto's protection against a wrong match is gone. On the twin's `doorway_east`
+  (the twin's profile, no gyro) the camera run ended at 106 s "the pose is lost" where the sonar run did not; whether the lost sonar term is the
+  cause (that profile leans on the range rate) or the slower sweep was not separated, and the rehearsal profile (the real one, with the gyro) did not lose it.
+* **The speed cap is a request.** The breakaway controller drives at the larger of the speed asked and the floor it has learned: on the twin's
+  plant 0.10 m/s asked gave 0.11 m/s. On the real carpet the floors were 0.2 to 0.3 m/s at the ladder's level, which would void the 0.4 s
+  run-on; the first creep on the real rover must measure the speed it really drives.
+* **Exploration speed**: 42 % of the lab in 420 s on the twin against 98 % in 292 s with the sonar; the pan sweep, the 0.4 m look radius and the
+  3-look give-up were tuned on one seed of one room.
 * **Cost on the Pi**: a ratio from the repo's replay benchmarks, not a measurement; the libjpeg-turbo decode on the Pi was never timed.
 * **Whether the exposure compensation is right on another carpet**: it was tuned on this one; it leaves 82 frames of `tape-leg2` unanswered
   that the plain follower answered.

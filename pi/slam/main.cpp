@@ -92,6 +92,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   bool pose = true;         // publish the pose on the bus (needs the bus)
   bool map = true;          // run the sonar mapper and publish its tiles on the bus (needs the bus)
   bool floor = false;       // the camera's floor in the map as well (needs the map)
+  bool range_none = false;  // slam_range_sensor = none (--range-sensor none): no range sensor, the camera is the explorer's (rover-bot#123)
   std::string map_id;       // the map's id on the bus (default map-YYYYMMDD-HHMMSS, UTC, at start)
   double map_full_s = 60;   // a full map on the bus this often
   std::string map_dump;     // at the end, write the map's tiles to this directory (slam-replay --map's files)
@@ -158,6 +159,10 @@ const char* const kUsage =
     "  --no-map            do not run the sonar mapper (no map/tiles, and the pose's map_id stays empty)\n"
     "  --floor             the camera's floor in the map too (floor_layer.hpp): four frames a second, followed up the image, put in the map\n"
     "                      beside the sonar's (default: off; --no-floor says so)\n"
+    "  --range-sensor sonar|none   what stops the explorer (default slam_range_sensor, sonar). none: the rover has no range sensor and\n"
+    "                      the camera is it (camera_stop.hpp: stop at 0.62 m, 0.10 m/s at most, a leg ends when the camera has not\n"
+    "                      vouched for the way for 0.30 m). It turns the camera's floor on (whatever --floor says), needs the map and a\n"
+    "                      JPEG decoder (else roverslam refuses to start), and uses the measured camera (slam_cam_mount = pan)\n"
     "  --map-id ID         the map's id on the bus (default map-<UTC date>-<time> at start); with --continue-map, the saved map to go on with\n"
     "  --new-map           start a new map (the default, slam_map_start = new); the saved maps stay as they are on disk\n"
     "  --continue-map      go on with the newest saved map (same id, revisions continue, the old map is published at once). It takes the\n"
@@ -258,6 +263,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->http_port = std::stoi(conf.at("slam_http_port"));
   o->keyframe_host = conf.at("slam_keyframe_host");
   o->continue_map = conf.at("slam_map_start") == "continue";
+  o->range_none = conf.at("slam_range_sensor") == "none";
   if (!read_off_limits(conf.at("slam_off_limits").c_str(), "slam_off_limits", o)) return false;
   std::uint32_t all_us = 0;
   to_us(conf.at("slam_imu_hz").c_str(), &all_us);
@@ -287,6 +293,10 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       o->floor = true;
     } else if (a == "--no-floor") {
       o->floor = false;
+    } else if (a == "--range-sensor") {
+      const char* v = val();
+      if (v == nullptr || (std::string_view(v) != "sonar" && std::string_view(v) != "none")) return false;
+      o->range_none = std::string_view(v) == "none";
     } else if (a == "--new-map") {
       o->continue_map = false;
     } else if (a == "--continue-map") {
@@ -599,7 +609,15 @@ int main(int argc, char** argv) {
   Parts parts;
   parts.url = url;
   parts.decoder = decoder;
-  parts.core = core_config_from(conf);
+  // No range sensor: the camera's geometry is the measured one whatever the setting says (the level model reads the floor 0.3 to 0.5 m
+  // wrong at the distances the stop rule works at, docs/2026-12-07-camera-range.md).
+  rover_conf::Conf core_conf = conf;
+  if (o.range_none && o.sim_sensors.empty()) {  // (the twin's camera is level: its own geometry stands)
+    if (conf.at("slam_cam_mount") != "pan")
+      std::fputs("roverslam: slam_range_sensor = none: using the measured camera (slam_cam_mount = pan): the level model reads the floor 0.3 to 0.5 m wrong\n", stderr);
+    core_conf["slam_cam_mount"] = "pan";
+  }
+  parts.core = core_config_from(core_conf);
   parts.sim_sensors = o.sim_sensors;
   parts.core.sim_true_pose = o.sim_true_pose;
 
@@ -623,6 +641,17 @@ int main(int argc, char** argv) {
     parts.explore.exit_when_done = o.explore_exit;
     parts.explore.config = o.explore_cfg;
     parts.explore.config.track_m = parts.core.odom.track_m;
+    parts.explore.config.camera_range = o.range_none;  // the camera is the range sensor (camera_stop.hpp)
+    // A station's sweep settles frontier cells within look_r_m of it: the sonar's sweep sees to the walls, the camera's confirms floor to 0.75 m
+    // (FloorConfig::far_confirm_m), so a frontier farther than about 0.4 m from the station is still to be looked at from nearer.
+    if (o.range_none) parts.explore.config.look_r_m = std::min(parts.explore.config.look_r_m, 0.4);
+    // The camera layer drops frames while the head pans faster than blur_dps (30): the sonar's sweep (70 degrees each side at 55 per second)
+    // gave it nothing (2202 of 3136 frames dropped on the twin). The camera sees 27 degrees each side, so 45 at 25 per second covers the
+    // same ground, with every frame.
+    if (o.range_none) {
+      parts.explore.config.sweep_half_deg = std::min(parts.explore.config.sweep_half_deg, 45.0);
+      parts.explore.config.sweep_rate_dps = std::min(parts.explore.config.sweep_rate_dps, 25.0);
+    }
     parts.explore.trace_path = o.explore_trace;
   }
 
@@ -795,16 +824,36 @@ int main(int argc, char** argv) {
   }
   // The camera's floor (--floor): rs-map's own colour decoder; off unless asked (docs/2026-12-06-floor-follower.md says why).
   GreyDecoder* floor_decoder = nullptr;
+  const bool want_floor = o.floor || o.range_none;  // (no range sensor: the camera's floor is what stops the rover, whatever --floor says)
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
   TjDecoder tj_floor;
-  if (decoder != nullptr && o.floor && tj_floor.ok()) floor_decoder = &tj_floor;
+  if (decoder != nullptr && want_floor && tj_floor.ok()) floor_decoder = &tj_floor;
 #elif defined(ROVERSLAM_HAVE_LIBJPEG)
   LibjpegDecoder lj_floor;
-  if (decoder != nullptr && o.floor) floor_decoder = &lj_floor;
+  if (decoder != nullptr && want_floor) floor_decoder = &lj_floor;
 #endif
-  if (o.floor && (floor_decoder == nullptr || !map_on)) std::fputs("roverslam: warning: no camera floor: it needs the map and a JPEG decoder\n", stderr);
+  if (o.range_none && (floor_decoder == nullptr || !map_on)) {
+    // Without the camera layer there is nothing to stop the explorer: it would drive blind. Not a warning.
+    std::fputs("roverslam: slam_range_sensor = none needs the camera as the range sensor: it needs the map (no --no-map, no --no-bus) and a JPEG decoder\n", stderr);
+    return 2;
+  }
+  if (want_floor && (floor_decoder == nullptr || !map_on)) std::fputs("roverslam: warning: no camera floor: it needs the map and a JPEG decoder\n", stderr);
   parts.map.floor_decoder = floor_decoder;
-  parts.map.config.floor.enabled = o.floor && floor_decoder != nullptr && map_on;
+  parts.map.config.floor.enabled = want_floor && floor_decoder != nullptr && map_on;
+  if (o.range_none) {
+    // The camera layer as a range sensor (rover-bot#123): no sonar certificate (the model is declared from the first 3 frames, then driven
+    // over), the exposure compensation, 10 frames a second, and nothing farther than 0.75 m from the lens becomes free floor at once.
+    // (Frames come at 15 a second and the producer's due() takes one in at least period_s, so every second frame: 7.5 a second; the ring
+    // holds 8, a second of them, for a decode that takes long.)
+    FloorConfig& fc = parts.map.config.floor;
+    fc.sonar_certifies = false;
+    fc.start_frames = 3;
+    fc.follower.expose_pct = 45;
+    fc.period_s = 0.1;
+    fc.far_confirm_m = 0.75;
+    fc.declare_strip = true;
+    parts.map.floor_ring = 8;
+  }
   std::string keyframe_host = o.keyframe_host.empty() ? hostname() + ".local" : o.keyframe_host;
   const std::string url_base = "http://" + keyframe_host + ":" + std::to_string(http ? http->port() : o.http_port);
   parts.imu.game_rotation_us = o.grv_us;
@@ -1111,7 +1160,8 @@ int main(int argc, char** argv) {
     std::fprintf(stderr,
                  "roverslam: explore: %s (%s); path %.1f m, %llu plans (max %.1f ms), %llu legs (%llu done), %llu stations, %llu stucks, "
                  "%llu range stops, %llu map abandons, %llu lost stops, %llu pivot stalls, %llu no progress, %llu creep ticks, %llu intents; "
-                 "control messages dropped %llu; breakaways %llu, blocked legs %llu, floors fwd %.2f rev %.2f left %.2f right %.2f\n",
+                 "control messages dropped %llu; breakaways %llu, blocked legs %llu, floors fwd %.2f rev %.2f left %.2f right %.2f; "
+                 "range sensor %s, %llu range stops by the camera\n",
                  ex.ended() ? "ended" : "did not end", ex.reason(), es.path_m, static_cast<unsigned long long>(es.plans),
                  static_cast<double>(es.plan_ns_max) / 1e6, static_cast<unsigned long long>(es.legs),
                  static_cast<unsigned long long>(es.legs_done), static_cast<unsigned long long>(es.stations),
@@ -1121,7 +1171,8 @@ int main(int argc, char** argv) {
                  static_cast<unsigned long long>(es.creep_ticks), static_cast<unsigned long long>(es.intents),
                  static_cast<unsigned long long>(slam.explore()->out_dropped()), static_cast<unsigned long long>(es.breakaways),
                  static_cast<unsigned long long>(es.blocked_legs), static_cast<double>(fl[0]), static_cast<double>(fl[1]),
-                 static_cast<double>(fl[2]), static_cast<double>(fl[3]));
+                 static_cast<double>(fl[2]), static_cast<double>(fl[3]), o.range_none ? "camera" : "sonar",
+                 static_cast<unsigned long long>(es.range_stops_camera));
     std::fprintf(stderr, "roverslam: explore: gyro: held the wheels %llu times for %.1f s in all; away %.0f %% of the wanted driving at the end\n",
                  static_cast<unsigned long long>(es.gyro_holds), es.gyro_hold_s, 100.0 * ex.gyro_away_share());
   }

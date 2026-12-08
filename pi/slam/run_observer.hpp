@@ -17,6 +17,7 @@ struct RunBegin {
   bool has_box_asked = false;  // what the command asked for (0 = the default of each)
   float box_asked[4] = {0, 0, 0, 0}, time_asked_s = 0, speed_asked_mps = 0;
   double box[4] = {0, 0, 0, 0}, time_limit_s = 0, cruise_mps = 0, creep_mps = 0;  // what is in force
+  const char* range_sensor = "sonar";  // what stops the run: "sonar", or "camera" (slam_range_sensor = none)
 };
 
 struct RunEnd {
@@ -25,6 +26,8 @@ struct RunEnd {
   std::string end_name, text;
   double elapsed_s = 0, path_m = 0;
   std::uint64_t legs = 0, legs_done = 0, stations = 0, stucks = 0, range_stops = 0, plans = 0;
+  std::uint64_t range_stops_camera = 0, camera_blind_legs = 0;  // (range_stops is the total)
+  const char* range_sensor = "sonar";
 };
 
 class RunObserver {

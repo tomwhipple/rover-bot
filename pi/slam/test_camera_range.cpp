@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "camera_range.hpp"
+#include "camera_stop.hpp"
 #include "floor_feed.hpp"
 #include "floor_layer.hpp"
 #include "floor_replay.hpp"
@@ -148,11 +149,12 @@ struct FrameRange {
   double lens_ms = 0;
   CorridorRange m, l;
   int feet_at_bottom = 0;
+  CameraRangeIn cr;  // what the mapper handed the explorer for this frame (the status string is a literal: it stays valid)
 };
 
 class Collect : public FloorObserver {
  public:
-  explicit Collect(const CameraConfig& level) : level_cfg_(level) {
+  explicit Collect(const CameraConfig& level, const Mapper* mapper = nullptr) : mapper_(mapper), level_cfg_(level) {
     level_cfg_.mounted = false;
     level_cfg_.tilt_deg = 0;
   }
@@ -175,11 +177,13 @@ class Collect : public FloorObserver {
       for (int b = 0; b < cols->bands; ++b)
         if (cols->state[b] == kFloorFoot && cols->foot[b] == 0) ++fr.feet_at_bottom;
     }
+    if (mapper_ != nullptr) fr.cr = mapper_->camera_range();
     frames.push_back(fr);
   }
   std::vector<FrameRange> frames;
 
  private:
+  const Mapper* mapper_;
   CameraConfig level_cfg_;
   CameraModel level_;
   int lw_ = 0;
@@ -217,7 +221,7 @@ ClipRun run_clip(GreyDecoder* dec, const char* clip, bool no_sonar, int expose_p
   FloorFeed floor_feed(&mapper, dec, mc.floor.period_s);
   FloorReplayTap tap(&floor_feed, nullptr, nullptr);
   opt.frame_tap = &tap;
-  Collect collect(opt.core.camera);
+  Collect collect(opt.core.camera, &mapper);
   mapper.set_floor_observer(&collect);
   const ReplayResult r = replay_recording(std::string(ROVERSLAM_TESTDATA_DIR) + "/" + clip, opt, &tee);
   mapper.finish();
@@ -259,6 +263,71 @@ void real_clips(GreyDecoder* dec) {
   check(m6 > 0.9 && m6 < 1.8, "the 4 s leg's nearest foot at its end is 0.9 to 1.8 m (the bin is about 1.2 m)", m6, 1.2);
 }
 
+// The explorer's camera stop (explorer.hpp, camera_stop.hpp) run over a clip's frames: a stop is two frames in a row, with different seq, whose
+// trusted foot is nearer than stop_range_m at the speed the explorer would drive (the cap). Returns the index of the frame that stops, or -1;
+// `slow` counts the frames that would make it creep; `vouched` the frames that answered.
+struct RuleRun {
+  int stop = -1;
+  int slow = 0, vouched = 0, frames = 0;
+  double range_at_stop = 0, last_range = -1;
+};
+
+RuleRun apply_rule(const ClipRun& r, double v) {
+  RuleRun out;
+  const CameraStopConfig cfg;
+  int run = 0;
+  for (std::size_t i = 0; i < r.frames.size(); ++i) {
+    const CameraRangeIn& c = r.frames[i].cr;
+    ++out.frames;
+    if (c.answered) ++out.vouched;
+    if (foot_trusted(cfg, c)) out.last_range = c.range_m;
+    if (foot_trusted(cfg, c) && c.range_m < slow_range_m(cfg, v)) ++out.slow;
+    if (foot_trusted(cfg, c) && c.range_m < stop_range_m(cfg, v)) {
+      if (++run >= 2 && out.stop < 0) {
+        out.stop = static_cast<int>(i);
+        out.range_at_stop = c.range_m;
+      }
+    } else {
+      run = 0;
+    }
+  }
+  return out;
+}
+
+void rule_on_clips(GreyDecoder* dec) {
+  RuleRun by[6];
+  const char* const clips[6] = {"real-tape-leg3", "real-tape-leg6", "real-tape-leg7", "real-straight", "real-x-a-creep", "real-x-leg1-chair"};
+  for (int k = 0; k < 6; ++k) {
+    const ClipRun r = run_clip(dec, clips[k], true, 45);
+    by[k] = apply_rule(r, 0.10);
+    const RuleRun& rr = by[k];
+    std::printf("rule %-18s frames %3d answered %3d slow %3d stop %3d range_at_stop %.2f last trusted range %.2f\n", clips[k], rr.frames, rr.vouched, rr.slow,
+                rr.stop, rr.range_at_stop, rr.last_range);
+  }
+  // Measured 2026-12-07 (docs/2026-12-07-camera-range.md, "The mode"): the rule on the real clips at the speed cap.
+  // * tape-leg3 and -leg6 are open carpet with a tape measure lying on it: the follower calls the tape a foot at 0.55 to 0.58 m, so the rule STOPS
+  //   them (the safe error, counted in the study). Pinned so that it is known and so that a change of it shows.
+  check(by[0].stop >= 0 && by[0].range_at_stop < 0.62 + 0.04, "leg 3: the tape measure on the carpet stops the rule (a safe error)", by[0].range_at_stop, 0.55);
+  check(by[1].stop >= 0 && by[1].range_at_stop < 0.62 + 0.04, "leg 6: the tape measure stops the rule (a safe error)", by[1].range_at_stop, 0.58);
+  // * tape-leg7 ends 0.93 m short of the bin's face: no stop (the rover is not yet inside the stop distance), the nearest trusted foot at its end is
+  //   about 0.77 m (the camera, 0.16 m short of the truth: the safe side), and the rule makes it creep (slow) on a good part of the frames.
+  check(by[2].stop < 0, "leg 7, 0.93 m short of the bin: the rule does not stop it", by[2].stop, -1);
+  check(by[2].last_range > 0.6 && by[2].last_range < 1.0, "leg 7: the last trusted foot is 0.6 to 1.0 m", by[2].last_range, 0.77);
+  check(by[2].slow >= 10, "leg 7: the slow-down is asked on the way in", by[2].slow, 23);
+  // * open carpet, 6.8 s straight (floor-05): never stops, never slows, answers on every frame.
+  check(by[3].stop < 0 && by[3].slow == 0, "open carpet: no stop and no slow-down", by[3].stop, -1);
+  check(by[3].vouched == by[3].frames, "open carpet: the camera vouches on every frame", by[3].vouched, by[3].frames);
+  // * x-a's last 4.2 s: the rover creeps up to a cardboard box and ends 19 cm from it. The rule stops it on the clip's first frames, with the camera at
+  //   0.63 m (the box's face is about 0.55 m from the lens there): about 0.4 m of floor to spare at the 0.06 m/s it creeps.
+  check(by[4].stop >= 0 && by[4].stop <= 10, "x-a: the box stops the rule within the first frames", by[4].stop, 5);
+  check(by[4].range_at_stop > 0.4 && by[4].range_at_stop < 0.70, "x-a: the stop is at 0.4 to 0.7 m from the lens", by[4].range_at_stop, 0.63);
+  // * x-leg1's last 8 s, under an armchair's thin frame: the picture is dark and the model describes little of it (the study's expected miss). The camera
+  //   vouches on a small share of the frames only, so the "cannot vouch" rule (0.3 m of travel) ends the leg; the nine answers that there are put a foot at
+  //   0.63 m and stop it there too. Either ends it before the chair; if a change makes the camera vouch on most of these frames it must be looked at.
+  check(by[5].vouched * 4 <= by[5].frames, "x-leg1 under the chair: the camera vouches on at most a quarter of the frames", by[5].vouched, by[5].frames);
+  check(by[5].stop >= 0, "x-leg1: the nine answers there are stop the rule", by[5].stop, 26);
+}
+
 }  // namespace
 
 int main() {
@@ -275,6 +344,7 @@ int main() {
   corridor();
   exposure();
   real_clips(&dec);
+  rule_on_clips(&dec);
   if (failures != 0) {
     std::fprintf(stderr, "test_camera_range: %d failures\n", failures);
     return 1;

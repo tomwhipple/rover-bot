@@ -91,6 +91,19 @@ struct FloorConfig {
   // open floor, the assumption the sonar's 0.8 m certificate made with an echo), and from then on only driving over a patch certifies it.
   bool sonar_certifies = true;
   int start_frames = 0;
+  // The range straight ahead (camera_range.hpp): the corridor is the body's half width plus a margin.
+  double corridor_half_m = 0.16;
+  // With no range sensor and a declared start (sonar_certifies false): while the rover has not moved 0.15 m from where its first followed frame
+  // was taken, the blind strip in front of it (the lens to the nearest the picture shows, 0.55 m) is marked free where the nearest row of the band
+  // it leads to is floor: it stands on the floor the model was declared from, and nothing earlier can have seen it. Later the strip is the floor
+  // that was seen from farther back.
+  bool declare_strip = false;
+  // With no range sensor nothing contradicts a boundary that runs on (a dark skirting taken for floor paints free floor through a wall, the
+  // twin's failure): free evidence from a cell farther than far_confirm_m from the lens is held at far_floor (-6: not yet free for the planner,
+  // which needs -8), and only a view of the cell from within far_confirm_m (from a later station, nearer, or from another heading) makes it
+  // free. 0 turns the rule off (the sonar's mapper: the sonar holds the walls).
+  double far_confirm_m = 0.0;
+  int far_floor = -6;
 };
 
 // What the mapper knows about the frame's time.
@@ -360,6 +373,12 @@ class FloorLayer {
     const double lens_ahead = ctx.head_ahead_m;
     const double cx0 = ctx.x + lens_ahead * std::cos(ctx.heading) + cfg_.camera_ahead_m * cph;
     const double cy0 = ctx.y + lens_ahead * std::sin(ctx.heading) + cfg_.camera_ahead_m * sph;
+    if (!have_strip_) {
+      have_strip_ = true;
+      strip_x_ = ctx.x;
+      strip_y_ = ctx.y;
+    }
+    const bool strip_on = cfg_.declare_strip && std::hypot(ctx.x - strip_x_, ctx.y - strip_y_) < 0.15;
     const double reach = geom_.d_far[geom_.rows - 1] + cell;
     // the fan's bounding box: the camera and the far corners
     const double half = std::atan((geom_.w * 0.5) / geom_.cam.focal());
@@ -391,25 +410,39 @@ class FloorLayer {
       for (int ix = ix0; ix <= ix1; ++ix) {
         const double dx = (static_cast<double>(ix) + 0.5) * cell - cx0, dy = (static_cast<double>(iy) + 0.5) * cell - cy0;
         const double xa = dx * cph + dy * sph, yl = -dx * sph + dy * cph;
-        if (xa < geom_.d_near[0] || xa >= geom_.d_far[geom_.rows - 1] || xa > cfg_.max_mark_m) continue;
-        double u = 0, v = 0;
-        if (!geom_.cam.floor_to_pixel(xa, yl, &u, &v)) continue;
-        const int band = static_cast<int>(std::floor((u - geom_.x0) / geom_.band_w));
-        if (band < 0 || band >= geom_.bands) continue;
-        const int row = static_cast<int>(std::floor((static_cast<double>(geom_.h) - v) / geom_.cell_h));
-        if (row < 0 || row >= geom_.rows) continue;
-        const std::uint8_t st = cols_.state[band];
-        if (st == kFloorUnknown) continue;
         int delta = 0;
-        if (st == kFloorFoot) {
-          const double df = df_band[band];
-          if (xa >= df && xa < df + cell) {
-            delta = static_cast<int>(std::lround(e_foot_nf * weight_at(df)));
-          } else if (row < cols_.foot[band] && xa <= df - sigma(df)) {
+        if (strip_on && xa > 0.0 && xa < geom_.d_near[0]) {
+          // The blind strip at the start: the floor between the lens and the nearest the picture shows. The model was declared from the patch
+          // in front of the rover, which is the floor there (FloorConfig::declare_strip). The strip's cells take the state of the nearest cell
+          // row of the band straight beyond it (a strip as wide as the picture's bottom row: the floor runs straight down): a foot in that row, or a band that is unknown, leaves them unknown.
+          double us = 0, vs = 0;
+          const double d0 = geom_.d_near[0] + 1e-3;
+          if (!geom_.cam.floor_to_pixel(d0, yl, &us, &vs)) continue;
+          const int bs = static_cast<int>(std::floor((us - geom_.x0) / geom_.band_w));
+          if (bs < 0 || bs >= geom_.bands) continue;
+          const std::uint8_t ss = cols_.state[bs];
+          if (!(ss == kFloorClear || (ss == kFloorFoot && cols_.foot[bs] > 0))) continue;
+          delta = -static_cast<int>(std::lround(e_free_nf));
+        } else {
+          if (xa < geom_.d_near[0] || xa >= geom_.d_far[geom_.rows - 1] || xa > cfg_.max_mark_m) continue;
+          double u = 0, v = 0;
+          if (!geom_.cam.floor_to_pixel(xa, yl, &u, &v)) continue;
+          const int band = static_cast<int>(std::floor((u - geom_.x0) / geom_.band_w));
+          if (band < 0 || band >= geom_.bands) continue;
+          const int row = static_cast<int>(std::floor((static_cast<double>(geom_.h) - v) / geom_.cell_h));
+          if (row < 0 || row >= geom_.rows) continue;
+          const std::uint8_t st = cols_.state[band];
+          if (st == kFloorUnknown) continue;
+          if (st == kFloorFoot) {
+            const double df = df_band[band];
+            if (xa >= df && xa < df + cell) {
+              delta = static_cast<int>(std::lround(e_foot_nf * weight_at(df)));
+            } else if (row < cols_.foot[band] && xa <= df - sigma(df)) {
+              delta = -static_cast<int>(std::lround(e_free_nf * weight_at(xa)));
+            }
+          } else if (row < cols_.reach[band]) {
             delta = -static_cast<int>(std::lround(e_free_nf * weight_at(xa)));
           }
-        } else if (row < cols_.reach[band]) {
-          delta = -static_cast<int>(std::lround(e_free_nf * weight_at(xa)));
         }
         if (delta == 0) continue;
         if (!tl.have || ix < tl.tx * TileGrid::kTileSide || ix >= (tl.tx + 1) * TileGrid::kTileSide || TileGrid::tile_of(iy) != tl.ty) {
@@ -424,7 +457,10 @@ class FloorLayer {
         if (!tl.have) continue;
         const int k = TileGrid::in_tile(iy) * TileGrid::kTileSide + TileGrid::in_tile(ix);
         const int c0 = tl.c[k] + 0;  // (arithmetic promotes; a plain int = int8_t trips bugprone-signed-char-misuse)
-        const int c1 = std::max(cfg_.cam_lo, std::min(cfg_.cam_hi, c0 + delta));
+        int c1 = std::max(cfg_.cam_lo, std::min(cfg_.cam_hi, c0 + delta));
+        // A far view of a cell does not make it free: it is held at far_floor until a nearer view (or the stations' next) has seen it (the rule's
+        // comment is on FloorConfig::far_confirm_m). A value already lower than that stays.
+        if (delta < 0 && cfg_.far_confirm_m > 0 && xa > cfg_.far_confirm_m) c1 = std::max(c1, std::min(c0, cfg_.far_floor));
         if (c1 == c0) continue;
         tl.c[k] = static_cast<std::int8_t>(c1);
         if (c1 < c0 && tl.s[k] >= cfg_.hold_at) ++stats_.cells_contested;
@@ -457,6 +493,8 @@ class FloorLayer {
   const char* last_status_ = "";
   bool has_columns_ = false;
   int start_used_ = 0;
+  bool have_strip_ = false;  // declare_strip: where the first followed frame was taken
+  double strip_x_ = 0, strip_y_ = 0;
   FloorFeatures comp_;  // the frame at the model's exposure, when the gain is not 1
   Snap snaps_[kSnaps] = {};
   int snap_next_ = 0;

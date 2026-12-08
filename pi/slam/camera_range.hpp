@@ -97,6 +97,21 @@ inline CorridorRange corridor_range(const BandPoint* pts, int bands, double rel_
   return r;
 }
 
+// What the camera says straight ahead of the body for one frame the camera layer dealt with: the explorer's input when it has no range sensor
+// (slam_range_sensor = none). Made by the Mapper (mapper.hpp camera_range()) on rs-map, read by the explorer on the same thread.
+struct CameraRangeIn {
+  std::uint64_t seq = 0;        // frames dealt with so far (0: none yet); it changes with every frame, answered or not
+  std::int64_t t_ns = 0;        // the frame's time
+  bool answered = false;        // the follower followed the frame and bands fell in the corridor
+  bool foot = false;            // a foot in the corridor: range_m is the nearest, from the lens along the heading
+  double range_m = 0;           // from the lens (the foot's, or with no foot the shortest followed distance of the clear bands)
+  double clear_to_m = 0;        // how far the clear bands in the corridor were followed (0: none)
+  int bands_foot = 0, bands_clear = 0;
+  bool at_bottom = false;       // the nearest foot is in the picture's bottom row: something at or inside the blind strip
+  double pan_rad = 0;           // the head's pan at the frame (State's, after the pan sign)
+  const char* status = "";      // "used", or why the frame was not followed ("blur (turning)", "model does not describe the floor", ...)
+};
+
 }  // namespace slam
 }  // namespace rover
 

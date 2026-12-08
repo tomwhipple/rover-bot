@@ -619,6 +619,7 @@ class RunRecorder : public RunObserver {
     put("time_limit_s", num(b.time_limit_s));
     put("cruise_mps", num(b.cruise_mps));
     put("creep_mps", num(b.creep_mps));
+    put("range_sensor", b.range_sensor);
     put("map_id", cfg_.map_id);
     put("map_dir", cfg_.map_dir);
     put("map_dir_name", cfg_.map_dir.empty() ? "" : cfg_.map_id);
@@ -664,6 +665,9 @@ class RunRecorder : public RunObserver {
     put("stations", std::to_string(e.stations));
     put("stucks", std::to_string(e.stucks));
     put("range_stops", std::to_string(e.range_stops));
+    put("range_sensor", e.range_sensor);
+    put("range_stops_camera", std::to_string(e.range_stops_camera));
+    put("camera_blind_legs", std::to_string(e.camera_blind_legs));
     put("stopped_boot_ns", std::to_string(e.boot_ns));
     put("state", "ended");
     run_dirs::write_run_file(run_dir_, lines_);
