@@ -1160,7 +1160,97 @@ void test_a_no_echo_range_is_no_evidence_of_rest() {
   check((s.out.flags & kFlagStuck) != 0, "a rover that does not move, the camera saying so, is STUCK with the range at 999 cm too", 0, 1);
 }
 
+// A turn measurement teaches the wheels' difference, not their sum (docs/2026-12-08-pose-lost-poor-floor.md). The plant's right wheel is slower than the
+// prior's, so the rover curves while the model drives it straight; the gyro (no floor speed at all: the speed's scale is unmeasured) sees it. The
+// difference is learned (the curve), the mean gain stays at the prior: the speed is not touched by a turn.
+double mean_gain_after_a_curve(bool diff_only) {
+  OdomConfig c = rover_rules();
+  c.gain_turn_diff_only = diff_only;
+  Rig r(c);
+  r.use_gyro = true;
+  r.use_floor = false;
+  r.use_far = false;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  // A turn the wheels do not make (a caster dragging, a carpet's scrub): 0.08 rad/s on the gyro while driving, the gains the plant's own. The model can
+  // only account for it with its gains, and the two PWM differ (a steering correction), so a common change of the gains changes its turn too.
+  r.gyro_bias = 0.08;
+  r.drive(20.0, 110, 100);
+  return 0.5 * (r.out.gain_l + r.out.gain_r);
+}
+
+void test_a_turn_does_not_teach_the_speed_scale() {
+  const double with = mean_gain_after_a_curve(true), without = mean_gain_after_a_curve(false);
+  std::printf("  a curve with no speed measurement: the mean gain %.4f (turns teach the difference only), %.4f (the old rule); prior 0.09\n", with, without);
+  check(std::fabs(with - 0.09) < 0.002, "the mean gain stays at the prior when only turns are measured", with, 0.09);
+  check(std::fabs(without - 0.09) > std::fabs(with - 0.09) + 0.0005, "(the old rule moved it: the curve was taken for a change of speed)", without, with);
+  // And the difference is learned where the wheels do make the curve: the plant's right wheel is the slower, the two PWM equal.
+  OdomConfig c = rover_rules();
+  Rig r(c);
+  r.p.gl = 0.09;
+  r.p.gr = 0.06;
+  r.use_gyro = true;
+  r.use_floor = false;
+  r.use_far = false;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(20.0, 120, 120);
+  check(r.out.gain_l - r.out.gain_r > 0.01, "the difference of the gains is learned from the curve", r.out.gain_l - r.out.gain_r, 0.01);
+  check(std::fabs(0.5 * (r.out.gain_l + r.out.gain_r) - 0.09) < 0.002, "...and their mean is still the prior's", 0.5 * (r.out.gain_l + r.out.gain_r), 0.09);
+}
+
+// With nothing to measure them a gain's sd stays within the prior's: it is inside its band, and 0.025 m/s/V of a random walk a second made it 170 % of itself.
+void test_the_gains_sd_is_capped() {
+  for (int capped = 0; capped < 2; ++capped) {
+    OdomConfig c = rover_rules();
+    c.gain_sigma0 = 0.02;
+    c.gain_sigma_max = capped == 1 ? 0.02 : 0.0;
+    Rig r(c);
+    r.use_floor = false;
+    r.use_far = false;
+    r.use_gyro = true;
+    r.frame(0, 0);
+    r.drive(1.0, 0, 0);
+    r.drive(90.0, 120, 120);
+    if (capped == 1) {
+      check(r.out.sigma_gain_l <= 0.02 + 1e-9 && r.out.sigma_gain_r <= 0.02 + 1e-9, "the gains' sd stays within the cap over 90 s with nothing to measure them", r.out.sigma_gain_l, 0.02);
+      check(cov_ok(r.f), "the covariance is symmetric and positive with the cap");
+    } else {
+      check(r.out.sigma_gain_l > 0.05, "(without the cap it grows by its process noise)", r.out.sigma_gain_l, 0.05);
+    }
+  }
+}
+
+// UNCERTAIN comes before LOST: the soft limit (position sd 0.5 m or heading sd 0.25 rad) and then the hard one (1 m or 0.5 rad).
+void test_uncertain_comes_before_lost() {
+  Rig r;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(2.0, 90, 90);
+  check(!(r.out.flags & (kFlagUncertain | kFlagLost)), "a pose that has the camera is neither UNCERTAIN nor LOST");
+  r.use_camera = false;
+  double t_uncertain = -1, t_lost = -1, sd_at_uncertain = 0, sd_at_lost = 0;
+  for (int i = 0; i < 15 * 600 && t_lost < 0; ++i) {
+    r.frame(90, 90);
+    const double sd = std::sqrt(std::fmax(r.f.cov(kX, kX), r.f.cov(kY, kY))), hs = std::sqrt(r.f.cov(kTh, kTh));
+    if (t_uncertain < 0 && (r.out.flags & kFlagUncertain)) {
+      t_uncertain = i * r.dt;
+      sd_at_uncertain = std::fmax(sd, hs * 2.0);  // (the heading's limit is half the position's)
+    }
+    if (t_lost < 0 && (r.out.flags & kFlagLost)) {
+      t_lost = i * r.dt;
+      sd_at_lost = std::fmax(sd, hs * 2.0);
+    }
+  }
+  std::printf("  no camera: UNCERTAIN at %.1f s (sd %.2f), LOST at %.1f s (sd %.2f)\n", t_uncertain, sd_at_uncertain, t_lost, sd_at_lost);
+  check(t_uncertain > 0 && t_lost > t_uncertain, "UNCERTAIN is flagged first, then LOST", t_uncertain, t_lost);
+  check(sd_at_uncertain >= 0.5 - 0.05 && sd_at_uncertain < 1.0, "UNCERTAIN at the soft limit, short of the hard one", sd_at_uncertain, 0.5);
+}
+
 int main() {
+  test_a_turn_does_not_teach_the_speed_scale();
+  test_the_gains_sd_is_capped();
+  test_uncertain_comes_before_lost();
   test_a_no_echo_range_is_no_evidence_of_rest();
   test_motor_model_reaches_target();
   test_prediction_independent_of_state_cuts();

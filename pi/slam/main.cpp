@@ -1132,11 +1132,11 @@ int main(int argc, char** argv) {
       const Summary s = slam.summary();
       if (!o.quiet && have_result) {
         const rover::slam::OdomOut& od = last_result.odom;
-        std::fprintf(stderr, "roverslam: odometry: x %.3f m, y %.3f m, heading %.1f deg (+-%.1f), speed %.3f m/s, gains %.3f/%.3f%s%s%s%s\n",
+        std::fprintf(stderr, "roverslam: odometry: x %.3f m, y %.3f m, heading %.1f deg (+-%.1f), speed %.3f m/s, gains %.3f/%.3f, position sd %.2f m%s%s%s%s%s\n",
                      od.x, od.y, od.heading * 180.0 / rover::slam::kPi, std::sqrt(od.pose_cov[8]) * 180.0 / rover::slam::kPi, od.v,
-                     od.gain_l, od.gain_r, (od.flags & rover::slam::kFlagStuck) ? " STUCK" : "",
+                     od.gain_l, od.gain_r, std::sqrt(std::fmax(od.pose_cov[0], od.pose_cov[4])), (od.flags & rover::slam::kFlagStuck) ? " STUCK" : "",
                      (od.flags & rover::slam::kFlagSlip) ? " SLIP" : "", (od.flags & rover::slam::kFlagVisionLost) ? " VISION_LOST" : "",
-                     (od.flags & rover::slam::kFlagLost) ? " LOST" : "");
+                     (od.flags & rover::slam::kFlagLost) ? " LOST" : "", (od.flags & rover::slam::kFlagUncertain) ? " UNCERTAIN" : "");
       }
       if (!o.quiet) {
         std::fprintf(stderr,

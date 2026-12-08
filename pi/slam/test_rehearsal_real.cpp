@@ -47,17 +47,6 @@ void check(bool ok, const char* what, double a = 0, double b = 0) {
   }
 }
 
-// A check that is EXPECTED to fail today (a product fault found by the rehearsal): it passes while the fault is there, and fails when the fault
-// is gone so that the mark gets removed.
-void known_fault(bool holds, const char* what, double a = 0) {
-  if (table_only) return;
-  if (holds) {
-    std::fprintf(stderr, "FAIL: the known fault is gone, remove its mark: %s (%g)\n", what, a);
-    ++failures;
-  } else {
-    std::printf("known fault still there: %s (%g)\n", what, a);
-  }
-}
 
 constexpr double kDeg = 180.0 / kPi;
 double wrap(double a) {
@@ -138,6 +127,8 @@ struct Run {
   double frame_d = 0, frame_turn = 0;       // the true travel (forward, m) and turn (rad) since the last frame
   std::int64_t last_frame_ns = 0;
   std::uint32_t last_flags = 0;
+  std::uint64_t tr_frames = 0, tr_moving = 0, tr_fwd = 0;
+  double tr_dist = 0, tr_dist_est = 0, tr_next_ms = 5000;
   struct Queued {
     double due_ms;
     ExplorePose pose;
@@ -150,6 +141,8 @@ struct Run {
   int touches = 0;
   bool touching = false;
   double last_true_speed = 0, gyro_bias = 0.002, last_gain_l = 0, last_gain_r = 0;
+  double pos_err = 0, pos_err_max = 0, pos_sd = 0;      // the filter's position against the plant's (m), and its own sd (the larger axis)
+  std::uint64_t uncertain_frames = 0;
   std::uint64_t imu_stuck_frames = 0, gyro_refused = 0, gyro_frames = 0, lost_frames = 0;
 
   explicit Run(const WheelSet& w, const CoreConfig& core) : plant(w), filter(core.odom) {
@@ -264,6 +257,22 @@ struct Run {
                    in.far_valid ? 1 : 0, out.used, out.gated, std::sqrt(out.pose_cov[0]), std::sqrt(out.pose_cov[4]), std::sqrt(out.pose_cov[8]));
       last_flags = out.flags;
     }
+    if (std::getenv("REHEARSAL_SD") != nullptr) {  // every 5 s: where the position's sd comes from
+      ++tr_frames;
+      if (speed > 0.02) {
+        ++tr_moving;
+        if ((out.used & kMeasFloorFwd) != 0) ++tr_fwd;
+      }
+      tr_dist += std::fabs(frame_d);
+      tr_dist_est += out.v * in.dt_s;
+      if (ms >= tr_next_ms) {
+        std::fprintf(stderr, "%7.1f s  sd x %.3f y %.3f  sd_v %.3f  moving %llu fwd used %llu  path true %.2f est %.2f  gains %.3f %.3f (sd %.3f %.3f)  pose err %.2f m\n",
+                     static_cast<double>(ms) * 1e-3, std::sqrt(out.pose_cov[0]), std::sqrt(out.pose_cov[4]), out.sigma_v, static_cast<unsigned long long>(tr_moving), static_cast<unsigned long long>(tr_fwd), tr_dist,
+                     tr_dist_est, out.gain_l, out.gain_r, out.sigma_gain_l, out.sigma_gain_r, std::hypot(out.x - plant.x, out.y - plant.y));
+        tr_moving = tr_fwd = 0;
+        tr_next_ms += 5000;
+      }
+    }
     if (out.valid) {
       ExplorePose p;
       p.t_ns = now;
@@ -292,6 +301,10 @@ struct Run {
       if (gyro_refused_now(out)) ++gyro_refused;
       ++gyro_frames;
       last_gain_l = out.gain_l;
+      pos_err = std::hypot(out.x - plant.x, out.y - plant.y);
+      pos_err_max = std::max(pos_err_max, pos_err);
+      pos_sd = std::sqrt(std::max(out.pose_cov[0], out.pose_cov[4]));
+      if ((out.flags & kFlagUncertain) != 0) ++uncertain_frames;
       last_gain_r = out.gain_r;
     }
     frame_d = frame_turn = 0;
@@ -386,11 +399,14 @@ struct OpenResult {
   int legs_done;
   std::uint64_t gyro_refused, gyro_frames, lost_frames;
   double gain_l, gain_r;
+  double pos_err_end, pos_err_max, pos_sd_end;
+  std::uint64_t uncertain_frames;
   bool ended;
 };
-OpenResult run_open(double seconds, Camera cam, bool gyro_first = true, double gap_s = 0, double gap_period_s = 0) {
+OpenResult run_open(double seconds, Camera cam, bool gyro_first = true, double gap_s = 0, double gap_period_s = 0, bool turn_diff_only = true) {
   CoreConfig core = real_core();
   core.odom.gyro_first = gyro_first;
+  core.odom.gain_turn_diff_only = turn_diff_only;
   Run r(kCarpetPivot, core);
   r.gyro_gap_s = gap_s;
   r.gyro_gap_period_s = gap_period_s;
@@ -413,6 +429,10 @@ OpenResult run_open(double seconds, Camera cam, bool gyro_first = true, double g
   o.ended = r.ex->phase() == Explorer::Phase::kEnded;
   o.gain_l = r.last_gain_l;
   o.gain_r = r.last_gain_r;
+  o.pos_err_end = r.pos_err;
+  o.pos_err_max = r.pos_err_max;
+  o.pos_sd_end = r.pos_sd;
+  o.uncertain_frames = r.uncertain_frames;
   return o;
 }
 
@@ -496,9 +516,25 @@ int main(int argc, char** argv) {
     // mean error; fusing the camera's turns into the rate on gyro frames, not into the heading, gives 5.6. The bound allows that difference.)
     check(gaps.mean_head <= gaps_before.mean_head + 2.5, "poor floor, gyro gaps: the heading is within 2.5 deg of what it was before the rule (mean error)", gaps.mean_head, gaps_before.mean_head);
   }
-  // KNOWN FAULT (finding 1 of docs/2026-12-07-lab-rehearsal.md): with the real profile on a floor that fits this badly, the position's sigma
-  // passes 1 m on a leg and the pose is called LOST, which ends the run. When it is fixed this line fails: remove the mark.
-  known_fault(open.lost_frames == 0 && !open.ended, "poor floor: the pose is never LOST in 150 s of exploring", static_cast<double>(open.lost_frames));
+  // Finding 3 of docs/2026-12-07-lab-rehearsal.md (docs/2026-12-08-pose-lost-poor-floor.md): on a floor whose fit is never good enough to be used
+  // (this plant's: quality 0.1 to 0.5, the filter wants 0.5) the position's sd passed 1 m inside two minutes and the moving rover was called LOST. The
+  // cause was not the floor: the gyro's and the camera's turns taught both wheel gains down to the edge of their band (the model then made half the
+  // distance), and the gains' sd, with nothing to measure them, grew to 170 % of the gain. Now the pose is neither LOST nor wrong, and the sd is honest.
+  check(open.lost_frames == 0 && !open.ended, "poor floor: the pose is never LOST in 150 s of exploring", static_cast<double>(open.lost_frames), 0);
+  check(open.pos_err_max < 0.8, "poor floor: the position stays within 0.8 m of the plant's (path 9 m)", open.pos_err_max, 0.8);
+  check(open.pos_sd_end >= 0.5 * open.pos_err_end, "poor floor: the sd is not overconfident (at least half of the error at the end)", open.pos_sd_end, 0.5 * open.pos_err_end);
+  check(open.pos_sd_end <= 3.0 * std::max(open.pos_err_max, 0.1), "poor floor: the sd is not inflated (at most 3 times the largest error)", open.pos_sd_end, 3.0 * open.pos_err_max);
+  check(open.gain_l > 0.105 && open.gain_l < 0.135 && open.gain_r > 0.085 && open.gain_r < 0.115, "poor floor: the gains stay at the plant's (0.117, 0.100 within 15 %)", open.gain_l, 0.117);
+  {
+    const OpenResult old = run_open(150.0, Camera::kPlainCarpet, true, 0, 0, false);
+    std::printf("open room, poor floor, the turns teaching the gains' sum (the old rule): position error end %.2f max %.2f m, sd %.2f, LOST frames %llu, gains %.3f %.3f (now: end %.2f max %.2f m, sd %.2f, gains %.3f %.3f)\n",
+                old.pos_err_end, old.pos_err_max, old.pos_sd_end, static_cast<unsigned long long>(old.lost_frames), old.gain_l, old.gain_r, open.pos_err_end,
+                open.pos_err_max, open.pos_sd_end, open.gain_l, open.gain_r);
+    check(old.pos_err_max > 1.5 * open.pos_err_max, "poor floor: the old rule (the turns teach the gains' sum) was far worse", old.pos_err_max, open.pos_err_max);
+    // The gap run: the gyro away 1.5 s of every 8 must not be LOST either, and not worse than the old rule.
+    const OpenResult gaps = run_open(150.0, Camera::kPlainCarpet, true, 1.5, 8.0);
+    check(gaps.lost_frames == 0, "poor floor, gyro gaps: the pose is never LOST", static_cast<double>(gaps.lost_frames), 0);
+  }
 
   struct Case {
     const char* name;

@@ -318,6 +318,7 @@ struct ExploreConfig {
 struct ExploreStats {
   std::uint64_t plans = 0, legs = 0, legs_done = 0, stations = 0, stucks = 0, range_stops = 0, map_abandons = 0,
                 lost_stops = 0, pivot_stalls = 0, no_progress = 0, intents = 0, creep_ticks = 0, frame_changes = 0, frame_replans = 0;
+  std::uint64_t uncertain_ticks = 0;  // ticks of a run that went on with the pose UNCERTAIN (past the soft sd limit, short of LOST): the soft state
   std::uint64_t gyro_holds = 0;       // times the wheels were held for the gyro (gyro_gate)
   double gyro_hold_s = 0;             // ... and the seconds spent holding them
   std::uint64_t hit_legs = 0;        // legs ended by the hit rule (moving, then still with the wheels driven)
@@ -717,6 +718,15 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (!(pose_.flags & kFlagVisionLost)) {
       blind_ = false;
       blind_legs_ = 0;
+    }
+    // UNCERTAIN is not LOST: the filter's position or heading sd is past the soft limit and short of the hard one. The run goes on (a station's sweep
+    // and the legs are drawn smeared by that sd); LOST, the hard limit, is what stops it, as it always did.
+    if ((pose_.flags & kFlagUncertain) && !(pose_.flags & kFlagLost)) {
+      ++stats_.uncertain_ticks;
+      if (!uncertain_noted_) {
+        uncertain_noted_ = true;
+        note("explore: the pose is UNCERTAIN (its sd is past the soft limit): going on, the map is drawn smeared");
+      }
     }
     if (moving_phase() && !backing_from_lost_ &&
         ((pose_.flags & kFlagLost) || ((pose_.flags & kFlagVisionLost) && !blind_))) {
@@ -1475,6 +1485,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int lost_backoffs_ = 0;
   int lost_resweeps_ = 0;
   bool backing_from_lost_ = false;
+  bool uncertain_noted_ = false;
   double cmd_lin_ = 0, cmd_ang_ = 0, cmd_pan_ = 0;
   ExploreStats stats_;
 
