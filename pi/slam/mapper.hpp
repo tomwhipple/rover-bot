@@ -1015,6 +1015,7 @@ class Mapper {
       FloorContext c;
       if (pose_in) fill_floor_context(s.t, &c);
       floor_->process(s.f, c, sonar_.get(), &grid_, [&](int tx, int ty) { note_tile(tx, ty); }, clock_);
+      if (floor_observer_ != nullptr) floor_observer_->on_floor_context(s.t, c);
       if (floor_observer_ != nullptr)
         floor_observer_->on_floor_frame(s.t, floor_->last_status(), floor_->last_has_columns() ? &floor_->last_columns() : nullptr, floor_->geometry());
       fp_head_ = (fp_head_ + 1) % kFloorPending;
@@ -1065,15 +1066,18 @@ class Mapper {
     // The sonar around the frame: at least two readings within 250 ms, all at or beyond the certifying range.
     int n = 0;
     bool clear = true;
+    c->sonar_cm = 0;
     for (std::size_t k = 0; k < states_.size(); ++k) {
       const std::int64_t d = states_.time(k) - t;
       if (d < -250000000 || d > 250000000) continue;
       const Sample& s = states_.value(k);
       if (!s.have_range) continue;
       ++n;
+      if (c->sonar_cm <= 0 || s.range_cm < c->sonar_cm) c->sonar_cm = s.range_cm;
       if (s.range_cm * 0.01 < cfg_.floor.cert_clear_m) clear = false;
     }
     c->sonar_clear = clear && n >= 2;
+    c->sonar_n = n;
   }
 
   MapConfig cfg_;

@@ -1,5 +1,5 @@
 ##@ roverslam (docs/slam.md): the recorder runs on the Pi, slam-info on recordings here; slam-record, slam-fetch and slam-list act on PI_HOST over ssh
-.PHONY: roverslam roverslam-test slam-cv-test slam-twin-data slam-rehearse slam-replay slam-info slam-record slam-fetch slam-list _roverslam_force
+.PHONY: roverslam roverslam-test slam-cv-test slam-twin-data slam-rehearse slam-replay range-study slam-info slam-record slam-fetch slam-list _roverslam_force
 
 # roverslam is built like roverd: CMake, against robo-control's core/ (the bus session) and zenoh-cpp.
 # Here, where there is no turbojpeg.h, it builds without the JPEG decode; the cross-build (make
@@ -231,7 +231,7 @@ build/test/test_map_publish: pi/slam/test_map_publish.cpp pi/slam/test_map_decod
 
 # The tests and tools that need OpenCV (the front end, the replay tool): CMake, in roverslam's build
 # directory, run here. Skipped with a message until `make opencv` has built the prefix.
-SLAM_CV_TESTS := test_front_end test_front_end_alloc test_replay test_odometry_twin test_odometry_real test_moving_rule test_mapper_twin test_map_live test_floor_follower
+SLAM_CV_TESTS := test_front_end test_front_end_alloc test_replay test_odometry_twin test_odometry_real test_moving_rule test_mapper_twin test_map_live test_floor_follower test_camera_range
 slam-cv-test: $(ROVERSLAM_BIN) ## the front end on synthetic image pairs, its allocation count, a replay of 3 s of a real recording (twice, byte-identical), and the odometry filter on short twin drives and a real stuck clip against truth; skipped with a message until `make opencv`
 	@if [ -z "$(_slam_cv)" ]; then \
 	  echo "slam-cv-test: SKIPPED: OpenCV 5.1.0 is not built at $(OPENCV_PREFIX) (make opencv builds it)"; \
@@ -282,6 +282,16 @@ SLAM_LOCAL   ?= $(HOME)/rover-data/recordings
 SLAM_BIN     ?= $(PI_PREFIX)/bin/roverslam
 SLAM_REC_DIR ?= rover-recordings
 _slam_tty    := $(shell [ -t 0 ] && echo -t)
+
+# The camera as a range sensor (docs/2026-12-07-camera-range.md): the study's replays and its tables. RANGE_OUT is the directory the replays write to.
+RANGE_OUT ?= build/range-study
+range-study: $(ROVERSLAM_BIN) ## the camera-as-range-sensor study (rover-bot#123): replay the lab recordings with the camera layer (3 variants), print the tables of tools/range_study.py; RANGE_OUT=dir; needs `make opencv` and ~/rover-data
+	@test -n "$(_slam_cv)" || { echo "range-study: needs OpenCV 5.1.0 (make opencv)"; exit 1; }
+	@cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-replay >/dev/null
+	@R=$(SLAM_LOCAL); SLAM_REPLAY=$(ROVERSLAM_BUILD)/slam-replay tools/range_study_run.sh $(RANGE_OUT) \
+	  $$R/tape-leg1 $$R/tape-leg2 $$R/tape-leg3 $$R/tape-leg4 $$R/tape-leg5 $$R/tape-leg6 $$R/tape-leg7 $$R/x-leg1 $$R/x-a $$R/floor-02 $$R/floor-03 \
+	  $$R/floor-04-pivots $$R/floor-05-straight $$R/floor-06-wander50 $$R/starts-fwd-rev-01 >/dev/null
+	@for c in legs sonar reach ends points; do RECORDINGS=$(SLAM_LOCAL) python3 -I tools/range_study.py $$c $(RANGE_OUT) exp; echo; done
 
 slam-info: build/slam-info ## say what a recording holds: duration, frames, IMU, State, size (DIR=path, or REC=name under ~/rover-data/recordings)
 	@d='$(if $(DIR),$(DIR),$(if $(REC),$(SLAM_LOCAL)/$(REC)))'; \

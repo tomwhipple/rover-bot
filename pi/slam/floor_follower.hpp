@@ -79,6 +79,13 @@ struct FloorParams {
   int learn_y = 28, learn_c = 9, learn_t = 20;
   int min_cluster = 6;              // cells a new prototype needs in one patch
   int weight_max = 160;
+  // EXPOSURE COMPENSATION (rover-bot#123; 0 = off, as it always was). The camera's automatic exposure moves the carpet's brightness by
+  // 10 to 40 % between one stop and the next (a bright wall in view), far past in_y (12 levels): the model then calls the carpet under the
+  // rover "not floor" in half the bands. With expose_pct > 0, a frame whose nearest rows the model does not hold is first tried at a
+  // gain: the near patch's cells whose chroma and texture are a prototype's vote for the ratio of their brightness to its, and when
+  // expose_share_pct of the patch's cells agree on one ratio within expose_pct of 1, the frame's brightness (and texture) is divided by it.
+  // A white wall in the patch has the carpet's hue only roughly and no common ratio: it is not compensated into floor.
+  int expose_pct = 0, expose_share_pct = 35;
 };
 
 // The floor's geometry for an image: the cells, their distances on the floor, the bands' bearings. Set once per
@@ -531,6 +538,67 @@ inline void floor_follow(const FloorFeatures& f, const FloorModel& m, const Floo
       ++out->n_clear;
     }
   }
+}
+
+// The gain (x256, 256 = none) at which the nearest rows of `f` are the model's floor again, or 256. See FloorParams::expose_pct.
+// The vote is a histogram of the cells' brightness ratios to the prototype whose chroma and texture they match, in steps of 4/256;
+// no allocation, integer arithmetic.
+inline int floor_exposure_gain(const FloorFeatures& f, const FloorModel& m, const FloorParams& p) {
+  if (p.expose_pct <= 0 || m.empty()) return 256;
+  constexpr int kStep = 4, kLo = 128, kBins = 128;  // ratios 0.5 to 2.0
+  int hist[kBins] = {};
+  const int rows = std::min(p.patch_rows, f.rows);
+  int cells = 0, matched_now = 0;
+  for (int r = 0; r < rows; ++r)
+    for (int b = 0; b < f.bands; ++b) {
+      ++cells;
+      for (int i = 0; i < m.size(); ++i) {
+        const FloorProto& q = m.proto(i);
+        if (q.y < 40) continue;
+        if (std::abs(f.cu[r][b] - q.cu) > p.in_c || std::abs(f.cv[r][b] - q.cv) > p.in_c) continue;
+        if (floor_in_proto(p, q, f.y[r][b], f.cu[r][b], f.cv[r][b], f.t[r][b])) {
+          ++matched_now;
+          break;
+        }
+        const int ratio = f.y[r][b] * 256 / q.y;
+        if (ratio >= kLo && ratio < kLo + kBins * kStep) ++hist[(ratio - kLo) / kStep];
+        break;
+      }
+    }
+  if (cells == 0 || matched_now * 100 >= 60 * cells) return 256;  // the model holds the floor as it is
+  int best = 0, bi = 0;
+  for (int i = 0; i < kBins; ++i) {
+    const int s = hist[i] + (i > 0 ? hist[i - 1] : 0) + (i + 1 < kBins ? hist[i + 1] : 0);
+    if (s > best) {
+      best = s;
+      bi = i;
+    }
+  }
+  if ((best + matched_now) * 100 < p.expose_share_pct * cells) return 256;
+  const int gain = kLo + bi * kStep + kStep / 2;
+  const int lim = 256 * p.expose_pct / 100;
+  if (gain < 256 - lim || gain > 256 + lim) return 256;
+  // Only when the gain makes the model hold clearly more of the patch than it did.
+  int matched_g = 0;
+  for (int r = 0; r < rows; ++r)
+    for (int b = 0; b < f.bands; ++b)
+      for (int i = 0; i < m.size(); ++i)
+        if (floor_in_proto(p, m.proto(i), f.y[r][b] * 256 / gain, f.cu[r][b], f.cv[r][b], f.t[r][b] * 256 / gain)) {
+          ++matched_g;
+          break;
+        }
+  if (matched_g * 100 < 40 * cells || (matched_g - matched_now) * 100 < 15 * cells) return 256;
+  return gain;
+}
+
+// Divides the frame's brightness and texture by gain/256.
+inline void floor_apply_gain(FloorFeatures* f, int gain256) {
+  if (gain256 == 256 || gain256 <= 0) return;
+  for (int r = 0; r < f->rows; ++r)
+    for (int b = 0; b < f->bands; ++b) {
+      f->y[r][b] = static_cast<std::int16_t>(f->y[r][b] * 256 / gain256);
+      f->t[r][b] = static_cast<std::int16_t>(f->t[r][b] * 256 / gain256);
+    }
 }
 
 }  // namespace slam
