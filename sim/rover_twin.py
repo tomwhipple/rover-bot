@@ -387,8 +387,9 @@ def main():
     ap.add_argument("--lib", help="firmware core host library")
     ap.add_argument("--model", default=str(HERE / "rover.xml"))
     ap.add_argument("--world", metavar="NAME", help="a world of sim/worlds/ (e.g. home), in place of --model")
-    ap.add_argument("--range-model", choices=("nearest", "echo"), default=None,
-                    help="nearest: the nearest hit in the cone answers; echo: one object answers, the one "
+    ap.add_argument("--range-model", choices=("nearest", "echo", "none"), default=None,
+                    help="none: no range sensor (it burned; the firmware reports 999, no echo, for ever); "
+                         "nearest: the nearest hit in the cone answers; echo: one object answers, the one "
                          "with the strongest echo, so two objects in the cone flip (default: the model's "
                          "twin_range_echo, else nearest)")
     ap.add_argument("--echo-noise", type=float, default=ECHO_NOISE, metavar="S",
@@ -734,7 +735,7 @@ def main():
                 sim_t = target - args.max_catchup
             while sim_t < target:
                 if sim_t >= next_range:
-                    range_cm = measure_range()
+                    range_cm = RANGE_NONE_CM if args.range_model == "none" else measure_range()  # none: the sensor is gone (burned), no echo for ever
                     next_range = sim_t + RANGE_PERIOD_S
                 core.rc_host_tick(rc, int(sim_t * 1000) & 0xFFFFFFFF, args.pack_mv, range_cm, LOOP_US,
                                   ctypes.byref(left), ctypes.byref(right), ctypes.byref(pan))

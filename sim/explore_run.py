@@ -39,6 +39,7 @@ import sys
 import threading
 import time
 import uuid
+from typing import Tuple
 
 import numpy as np
 
@@ -83,7 +84,7 @@ def from_start_frame(start, x, y):
     return sx + c * x - s * y, sy + s * x + c * y
 
 
-ROOM = ROOM_A  # the room being scored: room A, or the world's own (a numeric twin_room in its model: x0 y0 x1 y1), set by use_world_room()
+ROOM: Tuple[float, ...] = ROOM_A  # the room being scored: room A, or the world's own (a numeric twin_room in its model: x0 y0 x1 y1), set by use_world_room()
 
 
 def use_world_room(world):
@@ -698,6 +699,9 @@ def named_runs():
     # vibration; roverslam: --rehearse-real-profile with the twin's camera geometry; recorded whole, colour JPEGs at 80.
     runs["lab_rehearsal"] = dict(world="lab_2026_12_07", start=LAB_START, rehearse=True, sensors="gyro", record=True, jpeg=(80, False),
                                  twin_extra=REHEARSAL_TWIN)
+    # the real rover's range sensor burned (#123): the same with no range sensor at all (the firmware's 999 for ever), on the camera alone
+    runs["lab_norange"] = dict(runs["lab_rehearsal"], twin_extra=tuple(a for a in REHEARSAL_TWIN if a not in ("--sonar-faults", "floor-2026-12-07"))
+                               + ("--range-model", "none"))
     # the targeted push: the same with a soft panel across the room 1.2 m from the start (the sonar never answers it)
     runs["lab_panel"] = dict(runs["lab_rehearsal"], world="lab_2026_12_07_panel", sim_limit_s=150.0)
     runs["mismatch"] = dict(world="doorway", start=STARTS["east"], mismatch=0.08)

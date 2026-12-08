@@ -28,7 +28,9 @@
     <material name="lab_carpet" texture="lab_carpet_tex" texuniform="true" texrepeat="2 2"/>
     <!-- white walls with a faint speckle, and what a lived-in room hangs on them: posters and boards of the SLAM worlds' textures (the far field
          must carry features, as the real room's shelves, boxes and cables do: the front end's far-field turn needs them to turn on) -->
-    <material name="lab_wall" texture="plaster_tex" texrepeat="8 2"/>
+    <!-- (the eight sonar runs of the record were made with a faint plaster speckle here; from the no-range runs on the walls are plain white, as the
+         real room's are, and the far field has the posters, the shelf and the board only) -->
+    <material name="lab_wall" rgba="0.93 0.92 0.88 1"/>
     <material name="lab_poster_a" texture="rug_tex" texrepeat="1 1"/>
     <material name="lab_poster_b" texture="stripe_tex" texrepeat="3 2"/>
     <material name="lab_poster_c" texture="panel_tex" texrepeat="2 2"/>

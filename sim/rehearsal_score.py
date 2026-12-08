@@ -215,8 +215,8 @@ def score(out, truth, shapes, names, start, trace, log, sdf=None, to_start=None)
         k = i0 + int(np.argmax(sp[i0:i1 + 1]))
         what = names[int(np.argmin(d_all[:, i0:i1 + 1].min(axis=1)))]
         contacts.append(dict(sim_s=sim_of(a) - sim0, what=what, speed_ms=float(sp[k]), seconds=b - a + 1.0 / 15.0,
-                             driven_share=float(driven[i0:i1 + 1].mean()), deepest_m=float(dmin[i0:i1 + 1].min())))
-    res["contacts"] = dict(n=len(contacts), items=contacts, min_clearance_m=float(dmin.min()))
+                             driven_share=float(driven[i0:i1 + 1].mean()), deepest_m=float(np.min(dmin[i0:i1 + 1]))))
+    res["contacts"] = dict(n=len(contacts), items=contacts, min_clearance_m=float(np.min(dmin)))
     # ---- the filter's gains, and the IMU witness's work, from the whole-process recording
     try:
         rows = list(csv.DictReader(open(str(out / "rec" / "odom.csv"))))
