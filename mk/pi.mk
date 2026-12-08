@@ -1,5 +1,5 @@
 ##@ On the Pi: these act on PI_HOST over ssh; the sources are copied to ~/PI_DIR first
-.PHONY: sync deploy deploy-dry-run deployed pull-maps pi-remove-build-tools board-clock board-imu imu-dump hw-check drive-check firmware firmware-deps fw-send upload
+.PHONY: sync deploy deploy-dry-run deployed pull-maps pi-remove-build-tools board-clock board-imu board-journal imu-dump hw-check drive-check firmware firmware-deps fw-send upload
 
 # By checksum, without the times: a file whose content changed lands newer than the last build on
 # the Pi, whatever its time here, and an unchanged one keeps its time, so nothing rebuilds.
@@ -26,7 +26,7 @@ deploy-dry-run: ## print what `make deploy` would run, run nothing (no docker, n
 pull-maps: ## copy roverslam's saved maps from PI_HOST (/var/lib/rover/maps) to ~/rover-data/maps/<map_id>/ with rsync over ssh, newest KEEP (default 20) revisions each (MAP_ID=x: one map; tools/pull_maps.sh)
 	@sh tools/pull_maps.sh $(PI_HOST):/var/lib/rover/maps
 
-deployed: ## what PI_HOST runs: each program's commit and whether the installed file matches the manifest, how /etc/rover.conf differs from the shipped settings copy, the image, the record, roverd's version and arguments, the firmware's hello, the services (roverd, rovercam, roverslam with its restarts and last journal lines), the clock
+deployed: ## what PI_HOST runs: each program's commit and whether the installed file matches the manifest, how /etc/rover.conf differs from the shipped settings copy, the image, the record, roverd's version and arguments, the firmware's hello, the services (roverd, rovercam, roverslam with its restarts and last journal lines), the clock, the journal kept across power cycles
 	@ssh $(PI_HOST) 'PREFIX=$(PI_PREFIX) sh -s' < pi/deployed.sh || true
 	@ssh $(PI_HOST) 'cat $(PI_PREFIX)/share/rover/deployed.json 2>/dev/null || echo "no deployed record"; \
 	  $(PI_PREFIX)/bin/roverd --version; \
@@ -42,6 +42,7 @@ deployed: ## what PI_HOST runs: each program's commit and whether the installed 
 	  echo "clock: synchronised $$(timedatectl show -P NTPSynchronized), server $$(timedatectl show-timesync -P ServerName 2>/dev/null)"'
 	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-clock.sh || true
 	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-imu.sh || true
+	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-journal.sh || true
 	@ssh $(PI_HOST) 'if [ -r $(PI_OPENCV)/rover-build/manifest ]; then sed "s/^/opencv: /" $(PI_OPENCV)/rover-build/manifest; else echo "opencv: no OpenCV build (make pi-opencv)"; fi'
 
 pi-remove-build-tools: ## on PI_HOST, a DRY RUN that prints what removing this project's build dependencies (cmake, protobuf-compiler, the -dev packages, Debian's OpenCV 4.10) would do; the OS image's own toolchain stays (ARGS=--apply does it: marks what the programs need manual, simulates, refuses on anything off its allow-list or of the OS image, removes, re-checks; /opt/rover/opencv-5.1.0 is not touched)
@@ -52,6 +53,9 @@ board-clock: ## the aLaMode's battery-backed clock on PI_HOST: set it up and rep
 
 board-imu: ## the rover's IMU (a BNO085, on its own software I2C bus 3, GPIO4 and GPIO17) on PI_HOST: set up its bus and i2c-dev for every boot and now, and report (ARGS=--check: report only)
 	ssh $(PI_HOST) sh -s -- $(ARGS) < pi/board-imu.sh
+
+board-journal: ## the Pi's journal kept on the SD card across power cycles on PI_HOST (a journald drop-in with limits that protect the card): set it up and report (ARGS=--check: report only)
+	ssh $(PI_HOST) sh -s -- $(ARGS) < pi/board-journal.sh
 
 imu-dump: ## run imu_dump on PI_HOST (ARGS: its options, e.g. ARGS="--seconds 10 --stats --quiet"; reads /dev/i2c-3 unless ARGS has --dev); it only reads the IMU; installed by make deploy
 	ssh $(PI_HOST) '[ -x $(PI_PREFIX)/bin/imu_dump ] || { echo "imu-dump: $(PI_PREFIX)/bin/imu_dump is not installed on $(PI_HOST): make deploy"; exit 1; }; $(PI_PREFIX)/bin/imu_dump $(ARGS)'

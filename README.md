@@ -116,6 +116,14 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   installs `imu_dump` (`pi/imu/`, the BNO085 reader's tool, #43); `make imu-dump ARGS="--seconds 10
   --stats --quiet"` runs it on the Pi (it only reads the IMU: nothing moves, `roverd` is untouched;
   `--raw FILE` saves every packet for the host tests).
+  The deploy also runs `pi/board-journal.sh`, which keeps the Pi's journal on the SD card across power
+  cycles: Raspberry Pi OS keeps the journal in memory only, so every power-off erases what the services
+  and the kernel said (the 2026-12-07 sensor burn-out left no record on the Pi). A journald drop-in
+  (`/etc/systemd/journald.conf.d/50-rover.conf`) sets `Storage=persistent` with limits that protect the
+  card — at most 200M of journal, at least 1G free, nothing older than a month — and
+  `SyncIntervalSec=30s`, so at most about 30 s of ordinary messages are lost at a power loss.
+  `make board-journal` runs it alone (`ARGS=--check` only reports). `ssh rover.local journalctl -b -1`
+  then shows the previous boot.
 - `roverslam` (`pi/slam/`, #38, #42) is installed by the deploy as a service, `pi/roverslam.service`: enabled at
   boot, started after `roverd` and `rovercam` (it reads their State and camera stream), run as `robot`, started
   again after a failure (`Restart=on-failure`, with no limit on tries), restarted with `roverd`, recording
@@ -211,7 +219,7 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   deployed with (its sha256; `DIFFERS` or `NOT INSTALLED` otherwise), the image it was built in,
   the record, `roverd --version` and its arguments,
   the firmware's last hello, the services' states, whether the clock is synchronised, and to what,
-  the board's clock (`board-clock.sh --check`), the IMU (`board-imu.sh --check`), whether `imu_dump` is installed and the OpenCV build's
+  the board's clock (`board-clock.sh --check`), the IMU (`board-imu.sh --check`), the journal kept across power cycles (`board-journal.sh --check`), whether `imu_dump` is installed and the OpenCV build's
   manifest (or `no OpenCV build`).
 - OpenCV 5.1.0, for the SLAM work ([docs/slam.md](docs/slam.md)), is built from source: the reviewed
   tarball (`OPENCV_TARBALL`, default `~/rover-data/opencv-src/5.1.0/`; its sha256 is checked first),

@@ -19,8 +19,9 @@
 # record and the shipped settings copy ($PREFIX/share/rover/rover.conf.shipped, which `make deployed`
 # compares the rover's $CONF with; an existing $CONF is never touched) only where it differs from what
 # is installed (programs by their sha256 against the manifest);
-# sets up the aLaMode's battery-backed clock (pi/board-clock.sh) and the IMU's I2C bus
-# (pi/board-imu.sh); restarts a service only when its program, unit or record changed. The services are
+# sets up the aLaMode's battery-backed clock (pi/board-clock.sh), the IMU's I2C bus (pi/board-imu.sh)
+# and the journal kept on the SD card across power cycles (pi/board-journal.sh); restarts a service only
+# when its program, unit or record changed. The services are
 # roverd, rovercam and roverslam (the rover's pose from camera, wheels and IMU, published on the bus; no
 # recording; started after the other two), all enabled at boot.
 #
@@ -192,6 +193,10 @@ sh "$src/board-clock.sh" || echo "deploy: the board's clock is not right yet (ab
 # the bus in config.txt for every boot, loads it now, makes i2c-dev load at boot and reports whether the IMU
 # answers; it never stops a deploy. It runs before the services restart, so roverslam finds the bus.
 sh "$src/board-imu.sh" || echo "deploy: the IMU is not reachable yet (above); the deploy goes on" >&2
+
+# The journal kept on the SD card across power cycles (pi/board-journal.sh says how): the Pi's journal
+# is in memory only, so every power cycle erases it; this never stops a deploy.
+sh "$src/board-journal.sh" || echo "deploy: the journal is not kept across power cycles yet (above); the deploy goes on" >&2
 
 # The record. description_commit is the short hash, as a simulated run's; "-dirty" when the deployed
 # programs were built from sources that differed from it. The manifest itself is kept beside it:
