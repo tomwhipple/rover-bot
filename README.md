@@ -115,8 +115,8 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   `--raw FILE` saves every packet for the host tests).
 - `roverslam` (`pi/slam/`, #38, #42) is installed by the deploy as a service, `pi/roverslam.service`: enabled at
   boot, started after `roverd` and `rovercam` (it reads their State and camera stream), run as `robot`, started
-  again after a failure (`Restart=on-failure`, with no limit on tries), restarted with `roverd`, never
-  recording (`--no-record`, whatever `slam_record_dir` says) and exiting when it cannot open the bus
+  again after a failure (`Restart=on-failure`, with no limit on tries), restarted with `roverd`, recording
+  each exploring run and nothing else (`slam_record_dir`, `/var/lib/rover/recordings`: below) and exiting when it cannot open the bus
   (`--require-bus`) so that systemd starts it again. It runs the camera front end and the odometry filter and
   publishes the pose on the bus, `robot/rover/pose` (robo-control's `PoseEstimate`, 15 a second: one for each
   frame the filter ran on; docs/slam.md "On the bus"). It also builds the sonar map on a thread of its own
@@ -153,11 +153,27 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   its boot-clock time. A drive: `make slam-record REC=floor1 ARGS="--seconds 120"` (Ctrl-C ends it
   too; it needs `imu_dump` stopped, since the IMU has one I2C client), then `make slam-fetch REC=floor1`
   (rsync to `~/rover-data/recordings/floor1`, then it runs `slam-info`); `make slam-info REC=floor1`
-  shows it again, `make slam-list` lists the Pi's. The recording is `pi/vision/recording.hpp`'s
+  shows it again, `make slam-list` lists the Pi's.
+  **A real drive is a run of the service, not of a script** (#46). The service records each exploring run
+  (a `MapCommand` Explore that was accepted, the console's Map tab or `python -m robo.maprun explore --wait`
+  in robo-control) into its own directory under `slam_record_dir` (default `/var/lib/rover/recordings`, made by
+  the deploy), named by the UTC stamp, from 4 s before the start (the recorder holds 6 MB of the latest frames
+  and IMU in memory) to 4 s after the end, and records nothing while it idles. The directory holds the replay
+  files, `run.txt` (the limits asked and in force, the map's directory name, how it ended and the counts),
+  `explore-trace.csv` and `odom.csv`. `slam_record_keep_mb` (4000) is the budget: before a run's recording
+  opens, the oldest run directories this recorder made (they carry a `.rover-run` marker; a directory
+  without it, or a symlink, is never touched) are removed until the rest fit. A recording that cannot open
+  does not stop the run: the answer to the start says "NOT recorded: why" and the log says it too. It costs
+  about 19 MB a minute (the camera's JPEGs as they come; 15 a second) and, measured on this machine, 0.14 ms of
+  CPU for each second of input on the recorder's thread, none on the map's or the core's: docs/slam.md
+  "A recording of each exploring run". From mira: `make slam-runs` lists them, `make slam-fetch REC=last`
+  (or a stamp) fetches one. `--record DIR`
+  still records the whole process and `--no-record` nothing, as before.
+  The recording is `pi/vision/recording.hpp`'s
   format; its events are described in `pi/slam/messages.hpp`. `meta.txt` holds the counts (frames
   received, written and dropped, queue high water marks, IMU restarts and gaps, bytes a minute); a
   full disk drops and counts, it never stalls the camera. Its keys in `/etc/rover.conf`:
-  `slam_stream_url`, `slam_imu_dev`, `slam_imu_addr`, `slam_imu_hz`, `slam_imu_poll_ms` (the reader's poll period, 4 ms: the software bus costs CPU per bit, and 10 made the hub reset at motor starts), `slam_record_dir`, and for the
+  `slam_stream_url`, `slam_imu_dev`, `slam_imu_addr`, `slam_imu_hz`, `slam_imu_poll_ms` (the reader's poll period, 4 ms: the software bus costs CPU per bit, and 10 made the hub reset at motor starts), `slam_record_dir`, `slam_record_keep_mb`, and for the
   camera front end (tracking, floor motion, gyro, head pan; built when OpenCV 5.1.0 is, `make opencv`)
   `slam_cam_focal_px`, `slam_cam_height_mm`, `slam_cam_tilt_decideg` (the last two are the owner's
   ruler measurement, 165 mm and level; a second calibration, rover-bot#39, is to come; outputs say "measured

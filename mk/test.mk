@@ -26,7 +26,7 @@ host: $(CORE_BUILD)/.host.ok ## the firmware core's host test, under ASan/UBSan
 # a robo-control Python client on the pose topic; real time, rendered on the CPU) and checks the pose message's
 # bytes against robo-control's generated classes (test_pose_wire.py), so on Linux it builds roverd, roverslam and
 # the encoder's test binary first. roverslam needs OpenCV (`make opencv`) for the live test, which says so and skips without.
-_sim_pose_deps = $(if $(ON_LINUX),$(ROVERD_BIN) $(ROVERSLAM_BIN) $(ROVERSLAM_BUILD)/.replay.stamp build/test/test_pose_encode build/test/test_map_publish build/test/test_explore_wire build/test/test_map_command_wire build/test/test_station_publish)
+_sim_pose_deps = $(if $(ON_LINUX),$(ROVERD_BIN) $(ROVERSLAM_BIN) $(ROVERSLAM_BUILD)/.replay.stamp build/slam-info build/test/test_pose_encode build/test/test_map_publish build/test/test_explore_wire build/test/test_map_command_wire build/test/test_station_publish)
 sim-test: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(_sim_pose_deps) ## the simulated twin's tests, in parallel workers (ROVER_CORE_LIB=path picks another firmware library; the generated robo_v1_pb2 is for the twin's pose on the bus); includes roverslam's pose on the bus against the twin's truth
 	$(call run_pytest,PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)),sim/tests)
 
@@ -131,6 +131,7 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	@build/test/test_map_publish
 	@build/test/test_frame_source
 	@build/test/test_recorder
+	@build/test/test_run_recording
 	@build/test/test_geometry
 	@build/test/test_inputs
 	@build/test/test_frontier
@@ -179,12 +180,12 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	            slam_gyro_gap_ms=5 slam_pan_lag_ms=501 slam_cv_threads=5 slam_cv_threads=-1 slam_cam_height_mm=-5 \
 	            slam_wheel_lag_ms=501 slam_wheel_lag_ms=-1 slam_track_mm=10 slam_cam_ahead_mm=600 \
 	            slam_wheel_gain_milli=10 slam_wheel_gain_milli=301 slam_wheel_gain_band_permille=999 slam_wheel_gain_band_permille=5001 \
-	            slam_wheel_gain_right_permille=499 slam_wheel_gain_right_permille=2001; do printf '%s\n' "$${kv%%=*} = $${kv#*=}" > "$$t/bad.conf"; \
+	            slam_wheel_gain_right_permille=499 slam_wheel_gain_right_permille=2001 slam_record_keep_mb=0 slam_record_keep_mb=-5; do printf '%s\n' "$${kv%%=*} = $${kv#*=}" > "$$t/bad.conf"; \
 	    PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/bad.conf" ./pi/rover snap >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: $$kv should exit 1"; exit 1; }; done && \
 	  for kv in slam_gyro_sign=-1 slam_pan_sign=-1 slam_cam_tilt_decideg=-80 slam_cam_roll_decideg=10 slam_cam_height_mm=300 slam_cam_calibrated=1 slam_pan_lag_ms=-45 slam_cv_threads=0 slam_cv_threads=4 \
 	            slam_wheel_lag_ms=0 slam_wheel_lag_ms=500 slam_track_mm=190 slam_cam_ahead_mm=100 \
 	            slam_wheel_gain_milli=20 slam_wheel_gain_milli=300 slam_wheel_gain_band_permille=1000 slam_wheel_gain_band_permille=5000 \
-	            slam_wheel_gain_right_permille=500 slam_wheel_gain_right_permille=2000; do \
+	            slam_wheel_gain_right_permille=500 slam_wheel_gain_right_permille=2000 slam_record_dir= slam_record_keep_mb=1 slam_record_keep_mb=4000; do \
 	    printf '%s\n' "$${kv%%=*} = $${kv#*=}" > "$$t/ok.conf"; \
 	    PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/ok.conf" ./pi/rover snap >/dev/null 2>&1 || { echo "FAIL: $$kv should load"; exit 1; }; done
 	@sh pi/test_rovercam.sh

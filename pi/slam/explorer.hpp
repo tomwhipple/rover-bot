@@ -418,6 +418,9 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   const Leg& leg() const { return leg_; }
   const ExplorePose& last_pose() const { return pose_; }
   double range_cm() const { return have_range_ ? range_cm_ : 0.0; }
+  // The heading it wants (rad, the map's frame): the pivot's target while it turns, else the leg's line; and the leg's length (m). For the trace.
+  double wanted_heading() const { return phase_ == Phase::kTurn ? turn_target_ : leg_hdg_; }
+  double leg_length_m() const { return leg_len_; }
   double pivot_floor(bool left) const { return static_cast<double>(ba_.floor_of(left ? MoveKind::kPivotLeft : MoveKind::kPivotRight)); }
   bool blocked_now() const { return ba_.blocked(); }
 

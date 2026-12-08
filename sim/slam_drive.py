@@ -12,8 +12,8 @@ clock as the frame's X-Sensor-Boot-Ns.
     slam_drive.py SCENARIO OUTDIR [--roverd PATH] [--roverslam PATH] [--service]    (one scenario, in real time)
     slam_drive.py --list
 
-`--service` (or run_scenario(service=True)) starts roverslam the way the Pi's unit does, `--no-record
---require-bus`: nothing is recorded, and the pose it publishes on the bus is what a test reads
+`--service` (or run_scenario(service=True)) starts roverslam the way the Pi's unit does, `--require-bus` (the unit records each
+exploring run through slam_record_dir; here `--no-record` as well, nothing is recorded), and the pose it publishes on the bus is what a test reads
 (sim/tests/test_pose_bus.py, which also gives roverslam the twin's camera settings, TWIN_CAMERA).
 
 OUTDIR/SCENARIO/ gets `rec/` (the recording), `truth.csv` (see rover_twin.py --truth-log), `run.txt`

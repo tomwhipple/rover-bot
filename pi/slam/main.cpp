@@ -8,9 +8,10 @@
 //   roverslam [--record DIR] [--seconds N] [options]
 //   roverslam --version | --help
 //
-// It runs as a service on the Pi (pi/roverslam.service, installed by make deploy): no recording, the bus
-// required. One process owns the IMU's I2C bus: a second refuses to start (make slam-record stops the
-// service, records, and starts it again).
+// It runs as a service on the Pi (pi/roverslam.service, installed by make deploy): the bus required, and with
+// slam_record_dir set (the deployed setting) one recording for each exploring run, begun and ended by the run
+// itself (pi/slam/run_recording.hpp). One process owns the IMU's I2C bus: a second refuses to start (make
+// slam-record stops the service, records, and starts it again).
 #include <pthread.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -40,6 +41,7 @@
 #include "map_files.hpp"
 #include "odom_csv.hpp"
 #include "pose_publisher.hpp"
+#include "run_recording.hpp"
 #include "single_owner.hpp"
 #include "slam_app.hpp"
 #include "slam_config.hpp"
@@ -132,8 +134,10 @@ const char* const kUsage =
     "each frame). With --record it also records what it took in (every frame as received, no re-encoding).\n"
     "Only one roverslam may use the IMU: the service holds it (make slam-record stops the service first).\n"
     "\n"
-    "  --record DIR        write a recording to DIR (created; it must not hold one)\n"
+    "  --record DIR        write a recording of the whole process to DIR (created; it must not hold one)\n"
     "  --no-record         record nothing, even if slam_record_dir is set in /etc/rover.conf\n"
+    "                      (slam_record_dir records each exploring run, and only that, into a directory of its own under it;\n"
+    "                      slam_record_keep_mb is the budget; --record replaces it)\n"
     "  --seconds N         stop after N seconds (default: until SIGINT or SIGTERM)\n"
     "  --url URL           the camera's stream (default http://127.0.0.1:<stream_port>/mast.mjpg)\n"
     "  --no-decode         do not decode frames (the core sees none): recording only\n"
@@ -505,10 +509,10 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
-  if (o.record.empty() && !o.no_record && !conf.at("slam_record_dir").empty()) {
-    o.record = conf.at("slam_record_dir") + "/" + stamp_utc();
-  }
+  // --record DIR records the whole process into DIR. slam_record_dir (the service's setting) records each exploring run, and only that,
+  // into a directory of its own under it (run_recording.hpp); --record and --no-record each replace it.
   if (o.no_record) o.record.clear();
+  const std::string runs_dir = o.record.empty() && !o.no_record ? conf.at("slam_record_dir") : std::string();
 
   StreamUrl url;
   std::string err;
@@ -532,9 +536,9 @@ int main(int argc, char** argv) {
   signal(SIGPIPE, SIG_IGN);
 
   // The recording.
-  rover::RecordingWriter writer;
+  RunWriter writer;  // the whole process's recording (--record), or one run's at a time (slam_record_dir)
   if (!o.record.empty()) {
-    if (!writer.open(o.record, err)) {
+    if (!writer.open_whole(o.record, err)) {
       std::fprintf(stderr, "roverslam: %s\n", err.c_str());
       return 1;
     }
@@ -805,7 +809,9 @@ int main(int argc, char** argv) {
   parts.imu.poll_ns = static_cast<std::int64_t>(poll_ms * 1e6);
   parts.imu_keep_on = o.keep_imu;
 
-  Slam<rover::RecordingWriter, PiImuBus> slam(parts, recording ? &writer : nullptr, imu);
+  // The explore service is what a run is, so a per-run recording needs it (the bus and the map).
+  const bool per_run = !runs_dir.empty() && parts.explore.enabled;
+  Slam<RunWriter, PiImuBus> slam(parts, recording || per_run ? &writer : nullptr, imu);
   {
     std::string kerr;
     if (!slam.prepare_keep(&kerr)) {
@@ -818,28 +824,44 @@ int main(int argc, char** argv) {
   // The recording's first meta lines, on disk before anything runs, so that a run that dies leaves
   // them.
   const std::int64_t t_start = boot_ns();
+  RunMeta base_meta;  // what does not change from one recording to the next (a run's recording starts with these, then its own)
+  base_meta.emplace_back("roverslam", ROVERSLAM_VERSION);
+  base_meta.emplace_back("host", hostname());
+  base_meta.emplace_back("stream_url", o.url);
+  base_meta.emplace_back("imu_status", imu_status);
+  base_meta.emplace_back("imu_dev", o.imu_dev);
+  base_meta.emplace_back("imu_addr", std::to_string(o.imu_addr));
+  base_meta.emplace_back("imu_grv_interval_us", std::to_string(o.grv_us));
+  base_meta.emplace_back("imu_gyro_interval_us", std::to_string(o.gyro_us));
+  base_meta.emplace_back("imu_accel_interval_us", std::to_string(o.accel_us));
+  base_meta.emplace_back("imu_poll_ms", std::to_string(poll_ms));
+  base_meta.emplace_back("robot_id", o.robot_id);
+  base_meta.emplace_back("bus", o.bus ? "on" : "off");
+  base_meta.emplace_back("frame_queue", std::to_string(parts.cap.rec_frames));
+  base_meta.emplace_back("frontend_status", frontend_on ? "on" : "off");
+  base_meta.emplace_back("frontend_geometry", geometry_text(parts.core.camera));
+  base_meta.emplace_back("frontend_cv_threads", std::to_string(o.cv_threads));
+  base_meta.emplace_back("gyro_sign", std::to_string(static_cast<int>(parts.core.gyro_sign)));
+  base_meta.emplace_back("pan_sign", std::to_string(static_cast<int>(parts.core.pan_sign)));
   if (recording) {
     writer.meta("roverslam", ROVERSLAM_VERSION);
     writer.meta("host", hostname());
     writer.meta("started_boot_ns", std::to_string(t_start));
     writer.meta("started_wall_ns", std::to_string(wall_ns()));
-    writer.meta("stream_url", o.url);
-    writer.meta("imu_status", imu_status);
-    writer.meta("imu_dev", o.imu_dev);
-    writer.meta("imu_addr", std::to_string(o.imu_addr));
-    writer.meta("imu_grv_interval_us", std::to_string(o.grv_us));
-    writer.meta("imu_gyro_interval_us", std::to_string(o.gyro_us));
-    writer.meta("imu_accel_interval_us", std::to_string(o.accel_us));
-    writer.meta("imu_poll_ms", std::to_string(poll_ms));
-    writer.meta("robot_id", o.robot_id);
-    writer.meta("bus", o.bus ? "on" : "off");
-    writer.meta("frame_queue", std::to_string(parts.cap.rec_frames));
-    writer.meta("frontend_status", frontend_on ? "on" : "off");
-    writer.meta("frontend_geometry", geometry_text(parts.core.camera));
-    writer.meta("frontend_cv_threads", std::to_string(o.cv_threads));
-    writer.meta("gyro_sign", std::to_string(static_cast<int>(parts.core.gyro_sign)));
-    writer.meta("pan_sign", std::to_string(static_cast<int>(parts.core.pan_sign)));
+    for (std::size_t i = 2; i < base_meta.size(); ++i) writer.meta(base_meta[i].first, base_meta[i].second);
     writer.flush();
+  }
+  // One recording for each exploring run (slam_record_dir): the explore service tells this when a run begins and ends.
+  std::unique_ptr<RunRecorder> run_recorder;
+  if (per_run && slam.explore() != nullptr) {
+    RunRecorderConfig rc;
+    rc.dir = runs_dir;
+    rc.keep_bytes = static_cast<std::uint64_t>(std::stoll(conf.at("slam_record_keep_mb"))) << 20;
+    rc.map_id = o.map_id;
+    rc.map_dir = keep_on && !o.maps_dir.empty() ? o.maps_dir + "/" + o.map_id : std::string();
+    rc.base_meta = base_meta;
+    run_recorder.reset(new RunRecorder(writer, rc));
+    slam.explore()->set_run_observer(run_recorder.get());
   }
 
   // The bus thread: opens the session, publishes the pose (the results rs-core queued for it, at most one
@@ -983,6 +1005,7 @@ int main(int argc, char** argv) {
     rover::slam::FrameResult r;
     while (slam.pop_result(&r)) {
       if (odom_file != nullptr) rover::slam::odom_csv_row(odom_file, r);
+      if (run_recorder) run_recorder->odom_row(r);  // (into a run's recording while it is on)
       last_result = r;
       have_result = true;
     }
@@ -992,7 +1015,8 @@ int main(int argc, char** argv) {
   pthread_sigmask(SIG_SETMASK, &old, nullptr);
   if (!o.quiet) {
     std::fprintf(stderr, "roverslam %s: %s%s%s, imu %s, bus %s, pose %s, decode %s, front end %s\n", ROVERSLAM_VERSION,
-                 recording ? "recording to " : "not recording", recording ? o.record.c_str() : "", "",
+                 recording ? "recording to " : (run_recorder ? "recording each exploring run into " : "not recording"),
+                 recording ? o.record.c_str() : (run_recorder ? runs_dir.c_str() : ""), "",
                  imu_status.c_str(), o.bus ? "on" : "off", pose_on ? "published" : "not published", decoder != nullptr ? "on" : "off",
                  frontend_on ? "on" : "off");
     if (frontend_on) std::fprintf(stderr, "roverslam: front end: %s, %d OpenCV threads\n", geometry_text(parts.core.camera).c_str(), o.cv_threads);
@@ -1196,6 +1220,14 @@ int main(int argc, char** argv) {
     writer.meta("stopped_boot_ns", std::to_string(t_stop));
     for (const auto& p : kv) writer.meta(p.first, p.second);
     writer.close();
+  }
+  if (run_recorder) {  // a run that was on when the service stopped: its recording closes now, with how it ended
+    run_recorder->finish();
+    writer.close();
+    if (writer.open_failures() != 0 || writer.write_failures() != 0)
+      std::fprintf(stderr, "roverslam: %llu run recording(s) could not be opened, %llu stopped on a write error (last: %s)\n",
+                   static_cast<unsigned long long>(writer.open_failures()), static_cast<unsigned long long>(writer.write_failures()),
+                   writer.last_error().c_str());
   }
   std::fprintf(stderr, "roverslam: stopped after %.1f s%s%s\n", duration_s, recording ? ", recording in " : "",
                recording ? o.record.c_str() : "");

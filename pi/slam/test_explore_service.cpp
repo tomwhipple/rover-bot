@@ -453,9 +453,91 @@ void test_start_now() {
   check(i.svc->quiescent() && !i.svc->ended(), "an idle service is quiescent at shutdown and no run ended");
 }
 
+// What the run's recording is told (run_observer.hpp): a start by command, with the limits it asked for and those in force, and the end with
+// its reason; a refused start tells nobody; a note from the observer is in the answer; a run that is not recorded still runs.
+struct FakeObserver : RunObserver {
+  int begins = 0, ends = 0;
+  RunBegin b;
+  RunEnd e;
+  std::string note, dir;
+  std::string run_begin(const RunBegin& rb, std::string* n) override {
+    ++begins;
+    b = rb;
+    *n = note;
+    return dir;
+  }
+  void run_end(const RunEnd& re) override {
+    ++ends;
+    e = re;
+  }
+};
+
+void test_the_observer_is_told() {
+  Rig r;
+  FakeObserver obs;
+  r.svc->set_run_observer(&obs);
+  ready(r);
+  r.holder = "pad";
+  r.run(0.1, true);
+  r.command(mw::kCmdExplore);
+  r.run(0.1);
+  check(obs.begins == 0 && !r.st().reply_accepted, "a refused start is not a run: the observer is not told");
+  r.holder = "";
+  r.run(0.1, true);
+  mw::LimitsIn l;
+  l.has_box = true;
+  l.box_min_x = -2;
+  l.box_min_y = -1;
+  l.box_max_x = 2;
+  l.box_max_y = 3;
+  l.time_limit_s = 90;
+  l.speed_cap_mps = 0.1f;
+  obs.note = "NOT recorded: cannot create /x: Permission denied";
+  r.command(mw::kCmdExplore, "", &l, 777);
+  r.run(0.3);
+  check(obs.begins == 1 && obs.b.by_command && obs.b.request_id == 777, "told of a run's start by command, with its id");
+  check(obs.b.has_box_asked && obs.b.box_asked[0] == -2 && obs.b.box_asked[3] == 3 && obs.b.time_asked_s == 90 && obs.b.speed_asked_mps == 0.1f,
+        "what the command asked for");
+  check(obs.b.box[0] == -2 && obs.b.box[2] == 2 && obs.b.time_limit_s == 90 && obs.b.cruise_mps <= 0.1 + 1e-6, "what is in force");
+  check(r.st().reply_accepted && std::strstr(r.st().reply_text, "NOT recorded") != nullptr && r.st().state == mw::kStateExploring,
+        "a run that is not recorded goes on, and the answer says so");
+  check(obs.ends == 0, "not ended yet");
+  r.grant();
+  r.run(0.5);
+  r.command(mw::kCmdStopExploring);
+  r.run(10.0);
+  check(obs.ends == 1 && obs.e.end == mw::kEndStoppedByRequest && obs.e.end_name == "stopped_by_request" && obs.e.elapsed_s > 0.5,
+        "told of the end, with its reason");
+  // a run with a directory gets its own trace there
+  Rig t;
+  FakeObserver o2;
+  o2.dir = "build/test";
+  t.svc->set_run_observer(&o2);
+  ready(t);
+  t.command(mw::kCmdExplore);
+  t.run(0.3);
+  check(std::strcmp(t.st().reply_text, "exploring") == 0, "no note: the plain answer");
+  t.grant();
+  t.run(1.0);
+  t.command(mw::kCmdStopExploring);
+  t.run(10.0);
+  std::FILE* f = std::fopen("build/test/explore-trace.csv", "r");
+  check(f != nullptr, "the run's trace is in the directory the observer gave");
+  if (f != nullptr) {
+    char line[256] = {0};
+    check(std::fgets(line, sizeof line, f) != nullptr && std::strncmp(line, "t_s,phase,x,y", 13) == 0, "with its header");
+    int rows = 0;
+    while (std::fgets(line, sizeof line, f) != nullptr) ++rows;
+    check(rows > 3, "and rows");
+    std::fclose(f);
+    std::remove("build/test/explore-trace.csv");
+  }
+}
+
 }  // namespace
 
 int main() {
+  test_the_observer_is_told();
   test_idle_and_heartbeat();
   test_refusals();
   test_run_and_a_persons_take();

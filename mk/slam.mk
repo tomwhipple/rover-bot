@@ -55,6 +55,12 @@ build/test/test_recorder: pi/slam/test_recorder.cpp $(SLAM_HEADERS)
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
+# One recording for each exploring run (pi/slam/run_recording.hpp, rover-bot#46): the pre-roll, the writer between runs, the budget, the
+# observer. `build/test/test_run_recording --bench` prints what the recording costs here.
+build/test/test_run_recording: pi/slam/test_run_recording.cpp $(SLAM_HEADERS)
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
 build/test/test_geometry: pi/slam/test_geometry.cpp $(SLAM_HEADERS)
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
@@ -180,7 +186,7 @@ build/test/test_match_geometry build/test/test_station_match build/test/test_mat
 	@mkdir -p $(@D)
 	$(CXX) $(MATCH_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_map_command_wire build/test/test_explore_service build/test/test_attitude build/test/test_corrector build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_explorer_lopsided build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_pan_mount_accept build/test/test_pan_mount_fit_accept build/test/test_breakaway build/test/test_breakaway_accept build/test/test_off_limits_accept build/test/test_places_accept
+SLAM_TESTS := build/test/test_map_command_wire build/test/test_explore_service build/test/test_attitude build/test/test_corrector build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_explorer_lopsided build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_frame_source build/test/test_recorder build/test/test_run_recording build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_pan_mount_accept build/test/test_pan_mount_fit_accept build/test/test_breakaway build/test/test_breakaway_accept build/test/test_off_limits_accept build/test/test_places_accept
 # The console's map requests and the mapper's status (no protobuf, zenoh or OpenCV): `--emit` and `--decode` are what
 # sim/tests/test_map_command_wire.py checks against robo-control's Python classes (the robo-control that has MapCommand and MapStatus).
 build/test/test_map_command_wire: pi/slam/test_map_command_wire.cpp pi/slam/map_command_wire.hpp pi/slam/explore_wire.hpp $(SLAM_HEADERS)
@@ -272,12 +278,35 @@ slam-record: ## record on PI_HOST into ~/rover-recordings/REC (default: the time
 	  echo "slam-record: recording to ~/$(SLAM_REC_DIR)/$$rec (fetch it with: make slam-fetch REC=$$rec)"; \
 	  $(SLAM_BIN) --record $(SLAM_REC_DIR)/$$rec $(ARGS); rc=$$?; exit $$rc'
 
-slam-fetch: build/slam-info ## copy the recording REC from PI_HOST to ~/rover-data/recordings/REC (rsync, resumable) and say what it holds
-	@test -n "$(REC)" || { echo "slam-fetch: REC=name of the recording (make slam-list shows them)"; exit 2; }
-	mkdir -p $(SLAM_LOCAL)
-	rsync -a --partial $(PI_HOST):$(SLAM_REC_DIR)/$(REC)/ $(SLAM_LOCAL)/$(REC)/
-	build/slam-info $(SLAM_LOCAL)/$(REC)
+# The service records each exploring run into SLAM_RUNS_DIR/<UTC stamp> (slam_record_dir, pi/rover.conf), one directory per run
+# with run.txt (the MapCommand's limits, the map, how it ended), explore-trace.csv and the replay files. `make slam-runs` lists
+# them, `make slam-fetch REC=<stamp>` or REC=last copies one.
+SLAM_RUNS_DIR ?= /var/lib/rover/recordings
 
+slam-runs: ## the exploring runs the roverslam service recorded on PI_HOST (SLAM_RUNS_DIR): stamp, length, how it ended, size
+	@ssh $(PI_HOST) 'cd $(SLAM_RUNS_DIR) 2>/dev/null || { echo "no $(SLAM_RUNS_DIR) on $(PI_HOST): no run was recorded (make deploy creates it)"; exit 0; }; \
+	  n=0; printf "%-18s %8s  %-22s %7s\n" STAMP SECONDS ENDED SIZE; \
+	  for d in $$(ls -1 | grep -E "^[0-9]{8}-[0-9]{6}(-[0-9]+)?$$"); do \
+	    [ -f "$$d/.rover-run" ] && [ ! -L "$$d" ] || continue; n=$$((n+1)); \
+	    secs=$$(sed -n "s/^run_seconds=//p" "$$d/run.txt" 2>/dev/null | head -1); \
+	    why=$$(sed -n "s/^end_reason=//p" "$$d/run.txt" 2>/dev/null | head -1); \
+	    st=$$(sed -n "s/^state=//p" "$$d/run.txt" 2>/dev/null | head -1); \
+	    [ -n "$$why" ] || why=$${st:-"(no run.txt)"}; \
+	    printf "%-18s %8s  %-22s %7s\n" "$$d" "$${secs:-?}" "$$why" "$$(du -sh "$$d" | cut -f1)"; \
+	  done; [ $$n -gt 0 ] || echo "no runs recorded in $(SLAM_RUNS_DIR) on $(PI_HOST)"'
+
+# REC=<stamp> is looked for in SLAM_RUNS_DIR first, then in ~/rover-recordings (make slam-record's place); REC=last is the newest run.
+slam-fetch: build/slam-info ## copy the recording REC (a run's stamp, last, or a slam-record name) from PI_HOST to ~/rover-data/recordings/REC (rsync, resumable) and say what it holds
+	@test -n "$(REC)" || { echo "slam-fetch: REC=<stamp> or last (make slam-runs lists the runs; make slam-list the hand recordings)"; exit 2; }
+	@src=$$(ssh $(PI_HOST) 'rec="$(REC)"; \
+	  if [ "$$rec" = last ]; then rec=$$(ls -1 $(SLAM_RUNS_DIR) 2>/dev/null | grep -E "^[0-9]{8}-[0-9]{6}(-[0-9]+)?$$" | tail -1); fi; \
+	  if [ -n "$$rec" ] && [ -d "$(SLAM_RUNS_DIR)/$$rec" ] && [ ! -L "$(SLAM_RUNS_DIR)/$$rec" ]; then echo "$(SLAM_RUNS_DIR)/$$rec"; \
+	  elif [ -n "$$rec" ] && [ -d "$$HOME/$(SLAM_REC_DIR)/$$rec" ]; then echo "$$HOME/$(SLAM_REC_DIR)/$$rec"; fi'); \
+	  [ -n "$$src" ] || { echo "slam-fetch: no recording $(REC) on $(PI_HOST) (in $(SLAM_RUNS_DIR) or ~/$(SLAM_REC_DIR))"; exit 1; }; \
+	  name=$$(basename "$$src"); mkdir -p $(SLAM_LOCAL) && \
+	  echo "slam-fetch: $(PI_HOST):$$src -> $(SLAM_LOCAL)/$$name" && \
+	  rsync -a --partial $(PI_HOST):"$$src"/ $(SLAM_LOCAL)/"$$name"/ && \
+	  build/slam-info $(SLAM_LOCAL)/"$$name"
 slam-list: ## the recordings on PI_HOST and their sizes
 	ssh $(PI_HOST) 'cd $(SLAM_REC_DIR) 2>/dev/null && du -sh * || echo "no recordings in ~/$(SLAM_REC_DIR)"'
 

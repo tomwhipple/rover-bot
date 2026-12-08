@@ -100,7 +100,7 @@ manifest() {
 deploy() {
   rc=0
   env HOME="$home" PATH="$t/bin:$PATH" PI_DIR=rover-cam PREFIX="$t/prefix" CONF="$t/rover.conf" \
-    UNIT_DIR="$t/units" TIMESYNC_DIR="$t/ts" MAPS_DIR="$t/var/lib/rover/maps" SUDO=sudo DEPLOY_LDD="$t/bin/fake-ldd" DEPLOY_SETTLE=0 \
+    UNIT_DIR="$t/units" TIMESYNC_DIR="$t/ts" MAPS_DIR="$t/var/lib/rover/maps" RECORDINGS_DIR="$t/var/lib/rover/recordings" SUDO=sudo DEPLOY_LDD="$t/bin/fake-ldd" DEPLOY_SETTLE=0 \
     OPENCV_PREFIX="$t/no-opencv" "$@" sh "$repo/pi/deploy.sh" < /dev/null > "$t/out" 2>&1 || rc=$?
 }
 reset_logs() { : > "$t/systemctl.log"; : > "$t/sudo.log"; : > "$t/board.log"; }
@@ -122,8 +122,12 @@ grep -Fqx 'ROVER_DESCRIPTION_COMMIT=1111111' "$t/prefix/share/rover/deployed.env
 [ -d "$t/var/lib/rover/maps" ] || fail "first deploy: the saved-maps directory was not made"
 grep -Fqx "robot:robot $t/var/lib/rover/maps" "$t/chown.log" || fail "first deploy: the saved-maps directory is not given to robot"
 printf 'x' > "$t/var/lib/rover/maps/keep"
+# the run recordings' directory: the same, so a rover that boots records every exploring run with no step by hand
+[ -d "$t/var/lib/rover/recordings" ] || fail "first deploy: the recordings directory was not made"
+grep -Fqx "robot:robot $t/var/lib/rover/recordings" "$t/chown.log" || fail "first deploy: the recordings directory is not given to robot"
+printf 'x' > "$t/var/lib/rover/recordings/keep"
 calls "daemon-reload" "first deploy"; calls "restart roverd" "first deploy"; calls "restart rovercam" "first deploy"
-# roverslam is a service like the other two: enabled at boot, started after them, in the i2c group for the IMU, no recording
+# roverslam is a service like the other two: enabled at boot, started after them, in the i2c group for the IMU, records through slam_record_dir (no --record)
 calls "restart roverslam" "first deploy"
 for s in roverd rovercam roverslam; do calls "enable --quiet $s" "first deploy enables $s at boot"; done
 n_cam=$(grep -n '^restart rovercam' "$t/systemctl.log" | head -n 1 | cut -d: -f1)
@@ -131,9 +135,9 @@ n_slam=$(grep -n '^restart roverslam' "$t/systemctl.log" | head -n 1 | cut -d: -
 [ "$n_cam" -lt "$n_slam" ] || fail "first deploy: roverslam is not started after rovercam"
 grep -Fqx -- '-aG i2c robot' "$t/usermod.log" || fail "first deploy: robot was not added to the i2c group: $(cat "$t/usermod.log")"
 has "added robot to the i2c group" "first deploy"
-# the unit: after roverd and rovercam, restarts on failure, never records, needs the bus
+# the unit: after roverd and rovercam, restarts on failure, no whole-process --record (a run's recording is slam_record_dir's), needs the bus
 for want in 'After=network-online.target roverd.service rovercam.service' 'Restart=on-failure' 'User=robot' 'WantedBy=multi-user.target' \
-            'ExecStart=/usr/local/bin/roverslam --no-record --require-bus' 'PartOf=roverd.service' 'StartLimitIntervalSec=0'; do
+            'ExecStart=/usr/local/bin/roverslam --require-bus' 'PartOf=roverd.service' 'StartLimitIntervalSec=0'; do
   grep -Fq -- "$want" "$t/units/roverslam.service" || fail "roverslam.service lacks '$want'"
 done
 ! grep -Eq -- '--record( |$)' "$t/units/roverslam.service" || fail "roverslam.service records"
@@ -146,6 +150,7 @@ deploy
 expect_rc 0 "second deploy"
 lacks "installed " "second deploy installs nothing"
 [ "$(cat "$t/var/lib/rover/maps/keep")" = x ] || fail "second deploy: the saved maps were touched"
+[ "$(cat "$t/var/lib/rover/recordings/keep")" = x ] || fail "second deploy: the recordings were touched"
 nocalls "restart" "second deploy"; nocalls "daemon-reload" "second deploy"
 has "roverd unchanged, left running" "second deploy"; has "rovercam unchanged, left running" "second deploy"
 has "roverslam unchanged, left running" "second deploy"
