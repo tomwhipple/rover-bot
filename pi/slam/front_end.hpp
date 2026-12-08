@@ -56,8 +56,7 @@ struct FrontEndParams {
   // level model's threshold (6 points in the band a frame against 30: the fit then has fewer than its 8 pairs on two thirds of the driven frames).
   // The band is kept at the floor (not moved up the image, where it is objects' faces: docs/2026-12-07-measured-camera.md) and the floor
   // band's corners may be weaker (min-eigenvalue 0.3 against 5; the forward-backward check still has to pass).
-  int floor_gap_mounted_px = 44;
-  double floor_corner_min_eig_mounted = 0.3;
+  int floor_gap_mounted_px = 44;  double floor_corner_min_eig_mounted = 0.3;
   int bottom_margin_px = 10;
   int side_margin_px = 10;
   // The grid: one point a cell.
@@ -372,8 +371,8 @@ class CvTracker : public ImageTracker {
       out->far_turn_rad = static_cast<double>(med);
       out->far_spread_rad = 1.4826 * static_cast<double>(median_inplace(far_d_.data(), n_far));
     }
-    // (Not with the mounted camera, slam_cam_mount = pan: its poses already carry the head's pan-dependent attitude, the gyro's axes are
-    // not its axes, and the stall clip's STUCK came a second later with both; the level model is the shipped one.)
+    // (Not with the mounted camera, slam_cam_mount = pan: tried in rover-bot#42 and the stall clip's STUCK then comes at 2.6 s, not 1.67 s;
+    // docs/2026-12-07-floor-tracking-carpet.md, "The measured camera".)
     if (rot_ != nullptr && prm_.derotate && !mounted) {
       // The fit waits for the gyro to cover the rows' exposure (Core calls finish_fit): the pairs are kept in a slot.
       Slot& s = slots_[static_cast<std::size_t>(ticket_ % slots_.size())];

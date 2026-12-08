@@ -106,6 +106,7 @@ bool set_param(rover::slam::FrontEndParams* p, const std::string& kv) {
   else if (k == "floor_gap_px") p->floor_gap_px = i;
   else if (k == "floor_gap_mounted_px") p->floor_gap_mounted_px = i;
   else if (k == "floor_corner_min_eig_mounted") p->floor_corner_min_eig_mounted = d;
+  else if (k == "bottom_margin_px") p->bottom_margin_px = i;
   else if (k == "far_gap_px") p->far_gap_px = i;
   else if (k == "floor_cell_w") p->floor_cell_w = i;
   else if (k == "floor_cell_h") p->floor_cell_h = i;
