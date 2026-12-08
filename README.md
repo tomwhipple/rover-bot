@@ -283,7 +283,9 @@ any failed:
    Arduino sketch too, if `arduino-cli` is on PATH; otherwise it prints `skipped: arduino-cli not
    installed` (mira has it, #24; on a Mac the sketch builds on the Pi).
 2. Tests: `make test` (the firmware core's host test, the twin, `roverd`, the Pi programs, `rovercam`
-   against a stand-in `rpicam-vid` and its capture-time logic under ASan/UBSan); the
+   against a stand-in `rpicam-vid` and its capture-time logic under ASan/UBSan, `roverslam-test`, and
+   `slam-cv-test`: the front end, the odometry filter and the mapper on the twin's recorded clips, about a
+   minute, SKIPPED with a message where OpenCV 5.1.0 is not built); the
    Python suites run in `PYTEST_WORKERS` pytest-xdist workers (default 8, 0 = one process).
 3. Static analysis: `cppcheck` (warning and portability findings, `firmware/` and `pi/`), `clang-tidy`
    (`bugprone-*` and narrowing conversions, set in `.clang-tidy`), and `mypy` over `sim/`,

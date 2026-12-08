@@ -18,7 +18,7 @@ define run_pytest
 	$(1) $(PY) -m pytest -q -p no:cacheprovider $$par $(2)
 endef
 
-test: host sim-test roverd-test roverslam-test slam-cv-test pi-test opencv-test ## every test that runs on this machine: host, sim-test, roverd-test, roverslam-test, pi-test, opencv-test (skipped until `make opencv`)
+test: host sim-test roverd-test roverslam-test slam-cv-test pi-test opencv-test ## every test that runs on this machine: host, sim-test, roverd-test, roverslam-test, slam-cv-test, pi-test, opencv-test (skipped until `make opencv`)
 
 host: $(CORE_BUILD)/.host.ok ## the firmware core's host test, under ASan/UBSan
 
