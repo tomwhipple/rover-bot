@@ -8,32 +8,55 @@ before the fit), what it did to the five taped legs and the other recordings, an
 
 ## Result in one table
 
-The five taped legs, the filter's end distance against the tape (each reading good to about 25 mm, a leg to about 35 mm), whole recording replayed with
-`pi/rover.conf`; "before" is the shipped configuration (scale 1.35), "after" this change with its refitted scale (2.1):
+Baseline: `origin/main` with the filter of [2026-12-07-false-stuck.md](2026-12-07-false-stuck.md) (#114), scale 1.35 ("before"); "after" is this change with its
+refitted scale of 2.1 (`slam_floor_scale_permille` 1350 -> 2100). The filter's end distance against the tape (each reading good to about 25 mm), whole recording
+replayed with `pi/rover.conf`:
 
-| leg | tape (mm) | before (mm) | ratio | after (mm) | ratio | error after (mm) |
-|---|---|---|---|---|---|---|
-| 2 | 368 | 255 | 0.69 | 348 | 0.95 | -20 |
-| 3 | 356 | 303 | 0.85 | 335 | 0.94 | -21 |
-| 5 | 432 | 322 | 0.75 | 402 | 0.93 | -30 |
-| 6 | 800 | 844 | 1.06 | 859 | 1.07 | +59 |
-| 7 | 343 | 350 | 1.02 | 327 | 0.95 | -16 |
-| all | 2299 | 2074 | 0.90 | 2271 | 0.99 | |
+| leg | tape (mm) | before (mm) | error | after (mm) | error |
+|---|---|---|---|---|---|
+| 2 | 368 | 351 | -17 | 330 | -38 |
+| 3 | 356 | 337 | -19 | 353 | -3 |
+| 5 | 432 | 364 | -68 | 378 | -54 |
+| 6 | 800 | 762 | -38 | 812 | +12 |
+| 7 | 343 | 399 | +56 | 348 | +5 |
+| all | 2299 | 2213 | | 2221 | |
 
-Chi-square of the five legs against the tape (35 mm each): **24.2 before, 4.5 after**, each at its own best scale (the old fit's best was 1.35 to 1.4; the new
-fit's is flat between 1.9 and 2.2: 5.3, 4.5, 4.5, 7.2 at 1.9, 2.0, 2.1, 2.2). The per-leg errors went from -113 .. +44 mm to -30 .. +59 mm, and the three 2 s
-legs that were 53 to 113 mm short are 16 to 30 mm short. What the front end does alone (the sum of its gated frames, bridged over the driven frames by
-their mean, at scale 1, before the filter): per-frame forward sd **11 to 22 mm before, 5 to 7 mm after**; the legs' ratios to the tape 0.52 .. 1.02 before, 0.47 .. 0.67 after
-(the scatter went from 0.2 to 0.08: the legs now say the same thing); the front end's own scale to the tape (least squares over the legs) 1.38 before, 1.63 after, residual per leg rms 88 -> 62 mm,
-and the filter then needs 2.1 to end at the tape: it keeps 0.78 of the fit's distance (it kept 0.83 before, [tape-drive](2026-12-07-tape-drive.md) (b)).
+Chi-square of the five legs against 35 mm each: **8.1 before, 3.7 after**; the rms error 42 mm before, 31 mm after. Leg 2 is 21 mm worse (still inside the tape's and the leg's reading
+error), the other four are better or equal. The scale was refitted on the new filter: end distance of the five legs against the scale, chi-square 25.4 (1.6), 11.7 (1.8), 5.5 (2.0),
+**3.7 (2.1)**, 4.2 (2.2), 6.9 (2.4). The raw scale moved because the fit's metres are no longer filled by the head's pitch noise (see "The change").
+
+What the filter does with the measurement (the filter's good-fit test of #114: at least 20 inliers, quality 0.5, rms 0.45 px; then not turning, and the sign agreeing with the model unless the fit is
+strong), over the 186 driven frames of the five legs:
 
 | | before | after |
 |---|---|---|
-| inliers of the pairs, driven frames of the five legs | 61 to 77 % | 92 to 98 % |
-| driven frames the filter took the floor on | 35 to 58 % | 71 to 87 % |
+| frames passing the good-fit test (inliers, quality, rms) | 33 (18 %) | 112 (60 %) |
+| frames the filter takes the floor on (`used` bit 0) | 20 (11 %) | 89 (48 %) |
+| frames where the fit reads a negative forward value | 75 (40 %) | 19 (10 %) |
+| inliers of the pairs | 61 to 77 % | 92 to 98 % |
 | floor fit's turn against the gyro's, rms per frame | 0.37 to 0.80 deg | 0.20 to 0.39 deg |
 | correlation of the floor fit's turn with the gyro's | -0.08 to 0.91 | 0.58 to 0.96 |
 | front end, mira, 2 threads | 0.56 ms a frame | 0.57 ms (the fit stage 9 us -> 11 us, total +0.02 ms at most): on the Pi (the repo's ratios, 8 to 13 times mira) about +0.2 ms on its 4.3 ms replay and 8 ms live |
+
+The legs per frame: leg 6 (4 s): 2 of 62 negative, 44 good fits; leg 7: 22 of 31 good; the 2 s legs 2, 3 (heading hold swinging at 20 deg/s) are the weak ones, 11 and 16 of 31 good, and 7 of 31 used each.
+The limit there is the point count (the gate wants 20 inliers; a frame has 20 to 40 pairs), not the pitch: a denser floor grid (14 x 9, 12 x 8, 10 x 7 cells) and a lower corner threshold (3) raised the good-fit
+count to 148 to 154 but the used frames not at all (91, 96, 88 against 89), at more cost, and were not taken.
+
+The new clips of the false-stuck record (`real-x-a-pivot`, `real-x-a-creep`, the run where the fit read mostly negative), whole clip, driven frames:
+
+| | before | after |
+|---|---|---|
+| x-a pivot clip (71 driven frames): good fits / used / negative / inliers | 24 / 4 / 27 / 84 % | 48 / 16 / 20 / 98 % |
+| x-a creep clip (62 driven frames): good fits / used / negative / inliers | 37 / 33 / 15 / 88 % | 62 / 50 / 0 / 100 % |
+
+The creep clip is not clean news: the floor fit reads a mean of 4.7 mm a frame there (0.07 m/s at scale 1; before 6.0 mm), which at the new scale is 0.15 m/s against the lab video's 0.03 to 0.05 m/s (the filter's end
+pose in the clip is 542 mm, before 336). The gyro's pitch has no bias in that clip (0.05 px a frame), so this is not the derotation: the fit at creep speed reads more than twice what the video says, while on the taped legs it
+reads 0.6 of the tape at scale 1. The two cannot both be a constant scale; the creep clip's carpet, or the lab estimate, or a fit that reads high at low speed (the filter already rides the model there) is the open question.
+A creep of 3 to 5 cm/s is 2 to 3 mm a frame, which is under the fit's remaining 5 to 7 mm sd a frame.
+
+The earlier numbers, from before #114 (the filter that believed the noisy fit; whole recording, scale 1.35 before / 2.1 after): ratios of 0.69, 0.85, 0.75, 1.06, 1.02 before, 0.95, 0.94, 0.93, 1.07, 0.95 after; chi-square 24.2 -> 4.5;
+the front end alone: per-frame forward sd 11 to 22 mm before, 5 to 7 mm after; the legs' ratios to the tape at scale 1 (front end alone, bridged) 0.52 .. 1.02 before, 0.47 .. 0.67 after (the scatter went from 0.2 to 0.08: the legs
+now say the same thing); the front end's own scale to the tape 1.38 before, 1.63 after, residual per leg rms 88 -> 62 mm; filter accepted shares 35 to 58 % before, 71 to 87 % after.
 
 ## The diagnosis
 
@@ -106,8 +129,10 @@ under a pixel except at the highest rates); the plot of the far field's vertical
 
 ## What it did to the explorer's "moving" rule (read this)
 
-`test_moving_rule` pins what the explorer's rule (the filter's speed over 0.03 m/s on 2 frames) teaches the breakaway controller on real clips. Two of its pins were the pitch noise:
-* the stall clip (the rover did not move, the head sweeps) **used to teach a false floor** (0.50 at a streak of 2, 0.55 at 4); it now teaches none (the false "moving" comes at 0.27 s and 0.40 s, inside the controller's wait). The test now asserts none.
+`test_moving_rule` pins what the explorer's rule (the filter's speed over 0.03 m/s on 2 frames) teaches the breakaway controller on real clips. Pins that moved, on top of #114's filter:
+* the stall clip (the rover did not move, the head sweeps): the filter now holds the model's speed until the good still fits raise STUCK (1.67 s, unchanged), so with the noise dips gone the false "moving" runs unbroken:
+  streak 2 and 4 hear it at 0.27 and 0.40 s (inside the controller's wait, floor taught 0, as on #114's main), streak 8 at 0.67 s (0.45) and streak 12 at 1.53 s (**0.65 where main taught nothing**, 0.14 s before STUCK). The test pins streak 12 at no more than 0.66
+  instead of 0. That is a regression of this change in the explorer rule, caused by the cleaner fit no longer breaking the model's run by chance; the way to remove it is in the filter (the still evidence earlier), not the front end.
 * the forward start at 0.35 (`real-start-035`) used to say "moving" at 0.40 s or before: that was the head's jolt at the start (the pitch-noisy fit read 0.2 m/s on the first frames); the cleaner fit says it at **0.80 s**, and the controller then teaches a floor of 0.45 instead of none
   (one step over its 0.35 asked). The test now allows 0.85 s and 0.46. The other starts (forward 0.45, the pivots, the pulses) are unchanged (0.33, 0.13, 0.13, 0.13 s). If a creep start that late matters, the rule's threshold (`move_v_mps`) or the filter's
   start-up (its speed is 0.04 to 0.1 m/s for the first 4 to 6 frames while the rover moves 5 px a frame) is the place to look; this change does not touch the explorer.
