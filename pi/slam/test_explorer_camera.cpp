@@ -470,6 +470,151 @@ void fast_open_test() {
         static_cast<double>(q.ex->stats().camera_blind_legs), 0);
 }
 
+// ---- the camera's rate (rover-bot#123, fourth part, docs/2026-12-08-camera-explore-rate.md) ----
+
+// (1) a forward look in place of a sweep after a leg driven to its end with the camera vouching: more path in the same time, no contact, and a
+// sweep still every fwd_max_in_row stations. With the camera silent (it cannot vouch) there is none.
+void fwd_look_test() {
+  double path[3] = {0, 0, 0}, t_end[3] = {0, 0, 0};
+  std::uint64_t fwd[3] = {0, 0, 0}, stations[3] = {0, 0, 0}, legs[3] = {0, 0, 0}, rolled[3] = {0, 0, 0};
+  for (int on = 0; on < 3; ++on) {
+    Run r;
+    r.cfg.leg_max_m = 0.4;
+    r.cfg.fwd_look = on >= 1;
+    r.cfg.roll_legs = on == 2;
+    r.cfg.fwd_max_in_row = 3;
+    r.cfg.max_run_s = 150;
+    r.cam = CamMode::kClear;
+    r.start();
+    int i = 0;
+    for (; i < 32000 && !r.ex->ended(); ++i) r.tick();  // 160 s
+    const ExploreStats& st = r.ex->stats();
+    t_end[on] = i * 0.005;
+    std::printf("  forward look variant %d: ended at %.0f s: %s\n", on, t_end[on], r.ex->reason());
+    path[on] = r.plant.path;
+    fwd[on] = st.fwd_stations;
+    stations[on] = st.stations;
+    legs[on] = st.legs;
+    rolled[on] = st.legs_rolled;
+    check(!r.plant.touched_wall, "forward look: no contact");
+    check(r.plant.min_wall_gap > 0.05, "forward look: never within 5 cm of a wall", r.plant.min_wall_gap, 0.05);
+  }
+  std::printf("  rolling legs: %.2f m, %llu legs, %llu stations, %llu legs carried on\n", path[2], static_cast<unsigned long long>(legs[2]),
+              static_cast<unsigned long long>(stations[2]), static_cast<unsigned long long>(rolled[2]));
+  check(rolled[0] == 0 && rolled[1] == 0, "rolling legs off: none carried on");
+  check(rolled[2] >= 3, "rolling legs on: legs were carried on from where the rover was", static_cast<double>(rolled[2]), 3);
+  check(t_end[2] < 0.85 * t_end[1] || path[2] > 1.15 * path[1], "rolling legs on: the room is done sooner, or more path, than with the forward looks alone", t_end[2],
+        t_end[1]);
+  std::printf("  forward look: off %.2f m, %llu legs, %llu stations; on %.2f m, %llu legs, %llu stations (%llu forward looks)\n", path[0],
+              static_cast<unsigned long long>(legs[0]), static_cast<unsigned long long>(stations[0]), path[1], static_cast<unsigned long long>(legs[1]),
+              static_cast<unsigned long long>(stations[1]), static_cast<unsigned long long>(fwd[1]));
+  check(fwd[0] == 0, "forward look off: none", static_cast<double>(fwd[0]), 0);
+  check(fwd[1] >= 3, "forward look on: some stations were forward looks", static_cast<double>(fwd[1]), 3);
+  check(fwd[1] < stations[1], "forward look on: and some were sweeps (one in four at the most are forward looks in a row)", static_cast<double>(fwd[1]),
+        static_cast<double>(stations[1]));
+  check(path[1] > 1.25 * path[0], "forward look on: at least a quarter more path in the same time", path[1], 1.25 * path[0]);
+  Run s;
+  s.cfg.leg_max_m = 0.4;
+  s.cfg.fwd_look = true;
+  s.cfg.max_run_s = 60;
+  s.cam = CamMode::kSilent;
+  s.start();
+  for (int i = 0; i < 12000 && !s.ex->ended(); ++i) s.tick();
+  check(s.ex->stats().fwd_stations == 0, "forward look: none when the camera cannot vouch", static_cast<double>(s.ex->stats().fwd_stations), 0);
+}
+
+// (2) a wall the map does not know that every frontier beyond it runs into: camera stops are not "no leg could be driven" (they are counted as
+// not aborted), the frontiers behind it are given up, tried once more (retry pass), and the run then ends with the reason of its own: open floor
+// the camera could not certify, counted, and not "explored".
+void uncertified_end_test() {
+  Run r;
+  r.cfg.leg_max_m = 0.5;
+  r.cfg.fwd_look = true;
+  r.cfg.retry_passes = 1;
+  r.cfg.camera_stops_abort = false;
+  r.cfg.max_run_s = 500;
+  r.plant.poles.push_back(Seg{1.6, -0.5, 1.6, 3.7});
+  r.start();
+  for (int i = 0; i < 110000 && !r.ex->ended(); ++i) r.tick();  // 550 s at most
+  const ExploreStats& st = r.ex->stats();
+  std::printf("  uncertified end: %s; %llu camera stops (%llu not aborted), %llu given up, %llu retry passes, %d frontiers left, %.2f m\n", r.ex->reason(),
+              static_cast<unsigned long long>(st.range_stops_camera), static_cast<unsigned long long>(st.camera_stops_not_aborted),
+              static_cast<unsigned long long>(st.giveups), static_cast<unsigned long long>(st.retry_passes), st.frontiers_left, r.plant.path);
+  check(r.ex->ended(), "wall behind the map: the run ended");
+  check(st.camera_stops_not_aborted >= 2, "wall behind the map: camera stops did not count as aborted legs", static_cast<double>(st.camera_stops_not_aborted), 2);
+  check(std::strstr(r.ex->reason(), "no leg could be driven") == nullptr, "wall behind the map: not 'no leg could be driven'");
+  check(st.retry_passes == 1, "wall behind the map: the given-up frontiers were tried once more", static_cast<double>(st.retry_passes), 1);
+  check(!r.plant.touched_wall, "wall behind the map: no contact");
+  // The frontiers beyond the wall are marked no-go by the stops: frontiers with no way to them are open floor, and the run is not "explored".
+  check(std::strstr(r.ex->reason(), "open floor the camera could not certify") != nullptr, "wall behind the map: ended as open floor not certified");
+  check(!r.ex->explored() && r.ex->stats().uncertified_ends == 1, "wall behind the map: not 'explored', and counted", static_cast<double>(r.ex->stats().uncertified_ends), 1);
+
+  // The same wall with the old rule (camera_stops_abort, the default): the stops count as aborted legs and none is "not aborted".
+  Run o;
+  o.cfg.leg_max_m = 0.5;
+  o.cfg.max_run_s = 200;
+  o.plant.poles.push_back(Seg{1.6, -0.5, 1.6, 3.7});
+  o.start();
+  for (int i = 0; i < 40000 && !o.ex->ended(); ++i) o.tick();
+  check(o.ex->stats().range_stops_camera >= 2 && o.ex->stats().camera_stops_not_aborted == 0,
+        "wall behind the map, camera_stops_abort: the stops are counted as aborted legs (none is 'not aborted')",
+        static_cast<double>(o.ex->stats().camera_stops_not_aborted), 0);
+
+  // A frontier the camera never settles: the map is drawn once, to 0.6 m, and does not grow (the camera sees no floor to certify), the picture
+  // says clear. The frontier at the edge is looked at three times and given up, tried once more, and the run ends saying that there is open floor
+  // it could not certify: not "explored".
+  Run u;
+  u.cfg.leg_max_m = 0.5;
+  u.cfg.retry_passes = 1;
+  u.cfg.max_run_s = 400;
+  u.cam = CamMode::kClear;
+  u.reveal = false;
+  u.world.reveal(u.plant, 0.6);
+  u.start();
+  for (int i = 0; i < 80000 && !u.ex->ended(); ++i) u.tick();
+  const ExploreStats& su = u.ex->stats();
+  std::printf("  unsettled frontier: %s; %llu given up, %llu retry passes, %d frontiers left, %.2f m\n", u.ex->reason(),
+              static_cast<unsigned long long>(su.giveups), static_cast<unsigned long long>(su.retry_passes), su.frontiers_left, u.plant.path);
+  check(u.ex->ended(), "unsettled frontier: the run ended");
+  check(su.retry_passes == 1, "unsettled frontier: looked at, hidden, tried again once", static_cast<double>(su.retry_passes), 1);
+  check(su.uncertified_ends == 1 && su.frontiers_left >= 1, "unsettled frontier: the end is counted, with the frontiers left", static_cast<double>(su.uncertified_ends), 1);
+  check(std::strstr(u.ex->reason(), "open floor the camera could not certify") != nullptr, "unsettled frontier: the reason says so");
+  check(!u.ex->explored(), "unsettled frontier: and it is not 'explored'");
+  check(!u.plant.touched_wall, "unsettled frontier: no contact");
+}
+
+// (3) a frontier farther than a sweep settles (the map is drawn to 0.9 m and does not grow): looked at from the same place, given up at the
+// look_giveup-th look; a narrow sweep for a look. Giving up at 2 looks with a 30 degree half-sweep ends the run sooner than 3 looks of 45 degrees, with
+// the same end (the frontier counted, not "explored") and no contact.
+void look_giveup_test() {
+  double t_end[2] = {0, 0};
+  std::uint64_t giveups[2] = {0, 0};
+  for (int v = 0; v < 2; ++v) {
+    Run r;
+    r.cfg.leg_max_m = 0.5;
+    r.cfg.sweep_half_deg = 45;
+    r.cfg.sweep_rate_dps = 25;
+    r.cfg.look_r_m = 0.1;  // a sweep settles only what is within 10 cm of the station: the frontier stays and is looked at again
+    r.cfg.look_giveup = v == 0 ? 3 : 2;
+    r.cfg.look_sweep_half_deg = v == 0 ? 0 : 30;
+    r.cfg.retry_passes = 0;
+    r.cfg.max_run_s = 400;
+    r.cam = CamMode::kClear;
+    r.reveal = false;
+    r.world.reveal(r.plant, 0.9);
+    r.start();
+    int i = 0;
+    for (; i < 80000 && !r.ex->ended() && r.ex->stats().giveups < 3; ++i) r.tick();  // until the third give-up
+    t_end[v] = i * 0.005;
+    giveups[v] = r.ex->stats().giveups;
+    std::printf("  look give-up %d (sweep %.0f): %llu given up by %.0f s, %llu stations\n", r.cfg.look_giveup, r.cfg.look_sweep_half_deg,
+                static_cast<unsigned long long>(giveups[v]), t_end[v], static_cast<unsigned long long>(r.ex->stats().stations));
+    check(giveups[v] >= 3, "look give-up: frontiers were given up after looks", static_cast<double>(giveups[v]), 3);
+    check(!r.plant.touched_wall, "look give-up: no contact");
+  }
+  check(t_end[1] < 0.95 * t_end[0], "look give-up: the third give-up comes sooner with 2 looks of 30 degrees than with 3 of 45", t_end[1], 0.95 * t_end[0]);
+}
+
 // ---- (b) open floor: the camera says clear ----
 
 void open_floor_test() {
@@ -612,6 +757,9 @@ int main() {
   fast_wall_test(0.30, 0.38);
   fast_wall_test(0.60, 0.30);
   fast_open_test();
+  fwd_look_test();
+  uncertified_end_test();
+  look_giveup_test();
   silent_test();
   kerb_test();
   no_evidence_test();

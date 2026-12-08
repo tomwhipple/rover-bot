@@ -81,6 +81,12 @@ class PiImuBus : public rover::bno08x::LinuxI2c {
 struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per run, grouped by meaning
   std::string url;
   std::string record;
+  int fwd_look = -1;        // --explore-fwd-look N: forward looks in a row between sweeps (camera range only; -1: the default, 0 = off; 3 is the value tried)
+  int look_giveup = -1;     // --explore-look-giveup N: a frontier is given up at the Nth look at it from the same place (-1: the default, 2; camera only)
+  int look_sweep = -1;      // --explore-look-sweep DEG: the half-sweep of a look at a frontier (-1: the default, 30; 0: the station's own; camera only)
+  int roll = -1;           // --explore-roll 0|1: carry a leg on from where the rover is, with no station (camera range only; -1: the default, 1)
+  int stop_aborts = -1;    // --explore-stop-aborts 0|1: a camera stop counts toward "no leg could be driven" (-1: the default, 1)
+  int retry_passes = -1;    // --explore-retry N: passes that forget the given-up frontiers (camera range only; -1: the default, 1)
   bool no_record = false;
   double seconds = 0;
   bool decode = true;
@@ -214,6 +220,13 @@ const char* const kUsage =
     "  --explore-path M    the run's distance limit, metres of path (default 40)\n"
     "  --explore-speed V   the cruise speed, m/s (default 0.15; the creep is 0.06)\n"
     "  --explore-leg M     the longest leg, metres (default 1.0)\n"
+    "  --explore-fwd-look N  camera range only: up to N forward looks (no sweep of the head) in a row after a leg driven to its end\n"
+    "                      with the camera vouching (default 0: always sweep; see docs/2026-12-08-camera-explore-rate.md)\n"
+    "  --explore-stop-aborts 0|1  camera range only: a camera stop counts toward \"no leg could be driven\" (default 1; 0 drove to 2 cm of a wall on the twin)\n"
+    "  --explore-roll 0|1  camera range only: a leg that is about to end and whose way goes on straight is carried on, with no station (default 0)\n"
+    "  --explore-look-giveup N  camera range only: a frontier is given up at the Nth look at it from the same place (default 2)\n"
+    "  --explore-look-sweep DEG  camera range only: the head's half-sweep when looking at a frontier the rover has faced (default 30; 0: as any station)\n"
+    "  --explore-retry N   camera range only: passes that forget the frontiers given up and try them again before the run ends (default 1)\n"
     "  --explore-first-leg DEG,M   TWIN TESTS: the first leg is M metres at DEG degrees (the map's frame), not the planner's choice\n"
     "  --explore-blind N   when the camera has lost track and does not recover, go on N legs on the wheels alone at\n"
     "                      the creep (default 0: the run ends; for the twin's blank walls, not for the real rover)\n"
@@ -405,6 +418,18 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
         if (d < 0.1 || d > 3) return false;
         o->explore_cfg.leg_max_m = d;
       }
+    } else if (a == "--explore-fwd-look" || a == "--explore-retry" || a == "--explore-stop-aborts" || a == "--explore-roll" ||
+               a == "--explore-look-giveup" || a == "--explore-look-sweep") {
+      const char* v = val();
+      double d;
+      if (v == nullptr || !to_double(v, &d) || d < 0 || d > 90) return false;
+      int* dst = &o->stop_aborts;
+      if (a == "--explore-fwd-look") dst = &o->fwd_look;
+      else if (a == "--explore-retry") dst = &o->retry_passes;
+      else if (a == "--explore-roll") dst = &o->roll;
+      else if (a == "--explore-look-giveup") dst = &o->look_giveup;
+      else if (a == "--explore-look-sweep") dst = &o->look_sweep;
+      *dst = static_cast<int>(d);
     } else if (a == "--explore-first-leg") {
       const char* v = val();
       char* end = nullptr;
@@ -686,6 +711,17 @@ int main(int argc, char** argv) {
     if (o.range_none) {
       parts.explore.config.sweep_half_deg = std::min(parts.explore.config.sweep_half_deg, 45.0);
       parts.explore.config.sweep_rate_dps = std::min(parts.explore.config.sweep_rate_dps, 25.0);
+      // The camera's rate (docs/2026-12-08-camera-explore-rate.md): forward looks between sweeps, one retry of the given-up frontiers.
+      // (the forward looks are off by default: on the twin they added path and false free and no coverage, and alone they ended 3 of 4 runs early)
+      parts.explore.config.fwd_max_in_row = o.fwd_look >= 0 ? o.fwd_look : 0;
+      parts.explore.config.fwd_look = parts.explore.config.fwd_max_in_row > 0;
+      parts.explore.config.retry_passes = o.retry_passes >= 0 ? o.retry_passes : 1;
+      // (a camera stop counts as an aborted leg by default: not counting them kept the rover driving into the corner after each stop, to 2 to 3 cm
+      // of a wall on twin seed 2 in three runs, against 28 to 31 cm with them counted)
+      parts.explore.config.camera_stops_abort = o.stop_aborts != 0;
+      parts.explore.config.roll_legs = o.roll == 1;  // off by default: on the twin's lab it carried a leg on 0 to 1 times a run (the doc)
+      parts.explore.config.look_giveup = o.look_giveup >= 1 ? o.look_giveup : 2;
+      parts.explore.config.look_sweep_half_deg = o.look_sweep >= 0 ? o.look_sweep : 30;
     }
     parts.explore.trace_path = o.explore_trace;
   }
@@ -1221,6 +1257,13 @@ int main(int argc, char** argv) {
                  static_cast<unsigned long long>(es.blocked_legs), static_cast<double>(fl[0]), static_cast<double>(fl[1]),
                  static_cast<double>(fl[2]), static_cast<double>(fl[3]), o.range_none ? "camera" : "sonar",
                  static_cast<unsigned long long>(es.range_stops_camera));
+    if (o.range_none)
+      std::fprintf(stderr,
+                   "roverslam: explore: camera rate: %llu forward looks (of %llu stations), %llu frontiers given up, %llu retry passes, %llu camera stops not "
+                   "counted as aborted legs, %llu runs ended with open floor not certified (%d frontiers)\n",
+                   static_cast<unsigned long long>(es.fwd_stations), static_cast<unsigned long long>(es.stations),
+                   static_cast<unsigned long long>(es.giveups), static_cast<unsigned long long>(es.retry_passes),
+                   static_cast<unsigned long long>(es.camera_stops_not_aborted), static_cast<unsigned long long>(es.uncertified_ends), es.frontiers_left);
     std::fprintf(stderr, "roverslam: explore: gyro: held the wheels %llu times for %.1f s in all; away %.0f %% of the wanted driving at the end\n",
                  static_cast<unsigned long long>(es.gyro_holds), es.gyro_hold_s, 100.0 * ex.gyro_away_share());
   }
@@ -1247,6 +1290,21 @@ int main(int argc, char** argv) {
       g->for_each_tile([&](int tx, int ty, const std::int8_t* cells) { ls.on_tile(tx, ty, g->tile_revision(tx, ty), cells); });
       ls.on_published(g->revision(), MapBounds());
       if (!ls.ok()) std::fprintf(stderr, "roverslam: could not write the %s layer to %s\n", layer == 0 ? "surface" : "stuck", o.map_dump.c_str());
+    }
+    if (o.range_none && !o.quiet) {
+      // What the camera certified (free, at -8 or below), what it holds back (far floor, -7 to -5: seen but not yet confirmed from nearer), walls.
+      std::uint64_t free_c = 0, held_c = 0, occ_c = 0;
+      mp.grid().for_each_tile([&](int, int, const std::int8_t* cells) {
+        for (std::size_t k = 0; k < rover::TileGrid::kTileCells; ++k) {
+          const int v = cells[k];
+          if (v <= -8) ++free_c;
+          else if (v <= -5) ++held_c;
+          else if (v >= 8) ++occ_c;
+        }
+      });
+      std::fprintf(stderr, "roverslam: map cells: %llu free (%.2f m2), %llu held back (far floor, never confirmed), %llu wall\n",
+                   static_cast<unsigned long long>(free_c), static_cast<double>(free_c) * 0.0025, static_cast<unsigned long long>(held_c),
+                   static_cast<unsigned long long>(occ_c));
     }
     if (!sink.ok()) std::fprintf(stderr, "roverslam: could not write the map to %s\n", o.map_dump.c_str());
     else if (!o.quiet) std::fprintf(stderr, "roverslam: map dump: %llu tiles, revision %llu, in %s\n", static_cast<unsigned long long>(sink.tiles_written()),
