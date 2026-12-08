@@ -375,6 +375,68 @@ void run_clips(GreyDecoder& dec) {
 
 }  // namespace
 
+// The gyro carries the heading (docs/2026-12-08-filter-heading.md). real-fast-pivots is 4.4 to 9.6 s of tape-leg4 (2026-12-07; an oscillating heading hold with
+// pivots of up to 100 degrees a second, the far field lost in the blur on several of them, one gyro gap of four frames): the filter before the rule
+// (gyro_first off) ended its heading 20 degrees from the gyro's integral over the frames the gyro delivered, because its heading was the integral of a turning
+// rate that the motor model held at its share of every frame. With the rule the two agree within a degree and a half, the camera's turns are checked
+// against the gyro and reported, and without the gyro the rule changes nothing (the heading is the camera's and the model's, as before).
+struct HeadingRun {
+  double diff_deg = 0, worst_deg = 0, filter_deg = 0, gyro_deg = 0, end_deg = 0;
+  int heading_frames = 0, dev_frames = 0, gyro_frames = 0;
+  double worst_far_dev_deg = 0;
+};
+HeadingRun heading_run(GreyDecoder* dec, bool gyro_first, bool gyro_on) {
+  HeadingRun h;
+  ReplayOptions opt;
+  opt.decoder = dec;
+  opt.threads = 2;
+  opt.core = core_config_from(rover_conf::defaults());
+  opt.core.odom.gyro_first = gyro_first;
+  if (!gyro_on) opt.core.gyro_gap_ns = 1;  // every interval is longer than the allowed gap: the gyro never delivers a frame
+  VectorSink keep;
+  const ReplayResult r = replay_recording(data_dir() + "/real-fast-pivots", opt, &keep);
+  if (!r.ok || keep.results.size() < 20) {
+    std::fprintf(stderr, "FAIL: replay of real-fast-pivots: %s\n", r.error.c_str());
+    ++failures;
+    return h;
+  }
+  double run = 0;
+  for (std::size_t i = 1; i < keep.results.size(); ++i) {
+    const FrameResult& f = keep.results[i];
+    const double dh = std::remainder(f.odom.heading - keep.results[i - 1].odom.heading, 2.0 * kPi);
+    h.filter_deg += deg(dh);
+    if (f.gyro_valid) {
+      ++h.gyro_frames;
+      h.gyro_deg += deg(f.gyro_turn_rad);
+      run += deg(dh - f.gyro_turn_rad);
+      h.worst_deg = std::max(h.worst_deg, std::fabs(run));
+    }
+    if (f.odom.gyro_heading) ++h.heading_frames;
+    if (f.odom.far_dev_valid) {
+      ++h.dev_frames;
+      h.worst_far_dev_deg = std::max(h.worst_far_dev_deg, std::fabs(deg(f.odom.far_dev_rad)));
+    }
+  }
+  h.diff_deg = run;
+  h.end_deg = deg(keep.results.back().odom.heading);
+  return h;
+}
+
+void run_heading(GreyDecoder* dec) {
+  const HeadingRun on = heading_run(dec, true, true), off = heading_run(dec, false, true);
+  std::printf("real-fast-pivots heading vs the gyro over its %d frames (gyro %+.1f deg): gyro first: filter %+.1f, difference %+.2f (worst %.2f), carried by the gyro on %d frames, camera turn checked on %d (worst %.1f deg a frame); before: filter %+.1f, difference %+.2f (worst %.2f)\n",
+              on.gyro_frames, on.gyro_deg, on.filter_deg, on.diff_deg, on.worst_deg, on.heading_frames, on.dev_frames, on.worst_far_dev_deg, off.filter_deg,
+              off.diff_deg, off.worst_deg);
+  check(std::fabs(on.diff_deg) < 1.5 && on.worst_deg < 1.5, "the heading follows the gyro's integral within 1.5 degrees over a fast pivoting clip", on.worst_deg, 1.5);
+  check(std::fabs(off.diff_deg) > 8.0, "(the filter before the rule ran 8 degrees or more from the gyro on the same clip)", off.diff_deg, 8.0);
+  check(on.heading_frames >= 50 && on.dev_frames > 10, "the gyro carried the heading on the frames it delivered and the camera's turn was checked", on.dev_frames, 10);
+  // no gyro: the same heading as before the rule (the camera and the model carry it)
+  const HeadingRun a = heading_run(dec, true, false), b = heading_run(dec, false, false);
+  std::printf("real-fast-pivots without the gyro: heading ends %+.1f deg with the rule, %+.1f before it (the gyro's integral was %+.1f)\n", a.end_deg, b.end_deg, on.gyro_deg);
+  check(a.gyro_frames == 0 && a.heading_frames == 0, "with no gyro nothing is carried by it", a.heading_frames, 0);
+  check(std::fabs(a.end_deg - b.end_deg) < 0.5, "without the gyro the heading is what it was before the rule", a.end_deg - b.end_deg, 0);
+}
+
 int main() {
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
   TjDecoder dec;
@@ -411,6 +473,7 @@ int main() {
           "the start-up line says where the scale comes from");
   }
   run_tape(&dec);
+  run_heading(&dec);
   run_x_a(dec);
   run_imu_witness(dec);
   std::puts("the shipped defaults (slam_cam_mount = level):");

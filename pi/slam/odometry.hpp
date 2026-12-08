@@ -170,6 +170,15 @@ struct OdomConfig {
 
   // The measurements' noise (see the header).
   double gyro_sigma = 2e-4, gyro_scale_sigma = 0.02;
+  // THE GYRO FIRST (docs/2026-12-08-filter-heading.md). While the gyro delivers a frame, the heading advances by the gyro's turn less the
+  // bias, whatever the motor model and the camera say (the gyro's noise and bias are far better than either; before, the heading was the
+  // integral of the filter's turning rate, which the model and the camera held at their share of every frame: 5 to 20 % of the turn
+  // lost per pivot, +18 % on floor-03, and 9 to 58 degrees in the lab rehearsals). The camera's turns are checked against the gyro's turn and
+  // reported (OdomOut::far_dev_rad, floor_dev_rad); they and the model carry the heading only where the gyro does not deliver. The bias is learned only at rest (the camera and the model cannot move it while the rover moves). false = the filter as it was.
+  // (the two flags are declared with the other bools, below, for the struct's padding)
+  // With gyro_first, the camera's turns still go into the turning rate w (as before; the position's arcs, the speed's coupling to it and the carry
+  // through a gap use w) but no longer into the heading, which is the gyro's, nor into the bias. false: they are only checked and reported (the
+  // taped legs' distances then move by up to 30 mm either way, noise of the speed's coupling to w: docs/2026-12-08-filter-heading.md).
   // The twin's front end (docs/2026-12-06-slam-odometry-twin.md): on a straight drive the far turn is good to
   // 0.3-0.5 mrad a frame and the floor fit's turn to 1.4-2.4; pivoting, the far turn loses 7-28 % of the turn
   // (the camera is off the axis: parallax) and the floor fit's turn is good to 2.4 mrad or more.
@@ -277,7 +286,9 @@ struct OdomConfig {
   int stuck_min_inliers = 25;        // STUCK's good still fit (0 = the old single-frame test)
   int stuck_mean_frames = 3;         // good frames in the mean, at least; they must be less than stuck_mean_gap_s apart
   int slip_min_inliers = 20;         // and the fit good by its own numbers (0 = any fit that passed the filter's own gate)
-  bool gain_rules = true;            // false: the filter as it was before (the gains learn in any frame, any size of step, inside gain_min..gain_max)
+  bool gyro_first = true;            // the gyro carries the heading (see "THE GYRO FIRST" above)
+  bool gyro_first_fuse = true;       // and the camera's turns still go into w (above)
+  bool gain_rules = true;          // false: the filter as it was before (the gains learn in any frame, any size of step, inside gain_min..gain_max)
   double lost_pos_sigma_m = 1.0, lost_heading_sigma_rad = 0.5;
   double max_dt_s = 1.0;             // a frame interval longer than this has its process noise scaled by dt/max_dt (never less)
 
@@ -357,6 +368,11 @@ struct OdomOut {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double meas_v = 0;        // the floor's forward motion over dt, when one was used
   double slip_ratio = 0;    // meas_v / pred_v while both are over slip_min_speed, else 0
   double stuck_s = 0;       // how long the stuck conditions have held
+  // The camera's turn over the frame (less the head's) against the gyro's (less the bias), rad, for the frames on which the gyro carried the
+  // heading and the camera offered a turn; *_dev_valid says which. Reported, not fused (OdomConfig::gyro_first).
+  double far_dev_rad = 0, floor_dev_rad = 0;
+  bool far_dev_valid = false, floor_dev_valid = false;
+  bool gyro_heading = false;  // the heading advanced by the gyro's turn on this frame
   double imu_rms = 0;       // OdomIn::imu_rms when it was valid (else 0)
   double imu_quiet_s = 0;   // how long the IMU's band has been quiet with the wheels driven (the witness's count)
   std::uint32_t flags = 0, events = 0, used = 0, gated = 0;
@@ -441,6 +457,12 @@ class OdometryFilter {
     rest_s_ = model_at_rest ? rest_s_ + dt : 0.0;
     const bool rest_locked = cfg_.rest_lock_s > 0 && rest_s_ >= cfg_.rest_lock_s && !turning_gyro;
     still_ = (in.have_prev && in.no_motion && !turning_gyro) || rest_locked;
+    // The gyro first: it carries the heading when it delivers the frame, and the bias is learned only where the body is known to be at rest.
+    gyro_heading_ = cfg_.gyro_first && in.gyro_valid && !still_;
+    bias_ok_ = !cfg_.gyro_first || (still_ && !driven_);
+    gturn_ = in.gyro_valid ? in.gyro_turn_rad : 0.0;
+    far_dev_valid_ = floor_dev_valid_ = false;
+    far_dev_ = floor_dev_ = 0;
     // "Nearly still": the front end's still flag flickers at the noise floor when the body is held (sub-mm
     // fits); a fit of under stuck_floor_speed, turning less than stuck_floor_turn, counts for the stuck test.
     // While the head pans, the floor fit (taken out of the head's turn, camera_updates) is a body measurement
@@ -490,7 +512,10 @@ class OdometryFilter {
       zero_update(kW, cfg_.zero_w_sigma, hold);
       used_ |= kMeasNoMotion;
       camera_used = true;
-      if (in.gyro_valid) gyro_update(in, dt);
+      if (in.gyro_valid) {
+        if (bias_ok_) rest_bias_update(in, dt);  // at rest the gyro's whole reading is its bias (the body's turn is nil: the zero update above)
+        else gyro_update(in, dt);
+      }
     } else {
       if (in.gyro_valid) gyro_update(in, dt);
       if (in.have_prev) camera_used = camera_updates(in, dt);
@@ -716,6 +741,7 @@ class OdometryFilter {
     double k[kOdomN];
     for (int i = 0; i < kOdomN; ++i) k[i] = a[i] / s;
     if (consider || hold_ || !learn_ok_) k[kGL] = k[kGR] = k[kDb] = 0;
+    if (!bias_ok_) k[kBias] = 0;  // the gyro's bias is learned at rest only (a moving rover's turn is not known well enough to say it)
     if (cfg_.gain_rules && dt_ > 0) {
       // Slowly: a measurement moves a gain by at most gain_step_per_s of a second, the deadband by its own.
       if (cfg_.gain_step_per_s > 0) {
@@ -762,6 +788,22 @@ class OdometryFilter {
 
   static double sq(double v) { return v * v; }
 
+  // The body is at rest (still_, the wheels not driven): its turn over the frame is nil, so the gyro's reading is the bias. The zero update on w
+  // alone (0.01 rad/s) is three times looser than the gyro's own noise, which is why the bias is measured here and not through w.
+  void rest_bias_update(const OdomIn& in, double dt) {
+    double h[kOdomN] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    h[kBias] = dt;
+    mark(kMeasGyro, update(h, in.gyro_turn_rad - x_[kBias] * dt, sq(cfg_.gyro_sigma), -1, false, false));
+  }
+
+  // A camera turn (less the head's) against the gyro's, when the gyro carries the heading: not fused, reported. True when it agrees within the
+  // gate (it counts as the camera being heard from, for VISION_LOST), else it is counted as refused.
+  bool turn_check(double cam_turn_rad, double r, double* dev, bool* valid) const {
+    *dev = cam_turn_rad - (gturn_ - x_[kBias] * dt_);
+    *valid = true;
+    return *dev * *dev <= cfg_.gate * r;
+  }
+
   // Marks a measurement used or gated (not both).
   void mark(int bit, bool applied) {
     if (applied) used_ |= static_cast<std::uint32_t>(bit);
@@ -785,7 +827,13 @@ class OdometryFilter {
       const double turn_mag = std::fmax(std::fabs(0.5 * dt * (w_prev_ + x_[kW])), std::fabs(in.floor_turn_rad));
       const double r = sq(cfg_.far_sigma) + sq(cfg_.far_parallax_per_m * std::fabs(s_pred)) +
                        sq(cfg_.far_turn_rel * turn_mag) + 0.25 * dt * dt * pw_prev_ + pan_var;
-      const bool ok = update(h, in.far_turn_rad - pc - pred, r, 3, true, false);
+      bool ok;
+      if (gyro_heading_) {
+        const bool agrees = turn_check(in.far_turn_rad - pc, r, &far_dev_, &far_dev_valid_);
+        ok = cfg_.gyro_first_fuse ? update(h, in.far_turn_rad - pc - pred, r, 3, true, false) : agrees;
+      } else {
+        ok = update(h, in.far_turn_rad - pc - pred, r, 3, true, false);
+      }
       mark(kMeasFarTurn, ok);
       used_any = used_any || ok;
     }
@@ -823,7 +871,13 @@ class OdometryFilter {
       const double turn_mag = std::fmax(std::fabs(pred), std::fabs(in.floor_turn_rad));
       const double r = sq(cfg_.floor_turn_sigma * scale) + sq(cfg_.floor_turn_rel * turn_mag) + 0.25 * dt * dt * pw_prev_ +
                        sq(cfg_.pan_turn_gain) * pan_var + sq(cfg_.pan_gain_sigma * pc);
-      const bool ok = update(h, in.floor_turn_rad - cfg_.pan_turn_gain * pc - pred, r, 2, true, false);
+      bool ok;
+      if (gyro_heading_) {
+        const bool agrees = turn_check(in.floor_turn_rad - cfg_.pan_turn_gain * pc, r, &floor_dev_, &floor_dev_valid_);
+        ok = cfg_.gyro_first_fuse ? update(h, in.floor_turn_rad - cfg_.pan_turn_gain * pc - pred, r, 2, true, false) : agrees;
+      } else {
+        ok = update(h, in.floor_turn_rad - cfg_.pan_turn_gain * pc - pred, r, 2, true, false);
+      }
       mark(kMeasFloorTurn, ok);
       used_any = used_any || ok;
     }
@@ -909,7 +963,10 @@ class OdometryFilter {
       vbar = 0.5 * (v_prev_ + x_[kV]);
       wbar = 0.5 * (w_prev_ + x_[kW]);
     }
-    const double s = vbar * dt, dth = wbar * dt;
+    const double s = vbar * dt;
+    // The gyro first: the heading advances by what the gyro measured (less its bias), not by the filter's turning rate.
+    const bool gh = gyro_heading_ && !still_;
+    const double dth = gh ? gturn_ - x_[kBias] * dt : wbar * dt;
     const double thm = x_[kTh] + 0.5 * dth;
     const double c = std::cos(thm), sn = std::sin(thm);
     x_[kX] += s * c;
@@ -925,6 +982,12 @@ class OdometryFilter {
     f[kY][kV] = half * sn;
     f[kY][kW] = s * c * 0.25 * dt * (half > 0 ? 1.0 : 0.0);
     f[kTh][kW] = half;
+    if (gh) {  // the heading depends on the gyro and its bias, not on w
+      f[kX][kW] = f[kY][kW] = f[kTh][kW] = 0.0;
+      f[kTh][kBias] = -dt;
+      f[kX][kBias] = 0.5 * s * sn * dt;
+      f[kY][kBias] = -0.5 * s * c * dt;
+    }
     double fp[kOdomN][kOdomN];
     for (int i = 0; i < kOdomN; ++i)
       for (int j = 0; j < kOdomN; ++j) {
@@ -938,6 +1001,7 @@ class OdometryFilter {
         for (int k = 0; k < kOdomN; ++k) a += fp[i][k] * f[j][k];
         p_[i][j] = p_[j][i] = a;
       }
+    if (gh) p_[kTh][kTh] += sq(cfg_.gyro_sigma) + sq(cfg_.gyro_scale_sigma * gturn_);  // what the gyro's own noise adds to the heading
     // the speed's variance, kept for the next frame's mean of the two speeds
     pv_prev_ = p_[kV][kV];
     pw_prev_ = p_[kW][kW];
@@ -985,7 +1049,11 @@ class OdometryFilter {
     // STUCK
     const bool gyro_still = !in.gyro_valid || std::fabs(in.gyro_turn_rad - x_[kBias] * dt) < cfg_.stuck_gyro_still_rad;
     bool sonar_still = true;
-    if (in.range_valid) {
+    // Only a reading inside the sonar's window can testify (the veto of a changing range): the firmware's 999 (no echo, and the whole run of a rover
+    // with no range sensor) and anything else out of window say nothing, and an unchanging range is never evidence of rest in any case: STUCK needs
+    // the camera's or the IMU's positive evidence, the range only ends it.
+    if (in.range_valid && in.range_m > cfg_.sonar_min_m && in.range_m < cfg_.sonar_max_m && in.range_prev_m > cfg_.sonar_min_m &&
+        in.range_prev_m < cfg_.sonar_max_m) {
       const double d = std::fabs(in.range_m - in.range_prev_m);
       sonar_still = d < cfg_.stuck_sonar_still_m || d > cfg_.stuck_sonar_other_m;
     }
@@ -1082,6 +1150,11 @@ class OdometryFilter {
     o->meas_v = meas_v_;
     o->slip_ratio = ratio_;
     o->stuck_s = stuck_s_;
+    o->far_dev_rad = far_dev_;
+    o->floor_dev_rad = floor_dev_;
+    o->far_dev_valid = far_dev_valid_;
+    o->floor_dev_valid = floor_dev_valid_;
+    o->gyro_heading = gyro_heading_ && !still_;
     o->imu_rms = in.imu_valid ? in.imu_rms : 0.0;
     o->imu_quiet_s = imu_quiet_s_;
     o->imu_stuck = imu_stuck_ && (flags_ & kFlagStuck) != 0;
@@ -1102,6 +1175,9 @@ class OdometryFilter {
   double pc_prev_ = 0;                // the head's turn over the frame before
   std::uint32_t flags_ = 0, events_ = 0, used_ = 0, gated_ = 0;
   double rest_s_ = 0;
+  // The gyro first (OdomConfig::gyro_first): this frame's state of it.
+  bool gyro_heading_ = false, bias_ok_ = true, far_dev_valid_ = false, floor_dev_valid_ = false;
+  double gturn_ = 0, far_dev_ = 0, floor_dev_ = 0;
   bool driven_ = false, still_ = false, nearly_still_ = false, fit_still_ = false, hold_ = false, head_moving_ = false, turning_gyro_ = false;
   double drive_s_ = 0;                // how long the wheels have been driven without a break
   double pred_v_ = 0, model_v_ = 0, meas_v_ = 0, ratio_ = 0;
