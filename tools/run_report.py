@@ -189,7 +189,8 @@ class Report:
                              ("asked_time_limit_s", "time limit asked, s"), ("asked_speed_cap_mps", "speed cap asked, m/s"), ("box", "box in force"),
                              ("time_limit_s", "time limit in force, s"), ("cruise_mps", "cruise speed, m/s"), ("map_id", "map"), ("map_dir_name", "map directory"),
                              ("end_reason", "ended"), ("end_text", "end text"), ("path_m", "path, m (the explorer's)"), ("stucks", "stucks"),
-                             ("range_stops", "range stops")):
+                             ("range_sensor", "range sensor"), ("range_stops", "range stops"),
+                             ("range_stops_camera", "range stops by the camera"), ("camera_blind_legs", "legs the camera could not vouch for")):
                 if k in self.run and self.run[k] != "":
                     self.p("  %-30s %s" % (label, self.run[k]))
         else:

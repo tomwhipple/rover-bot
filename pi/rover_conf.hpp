@@ -84,7 +84,10 @@ inline Conf defaults() {
           {"slam_map_start", "new"},         // "new": every start is a new map; "continue": go on with the newest saved map (it asserts the rover was not moved)
           // roverslam's explorer: the rectangles the rover must not drive over (pi/slam/off_limits.hpp), fenced before a run. Metres in
           // the map frame, each "x0,y0,x1,y1", ";" between them (the command line's --off-limits overrides); "" = none.
-          {"slam_off_limits", ""}};
+          {"slam_off_limits", ""},
+          // What stops the explorer (rover-bot#123): "sonar" (the ultrasonic sensor, as always) or "none" (no range sensor: the camera is it,
+          // pi/slam/camera_stop.hpp; roverslam then turns the camera's floor on and uses the measured camera, slam_cam_mount = pan).
+          {"slam_range_sensor", "sonar"}};
 }
 
 // Settings that may be negative.
@@ -97,7 +100,8 @@ inline bool is_signed_key(const std::string& key) {
 // Settings whose value is text (no whole-number check, no '#', not empty unless the default is).
 inline bool is_text_key(const std::string& key) {
   return key == "slam_stream_url" || key == "slam_imu_dev" || key == "slam_record_dir" || key == "slam_odom_profile" || key == "slam_maps_dir" ||
-         key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount" || key == "slam_off_limits";
+         key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount" || key == "slam_off_limits" ||
+         key == "slam_range_sensor";
 }
 
 inline std::string trim(const std::string& s) {
@@ -148,6 +152,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_floor_scale_permille") ok = std::stoi(val) >= 300 && std::stoi(val) <= 3000;
     if (ok && key == "slam_cam_calibrated") ok = val == "0" || val == "1";
     if (ok && key == "slam_cam_mount") ok = val == "level" || val == "pan";
+    if (ok && key == "slam_range_sensor") ok = val == "sonar" || val == "none";
     if (ok && (key == "slam_mount_axis_pitch_decideg" || key == "slam_mount_axis_roll_decideg" || key == "slam_mount_pitch_decideg" ||
                key == "slam_mount_roll_decideg"))
       ok = std::abs(std::stoi(val)) <= 300;

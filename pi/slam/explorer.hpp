@@ -75,6 +75,7 @@
 
 #include "../vision/grid.hpp"
 #include "breakaway.hpp"
+#include "camera_stop.hpp"
 #include "explore_wire.hpp"
 #include "frame_result.hpp"
 #include "grid_planner.hpp"
@@ -253,6 +254,11 @@ struct ExploreConfig {
   // No echo straight ahead (the firmware's 999 is "no range" on the bus: a wall under a desk, a soft or slanting surface) for blind_s while the
   // head is centred: the sonar cannot vouch for the way ahead, and the leg goes at the creep. 0 turns it off.
   double blind_s = 0.8;
+  // No range sensor (slam_range_sensor = none, rover-bot#123): the camera's range straight ahead (on_camera_range) is the stop, the slow-down
+  // and the "cannot vouch" rule, with camera_stop.hpp's numbers; the sonar's reading is not looked at. Off: everything above as it was.
+  bool camera_range = false;
+  CameraStopConfig camera;
+  double camera_evidence_wait_s = 10;  // no frontier and no camera frame has answered yet: wait this long, then end "no camera evidence"
   double pan_centred_deg = 12;
   double unknown_ahead_near_m = 0.15, unknown_ahead_far_m = 0.45;
   double backoff_s = 1.2;
@@ -315,7 +321,10 @@ struct ExploreStats {
   std::uint64_t gyro_holds = 0;       // times the wheels were held for the gyro (gyro_gate)
   double gyro_hold_s = 0;             // ... and the seconds spent holding them
   std::uint64_t hit_legs = 0;        // legs ended by the hit rule (moving, then still with the wheels driven)
-  std::uint64_t blind_creep_ticks = 0;  // drive ticks at the creep because the sonar had no echo ahead
+  std::uint64_t blind_creep_ticks = 0;  // drive ticks at the creep because the sonar had no echo ahead (camera mode: no frame vouched)
+  std::uint64_t range_stops_camera = 0;  // the share of range_stops that came from the camera (range_stops is the total)
+  std::uint64_t camera_blind_legs = 0;   // legs ended because the camera had not vouched for the way for camera.blind_travel_m
+  std::uint64_t camera_frames_used = 0;  // camera frames the explorer was given that the follower followed (status "used")
   std::uint64_t blocked_legs = 0;    // drive legs given up because the controller said blocked, or STUCK at the cap (a share of `stucks`)
   std::uint64_t breakaways = 0;       // drives in which the level was raised and the rover then moved (a floor was learned)
   std::int64_t plan_ns_sum = 0, plan_ns_max = 0;
@@ -391,12 +400,29 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void on_state(std::int64_t now, const BusState& s, const explore_wire::StateStatusIn& st) {
     have_state_ = true;
     state_rx_ = now;
-    have_range_ = s.have_range && s.range_cm < 390;
+    // With the camera as the range sensor the sonar's number is not looked at at all (the firmware reports 999 for good).
+    have_range_ = !cfg_.camera_range && s.have_range && s.range_cm < 390;
     range_cm_ = s.range_cm;
     if (s.have_pan) pan_applied_ = s.pan_applied_deg;
-    if (s.have_range && std::fabs(pan_applied_) <= cfg_.pan_centred_deg) echo_t_ = now;  // any valid range, a far one too: only "no range" (the firmware's 999) is blind
+    if (!cfg_.camera_range && s.have_range && std::fabs(pan_applied_) <= cfg_.pan_centred_deg) echo_t_ = now;  // any valid range, a far one too: only "no range" (the firmware's 999) is blind
     if (s.pack_v > 5) pack_v_ = s.pack_v;
     status_ = st;
+  }
+  // What the camera says straight ahead, for a frame the camera layer dealt with (the owner calls it when `in.seq` changed; mapper.hpp
+  // camera_range()). Only looked at with cfg.camera_range. A frame that the follower followed ("used") and that answered (a foot, or clear
+  // bands) vouches for the way ahead, as a sonar echo does; any other (blur while turning, no floor model, nothing in the corridor) does not.
+  void on_camera_range(std::int64_t now, const CameraRangeIn& in) {
+    if (!cfg_.camera_range) return;
+    cam_ = in;
+    cam_.status = "";  // (the pointer is not kept: `used` is)
+    cam_used_ = in.status != nullptr && std::strcmp(in.status, "used") == 0;
+    cam_rx_ = now;
+    have_cam_ = true;
+    if (cam_used_) ++stats_.camera_frames_used;
+    if (cam_used_ && in.answered) {
+      cam_vouch_pending_ = true;
+      cam_answered_ever_ = true;
+    }
   }
   void on_control_state(std::int64_t now, const explore_wire::ControlStateIn& cs) {
     have_cs_ = true;
@@ -892,6 +918,12 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     ++stats_.plans;
     if (st == GridPlanner::kNoFrontier || st == GridPlanner::kNoReachable) {
+      // With the camera as the only sensor an empty map is not an explored room: nothing has been seen yet. Wait (planning again each
+      // tick) for the camera to answer once, then end with a reason of its own.
+      if (cfg_.camera_range && !cam_answered_ever_) {
+        if (since(now, t_phase_) > cfg_.camera_evidence_wait_s) return begin_finish(now, "no camera evidence: nothing seen (no frame answered)");
+        return;
+      }
       explored_ = true;
       char b[120];
       std::snprintf(b, sizeof b, "explored: %s (%d frontiers, %d unreachable)",
@@ -931,6 +963,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       have_leg = planner_->leg(pose_.x, pose_.y, cfg_.leg_max_m, &leg) && leg.length >= 0.08;
     }
     if (have_leg) {
+      looks_in_row_ = 0;
       leg_ = leg;
       leg_sx_ = pose_.x;
       leg_sy_ = pose_.y;
@@ -941,6 +974,21 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       return;
     }
     // Already where the frontier is looked at from: face it and sweep.
+    // With the camera as the only sensor the sweep may not settle the frontier (the camera confirms floor to 0.75 m only, and a view that
+    // is not nearer does not make a cell free): the third time in a row at the same place the frontier is given up, as a repeated stop is.
+    if (cfg_.camera_range && ++looks_in_row_ >= 3 && have_target_ && n_ex_ < kMaxExhausted) {
+      Wedge w;
+      w.x = static_cast<float>(target_x_);
+      w.y = static_cast<float>(target_y_);
+      w.r = static_cast<float>(cfg_.look_r_m);
+      w.heading = 0;
+      w.half_angle = static_cast<float>(kPi);
+      exhausted_[n_ex_++] = w;
+      looks_in_row_ = 0;
+      note("explore: the camera could not settle the frontier after three looks: giving it up");
+      have_target_ = false;
+      return;
+    }
     leg_.last = true;
     leg_.length = 0;
     const double bearing = std::atan2(target_y_ - pose_.y, target_x_ - pose_.x);
@@ -1053,6 +1101,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     drive_ref_prog_ = 0;
     corridor_t_ = now;
     stop_count_ = 0;
+    cam_vouch_pending_ = false;
+    vouch_along_ = 0;
     leg_hdg_ = std::atan2(leg_.y - leg_sy_, leg_.x - leg_sx_);
     leg_len_ = std::hypot(leg_.x - leg_sx_, leg_.y - leg_sy_);
     set_cmd(0, 0, 0);
@@ -1202,7 +1252,40 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const bool have_range = centred && have_range_ && state_fresh(now);
     const double lead_cm = 100.0 * cfg_.stop_lead_s * std::max(pose_.v, 0.0);
     const double stop_cm = cfg_.stop_cm + lead_cm;
-    if (have_range && range_cm_ < stop_cm) {
+    // The camera as the range sensor: the same stop, on two different frames in a row (not two ticks of the same frame), and its way of
+    // saying "cannot vouch for the way ahead" (see the speed below).
+    bool cam_trusted = false;
+    if (cfg_.camera_range) {
+      if (cam_vouch_pending_) {
+        cam_vouch_pending_ = false;
+        echo_t_ = now;
+        vouch_along_ = along;
+      }
+      cam_trusted = centred && have_cam_ && since(now, cam_rx_) <= cfg_.camera.fresh_s && cam_used_ && foot_trusted(cfg_.camera, cam_);
+      if (have_cam_ && cam_.seq != cam_judged_seq_) {  // each frame is counted once
+        cam_judged_seq_ = cam_.seq;
+        if (centred && since(now, cam_rx_) <= cfg_.camera.fresh_s && cam_used_ && foot_trusted(cfg_.camera, cam_) &&
+            cam_.range_m < stop_range_m(cfg_.camera, pose_.v))
+          ++stop_count_;
+        else
+          stop_count_ = 0;
+      }
+      if (stop_count_ >= 2) {
+        ++stats_.range_stops;
+        ++stats_.range_stops_camera;
+        note("explore: camera range %.0f cm: stopped, backing off and marking it", cam_.range_m * 100.0);
+        mark_range();
+        phase_ = Phase::kBackoff;
+        t_phase_ = now;
+        set_cmd(0, 0, 0);
+        return;
+      }
+      if (along - vouch_along_ > cfg_.camera.blind_travel_m) {
+        ++stats_.camera_blind_legs;
+        note("explore: the camera could not vouch for the way ahead for %.0f cm: leg abandoned", cfg_.camera.blind_travel_m * 100.0);
+        return abandon_leg(now);
+      }
+    } else if (have_range && range_cm_ < stop_cm) {
       if (++stop_count_ >= 2) {
         ++stats_.range_stops;
         note("explore: range %.0f cm: stopped, backing off and marking it", range_cm_);
@@ -1228,10 +1311,16 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
 
     // Speed.
-    double v = cfg_.cruise_mps;
+    double v = cfg_.camera_range ? speed_cap(cfg_.camera, cfg_.cruise_mps) : cfg_.cruise_mps;
     bool creep = false;
-    if (have_range && range_cm_ < cfg_.slow_cm + lead_cm) creep = true;
-    if (cfg_.blind_s > 0 && centred && since(now, echo_t_) >= cfg_.blind_s) {
+    if (cfg_.camera_range) {
+      if (cam_trusted && cam_.range_m < slow_range_m(cfg_.camera, pose_.v)) creep = true;
+    } else if (have_range && range_cm_ < cfg_.slow_cm + lead_cm) {
+      creep = true;
+    }
+    // (the sonar's no-echo creep; with the camera as the sensor echo_t_ is the last frame that vouched for the way, camera.blind_s)
+    const double blind_s = cfg_.camera_range ? cfg_.camera.blind_s : cfg_.blind_s;
+    if (blind_s > 0 && centred && since(now, echo_t_) >= blind_s) {
       creep = true;
       ++stats_.blind_creep_ticks;
     }
@@ -1287,9 +1376,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
   // What the sonar stopped at: a capsule across the line, at the reading (the sonar is 0.135 m ahead of the axle).
+  // With the camera as the sensor the range is the foot's from the lens, and the lens is 0.13 m ahead of the axle.
   void mark_range() {
     const double ux = std::cos(pose_.heading), uy = std::sin(pose_.heading);
-    const double d = range_cm_ / 100.0 + 0.135 + 0.04;
+    const double d = cfg_.camera_range ? cam_.range_m + 0.13 + 0.04 : range_cm_ / 100.0 + 0.135 + 0.04;
     const double cx = pose_.x + ux * d, cy = pose_.y + uy * d;
     NoGo g;
     g.ax = static_cast<float>(cx - uy * 0.15);
@@ -1309,7 +1399,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       w.heading = 0;
       w.half_angle = static_cast<float>(kPi);
       exhausted_[n_ex_++] = w;
-      note("explore: stopped by the sonar again on the way to the same frontier: giving that frontier up");
+      note(cfg_.camera_range ? "explore: stopped by the camera again on the way to the same frontier: giving that frontier up"
+                             : "explore: stopped by the sonar again on the way to the same frontier: giving that frontier up");
     }
     have_target_ = false;
   }
@@ -1400,6 +1491,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double leg_sx_ = 0, leg_sy_ = 0, leg_hdg_ = 0, leg_len_ = 0;
   int aborted_in_row_ = 0;
   int range_in_row_ = 0;  // sonar stops since a leg was last driven to its end
+  int looks_in_row_ = 0;  // camera mode: "looking at the frontier from here" since a leg was last planned
 
   // turning
   double turn_target_ = 0;
@@ -1420,7 +1512,13 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int fast_run_ = 0;
   std::int64_t still_t_ = 0;       // since when the pose frames say the speed is under move_v_mps (0: they do not)
   double last_drive_lin_ = 0;      // the linear level of the last drive command (before the breakaway's raise)
-  std::int64_t echo_t_ = 0;        // the last State with an echo ahead (head centred)
+  std::int64_t echo_t_ = 0;        // the last State with an echo ahead (head centred); with the camera as the sensor, the last frame that vouched
+  // the camera as the range sensor (cfg_.camera_range)
+  CameraRangeIn cam_;              // the last frame it was given (its status text is not kept: cam_used_)
+  bool cam_used_ = false, have_cam_ = false, cam_vouch_pending_ = false, cam_answered_ever_ = false;
+  std::int64_t cam_rx_ = 0;
+  std::uint64_t cam_judged_seq_ = 0;  // the frame whose range was last counted toward a stop
+  double vouch_along_ = 0;         // the leg's progress (m) when a frame last vouched for the way
 
   // driving
   std::int64_t drive_ref_t_ = 0, corridor_t_ = 0, stuck_since_ = 0;

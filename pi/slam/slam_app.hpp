@@ -843,6 +843,14 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         if (map_->take_frame_change(&changed) && explore_) explore_->set_frame(changed, true);
       }
       // The explorer, if it is on, looks at the map this thread has just brought up to date.
+      // The camera's range straight ahead, when a new frame was dealt with (slam_range_sensor = none: the explorer's stop).
+      if (explore_ && !done && parts_.explore.config.camera_range) {
+        const CameraRangeIn& cr = map_->mapper().camera_range();
+        if (cr.seq != cam_range_seq_) {
+          cam_range_seq_ = cr.seq;
+          explore_->on_camera_range(boot_ns(), cr);
+        }
+      }
       if (explore_ && !done) any = explore_->step(boot_ns(), map_->mapper().grid()) || any;
       if (explore_ && keeper_) {  // the floors it has learned go into the next saved revision
         float f[4];
@@ -888,6 +896,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::unique_ptr<MapWorker> map_;
   std::unique_ptr<SpscRing<FloorJpegSlot>> floor_ring_;  // frame thread -> rs-map (null: no camera floor)
   std::unique_ptr<FloorFeed> floor_feed_;                // due() on the frame thread, the rest on rs-map
+  std::uint64_t cam_range_seq_ = 0;                      // the last camera range given to the explorer (rs-map's)
   std::unique_ptr<SpscRing<KeyFrameSlot>> keep_frames_;
   std::unique_ptr<SpscRing<KeepMsg>> keep_msgs_;
   SharedFrame shared_frame_;
