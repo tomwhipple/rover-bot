@@ -147,6 +147,46 @@ a start turns at most 10 degrees in its first second and moves 0.03 m; pivots of
 floors), overshoot at most 12 (15), at most 2 reversals, 3 tries; matched wheels hold 8 degrees on a leg and 7 on a pivot; the room run
 completes at least 5 legs with nothing stuck. The explorer's existing `test_explorer` passes unchanged.
 
+## Reversing
+
+The back-off swung the rover on the real one: 15 degrees left on one run and 9 on another, in about a second of reversing (the
+carpet, 2026-12-07). Going backward at equal levels the left wheel's greater thrust turns the rover LEFT (every reverse pulse
+turns left, above), and `backoff()` sent a plain reverse command with no steering at all. The next pivot then started from the
+wrong heading, the no-go mark was laid across a line the rover did not drive, and the pose's uncertainty grew.
+
+The back-off now holds the heading it began with, with the same kind of loop as a leg's: proportional on the heading error, damped
+on the gyro's turn rate, clamped to `max_turn_rate`. The forward gains (`kp_heading`, `kd_heading`) are used as they are: the rig
+below shows they need not differ in reverse, so there are no separate values. The trim for the weak wheel is applied with the sign
+that is right for reverse, and is used but not learned there (the back-off is too short to learn from). Why that sign: roverd's mix
+is left = linear - angular, right = linear + angular (`pi/roverd/src/protocol.cpp`), so a positive angular raises the right wheel's
+PWM. Going forward the trim is positive and turns left against the natural right turn; going backward the linear level is negative,
+`trim * linear` is negative and drives the right wheel's PWM further down -- right against the natural left turn. One formula, both
+ways. While the gyro is away the back-off holds the wheels and goes on when the gyro is back (the gyro-hold rules, as a leg's), and
+its time budget counts only the time the wheels are driven.
+
+The rig (`build/test/test_explorer_lopsided`): a first leg driven at cruise, so the trim has learned what the floor needs, then the
+back-off, triggered by a range stop or by the filter's STUCK. The heading measured is the plant's true one, not the explorer's
+estimate. "Plain" is the old behaviour reproduced in the test: the angular command zeroed where roverd mixes it.
+
+| back-off after | wheels | steering | ends off the heading it began with | distance backed |
+|---|---|---|---|---|
+| a range stop | carpet | plain (the old way) | 10.0 deg | 0.060 m |
+| a range stop | carpet | on | 0.4 deg | 0.058 m |
+| a STUCK | carpet | plain | 10.5 deg | 0.069 m |
+| a STUCK | carpet | on | 0.4 deg | 0.067 m |
+| a range stop | matched | on | 0.7 deg | 0.084 m |
+
+The 10 degrees of the plain reverse are the fault the real rover showed (9 to 15); the steered back-off ends within half a degree
+of it, and on matched wheels the trim does not swing a healthy rover (0.7 degrees). The distance backed is within 20 percent of
+the old one with the steering on (3 percent: 0.058 against 0.060 m, and 0.067 against 0.069 m after a STUCK). With the gyro away
+0.3 s in the middle of a back-off the wheels are commanded to zero through the hold (0.40 s with the resume), the back-off
+completes, and its driven time is 1.20 s -- the budget counts only the time the wheels are driven.
+
+The gate holds: a back-off after a range stop and one after a STUCK each end within 3 degrees of the heading they began with, where
+the same run with the steering switched off ends more than 6 degrees off; on matched wheels within 3 degrees; the distance backed
+within 20 percent of the old; the gyro-away case completes with the wheels held. The forward leg, start and pivot numbers above are
+unchanged by this (the shared helpers do the same arithmetic as before).
+
 ## To check on the real rover (with the owner)
 
 Floor: the carpet, battery fresh, the gyro in. Explore with the box clear. Record each run (`roverslam` recording), judge by the gyro.

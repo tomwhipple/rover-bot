@@ -25,9 +25,11 @@
 //   creep             the speed is creep_mps (0.06) when the cells ahead on the line (0.15 to 0.45 m) are not known free, while
 //                     SLIP is set, and for the last 0.25 m of a leg; every command is held at or above min_pwm (60, the
 //                     firmware's own creep PWM and above the carpet's stall) per wheel when driving
-//   STUCK             stop, back off for backoff_s (1.2) at backoff_level (0.40), mark a no-go capsule across the path
-//                     (stuck_mark_half_m 0.5 each side, 0.14 m ahead) that the planner treats as occupied for the
-//                     rest of the run, sweep, plan again; more than max_stucks (8) ends the run
+//   STUCK             stop, back off for backoff_s (1.2) at backoff_level (0.40) holding the heading it began with (the same
+//                     damped loop as a leg, the trim with the sign that is right for reverse, docs/2026-12-07-unequal-wheels.md
+//                     "Reversing"; the back-off's time counts only the time the wheels are driven), mark a no-go capsule
+//                     across the path (stuck_mark_half_m 0.5 each side, 0.14 m ahead) that the planner treats as occupied for
+//                     the rest of the run, sweep, plan again; more than max_stucks (8) ends the run
 //   map changed       every 0.2 s a leg's remaining path (the body's width, up to 1.2 m ahead) is checked against the
 //                     map as it now is: an occupied cell or a no-go in it abandons the leg (stop, sweep, plan)
 //   LOST, VISION_LOST stop and sweep; with a wall under 80 cm ahead it first backs off (1.2 s, twice at most: a
@@ -208,8 +210,10 @@ struct ExploreConfig {
   double max_cross_rad = 0.26;
   double repivot_deg = 30;     // a heading error this large stops the leg and turns again
   // The heading loop is damped on the turn rate and trimmed for unequal wheels (docs/2026-12-07-unequal-wheels.md): omega = kp * error -
-  // kd * turn rate, and an angular level of trim * (the linear level) is added for the weaker wheel. The trim starts at steer_trim0 (the
-  // real rover on carpet, 2026-12-07: the right wheel needed 0.05 at a linear level of 0.6), is learned from what the heading loop has to
+  // kd * turn rate, and an angular level of trim * (the linear level) is added for the weaker wheel. The back-off holds the heading
+  // it began with with these same gains and the same trim, with the linear level signed (the trim's sign is then right for reverse;
+  // backoff(), the record's "Reversing"). The trim starts at steer_trim0 (the real rover on carpet, 2026-12-07: the right wheel needed
+  // 0.05 at a linear level of 0.6), is learned from what the heading loop has to
   // add (an integral with time constant steer_trim_ti_s, held within +-steer_trim_max, only on a leg at cruise with the pose good), and
   // is kept from leg to leg. The filter's per-side gains are NOT used to steer: on the real rover their ratio ranged from 0.17 to 1.02 between
   // runs on the same carpet; only their mean (kept within gain_ref_ratio of gain_ref) turns a speed into a level.
@@ -1026,17 +1030,31 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // ExploreConfig::steer_trim0); `learn` lets the heading loop's own effort move the trim (see drive()).
   void drive_command(std::int64_t now, double v, double omega, bool learn) {
     const double volts_per_pwm = (std::max(pack_v_, 6.0) - cfg_.drop_v) / 255.0;
-    double gm = cfg_.gain_ref;
-    if (pose_.gain_l > 0.005 && pose_.gain_r > 0.005) gm = 0.5 * (pose_.gain_l + pose_.gain_r);
-    gm = clampd(gm, cfg_.gain_ref / cfg_.gain_ref_ratio, cfg_.gain_ref * cfg_.gain_ref_ratio);
+    const double gm = steer_gain();
     const double db = pose_.deadband > 0 ? pose_.deadband : 1.7;
     const double pwm_mean = clampd((std::max(v, 0.0) / gm + db) / volts_per_pwm, cfg_.min_pwm, cfg_.max_pwm);
     const double lin = pwm_mean / cfg_.pwm_max_firmware;
-    const double ang_loop = (omega * cfg_.track_m / 2 / (gm * volts_per_pwm)) / cfg_.pwm_max_firmware;
+    const double ang_loop = rate_level(omega);
     const double dt = std::min(trim_t_ != 0 ? since(now, trim_t_) : 0.0, 0.1);
     trim_t_ = now;
     if (learn && lin > 0.05) trim_ = clampd(trim_ + (ang_loop / lin) * dt / cfg_.steer_trim_ti_s, -cfg_.steer_trim_max, cfg_.steer_trim_max);
     set_cmd(lin, ang_loop + trim_ * lin, 0);
+  }
+
+  // The mean of the filter's two gains, clamped (ExploreConfig::steer_trim0): what both the leg's drive_command and the back-off's
+  // heading hold turn a speed or a turn rate into a level with.
+  double steer_gain() const {
+    double gm = cfg_.gain_ref;
+    if (pose_.gain_l > 0.005 && pose_.gain_r > 0.005) gm = 0.5 * (pose_.gain_l + pose_.gain_r);
+    return clampd(gm, cfg_.gain_ref / cfg_.gain_ref_ratio, cfg_.gain_ref * cfg_.gain_ref_ratio);
+  }
+
+  // The angular level a turn rate (rad/s, positive turns left) asks for, over the mean gain: the same conversion the heading loop's
+  // omega goes through in drive_command (roverd's mix turns omega into the wheels' difference, left = linear - angular,
+  // right = linear + angular).
+  double rate_level(double omega) const {
+    const double volts_per_pwm = (std::max(pack_v_, 6.0) - cfg_.drop_v) / 255.0;
+    return (omega * cfg_.track_m / 2 / (steer_gain() * volts_per_pwm)) / cfg_.pwm_max_firmware;
   }
 
   // Whether a point is inside a no-go capsule.
@@ -1244,8 +1262,28 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     have_target_ = false;
   }
 
+  // The back-off holds the heading the rover had when it began, with the same kind of loop as a leg's: proportional on the
+  // heading error, damped on the gyro's turn rate, clamped to max_turn_rate (the forward gains; the rig has not shown they need
+  // to differ in reverse). The trim for the weak wheel is applied with the sign that is right for reverse, and is not learned
+  // here (the back-off is too short to learn from). Why that sign: roverd's mix is left = linear - angular, right = linear +
+  // angular (roverd/src/protocol.cpp), so a positive angular raises the right wheel's PWM. Going forward at equal levels the
+  // left wheel's greater thrust turns the rover right, and the trim is positive: it raises the right wheel's PWM and turns
+  // left against it. Going backward both wheels are driven at the same negative level and the same greater left thrust turns
+  // the rover LEFT (the fitted plant of test_wheels.hpp and the 2026-12-07 pulses agree: every reverse pulse turns left), so
+  // the correction must push RIGHT: the right wheel's PWM must go further down, which a negative angular does. With the linear
+  // level signed, trim * linear is negative in reverse and positive forward, and the one formula holds both ways.
   void backoff(std::int64_t now) {
-    set_cmd(-cfg_.backoff_level, 0, 0);
+    // The heading held is the one at the back-off's first tick; a fresh back-off carries a fresh t_phase_ (set by whoever
+    // began it), so the capture re-arms by itself. While the gyro is away the wheels are held and t_phase_ is pushed on with
+    // the clock (gyro_gate): the rover is at rest then, and the heading is re-read at the tick the hold ends, which is the
+    // one the back-off goes on from.
+    if (bo_t_ != t_phase_) {
+      bo_t_ = t_phase_;
+      bo_hdg_ = wrap(pose_.heading);
+    }
+    const double herr = wrap(bo_hdg_ - pose_.heading);
+    const double omega = clampd(cfg_.kp_heading * herr - cfg_.kd_heading * pose_.w, -cfg_.max_turn_rate, cfg_.max_turn_rate);
+    set_cmd(-cfg_.backoff_level, rate_level(omega) + trim_ * (-cfg_.backoff_level), 0);
     if (since(now, t_phase_) >= cfg_.backoff_s) {
       set_cmd(0, 0, 0);
       if (backing_from_lost_) {  // not a leg that failed: look again from here
@@ -1324,6 +1362,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double trim_;                    // angular level per unit of linear level for the weak wheel (learned, kept from leg to leg)
   std::int64_t trim_t_ = 0;        // the last time the trim was updated
   std::int64_t drive_t0_ = 0;      // when the drive of this leg began
+  std::int64_t bo_t_ = 0;          // the back-off's t_phase_ the heading held was captured at (a fresh back-off: a fresh t_phase_)
+  double bo_hdg_ = 0;              // the heading the back-off holds (the one at its first tick, or at the gyro hold's end)
 
   // driving
   std::int64_t drive_ref_t_ = 0, corridor_t_ = 0, stuck_since_ = 0;

@@ -110,6 +110,11 @@ struct Sim {
   std::int64_t fw_apply_ms = -1, fw_last_ms = -1000000;
   int cmd_l = 0, cmd_r = 0;
   double room_x1 = 7.0, room_y1 = 5.0;
+  // what the tests of the back-off set (the other runs leave them as they are):
+  double range_cm = 390;         // the sonar's reading (390: nothing in range, as the other runs have it)
+  bool stuck_flag = false;       // the filter says STUCK
+  bool gyro_down = false;        // the pose frames say the gyro is away
+  bool plain_backoff = false;    // the old plain reverse: the angular command zeroed where roverd mixes it
 
   explicit Sim(const WheelSet& w) : plant(w) {
     noise_deg = g_noise_deg;
@@ -174,7 +179,8 @@ struct Sim {
         p.gain_l = says.gain_l;
         p.gain_r = says.gain_r;
         p.deadband = says.deadband;
-        p.gyro_valid = true;
+        p.flags = stuck_flag ? static_cast<std::uint32_t>(kFlagStuck) : 0;
+        p.gyro_valid = !gyro_down;
         ex->on_pose(now, p);
       }
       if (ms % 100 == 0) {
@@ -182,7 +188,7 @@ struct Sim {
         b.have_pan = true;
         b.pan_applied_deg = 0;
         b.have_range = true;
-        b.range_cm = 390;
+        b.range_cm = static_cast<float>(range_cm);
         b.pack_v = 12.1f;
         ew::StateStatusIn st;
         std::snprintf(st.mode, sizeof st.mode, "IDLE");
@@ -199,7 +205,10 @@ struct Sim {
         send_cs();
       }
       if (sink.t_intent == now && sink.intents > 0) {  // roverd mixes it and the serial line carries it: 15 ms
-        mix(sink.lin, sink.ang, &cmd_l, &cmd_r);
+        // plain_backoff: the back-off of before this change, the plain reverse with no steering at all (the angular command
+        // zeroed here, where roverd mixes it; the rest of the run is the explorer's own)
+        const double ang = (plain_backoff && ex->phase() == Explorer::Phase::kBackoff) ? 0.0 : sink.ang;
+        mix(sink.lin, ang, &cmd_l, &cmd_r);
         fw_apply_ms = ms + 15;
         fw_last_ms = fw_apply_ms;
         pending_l = cmd_l;
@@ -387,6 +396,85 @@ PivotResult run_pivot(const WheelSet& w, const FilterSays& says, double delta_de
   return r;
 }
 
+// ---- one back-off (docs/2026-12-07-unequal-wheels.md "Reversing") ----
+//
+// A first leg is driven at cruise (the trim learns what the floor needs), and the back-off is triggered: the sonar's reading
+// goes under stop_cm (a range stop) or the filter says STUCK. The heading measured is the plant's true one, not the pose's.
+
+struct BackoffOpts {
+  bool stuck = false;      // the trigger: the filter's STUCK, instead of a range stop
+  bool plain = false;      // the old plain reverse: the angular command zeroed at the mix (the fault this record fixes)
+  int trigger_ms = 10000;  // when the trigger is set, from the run's start (the first station's sweep takes about 7 s)
+  int gyro_gap_ms = 0;     // the gyro goes away this long, 0.5 s into the back-off (0: never)
+};
+
+struct BackoffResult {
+  bool saw = false;            // the back-off phase was seen
+  bool done = false;           // it ended (the phase left kBackoff)
+  double hdg0_deg = 0;         // the true heading when it began
+  double end_err_deg = 0;      // the heading it ended with, off the heading it began with (degrees)
+  double dist_m = 0;           // how far it backed: the straight-line distance of the back-off
+  double wall_s = 0;           // the back-off's wall time
+  bool wheels_stopped = true;  // every tick the wheels were held, the command asked for zero motion
+  double hold_s = 0;           // the time the wheels were held (the gyro away)
+};
+
+BackoffResult run_backoff(const WheelSet& w, const FilterSays& says, const BackoffOpts& o) {
+  Sim s(w);
+  s.says = says;
+  s.plain_backoff = o.plain;
+  s.cfg.first_leg_m = 1.0;
+  s.cfg.first_leg_heading_rad = 0;
+  s.hist.push_back({s.plant.x, s.plant.y, s.plant.th, 0, 0});
+  s.start();
+  BackoffResult r;
+  bool in = false;
+  double x0 = 0, y0 = 0, th0 = 0;
+  std::int64_t t0 = 0;
+  std::int64_t gap_from = -1, gap_until = -1;
+  while (!s.ex->ended() && s.ms < 60000 && !r.done) {
+    if (!r.saw && s.ms >= o.trigger_ms) {
+      if (o.stuck) s.stuck_flag = true;
+      else s.range_cm = 30;
+    }
+    // the real filter drops STUCK once the wheels are driven backward (the rover is moving again); so does this rig
+    if (s.stuck_flag && s.ex->phase() == Explorer::Phase::kBackoff) s.stuck_flag = false;
+    if (o.gyro_gap_ms > 0 && r.saw && !r.done && gap_from < 0 && s.ms - t0 >= 500) {
+      s.gyro_down = true;
+      gap_from = s.ms;
+      gap_until = s.ms + o.gyro_gap_ms;
+    }
+    if (gap_until >= 0 && s.ms >= gap_until) {
+      s.gyro_down = false;
+      gap_until = -1;
+    }
+    s.step();
+    if (s.ms % 5 != 0) continue;
+    const bool bo = s.ex->phase() == Explorer::Phase::kBackoff;
+    if (bo && !r.saw) {
+      r.saw = in = true;
+      th0 = s.plant.th;
+      x0 = s.plant.x;
+      y0 = s.plant.y;
+      t0 = s.ms;
+    }
+    if (in) {
+      if (s.ex->gyro_holding()) {
+        if (s.ex->cmd_linear() != 0.0) r.wheels_stopped = false;
+        r.hold_s += 0.005;
+      }
+      if (!bo) {
+        r.done = true;
+        r.hdg0_deg = th0 * kDeg;
+        r.end_err_deg = std::fabs(wrap(s.plant.th - th0)) * kDeg;
+        r.dist_m = std::hypot(s.plant.x - x0, s.plant.y - y0);
+        r.wall_s = static_cast<double>(s.ms - t0) / 1000.0;
+      }
+    }
+  }
+  return r;
+}
+
 void print_leg(const char* tag, const LegResult& r) {
   std::printf("  %-34s done %d %5.1f s  swing %5.1f deg (1st half %4.1f, 2nd %4.1f)  rms %4.1f  mean %+5.1f  end %+5.1f  cross max %.3f m end %.3f m  crossings %d  turn-agains %d  peak rate %5.1f dps\n",
               tag, r.done, r.seconds, r.swing_deg, r.swing_first, r.swing_second, r.rms_deg, r.mean_deg, r.end_deg, r.cross_max_m, r.cross_end_m,
@@ -399,6 +487,10 @@ void print_start(const char* tag, const LegResult& r) {
 void print_pivot(const char* tag, double delta, const PivotResult& r) {
   std::printf("  %-34s %+5.0f deg: done %d error %+5.1f overshoot %4.1f reversals %d tries %d %4.1f s peak %5.1f dps coast %4.1f\n", tag, delta, r.done,
               r.error_deg, r.overshoot_deg, r.reversals, r.tries, r.seconds, r.max_rate_dps, r.coast_deg);
+}
+void print_backoff(const char* tag, const BackoffResult& r) {
+  std::printf("  %-34s saw %d done %d  ended %4.1f deg off  backed %.3f m in %4.2f s  wheels held %d (%.2f s)\n", tag, r.saw, r.done, r.end_err_deg,
+              r.dist_m, r.wall_s, r.wheels_stopped, r.hold_s);
 }
 
 }  // namespace
@@ -535,6 +627,50 @@ int main(int argc, char** argv) {
     const PivotResult p = run_pivot(kEqual, kPrior, 90);
     print_pivot("equal wheels", 90, p);
     check(p.done && std::fabs(p.error_deg) <= 7.0 && p.overshoot_deg <= 12.0, "and a 90 degree pivot", p.error_deg, 7.0);
+  }
+  std::printf("the back-off holds its heading (docs/2026-12-07-unequal-wheels.md \"Reversing\")\n");
+  {
+    BackoffOpts o;  // the carpet: a back-off after a range stop and one after a STUCK, each with the steering on and with
+                    // the old plain reverse (the angular zeroed at the mix) -- the fault the record fixes, and the fix
+    const BackoffResult on = run_backoff(kCarpet20261207, kLearned, o);
+    print_backoff("carpet, range stop, steering on", on);
+    o.plain = true;
+    const BackoffResult off = run_backoff(kCarpet20261207, kLearned, o);
+    print_backoff("carpet, range stop, plain (the old way)", off);
+    o.plain = false;
+    o.stuck = true;
+    const BackoffResult on_s = run_backoff(kCarpet20261207, kLearned, o);
+    print_backoff("carpet, STUCK, steering on", on_s);
+    o.plain = true;
+    const BackoffResult off_s = run_backoff(kCarpet20261207, kLearned, o);
+    print_backoff("carpet, STUCK, plain (the old way)", off_s);
+    o.plain = false;
+    o.stuck = false;
+    o.gyro_gap_ms = 300;  // the gyro away 0.3 s in the middle of a back-off
+    const BackoffResult gap = run_backoff(kCarpet20261207, kLearned, o);
+    print_backoff("carpet, range stop, the gyro away 0.3 s mid-way", gap);
+    check(on.saw && on.done, "the back-off after a range stop is seen and completes", on.done, 1);
+    check(off.saw && off.done, "... and the same run with the steering off", off.done, 1);
+    check(on_s.saw && on_s.done, "the back-off after a STUCK is seen and completes", on_s.done, 1);
+    check(off_s.saw && off_s.done, "... and the same run with the steering off", off_s.done, 1);
+    check(on.end_err_deg <= 3.0, "the back-off after a range stop ends within 3 degrees of the heading it began with", on.end_err_deg, 3.0);
+    check(off.end_err_deg > 6.0, "... and the same run with the steering off ends more than 6 degrees off (the fault it fixes)", off.end_err_deg, 6.0);
+    check(on_s.end_err_deg <= 3.0, "the back-off after a STUCK ends within 3 degrees of the heading it began with", on_s.end_err_deg, 3.0);
+    check(off_s.end_err_deg > 6.0, "... and the same run with the steering off ends more than 6 degrees off", off_s.end_err_deg, 6.0);
+    check(std::fabs(on.dist_m - off.dist_m) <= 0.2 * off.dist_m, "the distance backed is within 20 percent of the old one (range stop)", on.dist_m,
+          off.dist_m);
+    check(std::fabs(on_s.dist_m - off_s.dist_m) <= 0.2 * off_s.dist_m, "the distance backed is within 20 percent of the old one (STUCK)", on_s.dist_m,
+          off_s.dist_m);
+    BackoffOpts e;  // the matched wheels: the trim must not swing a healthy rover
+    const BackoffResult em = run_backoff(kEqual, kPrior, e);
+    print_backoff("matched wheels, range stop", em);
+    check(em.saw && em.done && em.end_err_deg <= 3.0, "on matched wheels the back-off ends within 3 degrees", em.end_err_deg, 3.0);
+    check(gap.saw && gap.done, "the gyro away mid-back-off: the back-off completes", gap.done, 1);
+    check(gap.wheels_stopped, "... and the wheels are commanded to zero through the hold", 1, 0);
+    check(gap.hold_s >= 0.3, "... and they are held for the 0.3 s the gyro is away (and the resume)", gap.hold_s, 0.3);
+    // The back-off's time budget counts only the time the wheels are driven: the wall time is the budget plus the hold.
+    check(gap.wall_s >= 1.2 + 0.3 && gap.wall_s - gap.hold_s <= 1.2 + 0.05, "... and its time counts only the driven time (wall >= budget + hold)",
+          gap.wall_s - gap.hold_s, 1.2);
   }
   if (table_only) return 0;
   if (failures == 0) std::printf("test_explorer_lopsided: ok\n");
