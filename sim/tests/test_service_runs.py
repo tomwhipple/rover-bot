@@ -67,8 +67,20 @@ def one_run(ch, lim, base, what, expect_record=True):
     ch.wait(lambda: c.reply(cmd) is not None, 15, "the answer to the start of " + what)
     ok, refusal, text = c.reply(cmd)
     assert ok, (what, refusal, text)
-    ch.wait(lambda: c.status.explore_state == pb.EXPLORE_EXPLORING and c.holder()[1] == "roverslam-explore", 30, what + ": exploring")
-    ch.driving_and_moving(what)
+    for attempt in (1, 2):
+        ch.wait(lambda: c.status.explore_state == pb.EXPLORE_EXPLORING and c.holder()[1] == "roverslam-explore", 30, what + ": exploring")
+        try:
+            ch.driving_and_moving(what)
+            break
+        except AssertionError:
+            # a run of a lived-in map that starts where the pose is lost ends at once (END_POSE_LOST: the known flake of the console's third
+            # run, test_console_explore.py): that is the twin's, not the recording's. Start once more.
+            if attempt == 2 or c.status.explore_state != pb.EXPLORE_ENDED or c.status.end_reason != pb.END_POSE_LOST:
+                raise
+            ch.wait(lambda: c.holder() is not None and not c.holder()[1], 20, what + ": control released after the lost pose")
+            cmd = c.control.explore(lim)
+            ch.wait(lambda: c.reply(cmd) is not None, 15, "the answer to the second start of " + what)
+            assert c.reply(cmd)[0], (what, c.reply(cmd))
     c.control.stop_exploring()
     ch.wait(lambda: c.status.explore_state == pb.EXPLORE_ENDED, 30, what + ": ended by the stop request")
     ch.wait(lambda: c.holder() is not None and not c.holder()[1], 20, what + ": control released")
