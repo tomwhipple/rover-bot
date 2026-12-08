@@ -102,6 +102,7 @@ bool run_clip(GreyDecoder* dec, const std::string& dir, bool twin, std::vector<F
   opt.threads = 2;
   if (twin) {
     opt.core.odom = OdomConfig::twin();
+    opt.core.twin_profile = true;  // (no head pitch, no rolling shutter in the twin's gyro and frames)
     opt.core.odom.drop_floor_on_pan = drop_floor_on_pan;
     // The sweeping clips were made with a pan servo of gain 5 (sim/rover_twin.py --pan-kp): the image shows the pan
     // 40 ms after State's (far-field turn minus the pan's change: 0.40 deg rms there, 1.1 at lag 0).

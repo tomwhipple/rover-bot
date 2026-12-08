@@ -149,6 +149,13 @@ if(_have_cv)
     target_include_directories(slam-replay SYSTEM PRIVATE "${_replay_dec_inc}")
     target_link_libraries(slam-replay PRIVATE rover_cv ${_replay_dec_libs} Threads::Threads)
 
+    # slam-floor-diag: per-frame blur, brightness, band shifts and the gyro's three axes (rover-bot#42).
+    add_executable(slam-floor-diag slam_floor_diag.cpp ${_replay_dec_src})
+    target_compile_definitions(slam-floor-diag PRIVATE ${_replay_dec_defs})
+    target_compile_options(slam-floor-diag PRIVATE ${_warn})
+    target_include_directories(slam-floor-diag SYSTEM PRIVATE "${_replay_dec_inc}")
+    target_link_libraries(slam-floor-diag PRIVATE rover_cv ${_replay_dec_libs} Threads::Threads)
+
     # slam-match: the station matcher over recordings, across recordings too (pi/slam/slam_match.cpp).
     add_executable(slam-match slam_match.cpp orb_describer.cpp ${_replay_dec_src})
     target_compile_definitions(slam-match PRIVATE ${_replay_dec_defs})

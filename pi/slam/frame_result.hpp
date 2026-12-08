@@ -11,6 +11,7 @@
 
 #include "camera_model.hpp"
 #include "odometry.hpp"
+#include "rotation_source.hpp"
 
 namespace rover {
 namespace slam {
@@ -29,7 +30,7 @@ struct BandCounts {
 };
 
 // What the image alone says about one frame, compared with the frame before.
-struct TrackerOut {
+struct TrackerOut {  // NOLINT(clang-analyzer-optin.performance.Padding): grouped by meaning, one per frame
   bool have_prev = false;  // there was a frame before to track from (false for the first, and after a size change)
   // The camera was taken as mounted (CameraConfig::mounted): the floor fit and the far turn are in the head's frame, from the pan the
   // frame came with (FrameIn::pan_rad; 0 when it had none, pan_known false).
@@ -53,6 +54,18 @@ struct TrackerOut {
   double floor_quality = 0;  // 0..1: inlier share, with enough of them
   double floor_rms_px = 0;   // rms residual of the inliers, in pixels' worth
 
+  // The rotation taken out of the floor pairs before the fit (the head's pitch and roll over the frame, from the gyro or, when the gyro
+  // and the far field disagree or the gyro has no data, from the far field's vertical shift): the pitch (rad, positive when the image
+  // content moves down) and the roll (rad about the optical axis), the means over the pairs. rot_source: 0 none, 1 gyro, 2 far field.
+  int rot_source = 0;
+  double rot_pitch_rad = 0;
+  double rot_roll_rad = 0;
+  // The floor fit is waiting for the gyro to cover fit_ahead_ns after the frame's time (the rows are exposed a little later than the
+  // frame's stamp): the library calls ImageTracker::finish_fit with this ticket once it does, before the result is used.
+  bool fit_pending = false;
+  std::uint64_t fit_ticket = 0;
+  std::int64_t fit_ahead_ns = 0;
+
   // "No motion seen": at least min_kept tracks over the whole image and their median shift under
   // still_px. Independent of the camera's height and tilt.
   bool no_motion = false;
@@ -68,6 +81,10 @@ class ImageTracker {
   virtual ~ImageTracker() = default;
   // One frame, in time order. Fills out completely.
   virtual void track(const FrameIn& f, TrackerOut* out) = 0;
+  // The gyro, for a tracker that takes the head's pitch and roll out of its floor fit (not owned; null: none). Optional.
+  virtual void set_rotation(const RotationSource* /*rot*/) {}
+  // Completes a result that track() left with fit_pending (the fit that needs the gyro after the frame's time). Optional.
+  virtual void finish_fit(TrackerOut* /*out*/) {}
 };
 
 // The library's output for one frame: the tracker's, and what the body was doing meanwhile. Complete
@@ -132,6 +149,9 @@ struct CoreConfig {
   // reports is replaced by the twin's true pose, in the frame of its start, from the 0xF0 "truth" samples the twin
   // sends. It bounds what the explorer and the mapper can do with a perfect pose (docs/2026-12-06-explorer-twin.md).
   bool sim_true_pose = false;
+  // slam_odom_profile = twin: the simulated rover (a camera that is true by construction, a gyro with no head pitch and no rolling shutter): the
+  // front end does not take the head's rotation out of its floor fit there (FrontEndParams::derotate).
+  bool twin_profile = false;
 };
 
 }  // namespace slam

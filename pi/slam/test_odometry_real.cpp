@@ -123,37 +123,70 @@ Pivot pivot(const std::vector<FrameResult>& res, int sign) {
 // estimate read 0.65 and 0.65 of them; with the shipped factor it is within 50 mm (two readings' worst case) of the tape. The clips are
 // cropped (1.5 s before the drive to the stop and a little after), which moves the end by up to a few centimetres against the whole
 // recording's replay (the filter is a different run); the bound is the reading error, not the filter's repeatability.
+//
+// The floor fit with the head's pitch and roll taken out (the gyro's rotation between each point's two exposures, rover-bot#42,
+// docs/2026-12-07-floor-tracking-carpet.md) is pinned against the same fit without it, at the same scale: on these clips the fit
+// keeps 90 % or more of its pairs as inliers where the old one kept 60 to 70, and the filter takes the floor measurement on 65 to
+// 85 % of the driven frames where it took 35 to 55.
+struct TapeRun {
+  bool ok = false;
+  double end_mm = 0;
+  int driven = 0, accepted = 0;     // driven frames, and those where the filter used the floor's forward motion
+  long inliers = 0, pairs = 0;      // over the driven frames
+};
+
+TapeRun tape_replay(GreyDecoder* dec, const char* name, int scale_permille, bool derotate) {
+  TapeRun t;
+  ReplayOptions opt;
+  opt.decoder = dec;
+  opt.threads = 2;
+  rover_conf::Conf conf = rover_conf::defaults();
+  if (scale_permille > 0) conf["slam_floor_scale_permille"] = std::to_string(scale_permille);
+  opt.core = core_config_from(conf);
+  opt.front.derotate = derotate;
+  VectorSink keep;
+  const ReplayResult r = replay_recording(data_dir() + "/" + name, opt, &keep);
+  if (!r.ok || keep.results.empty()) {
+    std::fprintf(stderr, "FAIL: replay of %s: %s\n", name, r.error.c_str());
+    ++failures;
+    return t;
+  }
+  t.ok = true;
+  t.end_mm = 1000.0 * keep.results.back().odom.x;
+  for (const FrameResult& f : keep.results) {
+    if (!f.odom.driven || !f.cam.have_prev) continue;
+    ++t.driven;
+    if ((f.odom.used & 1u) != 0) ++t.accepted;
+    t.inliers += f.cam.floor_inliers;
+    t.pairs += f.cam.floor_pairs;
+  }
+  return t;
+}
+
 void run_tape(GreyDecoder* dec) {
   struct Leg {
     const char* name;
     double tape_mm;
   };
-  const Leg legs[] = {{"real-tape-leg6", 800.0}, {"real-tape-leg7", 343.0}};
+  const Leg legs[] = {{"real-tape-leg6", 800.0}, {"real-tape-leg7", 343.0}, {"real-tape-leg3", 356.0}};
   for (const Leg& leg : legs) {
-    double end_mm[2] = {0, 0};
-    for (int i = 0; i < 2; ++i) {
-      ReplayOptions opt;
-      opt.decoder = dec;
-      opt.threads = 2;
-      rover_conf::Conf conf = rover_conf::defaults();
-      if (i == 1) conf["slam_floor_scale_permille"] = "1000";  // the old configuration
-      opt.core = core_config_from(conf);
-      VectorSink keep;
-      const ReplayResult r = replay_recording(data_dir() + "/" + leg.name, opt, &keep);
-      if (!r.ok || keep.results.empty()) {
-        std::fprintf(stderr, "FAIL: replay of %s: %s\n", leg.name, r.error.c_str());
-        ++failures;
-        return;
-      }
-      end_mm[i] = 1000.0 * keep.results.back().odom.x;
-    }
-    std::printf("%-15s tape %.0f mm: shipped scale %.0f mm (%+.0f), scale 1 %.0f mm (%+.0f)\n", leg.name, leg.tape_mm, end_mm[0],
-                end_mm[0] - leg.tape_mm, end_mm[1], end_mm[1] - leg.tape_mm);
-    check(std::fabs(end_mm[0] - leg.tape_mm) <= 50.0, "the shipped configuration is within the reading error of the tape", end_mm[0], leg.tape_mm);
-    // (the wheels' gain prior of docs/2026-12-07-false-stuck.md took up part of what the scale was fitted for: scale 1 is no longer 50 mm out on the
-    // short leg, but it is still short, and further from the tape than the shipped value)
-    check(std::fabs(end_mm[1] - leg.tape_mm) > std::fabs(end_mm[0] - leg.tape_mm) && end_mm[1] < leg.tape_mm,
-          "the old configuration (scale 1) is shorter and further from the tape", end_mm[1], leg.tape_mm);
+    const TapeRun now = tape_replay(dec, leg.name, 0, true);          // the shipped configuration
+    const TapeRun one = tape_replay(dec, leg.name, 1000, true);       // the geometry as it stood (scale 1)
+    const TapeRun off = tape_replay(dec, leg.name, 0, false);         // the shipped scale on the fit without the gyro's rotation
+    if (!now.ok || !one.ok || !off.ok) return;
+    const double share_now = now.pairs > 0 ? static_cast<double>(now.inliers) / static_cast<double>(now.pairs) : 0.0;
+    const double share_off = off.pairs > 0 ? static_cast<double>(off.inliers) / static_cast<double>(off.pairs) : 0.0;
+    std::printf("%-15s tape %.0f mm: shipped %.0f mm (%+.0f), scale 1 %.0f mm (%+.0f); driven %d, floor used %d (without the rotation %d), "
+                "inliers %.0f %% (%.0f %%)\n",
+                leg.name, leg.tape_mm, now.end_mm, now.end_mm - leg.tape_mm, one.end_mm, one.end_mm - leg.tape_mm, now.driven, now.accepted,
+                off.accepted, 100.0 * share_now, 100.0 * share_off);
+    check(std::fabs(now.end_mm - leg.tape_mm) <= 50.0, "the shipped configuration is within the reading error of the tape", now.end_mm, leg.tape_mm);
+    check(std::fabs(one.end_mm - leg.tape_mm) > 50.0, "the geometry as it stood (scale 1) was not", one.end_mm, leg.tape_mm);
+    check(now.driven >= 28, "the clip has its driven frames", now.driven, 28);
+    check(share_now >= 0.85, "the fit keeps 85 % of its pairs as inliers on the carpet", share_now, 0.85);
+    check(share_now >= share_off + 0.10, "the gyro's rotation raises the inlier share by 10 points", share_now, share_off + 0.10);
+    check(static_cast<double>(now.accepted) >= 0.60 * now.driven, "the filter takes the floor on 60 % of the driven frames", now.accepted, 0.6 * now.driven);
+    check(now.accepted >= off.accepted + now.driven / 6, "and on at least a sixth of them more than without the rotation", now.accepted, off.accepted);
   }
 }
 
@@ -358,7 +391,7 @@ int main() {
     check(pc.odom.pan_turn_gain == 0.985 && pc.odom.pan_lever_fwd_m == 0.07, "the mounted camera's head constants", pc.odom.pan_turn_gain, 0.985);
   }
   {  // the floor scale: the real rover's, fitted to the taped drives; the twin's camera is true and keeps 1
-    check(std::fabs(core_config_from(rover_conf::defaults()).camera.floor_scale - 1.35) < 1e-9, "the shipped floor scale is 1.35", 0, 1.35);
+    check(std::fabs(core_config_from(rover_conf::defaults()).camera.floor_scale - 2.1) < 1e-9, "the shipped floor scale is 2.1", 0, 2.1);
     rover_conf::Conf tw = rover_conf::defaults();
     tw["slam_odom_profile"] = "twin";
     check(core_config_from(tw).camera.floor_scale == 1.0, "the twin keeps a floor scale of 1", core_config_from(tw).camera.floor_scale, 1.0);

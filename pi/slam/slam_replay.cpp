@@ -83,9 +83,21 @@ bool set_param(rover::slam::FrontEndParams* p, const std::string& kv) {
   if (eq == std::string::npos) return false;
   const std::string k = kv.substr(0, eq);
   double d = 0;
+  if (k == "shutter_t0_ms" || k == "roll_sign" || k == "pitch_scale") {  // these may be negative
+    char* end = nullptr;
+    d = std::strtod(kv.c_str() + eq + 1, &end);
+    if (end == kv.c_str() + eq + 1 || *end != '\0') return false;
+    (k == "shutter_t0_ms" ? p->shutter_t0_ms : k == "roll_sign" ? p->roll_sign : p->pitch_scale) = d;
+    return true;
+  }
   if (!to_double(kv.c_str() + eq + 1, &d)) return false;
   const int i = static_cast<int>(d);
-  if (k == "corner_min_eig") p->corner_min_eig = d;
+  if (k == "derotate") p->derotate = i != 0;
+  else if (k == "readout_ms") p->readout_ms = d;
+  else if (k == "shutter_search_ms") p->shutter_search_ms = d;
+  else if (k == "shutter_search_step_ms") p->shutter_search_step_ms = d;
+  else if (k == "far_check_px") p->far_check_px = d;
+  else if (k == "corner_min_eig") p->corner_min_eig = d;
   else if (k == "fb_px") p->fb_px = d;
   else if (k == "still_px") p->still_px = d;
   else if (k == "ransac_tol_px") p->ransac_tol_px = d;

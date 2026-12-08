@@ -1,0 +1,133 @@
+# Floor tracking on the real carpet: the head's pitch, not the texture (part of #42)
+
+The floor fit of the front end found 3 to 30 inliers on frames of the rover driving on carpet (2026-12-07, [the tape drives](2026-12-07-tape-drive.md)),
+per-frame forward values from -190 to +160 mm against about 11 mm of real motion, and the odometry filter took the floor on only 35 to 58 % of the
+driven frames. This is the diagnosis (the candidates one by one, with the numbers), the change (the gyro's pitch and roll taken out of the floor pairs
+before the fit), what it did to the five taped legs and the other recordings, and what is left. Tools: `slam-floor-diag` (new, below) and `slam-replay`
+(`--param`, which now takes the new front-end settings); the analysis scripts were throw-away and are not committed.
+
+## Result in one table
+
+The five taped legs, the filter's end distance against the tape (each reading good to about 25 mm, a leg to about 35 mm), whole recording replayed with
+`pi/rover.conf`; "before" is the shipped configuration (scale 1.35), "after" this change with its refitted scale (2.1):
+
+| leg | tape (mm) | before (mm) | ratio | after (mm) | ratio | error after (mm) |
+|---|---|---|---|---|---|---|
+| 2 | 368 | 255 | 0.69 | 348 | 0.95 | -20 |
+| 3 | 356 | 303 | 0.85 | 335 | 0.94 | -21 |
+| 5 | 432 | 322 | 0.75 | 402 | 0.93 | -30 |
+| 6 | 800 | 844 | 1.06 | 859 | 1.07 | +59 |
+| 7 | 343 | 350 | 1.02 | 327 | 0.95 | -16 |
+| all | 2299 | 2074 | 0.90 | 2271 | 0.99 | |
+
+Chi-square of the five legs against the tape (35 mm each): **24.2 before, 4.5 after**, each at its own best scale (the old fit's best was 1.35 to 1.4; the new
+fit's is flat between 1.9 and 2.2: 5.3, 4.5, 4.5, 7.2 at 1.9, 2.0, 2.1, 2.2). The per-leg errors went from -113 .. +44 mm to -30 .. +59 mm, and the three 2 s
+legs that were 53 to 113 mm short are 16 to 30 mm short. What the front end does alone (the sum of its gated frames, bridged over the driven frames by
+their mean, at scale 1, before the filter): per-frame forward sd **11 to 22 mm before, 5 to 7 mm after**; the legs' ratios to the tape 0.52 .. 1.02 before, 0.47 .. 0.67 after
+(the scatter went from 0.2 to 0.08: the legs now say the same thing); the front end's own scale to the tape (least squares over the legs) 1.38 before, 1.63 after, residual per leg rms 88 -> 62 mm,
+and the filter then needs 2.1 to end at the tape: it keeps 0.78 of the fit's distance (it kept 0.83 before, [tape-drive](2026-12-07-tape-drive.md) (b)).
+
+| | before | after |
+|---|---|---|
+| inliers of the pairs, driven frames of the five legs | 61 to 77 % | 92 to 98 % |
+| driven frames the filter took the floor on | 35 to 58 % | 71 to 87 % |
+| floor fit's turn against the gyro's, rms per frame | 0.37 to 0.80 deg | 0.20 to 0.39 deg |
+| correlation of the floor fit's turn with the gyro's | -0.08 to 0.91 | 0.58 to 0.96 |
+| front end, mira, 2 threads | 0.56 ms a frame | 0.57 ms (the fit stage 9 us -> 11 us, total +0.02 ms at most): on the Pi (the repo's ratios, 8 to 13 times mira) about +0.2 ms on its 4.3 ms replay and 8 ms live |
+
+## The diagnosis
+
+Replays of the recordings (`slam-replay`, the per-frame CSV) and `slam-floor-diag` (below) over the five legs, `floor-02`, `-05-straight` and `starts-fwd-rev-01`.
+
+**What the signal is.** At 15 fps and 11 mm a frame the floor in the band (rows 166 to 233 of the 243-row half-size image, 0.47 to 1.17 m ahead in the level model)
+moves **0.4 to 2.6 px a frame** (`f h / x^2` per metre: 0.4 px at the top of the band, 2.6 at the bottom), and by the phase correlation of the picture itself 0.2 to
+0.6 px a frame in the middle of the band (leg 2, 3, 5, 6, 7). The head, meanwhile, pitches and rolls as the rover drives.
+
+**Candidates, with the evidence:**
+
+1. **The head's pitch (the cause).** The gyro's x axis is the camera's pitch: over the driven frames the far field's vertical shift (phase correlation of
+   the rows above the horizon) correlates with the gyro's x integral at 0.83 to 0.99 (legs 2, 3, 6, 7 and `starts-fwd-rev-01`), with a slope of 5.0 to 6.6 px a degree
+   (f x pi/180 = 5.5 expected; with the gyro's window 10 ms early), a yaw cross term of -0.05 to -0.3 px a degree of z (leg 7: -1.2), and a residual of 0.25 to 0.40 px rms. The pitch moves **0.45 to 0.7 deg rms a frame, 2.5 to 3.8 px of image
+   motion, up to 8 px** (leg 5 has a gyro spike of 9 and 14 degrees on two frames that the picture does not show: the far-field check below catches it).
+   The floor fit models forward, sideways and turn, not pitch; a pitch of 1 px is 4 to 26 mm of "forward" over the band (it is not a translation: the metres
+   per pixel grow with the square of the range), so the fit cannot be rigid: the RANSAC keeps 3 to 30 inliers of 20 to 40 pairs and its forward value is +-60 to 190 mm.
+   The tracker did its job: 96 to 100 % of the points were followed forward and back, 71 to 81 % kept after the check and the one-a-cell rule, on the frames where the fit
+   then kept 4 to 24. That the pitch is the cause is shown by the effect of taking it out: the same pairs, the same tracker, the inliers go to 92 to 98 % of the pairs.
+2. **Rolling shutter (secondary, found on the way).** The gyro's window that best explains each band's vertical shift moves later with the row:
+   -10 ms for the far band (row 58), 0 to +5 ms for rows 178 and 201, +10 to +15 ms for row 222, against the frame's stamp. The 15 fps stream reads out the 1296 x 972 mode in
+   about 16 ms (fitted, without the tape: the inlier share and the fit's rms over the five legs and two floor recordings are best at a readout of 16 ms and a first-row offset of -14 ms; readouts of 8 and 24 ms
+   and offsets of -22 and -30 ms are worse, a readout of 33 ms by 2 points of inliers and a third more forward noise; the distance against the tape went from chi-square 24 to 5 on the step from 33 to 16 ms, so this is a
+   sensitive number and the one to check on the rover). Without the row time the gyro's pitch over a frame has an error of the pitch rate (10 to 30 deg/s) times the offset.
+3. **Motion blur.** The picture's sharpness (mean Scharr gradient of the floor band, full size) while driving is 0.6 to 1.1 of the still frames' (legs 2, 3, 5, 6, 7: 0.61, 0.78, 0.89, 0.78, 0.74),
+   and it falls with the angular rate, not with the speed: the correlation of sharpness with the angular rate is -0.54, -0.51, -0.05, -0.26, -0.11 on the five legs (pooled -0.16; the
+   legs with the heading hold swinging at 20 deg/s are the blurred ones). Forward blur is small: 0.2 m/s in a 10 ms exposure is 0.47 px at the bottom of the band and 0.08 px at the top;
+   in 33 ms, 1.6 and 0.25 px. **Exposure is not in the recordings**: `rovercam` starts `rpicam-vid` with auto-exposure and reads only the sensor timestamp from its per-frame
+   metadata; a mean brightness of 175 to 190 of 255 says the scene is bright, not what the shutter was. Blur is real (a quarter to a half of the sharpness at the highest turn rates)
+   and it is not what starves the fit: the inliers rise to 92 to 98 % on the same frames without any change to the images.
+4. **The carpet's texture at the tracked scale.** Faint (a mean gradient of 1 to 3 grey levels a pixel at full size in the band), but enough: 22 to 40 points a frame, 96 to 100 % tracked. With the pitch taken out
+   the inliers do not depend on the corner threshold (min-eigenvalue 2.5, 5, 10: 97.7, 97.6, 97.7 % of the pairs), the Lucas-Kanade window (11, 15, 21, 31: 96.7 to 97.6 %) or the band (floor gap 24, 34, 44, 54
+   rows: 96.9, 97.4, 97.6, 95.8 %; the fit's rms falls from 0.24 to 0.19 px going farther, and the share of driven frames the filter accepts is 72, 73, 78 and 66 %).
+5. **The search range.** A floor point moves 0.4 to 2.6 px a frame plus the pitch (up to 8 px) and the turn (the legs with the heading hold: up to 10 px): the pyramid (3 levels, 21 px windows)
+   reaches about 70 px. Not limiting; the tracks are there.
+6. **The region of the image.** The near floor is the better signal per pixel and the far floor the worse; with the pitch out the band's position moves the accepted share by 10 points and not the inliers.
+   The band is left where it was (a nearer band would also see the rover's own shadow and the caster).
+7. **Vibration and the gate.** Vibration is the pitch above (the head's rocking at the stick-slip of the wheels). The gate (12 inliers, quality 0.3) was refusing frames because the fit was bad; with the fit
+   good, 71 to 87 % of the driven frames pass it where 35 to 58 % did. It is not changed.
+
+The frames (written to `build/png/` of the working tree, looked at): `tape-leg6` frame 90 (driven: 4 inliers of 19, forward -172 mm in the old fit) shows the carpet as an almost featureless pale
+surface, the wall's foot (the skirting, the bin, the board's bin) at row 166 of 243, which is where the floor band begins; the floor band at full size, still against driving, looks the same to the eye (the blur is
+under a pixel except at the highest rates); the plot of the far field's vertical shift against the gyro's pitch over the drive follows frame for frame, +-3 px, peaks of 8.
+
+## The change
+
+* **The head's pitch and roll are taken out of the floor pairs before the fit** (`pi/slam/front_end.hpp`, `fit_floor`). The gyro's three axes are kept as a running integral (`GyroTrack3` in `body_inputs.hpp`,
+  behind `RotationSource`, `rotation_source.hpp`; no allocation); each tracked floor point's two exposures are at `frame stamp + shutter_t0_ms + readout_ms x row / height`
+  (-14 ms and 16 ms), the rotation between them is the difference of the integral at the two times, and the image motion it makes at the point (pitch: content down by `f p (1 + y^2)`; roll about the optical axis
+  with the IMU's y axis) is subtracted from where the point is now before the pair goes to the metres. The rover's turn is left to the fit as before (it is modelled, and the odometry's measurement model has the turn and the lens's
+  lever arm in it).
+* **Checked against the picture.** The gyro's pitch is compared with the far field's vertical shift on the frame (the far band's median); if they differ by more than `far_check_px` (1.5 px) the gyro is not believed
+  for that frame and the far field's shift is taken as the pitch (`rot_source` 2; 1 when the gyro's is used, 0 when neither is there). The gyro's window is also moved by up to 6 ms (steps of 2) toward the
+  far field's pitch, which is the frame-to-frame jitter of the camera's stamp against the gyro's clock (inliers 95.3, 96.2, 96.8, 97.2 % with a search of 0, 4, 8, 12 ms, measured with the first readout of 33 ms).
+* **The fit waits for the gyro.** The rows are exposed after the frame's stamp, so the gyro must have a sample past it. `Core` keeps the result (it already holds results for the State after it) until the gyro covers the
+  frame's time plus 10 ms (the last row's exposure and the window's search; or has been silent for 0.3 s, or the inputs have moved on by the 60 ms wait): `TrackerOut::fit_pending`, `ImageTracker::finish_fit`. Results are the same live and in replay (the lookups use the
+  samples around the times asked, like the other body inputs). Latency of a result: up to 10 ms more (the gyro's 100 Hz).
+* **Not used** with the mounted camera (`slam_cam_mount = pan`: its poses carry the pan's pitch and roll and the stall clip's STUCK came a second later with both) and not in the twin profile (`CoreConfig::twin_profile`; the twin has no head pitch and no
+  rolling shutter, and the twin tests are unchanged).
+* **The scale is refitted: `slam_floor_scale_permille` 1350 -> 2100.** With the noise out the raw metres are about half what the geometry says: the camera looks up (2 to 5 degrees by the earlier measurements, [measured camera](2026-12-07-measured-camera.md)), the floor in the band is farther than the level model puts it, and the
+  fit's metres were being filled by the pitch's noise. The least-squares scale of the five legs is flat from 1.9 to 2.2 (chi-square 5.3, 4.5, 4.5, 7.2), 2.1 is the middle, +-0.2. The physical alternative reads the same legs without a factor: **a tilt of 4.7 degrees up** (`slam_cam_tilt_decideg = -47`,
+  the camera measured on 2026-12-06 from vertical lines, not fitted here) with `--param floor_gap_px=18` (the same rows of the picture) gives 0.97, 0.94, 0.91, 1.12, 1.08 of the tape, chi-square 9.7 (tilts of 3.0 and 3.8 degrees read worse, 29 and 78, measured with the first readout of 33 ms: the filter's end moves by a few cm with the smallest change). It is not made the default:
+  the tilt is also read by the far field's turn, the floor follower and the station matcher, which it would change.
+* The STUCK rule's "not moving" speed scales with the factor as before (`slam_config.hpp`).
+* Tests: `test_front_end` (a pitch of 3 px with 20 mm ahead: +88 mm without the gyro, +16 mm with it; a gyro the far field contradicts is not believed), `test_inputs` (`GyroTrack3`: interpolation, gaps, restarts, the wrapped ring, a time that went back),
+  `test_odometry_real` (the clips of legs 6, 7 and the new `real-tape-leg3`: within 50 mm of the tape, at least 85 % of the pairs inliers and at least 10 points more than without the rotation, the filter taking the floor on 60 % of the driven frames and at least a sixth of them more than without it),
+  and `test_moving_rule` (below). `pi/slam/testdata/real-tape-leg3` (1.5 MB, from 2.9 s to 7.2 s of the recording, `slam-cut`) is the 2 s leg with the heading hold swinging at 20 deg/s.
+* `slam-floor-diag DIR OUT.csv [--dump N,M --dumpdir D]`: per frame, the sharpness of the floor's bands, the mean and sd of grey, the shift of the far field and three floor sub-bands against the frame before by phase correlation,
+  and the gyro's three axes over the frame's interval at offsets from -40 to +80 ms. `slam-replay --param` takes `derotate`, `shutter_t0_ms`, `readout_ms`, `pitch_scale`, `roll_sign`, `far_check_px`, `shutter_search_ms`; its CSV has `rot_source`, `rot_pitch_deg`, `rot_roll_deg` at the end of the row.
+
+## What it did to the explorer's "moving" rule (read this)
+
+`test_moving_rule` pins what the explorer's rule (the filter's speed over 0.03 m/s on 2 frames) teaches the breakaway controller on real clips. Two of its pins were the pitch noise:
+* the stall clip (the rover did not move, the head sweeps) **used to teach a false floor** (0.50 at a streak of 2, 0.55 at 4); it now teaches none (the false "moving" comes at 0.27 s and 0.40 s, inside the controller's wait). The test now asserts none.
+* the forward start at 0.35 (`real-start-035`) used to say "moving" at 0.40 s or before: that was the head's jolt at the start (the pitch-noisy fit read 0.2 m/s on the first frames); the cleaner fit says it at **0.80 s**, and the controller then teaches a floor of 0.45 instead of none
+  (one step over its 0.35 asked). The test now allows 0.85 s and 0.46. The other starts (forward 0.45, the pivots, the pulses) are unchanged (0.33, 0.13, 0.13, 0.13 s). If a creep start that late matters, the rule's threshold (`move_v_mps`) or the filter's
+  start-up (its speed is 0.04 to 0.1 m/s for the first 4 to 6 frames while the rover moves 5 px a frame) is the place to look; this change does not touch the explorer.
+
+## What remains
+
+* **The filter still keeps only 0.78 of the fit's distance** (the front end alone needs a scale of 1.63 to read the tape, the filter's end 2.1): the start-up speed of
+  its motor model and its gains learned on the noisy frames. The measurement is now clean enough (5 to 7 mm sd a frame) to retune the weights; not done here.
+* **Per-frame forward sd is still 5 to 7 mm on a signal of 11 to 13**, mostly the pitch's remainder (the gyro's time against the camera's, 2 to 6 ms of jitter between frames, rolling shutter) and the yaw's rolling-shutter skew across the band, not modelled.
+* **The scale, 2.1 +-0.2, is one factor again**: a camera looking up, the height and the focal length cannot be told apart by these legs (the tilt of 4.7 degrees reads them equally well, above). One 4 s leg against four 2 s ones; legs 2, 3, 5, 7 are 16 to 30 mm short and leg 6 is 59 long.
+* The mounted camera does not get the derotation; with the head's axis tilted the gyro's x and z axes mix into the camera's pitch (cross terms of 0 to 5 % of the yaw rate; the pooled regression gave -0.1 px per degree of z).
+* Exposure is unknown (above). Full-size frames for the floor band would double the signal in pixels (0.5 to 1 px a frame at half size); the decode and tracking cost has not been measured on the Pi.
+* floor-05-straight's gyro has a rest bias of 1.7 deg/s on x (the other recordings 0.00): the far-field check takes over on those frames; a bias estimate while still (the far field is exact then) would let the gyro's pitch be used there too.
+
+## What to try on the rover
+
+1. **Record the exposure.** `rovercam` can ask `rpicam-vid` for ExposureTime and AnalogueGain in the per-frame metadata it already writes (`--metadata-format txt`) and keep them in the recording's meta: one line of parsing, so that the blur above can be put against the shutter. (Not done here: it needs the rover.)
+2. **Fix the shutter, if the metadata says it is long** (`rpicam-vid --shutter 8000 --gain 8` or so at the room's light; the picture is bright enough: mean grey 175 to 190): the blur at the highest turn rates is the one part of the diagnosis the software cannot remove. Look at `slam-floor-diag`'s sharpness ratio after it (0.6 to 0.9 now).
+3. **A strip of tape** (or any contrasty line) laid across the carpet 0.5 to 1 m ahead of the start: a feature the floor band can track at a known distance gives the scale of the fit directly, per leg, without the tape's reading error: drive straight at it and read when it crosses the band's rows.
+4. **The camera's tilt and height with the board** (the tape-drive record's "a better measurement"): with 4.7 degrees up measured by the board at two distances the tilt route above can replace the factor.
+5. **Check the gyro against the picture on the rover**: `slam-floor-diag` of a drive, `far_dy` against `gx_o-10` (their regression slope should be 5.5 and the offset -10 ms); a slope far from 5.5 means the IMU's x axis is not the camera's.
+
+The numbers above come from `slam-replay` over the recordings in `~/rover-data/recordings` (`tape-leg2, 3, 5, 6, 7`, `floor-02 .. 06`, `starts-fwd-rev-01`) with `pi/rover.conf`, the truth from `~/rover-data/tape/2026-12-07/truth.md`.

@@ -114,6 +114,7 @@ int main() {
     opt.decoder = &dec;
     opt.threads = 2;
     opt.core.odom = OdomConfig::twin();
+    opt.core.twin_profile = true;
     opt.core.camera.height_m = 0.267;
     opt.core.camera.calibrated = true;
     MapConfig mc = map_config_from(opt.core);

@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "odometry.hpp"
+#include "rotation_source.hpp"
 #include "state_decode.hpp"
 
 namespace rover {
@@ -143,6 +144,96 @@ class GyroIntegrator {
   double sign_ = 1.0;
   std::int64_t gap_ns_ = 50000000;
   double min_cover_ = 0.9;
+};
+
+// The gyro's three axes as a running integral (the rotation the sensor has turned through since the first sample), asked about by
+// time: the rotation between two times is the difference of two lookups, each interpolated between the samples around its time. A
+// stretch between two samples longer than gap_ns, or with a restart in it, adds nothing and starts a new "piece"; a question
+// across two pieces has no answer. Like the others it answers from the samples around the time asked (the one after it too), so
+// the answer does not depend on how many later samples have come in. Rates are taken as the sensor reports them (rad/s about
+// its own x, y, z: no sign applied).
+class GyroTrack3 : public RotationSource {
+ public:
+  explicit GyroTrack3(std::size_t capacity = 512) : ring_(capacity), restarts_(16) {}
+
+  void configure(std::int64_t gap_ns) { gap_ns_ = gap_ns; }
+
+  void add_sample(std::int64_t t_ns, double wx, double wy, double wz) {
+    Sample s;
+    s.w[0] = wx;
+    s.w[1] = wy;
+    s.w[2] = wz;
+    if (ring_.size() > 0) {
+      const std::int64_t tl = ring_.last_time();
+      if (t_ns < tl) {
+        ring_.push(t_ns, s);  // refused, and counted, by the ring
+        return;
+      }
+      const Sample& l = ring_.value(ring_.size() - 1);
+      if (t_ns - tl > gap_ns_ || restart_between(tl, t_ns)) {
+        for (int k = 0; k < 3; ++k) s.c[k] = l.c[k];
+        s.piece = l.piece + 1;
+      } else {
+        const double dt = static_cast<double>(t_ns - tl) * 1e-9;
+        for (int k = 0; k < 3; ++k) s.c[k] = l.c[k] + 0.5 * (l.w[k] + s.w[k]) * dt;
+        s.piece = l.piece;
+      }
+    }
+    ring_.push(t_ns, s);
+  }
+  void add_restart(std::int64_t t_ns) { restarts_.push(t_ns, 0); }
+
+  bool covers(std::int64_t t_ns) const override { return ring_.size() > 0 && ring_.last_time() >= t_ns; }
+  bool alive(std::int64_t t_ns) const override { return ring_.size() > 0 && ring_.last_time() >= t_ns - 300000000; }
+
+  bool rotation_between(std::int64_t t0_ns, std::int64_t t1_ns, double out[3]) const override {
+    double c0[3], c1[3];
+    std::uint32_t p0, p1;
+    if (!at(t0_ns, c0, &p0) || !at(t1_ns, c1, &p1) || p0 != p1) return false;
+    for (int k = 0; k < 3; ++k) out[k] = c1[k] - c0[k];
+    return true;
+  }
+
+ private:
+  struct Sample {
+    double w[3] = {0, 0, 0};  // rad/s
+    double c[3] = {0, 0, 0};  // rad, the running integral
+    std::uint32_t piece = 0;
+  };
+
+  // The integral at a time, interpolated between the two samples around it; false before the first sample or after the last.
+  bool at(std::int64_t t_ns, double c[3], std::uint32_t* piece) const {
+    const long i = ring_.at_or_before(t_ns);
+    if (i < 0) return false;
+    const std::size_t k = static_cast<std::size_t>(i);
+    const Sample& a = ring_.value(k);
+    const std::int64_t ta = ring_.time(k);
+    if (ta == t_ns || k + 1 >= ring_.size()) {
+      if (ta != t_ns) return false;  // newer than the newest sample: not known yet
+      for (int j = 0; j < 3; ++j) c[j] = a.c[j];
+      *piece = a.piece;
+      return true;
+    }
+    const Sample& b = ring_.value(k + 1);
+    const std::int64_t tb = ring_.time(k + 1);
+    if (b.piece != a.piece) return false;  // inside a gap
+    const double f = tb > ta ? static_cast<double>(t_ns - ta) / static_cast<double>(tb - ta) : 0.0;
+    for (int j = 0; j < 3; ++j) c[j] = a.c[j] + (b.c[j] - a.c[j]) * f;
+    *piece = a.piece;
+    return true;
+  }
+
+  bool restart_between(std::int64_t a, std::int64_t b) const {
+    for (std::size_t k = 0; k < restarts_.size(); ++k) {
+      const std::int64_t t = restarts_.time(k);
+      if (t > a && t <= b) return true;
+    }
+    return false;
+  }
+
+  TimeRing<Sample> ring_;
+  TimeRing<int> restarts_;
+  std::int64_t gap_ns_ = 50000000;
 };
 
 // The State and Intent messages by time.

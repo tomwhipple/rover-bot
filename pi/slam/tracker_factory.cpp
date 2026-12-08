@@ -7,7 +7,9 @@ namespace slam {
 
 std::unique_ptr<ImageTracker> make_cv_tracker(const CoreConfig& core, int cv_threads, ClockFn clock, int width, int height) {
   cv::setNumThreads(cv_threads);
-  auto tracker = std::make_unique<CvTracker>(core.camera, FrontEndParams(), width, height);
+  FrontEndParams front;
+  if (core.twin_profile) front.derotate = false;  // the twin's gyro has no head pitch and no rolling shutter
+  auto tracker = std::make_unique<CvTracker>(core.camera, front, width, height);
   tracker->set_clock(clock);
   return tracker;
 }
