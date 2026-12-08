@@ -119,6 +119,7 @@ grep -Fq '"image": "rover-cross:test sha256:feedface"' "$t/prefix/share/rover/de
 grep -Fq '"rover_dirty": false' "$t/prefix/share/rover/deployed.json" || fail "first deploy: dirty flag"
 grep -Fqx 'ROVER_DESCRIPTION_COMMIT=1111111' "$t/prefix/share/rover/deployed.env" || fail "first deploy: description commit"
 [ -e "$t/rover.conf" ] || fail "first deploy: rover.conf not installed"
+cmp -s "$pi/pi/rover.conf" "$t/prefix/share/rover/rover.conf.shipped" || fail "first deploy: the shipped settings copy is not installed beside the record"
 [ -d "$t/var/lib/rover/maps" ] || fail "first deploy: the saved-maps directory was not made"
 grep -Fqx "robot:robot $t/var/lib/rover/maps" "$t/chown.log" || fail "first deploy: the saved-maps directory is not given to robot"
 printf 'x' > "$t/var/lib/rover/maps/keep"
@@ -360,7 +361,7 @@ cmdword='(^|[;&|`(]|then|do|else)[[:space:]]*(sudo[[:space:]]+)?(g\+\+|c\+\+|gcc
 mkprog rover v1; mkprog rovercam v1; mkprog imu_dump v1; mkprog roverd v1; mkprog roverslam v1; manifest
 deploy
 expect_rc 0 "deploy for deployed.sh"
-status() { rc=0; env PREFIX="$t/prefix" sh pi/deployed.sh > "$t/out" 2>&1 || rc=$?; }
+status() { rc=0; env PREFIX="$t/prefix" CONF="$t/rover.conf" sh pi/deployed.sh > "$t/out" 2>&1 || rc=$?; }
 status
 expect_rc 0 "deployed"
 for p in rover rovercam imu_dump roverd roverslam; do has "$p: commit 1111111 (clean)" "deployed names the commit of $p"; done
@@ -378,6 +379,75 @@ rm -f "$t/prefix/share/rover/manifest"
 status
 expect_rc 1 "no manifest on the Pi"
 has "no manifest" "deployed"
+
+# --- pi/deployed.sh's settings section: the rover's file against the shipped copy the deploy keeps ---
+# The world above ended with the manifest and imu_dump removed; put them back, as a deploy would.
+mkprog rover v1; mkprog rovercam v1; mkprog imu_dump v1; mkprog roverd v1; mkprog roverslam v1; manifest
+deploy
+expect_rc 0 "settings: a deploy for the settings tests"
+# the deploy installs the shipped copy and leaves an existing installed file untouched, however
+# many times it deploys again
+cp "$t/rover.conf" "$t/rover.conf.orig"
+printf 'edited by hand\nstream_fps = 10\n' > "$t/rover.conf"
+cp "$t/rover.conf" "$t/rover.conf.edited"
+deploy
+expect_rc 0 "settings: a deploy with the rover's own file"
+cmp -s "$t/rover.conf.edited" "$t/rover.conf" || fail "settings: the deploy rewrote the rover's file"
+cmp -s "$pi/pi/rover.conf" "$t/prefix/share/rover/rover.conf.shipped" || fail "settings: the shipped copy is not the repo's"
+lacks "installed $t/rover.conf" "settings: the rover's file is never named as installed"
+deploy
+expect_rc 0 "settings: a second deploy with the same file"
+cmp -s "$t/rover.conf.edited" "$t/rover.conf" || fail "settings: a second deploy rewrote the rover's file"
+# each kind of line, for a file made to show it, and the summary's three counts: spaces and a
+# trailing comment around a value, a value containing '=' and ';', a key the shipped file has only
+# as a commented default, a key it knows nowhere, and keys the installed file lacks
+cat > "$t/rover.conf" <<'EOS'
+# the rover's file, with the awkward bits the programs read the same way here
+  camera_rotation = 0  # trailing comment; differs from the shipped 180
+stream_fps = 10  # differs
+slam_imu_hz = 120
+slam_stream_url = http://127.0.0.1:8080/mast.mjpg?x=1;y=2
+slam_off_limits = 1.2,-0.5,2.0,0.4;-0.3,0.8,0.5,1.5
+typo_key = 1
+# drive_trim = 7
+EOS
+status
+expect_rc 0 "settings: the report does not change the exit status"
+has "settings: camera_rotation = 0 (shipped: 180)" "settings: a value that differs from the shipped file"
+has "settings: stream_fps = 10 (shipped: 15)" "settings: spaces and a trailing comment are read as the programs read them"
+has "settings: slam_imu_hz = 120 (shipped default: 100)" "settings: a key the shipped file has only as a commented default"
+has "settings: slam_stream_url = http://127.0.0.1:8080/mast.mjpg?x=1;y=2 (shipped default: http://127.0.0.1:8080/mast.mjpg)" "settings: a value containing = and ;"
+has "settings: typo_key is not a setting the shipped file knows (a typo, or one that was removed): the programs ignore it" "settings: a key the shipped file knows nowhere"
+has "settings: snap_width is not in the installed file: the program's default applies (shipped: 1296)" "settings: a key the installed file lacks"
+has "settings: 4 differ from the shipped file, 1 unknown, 9 not in the installed file" "settings: the summary's three counts"
+lacks "drive_trim" "settings: a key commented in both files is not reported"
+lacks "slam_off_limits" "settings: a key active against an equal commented default is not reported"
+# the matching case: the repo's own file, as the first deploy left it
+cp "$t/rover.conf.orig" "$t/rover.conf"
+status
+expect_rc 0 "settings: the matching file"
+has "settings: $t/rover.conf matches the shipped file" "settings: the matching case"
+lacks "differ from the shipped file" "settings: the matching case says only that"
+# a key set twice: the last one wins, as the programs read it (pi/rover_conf.hpp), and the report says so
+printf 'stream_fps = 15\nstream_fps = 10\n' > "$t/rover.conf"
+status
+has "settings: stream_fps is set twice in the installed file" "settings: the key set twice is said"
+has "settings: stream_fps = 10 (shipped: 15)" "settings: the last of the two wins"
+# no shipped copy: a Pi deployed before this change; the next deploy brings it
+rm -f "$t/prefix/share/rover/rover.conf.shipped"
+status
+expect_rc 0 "settings: no shipped copy"
+has "settings: no shipped copy at $t/prefix/share/rover/rover.conf.shipped yet (a Pi deployed before this change): the next make deploy brings it" "settings: no shipped copy is said"
+deploy
+expect_rc 0 "settings: the next deploy brings the shipped copy"
+cmp -s "$pi/pi/rover.conf" "$t/prefix/share/rover/rover.conf.shipped" || fail "settings: the deploy did not bring the shipped copy"
+has "installed $t/prefix/share/rover/rover.conf.shipped" "settings: the deploy says it installed the shipped copy"
+# no installed file
+rm -f "$t/rover.conf"
+status
+expect_rc 0 "settings: no installed file"
+has "settings: no installed file at $t/rover.conf: the programs use their built-in defaults" "settings: the missing installed file is said"
+cp "$t/rover.conf.orig" "$t/rover.conf"
 
 # --- make slam-record steps the roverslam service aside and puts it back, however the recording ends ---
 # ssh is a stand-in that runs the remote command here; so are sudo and systemctl (above); SLAM_BIN is a stub

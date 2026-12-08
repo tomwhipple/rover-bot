@@ -26,7 +26,7 @@ deploy-dry-run: ## print what `make deploy` would run, run nothing (no docker, n
 pull-maps: ## copy roverslam's saved maps from PI_HOST (/var/lib/rover/maps) to ~/rover-data/maps/<map_id>/ with rsync over ssh, newest KEEP (default 20) revisions each (MAP_ID=x: one map; tools/pull_maps.sh)
 	@sh tools/pull_maps.sh $(PI_HOST):/var/lib/rover/maps
 
-deployed: ## what PI_HOST runs: each program's commit and whether the installed file matches the manifest, the image, the record, roverd's version and arguments, the firmware's hello, the services (roverd, rovercam, roverslam with its restarts and last journal lines), the clock
+deployed: ## what PI_HOST runs: each program's commit and whether the installed file matches the manifest, how /etc/rover.conf differs from the shipped settings copy, the image, the record, roverd's version and arguments, the firmware's hello, the services (roverd, rovercam, roverslam with its restarts and last journal lines), the clock
 	@ssh $(PI_HOST) 'PREFIX=$(PI_PREFIX) sh -s' < pi/deployed.sh || true
 	@ssh $(PI_HOST) 'cat $(PI_PREFIX)/share/rover/deployed.json 2>/dev/null || echo "no deployed record"; \
 	  $(PI_PREFIX)/bin/roverd --version; \
