@@ -117,6 +117,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   bool explore_exit = false;
   std::string explore_trace;
   ExploreConfig explore_cfg;
+  std::string off_limits_text;  // the off-limits rectangles as they were given (--off-limits, else slam_off_limits): the start says them
   // TWIN ONLY: the twin's simulated gyro (and, with --sim-true-pose, its true pose) from a file the twin appends to.
   // Refused unless the odometry profile is the twin's (slam_odom_profile = twin) and there is no real IMU.
   std::string sim_sensors;
@@ -177,6 +178,12 @@ const char* const kUsage =
     "                      Stop ends it at once. Needs the bus and the map. THE ROVER MOVES: a person must be there.\n"
     "  --explore-box X0,Y0,X1,Y1   the area, metres in the map frame (origin where the rover started, x ahead, y left;\n"
     "                      default -3,-3,3,3): nothing outside it is planned, and the rover keeps 0.1 m inside its edge\n"
+    "  --off-limits TEXT   rectangles in the map frame the rover must not drive over (cables under a desk, a loose board): each\n"
+    "                      x0,y0,x1,y1 in metres, the rectangles separated by ';', for example 1.2,-0.5,2.0,0.4;-0.3,0.8,0.5,1.5.\n"
+    "                      The corners go in either order (x0 > x1 is swapped into order), each side is at least 0.02 m, at most\n"
+    "                      64 rectangles, and the text may end with ';'. Default slam_off_limits (empty: none). Paths, goals and\n"
+    "                      legs keep the planner's clearance (0.18 m) from them; started inside one, the rover leaves by the\n"
+    "                      shortest way out and keeps out from then on\n"
     "  --explore-time S    the run's time limit (default 600)\n"
     "  --explore-path M    the run's distance limit, metres of path (default 40)\n"
     "  --explore-speed V   the cruise speed, m/s (default 0.15; the creep is 0.06)\n"
@@ -215,6 +222,18 @@ bool to_us(const char* s, std::uint32_t* us) {
   return true;
 }
 
+// The off-limits rectangles from their text (roverslam's --off-limits and the setting slam_off_limits: the same list, read the same
+// way). A malformed value is a start-up error that names the option or the key, reported as --explore-box's are: the usage, exit 2.
+bool read_off_limits(const char* text, const char* from, Options* o) {
+  char why[200];
+  if (parse_off_limits(text, &o->explore_cfg.off_limits, why, sizeof why)) {
+    o->off_limits_text = text;
+    return true;
+  }
+  std::fprintf(stderr, "roverslam: %s = %s: %s\n", from, text, why);
+  return false;
+}
+
 // Fills o from the arguments over the settings in conf; false (a usage error) when an argument is
 // wrong.
 bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
@@ -229,6 +248,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->http_port = std::stoi(conf.at("slam_http_port"));
   o->keyframe_host = conf.at("slam_keyframe_host");
   o->continue_map = conf.at("slam_map_start") == "continue";
+  if (!read_off_limits(conf.at("slam_off_limits").c_str(), "slam_off_limits", o)) return false;
   std::uint32_t all_us = 0;
   to_us(conf.at("slam_imu_hz").c_str(), &all_us);
   o->grv_us = o->gyro_us = o->accel_us = all_us;
@@ -316,6 +336,9 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       o->explore_cfg.box_y0 = b[1];
       o->explore_cfg.box_x1 = b[2];
       o->explore_cfg.box_y1 = b[3];
+    } else if (a == "--off-limits") {
+      const char* v = val();
+      if (v == nullptr || !read_off_limits(v, "--off-limits", o)) return false;
     } else if (a == "--explore-time" || a == "--explore-path" || a == "--explore-speed" || a == "--explore-leg") {
       const char* v = val();
       double d;
@@ -974,6 +997,10 @@ int main(int argc, char** argv) {
                  frontend_on ? "on" : "off");
     if (frontend_on) std::fprintf(stderr, "roverslam: front end: %s, %d OpenCV threads\n", geometry_text(parts.core.camera).c_str(), o.cv_threads);
   }
+  // The rectangles the rover keeps out of this run, as they were given (they hold whether or not the explorer is on).
+  if (o.explore_cfg.off_limits.size() > 0)
+    std::fprintf(stderr, "roverslam: off limits: %zu rectangle%s the rover keeps out of, as given: %s\n", o.explore_cfg.off_limits.size(),
+                 o.explore_cfg.off_limits.size() == 1 ? "" : "s", o.off_limits_text.c_str());
 
   // Wait for the end: a signal, the time, or a recording that failed.
   const std::int64_t t_end = o.seconds > 0 ? t_start + static_cast<std::int64_t>(o.seconds * 1e9) : 0;

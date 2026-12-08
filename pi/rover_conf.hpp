@@ -71,7 +71,10 @@ inline Conf defaults() {
           {"slam_maps_dir", "/var/lib/rover/maps"},  // the saved maps (deploy makes it); an empty --maps-dir saves nothing
           {"slam_http_port", "8081"},        // the keyframes' JPEGs over HTTP (GET /keyframes/<id>.jpg); 0 = off
           {"slam_keyframe_host", ""},        // the host in each keyframe's URL; "" = <this machine's name>.local
-          {"slam_map_start", "new"}};        // "new": every start is a new map; "continue": go on with the newest saved map (it asserts the rover was not moved)
+          {"slam_map_start", "new"},         // "new": every start is a new map; "continue": go on with the newest saved map (it asserts the rover was not moved)
+          // roverslam's explorer: the rectangles the rover must not drive over (pi/slam/off_limits.hpp), fenced before a run. Metres in
+          // the map frame, each "x0,y0,x1,y1", ";" between them (the command line's --off-limits overrides); "" = none.
+          {"slam_off_limits", ""}};
 }
 
 // Settings that may be negative.
@@ -84,7 +87,7 @@ inline bool is_signed_key(const std::string& key) {
 // Settings whose value is text (no whole-number check, no '#', not empty unless the default is).
 inline bool is_text_key(const std::string& key) {
   return key == "slam_stream_url" || key == "slam_imu_dev" || key == "slam_record_dir" || key == "slam_odom_profile" || key == "slam_maps_dir" ||
-         key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount";
+         key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount" || key == "slam_off_limits";
 }
 
 inline std::string trim(const std::string& s) {
@@ -119,6 +122,9 @@ inline Conf read(const char* prog) {
     bool ok = conf.count(key) && !digits.empty() && val.size() <= 5 &&
               digits.find_first_not_of("0123456789") == std::string::npos;
     if (conf.count(key) && is_text_key(key)) ok = !val.empty() && val.size() <= 200;
+    // slam_off_limits is the one text setting that may be written empty (none), and a list of rectangles (at most 64 of four numbers:
+    // under 3000 characters), so longer than the others. Its form is not read here: roverslam alone uses it, and says what is wrong.
+    if (conf.count(key) && key == "slam_off_limits") ok = val.size() <= 4096;
     if (ok && key == "slam_odom_profile") ok = val == "rover" || val == "twin";
     if (ok && key == "slam_imu_addr") ok = std::stoi(val) >= 8 && std::stoi(val) <= 119 && std::stoi(val) != 104;
     if (ok && key == "slam_imu_hz") ok = std::stoi(val) <= 1000;

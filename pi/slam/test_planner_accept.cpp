@@ -8,6 +8,11 @@
 // of the rectangle; the goal cell, its total cost and its frontier's size; the path (starts at the rover, ends at the
 // goal, each step allowed, its costs add up to the goal's); the leg (the furthest path cell within the stated length that
 // a straight line over driven-through cells reaches); and that plan() and leg() allocate nothing.
+//
+// The off-limits rectangles (set_off_limits, off_limits.hpp) are cases made by hand: a fence across the way is gone round with no path cell
+// inside the grown rectangle, a goal inside one is refused, a start inside one leaves by the shortest way and keeps out, and with no
+// rectangle the plan is the same as without the feature. The random cases also run once more, on the same worlds, with the feature on
+// and an empty list, against the same reference (which knows nothing of rectangles).
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -477,9 +482,10 @@ void paint(TileGrid& g, World& w, CellRect r, Rng& rng) {
   for (int k = 0; k < rng.uni(0, 25); ++k) put(g, w, rng.uni(r.min_cx, r.max_cx), rng.uni(r.min_cy, r.max_cy), rng.uni(-30, 30));
 }
 
-void random_cases(int n, std::uint64_t seed) {
+void random_cases(int n, std::uint64_t seed, const OffLimits* off_limits = nullptr) {
   Rng rng{std::mt19937_64(seed)};
   GridPlanner pl(48, 48, 4096, 4096);
+  pl.set_off_limits(off_limits);  // none by default: the planner without the off-limits feature
   for (int i = 0; i < n; ++i) {
     Case c;
     TileGrid grid(0.05f, 64);
@@ -637,13 +643,272 @@ void hand_cases() {
   }
 }
 
+// ---- off-limits rectangles (set_off_limits): the operator's, fenced before the run ----
+
+// The distance from a point to a rectangle.
+double rect_dist(double x, double y, double x0, double y0, double x1, double y1) {
+  const double dx = std::max(std::max(x0 - x, 0.0), x - x1), dy = std::max(std::max(y0 - y, 0.0), y - y1);
+  return std::sqrt(dx * dx + dy * dy);
+}
+
+// A path's cells as (cy + 2000) * 10000 + (cx + 2000), and back (the cells are within +-2000 here).
+int path_cx(int c) { return c % 10000 - 2000; }
+int path_cy(int c) { return c / 10000 - 2000; }
+
+void off_limits_cases() {
+  GridPlanner pl(80, 80, 4096, 4096);
+  const PlanParams p;
+  const double clear = p.body_radius_m + p.margin_m;  // the planner's clearance: what the rectangles are grown by
+  CellRect r;
+  r.min_cx = -10;
+  r.min_cy = -25;
+  r.max_cx = 60;
+  r.max_cy = 40;
+  // A corridor: free from x -0.5 to 2.0 m and 2.5 m wide (y -1.25 to 1.25 m), walled west, above and below, unknown to the east: one
+  // frontier, straight ahead of the rover at (0.025, 0.025), the column x = 2.0 m. A doorway in the top wall, x 0.4 to 0.85 m, makes
+  // a second one at the rectangle's top edge.
+  const auto corridor = [](TileGrid& g, World& w, bool doorway) {
+    room(g, w, -10, -25, 40, 25, -30);
+    room(g, w, -11, -26, -11, 40, 30);
+    room(g, w, -10, 26, 60, 40, 30);
+    room(g, w, -10, -26, 60, -26, 30);
+    if (doorway) room(g, w, 8, 26, 16, 40, -30);
+  };
+  // What a plan holds, to compare one with another.
+  struct Plan {
+    GridPlanner::Status status = GridPlanner::kOk;
+    int gx = 0, gy = 0, cells = 0, unreachable = 0, frontiers = 0;
+    std::int32_t cost = 0;
+    std::vector<int> path;            // the path's cells, from the rover
+    std::vector<std::int32_t> costs;  // the cost of every cell of the rectangle
+    Leg leg;
+    bool has_leg = false;
+  };
+  const auto snap = [&](TileGrid& g, double sx, double sy, Plan* out) {
+    out->status = pl.plan(g, r, sx, sy, p, nullptr, 0, nullptr, 0);
+    out->frontiers = pl.frontiers();
+    out->unreachable = pl.frontiers_unreachable();
+    if (out->status != GridPlanner::kOk) return;
+    out->gx = pl.goal_cx();
+    out->gy = pl.goal_cy();
+    out->cells = pl.goal_frontier().cells;
+    out->cost = pl.goal_cost();
+    out->path.clear();
+    for (std::size_t k = 0; k < pl.path_size(); ++k) {
+      int x, y;
+      pl.path_cell(k, &x, &y);
+      out->path.push_back((y + 2000) * 10000 + x + 2000);
+    }
+    out->costs.clear();
+    for (int y = r.min_cy; y <= r.max_cy; ++y)
+      for (int x = r.min_cx; x <= r.max_cx; ++x) out->costs.push_back(pl.cost_at(x, y));
+    out->has_leg = pl.leg(sx, sy, 1.0, &out->leg);
+  };
+  const auto same = [](const Plan& a, const Plan& b) {
+    return a.status == b.status && a.gx == b.gx && a.gy == b.gy && a.cells == b.cells && a.unreachable == b.unreachable &&
+           a.frontiers == b.frontiers && a.cost == b.cost && a.path == b.path && a.costs == b.costs && a.has_leg == b.has_leg &&
+           (!a.has_leg || (a.leg.x == b.leg.x && a.leg.y == b.leg.y && a.leg.last == b.leg.last));
+  };
+  // Whether the centre of a cell is within `margin` of a rectangle (the rectangle grown by that margin).
+  const auto in_zone = [](const OffLimits& off, int x, int y, double margin) { return off.near((x + 0.5) * kCell, (y + 0.5) * kCell, margin); };
+  const auto cell_of_path = [](int c, int* x, int* y) {
+    *x = path_cx(c);
+    *y = path_cy(c);
+  };
+
+  OffLimits none;                          // the feature on, no rectangle
+  OffLimits fence;                         // across the corridor's middle: the shortest path to the frontier crosses it
+  fence.add(0.6, -0.5, 1.0, 0.5);
+  OffLimits far_away;                      // one inside the top wall: no cell the rover could drive on is in its clearance
+  far_away.add(0.0, 1.5, 0.3, 1.8);
+  OffLimits east_fenced;                   // the frontier's own cells, with all they could be looked at from
+  east_fenced.add(1.6, -1.0, 2.2, 1.0);
+  OffLimits doorway_fenced = east_fenced;  // ... and the doorway stopped up short of its frontier
+  doorway_fenced.add(0.35, 1.3, 0.85, 1.7);
+  OffLimits spot;                          // the one the rover stands on
+  spot.add(-0.2, -0.3, 0.4, 0.3);
+  {  // without the feature; with it and no rectangle; with one far from the way: the same plan, cell for cell
+    TileGrid g(0.05f, 64);
+    World w;
+    corridor(g, w, false);
+    Plan plain, empty, far;
+    pl.set_off_limits(nullptr);
+    snap(g, 0.025, 0.025, &plain);
+    check(plain.status == GridPlanner::kOk && plain.gx == 39 && plain.gy == 0 && plain.has_leg, "off limits: the plain plan goes straight to the frontier",
+          plain.gx, 39);
+    pl.set_off_limits(&none);
+    snap(g, 0.025, 0.025, &empty);
+    check(same(plain, empty), "off limits: with no rectangle the plan is the same as without the feature");
+    pl.set_off_limits(&far_away);
+    snap(g, 0.025, 0.025, &far);
+    check(same(plain, far), "off limits: a rectangle that covers no drivable cell changes nothing");
+    // and that path crosses the fence
+    int crossed = 0;
+    for (int c : plain.path) {
+      int x, y;
+      cell_of_path(c, &x, &y);
+      if (rect_dist((x + 0.5) * kCell, (y + 0.5) * kCell, 0.6, -0.5, 1.0, 0.5) == 0.0) ++crossed;
+    }
+    check(crossed == 8, "off limits: the shortest path crosses the fence", crossed, 8);
+  }
+  {  // a fence across the way: the path goes round it, and no path cell lies inside the grown rectangle
+    TileGrid g(0.05f, 64);
+    World w;
+    corridor(g, w, false);
+    Plan plain, round;
+    pl.set_off_limits(nullptr);
+    snap(g, 0.025, 0.025, &plain);
+    pl.set_off_limits(&fence);
+    snap(g, 0.025, 0.025, &round);
+    check(round.status == GridPlanner::kOk, "off limits: a fence across the way: a plan", round.status, GridPlanner::kOk);
+    if (round.status != GridPlanner::kOk) return;
+    check(round.cells == plain.cells && round.gy >= -2 && round.gy <= 2, "off limits: the same frontier, from the same place", round.gy, plain.gy);
+    check(round.cost > plain.cost + 50, "off limits: going round costs more than the straight way", round.cost, plain.cost);
+    bool outside = true, passes_in_front = false;
+    int lowest_in_front = 1000;
+    for (int c : round.path) {
+      int x, y;
+      cell_of_path(c, &x, &y);
+      if (in_zone(fence, x, y, clear)) outside = false;
+      if (x >= 12 && x <= 19) {  // in front of the fence: the path passes above it, clearance and all
+        passes_in_front = true;
+        lowest_in_front = std::min(lowest_in_front, y);
+      }
+    }
+    check(outside, "off limits: no path cell lies inside the grown rectangle");
+    check(passes_in_front && lowest_in_front >= 14, "off limits: the path goes round the fence", lowest_in_front, 14);
+    check(!pl.passable_at(15, 0) && pl.cost_at(15, 0) == GridPlanner::kInf, "off limits: a cell inside is not reachable", pl.cost_at(15, 0), 0);
+    check(!pl.passable_at(15, 13) && !pl.passable_at(15, -10) && pl.passable_at(15, 14), "off limits: the clearance is the planner's, 0.18 m");
+    check(round.has_leg && !fence.segment_near(0.025, 0.025, round.leg.x, round.leg.y, clear - 0.05),
+          "off limits: the first leg's line keeps clear of the fence");
+    pl.set_off_limits(&none);
+    Plan back;
+    snap(g, 0.025, 0.025, &back);
+    check(same(plain, back), "off limits: the list taken away, the plain plan again");
+  }
+  {  // a goal inside the grown rectangle is not reachable
+    TileGrid g(0.05f, 64);
+    World w;
+    corridor(g, w, true);
+    Plan open, fenced, both;
+    pl.set_off_limits(nullptr);
+    snap(g, 0.025, 0.025, &open);
+    check(open.status == GridPlanner::kOk && open.gy == 0 && open.frontiers == 2 && open.unreachable == 0, "off limits: two frontiers, the nearer one chosen",
+          open.frontiers, 2);
+    // the frontier and every cell to look at it from are inside: it counts as unreachable, and the other frontier is chosen
+    pl.set_off_limits(&east_fenced);
+    snap(g, 0.025, 0.025, &fenced);
+    check(fenced.status == GridPlanner::kOk && fenced.gy >= 26 && fenced.cells == 9 && fenced.frontiers == 2 && fenced.unreachable == 1,
+          "off limits: a frontier fenced in is not gone for, the other one is", fenced.unreachable, 1);
+    bool outside = fenced.status == GridPlanner::kOk;
+    for (int c : fenced.path) {
+      int x, y;
+      cell_of_path(c, &x, &y);
+      if (in_zone(east_fenced, x, y, clear)) outside = false;
+    }
+    check(outside, "off limits: the path to the other frontier keeps out of the grown rectangle");
+    // the doorway's frontier is outside the grown rectangle, but every cell its path could come by is inside: refused too
+    pl.set_off_limits(&doorway_fenced);
+    snap(g, 0.025, 0.025, &both);
+    check(both.status == GridPlanner::kNoReachable && both.frontiers == 2 && both.unreachable == 2, "off limits: a goal inside the grown rectangle is refused",
+          both.status, GridPlanner::kNoReachable);
+    // and the corridor's one frontier alone, fenced in: nothing to go for
+    TileGrid g2(0.05f, 64);
+    World w2;
+    corridor(g2, w2, false);
+    Plan only;
+    pl.set_off_limits(&east_fenced);
+    snap(g2, 0.025, 0.025, &only);
+    check(only.status == GridPlanner::kNoReachable && only.frontiers == 1 && only.unreachable == 1, "off limits: the only frontier, fenced in: nothing to go for",
+          only.status, GridPlanner::kNoReachable);
+  }
+  {  // a frontier that curves past a fence: its cell nearest its middle is inside the clearance, its middle is not. It is still
+     // gone for, from a cell outside the clearance (dropping it would end a run with a frontier left to see)
+    TileGrid g(0.05f, 64);
+    World w;
+    corridor(g, w, false);
+    room(g, w, 20, -10, 30, 10, 0);  // a block of floor not seen yet, in the middle of the corridor: a ring of frontier cells about it
+    OffLimits west_side;
+    west_side.add(0.85, -0.3, 1.05, 0.3);  // over the ring's west side
+    pl.set_off_limits(&west_side);
+    Plan ring;
+    snap(g, 0.025, 0.025, &ring);
+    // the ring has 64 cells; the cell nearest its middle, (19, 0), is in the fence and its middle, (25, 0), is clear of it
+    check(ring.status == GridPlanner::kOk && ring.cells == 64 && ring.unreachable == 0 && ring.frontiers == 2,
+          "off limits: a frontier curving past a fence is still gone for", ring.cells, 64);
+    bool outside = ring.status == GridPlanner::kOk;
+    for (int c : ring.path) {
+      int x, y;
+      cell_of_path(c, &x, &y);
+      if (in_zone(west_side, x, y, clear)) outside = false;
+    }
+    check(outside, "off limits: ... from a cell outside the clearance, by a path that keeps out of it");
+  }
+  {  // started on a fenced spot: it leaves by the shortest way, and from then on no path cell is inside the clearance again
+    TileGrid g(0.05f, 64);
+    World w;
+    corridor(g, w, false);
+    pl.set_off_limits(&spot);
+    Plan out;
+    snap(g, 0.025, 0.025, &out);
+    check(out.status == GridPlanner::kOk && in_zone(spot, 0, 0, 0.0), "off limits: a start inside a rectangle: a plan", out.status, GridPlanner::kOk);
+    if (out.status != GridPlanner::kOk) return;
+    std::size_t k0 = 0;  // the first path cell outside the grown rectangle
+    while (k0 < out.path.size()) {
+      int x, y;
+      cell_of_path(out.path[k0], &x, &y);
+      if (!in_zone(spot, x, y, clear)) break;
+      ++k0;
+    }
+    check(k0 >= 2 && k0 <= 10, "off limits: it leaves by the shortest way (the first cell outside comes within ten steps)", static_cast<long long>(k0), 10);
+    bool stayed_out = k0 < out.path.size();
+    for (std::size_t k = k0; stayed_out && k < out.path.size(); ++k) {
+      int x, y;
+      cell_of_path(out.path[k], &x, &y);
+      if (in_zone(spot, x, y, clear)) stayed_out = false;
+    }
+    check(stayed_out, "off limits: once out, the path keeps out of the grown rectangle");
+    check(out.gx == 39 && out.gy == 0, "off limits: and goes on to the frontier", out.gy, 0);
+    check(out.has_leg && !spot.near(out.leg.x, out.leg.y, clear), "off limits: the first leg ends outside the clearance");
+  }
+  {  // started in the clearance of a fence, beside it: out of the clearance the same way, and never back in
+    TileGrid g(0.05f, 64);
+    World w;
+    corridor(g, w, false);
+    pl.set_off_limits(&fence);
+    Plan out;
+    snap(g, 0.8, -0.6, &out);  // 0.1 m below the fence's south edge
+    check(out.status == GridPlanner::kOk, "off limits: a start in the clearance: a plan", out.status, GridPlanner::kOk);
+    if (out.status != GridPlanner::kOk) return;
+    std::size_t k0 = 0;
+    while (k0 < out.path.size()) {
+      int x, y;
+      cell_of_path(out.path[k0], &x, &y);
+      if (!in_zone(fence, x, y, clear)) break;
+      ++k0;
+    }
+    bool stayed_out = k0 >= 1 && k0 <= 12 && k0 < out.path.size();
+    for (std::size_t k = k0; stayed_out && k < out.path.size(); ++k) {
+      int x, y;
+      cell_of_path(out.path[k], &x, &y);
+      if (in_zone(fence, x, y, clear)) stayed_out = false;
+    }
+    check(stayed_out, "off limits: out of the clearance within twelve steps, and never back in", static_cast<long long>(k0), 12);
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   const int n = argc > 1 ? std::atoi(argv[1]) : 1500;
   const std::uint64_t seed = argc > 2 ? static_cast<std::uint64_t>(std::strtoull(argv[2], nullptr, 10)) : 20261206ULL;
   hand_cases();
+  off_limits_cases();
   random_cases(n, seed);
+  {  // the same worlds again with the off-limits feature on and no rectangle: against the same reference, which knows nothing of it
+    OffLimits none;
+    random_cases(n / 5, seed, &none);
+  }
   std::printf("test_planner_accept: %lld checks, %d random cases, %d failures\n", checks, n, failures);
   return failures == 0 ? 0 : 1;
 }
