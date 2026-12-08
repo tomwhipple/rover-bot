@@ -150,7 +150,21 @@ and `lab-rehearsal-seed5-path.png` show the true path (red) and the filter's (bl
 3. **The third exploring run in one process:** not run here (`sim/tests/test_console_explore.py` is the other agent's); the pre-push gate runs
    it. Seen in the gate: see the PR.
 
+### With no range sensor (the real rover's burned, #123): the baseline on main
+
+The twin has `--range-model none` (the firmware's 999 for ever; the same name as the other agent's tie-break) and the named run `lab_norange`
+(the rehearsal above with the sonar's faults replaced by no sensor). The lab world's walls are plain white for these runs (the real room's; the
+eight sonar runs above had a faint plaster speckle on them), with the pale carpet, the skirting board, the brown box, the thin dark legs, the
+checker board and the black tripod as before. Eight seeds on main as it is (no camera route yet): **every run ends 8 s after it starts with
+"explored: no frontier left (0 frontiers, 0 unreachable)", 0 legs, 0 m driven, a map of one station and no known cell (coverage 0 %).** There is
+no crawl at the creep: with no reading the mapper draws nothing, so there is no free cell and no frontier, and the explorer reports success.
+This is the baseline the camera-range work starts from; note that the end reason ("explored") is wrong for a rover that saw nothing: it should
+say that it has no way to see.
+
 ### Findings, ranked by what they would cost the real run
+
+0. **With no range sensor the explorer ends at once and calls it "explored" (product, expected; found in the eight `lab_norange` runs).**
+   Nothing is driven; the cost is the whole run until a camera route exists.
 
 1. **The filter's heading is worse than the gyro alone (product, partly sensitive to the rig).** The simulated gyro integrates to within 3 degrees
    of the truth over a run (270 s), but the filter ends 9 to 58 degrees off (five of eight runs over 30; 14 to 61 at the worst moment), the pose 0.14 to 1.5 m off, and the
@@ -200,6 +214,7 @@ the real profile's floor scale and wheel prior do not stop the legs.
 ```
 make slam-rehearse REHEARSE_SEED=3                          # one 420 s run in real time, results in build/rehearse-out/seed3/
 make slam-rehearse REHEARSE_RUN=lab_panel REHEARSE_SECONDS=150
+make slam-rehearse REHEARSE_RUN=lab_norange                 # no range sensor, on the camera alone (the sonar's faults are off)
 build/test/test_rehearsal_real --table                      # the closed-loop host test's numbers; REHEARSAL_LOG=1 prints the explorer's log
 ```
 

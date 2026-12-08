@@ -44,7 +44,7 @@ def moving_frames(fe_path):
             drive_t0 = None
         elif drive_t0 is None:
             drive_t0 = t
-        if pwm > 0 and abs(float(r["cmd_angular"])) < 0.5 and t - drive_t0 >= 1.0 and r["have_prev"] == "1":
+        if pwm > 0 and abs(float(r["cmd_angular"])) < 0.5 and drive_t0 is not None and t - drive_t0 >= 1.0 and r["have_prev"] == "1":
             out.append(r)
     return out
 
