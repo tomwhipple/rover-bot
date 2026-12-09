@@ -272,6 +272,16 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   //   camera_stops_abort: a camera stop counts toward "no leg could be driven" (max_aborted_legs in a row), as every back-off does. On in the
   //     camera mode of roverslam too: counting them off kept the rover driving on after each stop, to 2 cm of a wall on the twin.
   bool camera_stops_abort = true;
+  //   fast_start_stops / start_stop_m (docs/2026-12-09-camera-stops-real.md): 22 of 31 camera stops of the first real camera-only runs came
+  //     within 1.1 s of a leg's start, 0.00 to 0.12 m in: a leg planned toward floor whose end the camera had already seen inside the stop
+  //     distance. The back-off (1.2 s) and the sweep that followed (8 s) went to a place the rover had swept 10 s before, a third of the
+  //     runs' time. A stop with less than start_stop_m travelled is marked as before but it does not back off (it is no nearer) and its
+  //     station is a quick one (settle, post, plan: no sweep of the head). Off here.
+  //   second_looks: "no leg could be driven" (max_aborted_legs in a row) is the verdict of the second round: the first time, the camera's stops
+  //     are forgotten (the capsules they marked, the frontiers given up), the head sweeps from here, and six more are needed to end.
+  bool fast_start_stops = false;
+  double start_stop_m = 0.12;
+  int second_looks = 0;
   //   roll_legs: a leg with less than roll_start_m left, while the camera vouches, plans again from where the rover is (every roll_every_s at
   //     most); a first leg that goes on within roll_max_deg of the heading and is at least roll_min_m long is the same leg, carried on: no
   //     station, no pivot, no settle between 0.3 m legs. A leg driven on a map that grows ahead of the rover is as long as the camera has seen.
@@ -370,7 +380,10 @@ struct ExploreStats {
   std::uint64_t retry_passes = 0;    // times the given-up frontiers were forgotten and tried again
   std::uint64_t uncertified_ends = 0;  // runs that ended with open floor the camera could not certify (not "explored")
   std::uint64_t camera_stops_not_aborted = 0;  // camera stops that did not count toward "no leg could be driven"
-  int frontiers_left = 0;            // at the end of a run that ended for want of certified floor: the frontiers there were
+  std::uint64_t camera_start_stops = 0;  // camera stops with under start_stop_m travelled: no back-off, a quick station (ExploreConfig::fast_start_stops)
+  std::uint64_t quick_stations = 0;      // ... the stations they made (settle, post, plan: the head did not sweep)
+  std::uint64_t second_looks = 0;        // times "no leg could be driven" was put off for a second round (ExploreConfig::second_looks)
+  int frontiers_left = 0;           // at the end of a run that ended for want of certified floor: the frontiers there were
   std::uint64_t breakaways = 0;       // drives in which the level was raised and the rover then moved (a floor was learned)
   std::int64_t plan_ns_sum = 0, plan_ns_max = 0;
   double path_m = 0;
@@ -480,7 +493,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (cam_used_) ++stats_.camera_frames_used;
     if (cam_used_ && in.answered) cam_answered_ever_ = true;
     // It vouches for the way when the camera saw far enough for a stop at the speed the rover really drives (camera_stop.hpp vouches()).
-    if (cam_used_ && vouches(cfg_.camera, in, effective_speed(cfg_.camera, pose_.v))) cam_vouch_pending_ = true;
+    cam_vouch_last_ = cam_used_ && vouches(cfg_.camera, in, effective_speed(cfg_.camera, pose_.v));
+    if (cam_vouch_last_) cam_vouch_pending_ = true;
   }
   void on_control_state(std::int64_t now, const explore_wire::ControlStateIn& cs) {
     have_cs_ = true;
@@ -530,6 +544,21 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   const Leg& leg() const { return leg_; }
   const ExplorePose& last_pose() const { return pose_; }
   double range_cm() const { return have_range_ ? range_cm_ : 0.0; }
+  // What the camera said at the last frame it was given, and the last stop's reading, for the trace and the log (docs/2026-12-09-camera-stops-real.md):
+  // the nearest foot ahead in the corridor (cm from the lens; 0: none, or no camera range), its bearing, whether the frame vouched for the way,
+  // the stop distance in force at the speed it drives (cm), and how many frames in a row were nearer than it.
+  double cam_foot_cm() const { return cfg_.camera_range && have_cam_ && cam_used_ && cam_.foot ? cam_.range_m * 100.0 : 0.0; }
+  double cam_bearing_deg() const { return cfg_.camera_range && have_cam_ && cam_used_ && cam_.foot ? cam_.foot_bearing_rad * 180.0 / kPi : 0.0; }
+  bool cam_vouching() const { return cfg_.camera_range && have_cam_ && cam_vouch_last_; }
+  double cam_stop_cm() const { return cfg_.camera_range ? 100.0 * stop_range_m(cfg_.camera, effective_speed(cfg_.camera, pose_.v)) : 0.0; }
+  int cam_stop_frames() const { return stop_count_; }
+  std::uint64_t stop_n() const { return stop_n_; }              // stops so far (range stops: the sonar's and the camera's)
+  const char* stop_by() const { return stop_by_; }              // the last one's sensor: "camera", "sonar" or "" (none yet)
+  double stop_range_cm() const { return 100.0 * stop_cam_m_; }  // what it read (cm)
+  double stop_bearing_deg() const { return stop_bearing_deg_; }
+  double stop_need_cm() const { return 100.0 * stop_need_m_; }  // the stop distance it was under
+  double stop_along_m() const { return stop_along_m_; }         // how far into the leg it was
+  std::int64_t stop_frame_ns() const { return stop_frame_ns_; } // the camera frame (its sensor time, boot clock) that made it; 0 for the sonar
   // The heading it wants (rad, the map's frame): the pivot's target while it turns, else the leg's line; and the leg's length (m). For the trace.
   double wanted_heading() const { return phase_ == Phase::kTurn ? turn_target_ : leg_hdg_; }
   double leg_length_m() const { return leg_len_; }
@@ -807,8 +836,27 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
   // ---- stations: stop, settle, sweep the head, give the mapper a moment ----
+  // A station with no sweep after a stop that had not moved (ExploreConfig::fast_start_stops): settle, post, plan.
+  void begin_quick_station(std::int64_t now) {
+    fwd_station_ = true;
+    quick_stop_ = true;
+    lost_mode_ = false;
+    lost_since_ = 0;
+    phase_ = Phase::kSettle;
+    t_phase_ = now;
+    set_cmd(0, 0, 0);
+    ++stats_.quick_stations;
+  }
+
   void begin_station(std::int64_t now, bool lost) {
     fwd_station_ = false;
+    quick_stop_ = false;
+    if (!lost) {
+      have_station_ = true;
+      station_t_ = now;
+      station_x_ = pose_.x;
+      station_y_ = pose_.y;
+    }
     phase_ = Phase::kSettle;
     t_phase_ = now;
     lost_mode_ = lost;
@@ -959,6 +1007,13 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     lost_backoffs_ = 0;
     lost_resweeps_ = 0;
+    if (fwd_station_ && quick_stop_) {  // after a start stop: not a look either, and not counted as one
+      fwd_station_ = false;
+      quick_stop_ = false;
+      phase_ = Phase::kPlan;
+      t_phase_ = now;
+      return;
+    }
     if (fwd_station_) {  // a forward look: the head did not sweep, so nothing is "looked at" (no wedge is given up), and the plan goes on
       fwd_station_ = false;
       ++fwd_in_row_;
@@ -1458,12 +1513,43 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (stop_count_ >= 2) {
         ++stats_.range_stops;
         ++stats_.range_stops_camera;
-        note("explore: camera range %.0f cm: stopped, backing off and marking it", cam_.range_m * 100.0);
-        range_backoff_ = true;
+        // What stopped it, for the trace and the log (docs/2026-12-09-camera-stops-real.md).
+        stop_by_ = "camera";
+        stop_cam_m_ = cam_.range_m;
+        stop_bearing_deg_ = cam_.foot_bearing_rad * 180.0 / kPi;
+        stop_need_m_ = stop_range_m(cfg_.camera, effective_speed(cfg_.camera, pose_.v));
+        stop_along_m_ = along;
+        stop_v_ = pose_.v;
+        stop_frame_ns_ = cam_.t_ns;
+        stop_frames_ = stop_count_;
+        ++stop_n_;
+        const bool start_stop = cfg_.fast_start_stops && along < cfg_.start_stop_m && have_station_ && since(now, station_t_) < 60.0 &&
+                                std::hypot(pose_.x - station_x_, pose_.y - station_y_) < 0.3;
+        {
+          char lb[260];
+          // cppcheck-suppress wrongPrintfScanfArgNum
+          std::snprintf(lb, sizeof lb,
+                        "explore: camera stop: nearest floor end %.0f cm at bearing %+.0f deg, stop distance %.0f cm, %d frames in a row (frame %.3f s), "
+                        "%.2f m into the leg at %.2f m/s%s",
+                        cam_.range_m * 100.0, stop_bearing_deg_, stop_need_m_ * 100.0, stop_count_, static_cast<double>(cam_.t_ns) / 1e9, along, pose_.v,
+                        start_stop ? ": it had not moved, no back-off, no sweep" : ": backing off and marking it");
+          sink_->log(lb);
+        }
         mark_range();
+        set_cmd(0, 0, 0);
+        if (start_stop) {
+          // The rover is where it swept a few seconds ago and has not moved: nothing to back away from and nothing new to look at. Count it as
+          // a leg that could not be driven (as a back-off would), then plan again from here after a quick station.
+          ++stats_.camera_start_stops;
+          range_backoff_ = false;
+          if (cfg_.camera_stops_abort && ++aborted_in_row_ >= cfg_.max_aborted_legs) return blocked_verdict(now);
+          if (!cfg_.camera_stops_abort) ++stats_.camera_stops_not_aborted;
+          begin_quick_station(now);
+          return;
+        }
+        range_backoff_ = true;
         phase_ = Phase::kBackoff;
         t_phase_ = now;
-        set_cmd(0, 0, 0);
         return;
       }
       if (along - vouch_along_ > cfg_.camera.blind_travel_m) {
@@ -1474,6 +1560,15 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     } else if (have_range && range_cm_ < stop_cm) {
       if (++stop_count_ >= 2) {
         ++stats_.range_stops;
+        stop_by_ = "sonar";
+        stop_cam_m_ = range_cm_ / 100.0;
+        stop_bearing_deg_ = 0;
+        stop_need_m_ = stop_cm / 100.0;
+        stop_along_m_ = along;
+        stop_v_ = pose_.v;
+        stop_frame_ns_ = 0;
+        stop_frames_ = stop_count_;
+        ++stop_n_;
         note("explore: range %.0f cm: stopped, backing off and marking it", range_cm_);
         mark_range();
         phase_ = Phase::kBackoff;
@@ -1576,6 +1671,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void leg_done(std::int64_t now) {
     ++stats_.legs_done;
     aborted_in_row_ = 0;
+    looks_done_ = 0;
     range_in_row_ = 0;
     set_cmd(0, 0, 0);
     if (leg_.last && have_target_) {
@@ -1595,8 +1691,37 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void abandon_leg(std::int64_t now) {
     look_station_ = false;
     have_target_ = false;  // not looked at: it may be asked for again
-    if (++aborted_in_row_ >= cfg_.max_aborted_legs) return begin_finish(now, "no leg could be driven");
+    if (++aborted_in_row_ >= cfg_.max_aborted_legs) return blocked_verdict(now);
     begin_station(now, false);
+  }
+
+  // max_aborted_legs legs in a row that could not be driven. With the camera as the range sensor the first verdict is a second look
+  // (ExploreConfig::second_looks): the stops' capsules and the given-up frontiers are forgotten, the head sweeps from here, and the same number
+  // again are needed to end the run. A camera stop is a reading, not a fact (docs/2026-12-09-camera-stops-real.md: 3 of 31 stops on open carpet
+  // were the carpet's own gradient, 7 more a frame with no floor model), and the verdict on a room is not made on one round of them.
+  void blocked_verdict(std::int64_t now) {
+    if (cfg_.camera_range && looks_done_ < cfg_.second_looks) {
+      ++looks_done_;
+      ++stats_.second_looks;
+      note("explore: %.0f legs in a row could not be driven: forgetting the stops and the given-up frontiers, and looking again from here (second look %.0f of %.0f)",
+           static_cast<double>(cfg_.max_aborted_legs), static_cast<double>(looks_done_), static_cast<double>(cfg_.second_looks));
+      aborted_in_row_ = 0;
+      range_in_row_ = 0;
+      std::size_t keep = 0;
+      for (std::size_t k = 0; k < n_nogo_; ++k) {
+        if (nogo_range_[k]) continue;
+        nogo_[keep] = nogo_[k];
+        nogo_range_[keep] = false;
+        ++keep;
+      }
+      n_nogo_ = keep;
+      n_ex_ = 0;
+      have_target_ = false;
+      look_station_ = false;
+      begin_station(now, false);
+      return;
+    }
+    begin_finish(now, "no leg could be driven");
   }
 
   void mark_stuck(double heading) {
@@ -1608,7 +1733,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     g.bx = static_cast<float>(cx + uy * cfg_.stuck_mark_half_m);
     g.by = static_cast<float>(cy - ux * cfg_.stuck_mark_half_m);
     g.r = static_cast<float>(cfg_.stuck_mark_r_m);
-    if (n_nogo_ < kMaxNoGo) nogo_[n_nogo_++] = g;
+    if (n_nogo_ < kMaxNoGo) {
+      nogo_range_[n_nogo_] = false;
+      nogo_[n_nogo_++] = g;
+    }
     have_target_ = false;
   }
 
@@ -1624,7 +1752,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     g.bx = static_cast<float>(cx + uy * 0.15);
     g.by = static_cast<float>(cy - ux * 0.15);
     g.r = static_cast<float>(cfg_.stuck_mark_r_m);
-    if (n_nogo_ < kMaxNoGo) nogo_[n_nogo_++] = g;
+    if (n_nogo_ < kMaxNoGo) {
+      nogo_range_[n_nogo_] = true;
+      nogo_[n_nogo_++] = g;
+    }
     // The sonar stops a leg that the map says is clear (a table's leg is a few cells, a wall less than the sonar's stop
     // distance away): the same frontier again, from a few centimetres off the same place, stops again. The second time in a
     // row, the frontier it was for is given up (looked at: the planner goes to another one).
@@ -1677,7 +1808,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         ++stats_.camera_stops_not_aborted;
       } else {
         ++aborted_in_row_;
-        if (aborted_in_row_ >= cfg_.max_aborted_legs) return begin_finish(now, "no leg could be driven");
+        if (aborted_in_row_ >= cfg_.max_aborted_legs) return blocked_verdict(now);
       }
       range_backoff_ = false;
       begin_station(now, false);
@@ -1752,6 +1883,18 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool fwd_station_ = false;     // the station in progress is a forward look (no sweep)
   int fwd_in_row_ = 0;           // forward looks since the head last swept
   int passes_ = 0;               // retry passes made (ExploreConfig::retry_passes)
+  bool quick_stop_ = false;      // the station in progress follows a start stop: no sweep, no forward-look bookkeeping
+  int looks_done_ = 0;           // second looks made (ExploreConfig::second_looks)
+  bool nogo_range_[kMaxNoGo] = {};  // nogo_[k] was marked by a camera or sonar stop (not by STUCK): a second look forgets those
+  std::int64_t station_t_ = 0;   // when the last full station began (settle), and where: a start stop is quick only when it is a recent one
+  double station_x_ = 0, station_y_ = 0;
+  bool have_station_ = false;
+  // The last stop's reading (the trace and the log: docs/2026-12-09-camera-stops-real.md): which sensor, what it said, the stop distance in force.
+  const char* stop_by_ = "";
+  double stop_cam_m_ = 0, stop_bearing_deg_ = 0, stop_need_m_ = 0, stop_along_m_ = 0, stop_v_ = 0;
+  std::int64_t stop_frame_ns_ = 0;
+  int stop_frames_ = 0;
+  std::uint64_t stop_n_ = 0;
   int looks_in_row_ = 0;  // camera mode: "looking at the frontier from here" since a leg was last planned
 
   // turning
@@ -1776,7 +1919,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::int64_t echo_t_ = 0;        // the last State with an echo ahead (head centred); with the camera as the sensor, the last frame that vouched
   // the camera as the range sensor (cfg_.camera_range)
   CameraRangeIn cam_;              // the last frame it was given (its status text is not kept: cam_used_)
-  bool cam_used_ = false, have_cam_ = false, cam_vouch_pending_ = false, cam_answered_ever_ = false;
+  bool cam_used_ = false, have_cam_ = false, cam_vouch_pending_ = false, cam_answered_ever_ = false, cam_vouch_last_ = false;
   std::int64_t cam_rx_ = 0;
   std::uint64_t cam_judged_seq_ = 0;  // the frame whose range was last counted toward a stop
   double vouch_along_ = 0;         // the leg's progress (m) when a frame last vouched for the way

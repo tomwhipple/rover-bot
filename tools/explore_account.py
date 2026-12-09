@@ -17,7 +17,7 @@ NOTES = [
     ("leg planned", r"explore: leg [0-9.]+ m to heading"),
     ("looking at frontier", r"explore: looking at the frontier from here"),
     ("frontier given up (3 looks)", r"could not settle the frontier after three looks"),
-    ("camera range stop", r"camera range [0-9]+ cm: stopped"),
+    ("camera range stop", r"camera stop: nearest floor end|camera range [0-9]+ cm: stopped"),
     ("camera cannot vouch (leg ended)", r"the camera could not vouch"),
     ("blocked at cap / stuck", r"blocked|STUCK|stuck"),
     ("hit rule", r"hit "),

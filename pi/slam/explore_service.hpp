@@ -576,7 +576,8 @@ class ExploreService : private ExploreSink {
   // heading, v, w are the estimate's (rad, m/s, rad/s); want is the heading the explorer wants (a pivot's target, a leg's line), leg_m
   // the leg's planned length; both count only in the phases turn, drive and backoff (tools/run_report.py reads them).
   static constexpr const char* kTraceHeader =
-      "t_s,phase,x,y,heading,v,w,flags,range_cm,pan,cmd_lin,cmd_ang,legs,stations,stucks,holding,gyro,gyro_away,want,leg_m\n";
+      "t_s,phase,x,y,heading,v,w,flags,range_cm,pan,cmd_lin,cmd_ang,legs,stations,stucks,holding,gyro,gyro_away,want,leg_m,"
+      "cam_foot_cm,cam_bearing,cam_vouch,cam_stop_cm,cam_n,stop_n,stop_by,stop_range_cm,stop_bearing,stop_need_cm,stop_along_m,stop_frame_ms\n";
 
   // What the Explorer's reason says, as the schema's words.
   void end_run(std::int64_t now) {
@@ -754,11 +755,17 @@ class ExploreService : private ExploreSink {
     const ExploreStats& st = ex_->stats();
     for (std::FILE* f : {trace_, run_trace_}) {  // (--explore-trace's file, and the run's own in its recording)
       if (f == nullptr) continue;
-      std::fprintf(f, "%.3f,%s,%.4f,%.4f,%.4f,%.3f,%.3f,%u,%.0f,%.1f,%.3f,%.3f,%llu,%llu,%llu,%d,%d,%.2f,%.4f,%.3f\n", static_cast<double>(now) / 1e9,
+      // (the camera's reading and the last stop's: range_cm is the sonar's and is 0 with no sonar; docs/2026-12-09-camera-stops-real.md)
+      std::fprintf(f,
+                   "%.3f,%s,%.4f,%.4f,%.4f,%.3f,%.3f,%u,%.0f,%.1f,%.3f,%.3f,%llu,%llu,%llu,%d,%d,%.2f,%.4f,%.3f,%.0f,%.1f,%d,%.0f,%d,%llu,%s,%.0f,%.1f,%.0f,%.3f,%.0f\n",
+                   static_cast<double>(now) / 1e9,
                    Explorer::phase_name(ex_->phase()), p.x, p.y, p.heading, p.v, p.w, static_cast<unsigned>(p.flags), ex_->range_cm(),
                    ex_->cmd_pan(), ex_->cmd_linear(), ex_->cmd_angular(), static_cast<unsigned long long>(st.legs),
                    static_cast<unsigned long long>(st.stations), static_cast<unsigned long long>(st.stucks), ex_->holding() ? 1 : 0,
-                   p.gyro_valid ? 1 : 0, ex_->gyro_away_share(), ex_->wanted_heading(), ex_->leg_length_m());
+                   p.gyro_valid ? 1 : 0, ex_->gyro_away_share(), ex_->wanted_heading(), ex_->leg_length_m(), ex_->cam_foot_cm(), ex_->cam_bearing_deg(),
+                   ex_->cam_vouching() ? 1 : 0, ex_->cam_stop_cm(), ex_->cam_stop_frames(), static_cast<unsigned long long>(ex_->stop_n()),
+                   ex_->stop_by()[0] != '\0' ? ex_->stop_by() : "none", ex_->stop_range_cm(), ex_->stop_bearing_deg(), ex_->stop_need_cm(),
+                   ex_->stop_along_m(), static_cast<double>(ex_->stop_frame_ns()) / 1e6);
       std::fflush(f);
     }
   }

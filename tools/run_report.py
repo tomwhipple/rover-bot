@@ -97,6 +97,16 @@ class Row:
     gyro: int
     want: float
     leg_m: float
+    # the camera's reading and the last stop's (docs/2026-12-09-camera-stops-real.md; a trace from before it has none of these: stop_n is -1)
+    stop_n: int = -1
+    stop_by: str = ""
+    stop_range_cm: float = NAN
+    stop_bearing: float = NAN
+    stop_need_cm: float = NAN
+    stop_along_m: float = NAN
+    stop_frame_ms: float = NAN
+    cam_foot_cm: float = NAN
+    cam_vouch: int = -1
 
 
 def load_trace(path: str) -> list[Row]:
@@ -105,7 +115,10 @@ def load_trace(path: str) -> list[Row]:
         rows.append(Row(num(r, "t_s"), r.get("phase", ""), num(r, "x"), num(r, "y"), num(r, "heading"), num(r, "v"), num(r, "w"),
                         int(num(r, "flags")) if not math.isnan(num(r, "flags")) else 0, num(r, "range_cm"), num(r, "pan"), num(r, "cmd_lin"),
                         num(r, "cmd_ang"), inum(r, "legs"), inum(r, "stations"), inum(r, "stucks"),
-                        int(num(r, "gyro")) if not math.isnan(num(r, "gyro")) else 1, num(r, "want"), num(r, "leg_m")))
+                        int(num(r, "gyro")) if not math.isnan(num(r, "gyro")) else 1, num(r, "want"), num(r, "leg_m"),
+                        inum(r, "stop_n") if "stop_n" in r else -1, r.get("stop_by", "") if r.get("stop_by", "") != "none" else "",
+                        num(r, "stop_range_cm"), num(r, "stop_bearing"), num(r, "stop_need_cm"), num(r, "stop_along_m"), num(r, "stop_frame_ms"),
+                        num(r, "cam_foot_cm"), inum(r, "cam_vouch") if "cam_vouch" in r else -1))
     return rows
 
 
@@ -160,6 +173,7 @@ class Report:
         self.events: list[Event] = []
         self.stucks = 0
         self.range_stops = 0
+        self.camera_stop_frames: list[tuple[int, float, str]] = []  # (number, the frame's sensor time in ms on the boot clock, what it said)
 
     def p(self, text: str = "") -> None:
         self.lines.append(text)
@@ -287,11 +301,32 @@ class Report:
             self.p("  %d leg(s), %.2f m by the estimate in all; %d stuck, %d range stop(s)" % (n, total_est, self.stucks, self.range_stops))
         self.p()
 
+    def _camera_stop(self, s: Segment, nxt: Segment, length: float) -> tuple[str, str, str] | None:
+        """A leg that a stop ended (the trace's stop_n rose between its last row and the first rows after it) by the camera: the camera's own reading,
+        as the explorer logged it: nearest floor end, its bearing, the stop distance in force. None for any other end (or a trace with no stop columns)."""
+        before = s.rows[-1].stop_n
+        if before < 0:
+            return None
+        after = max((r for r in nxt.rows[:4]), key=lambda r: r.stop_n)
+        if after.stop_n <= before or after.stop_by != "camera":
+            return None
+        frame = " (the camera frame is at %.3f s on the boot clock)" % (after.stop_frame_ms / 1000.0) if not math.isnan(after.stop_frame_ms) and after.stop_frame_ms > 0 else ""
+        words = "camera stop: nearest floor end %.2f m at bearing %+.0f deg, stop distance %.2f m, %.2f m into the leg%s" % (
+            after.stop_range_cm / 100.0, after.stop_bearing, after.stop_need_cm / 100.0, after.stop_along_m, "" if nxt.phase == "backoff" else ", no back-off (it had not moved)")
+        self.range_stops += 1
+        if not math.isnan(after.stop_frame_ms) and after.stop_frame_ms > 0 and all(f[1] != after.stop_frame_ms for f in self.camera_stop_frames):
+            self.camera_stop_frames.append((len(self.camera_stop_frames) + 1, after.stop_frame_ms, words))
+        return words, "range", "the camera, not the sonar (the sonar column is 0 with no sonar)%s; it vouched for the way on the last frame before: %s" % (
+            frame, {1: "yes", 0: "no", -1: "not in the trace"}.get(s.rows[-1].cam_vouch, "?"))
+
     def _leg_end(self, s: Segment, nxt: Segment | None, length: float) -> tuple[str, str, str]:
         """(words, kind, the readings): kind is stuck, range, goal, limit, other."""
         last = s.rows[-1]
         if nxt is None:
             return "the trace ends in the leg", "other", ""
+        cs = self._camera_stop(s, nxt, length)
+        if cs is not None:
+            return cs
         if nxt.phase == "backoff":
             stuck_before = last.stucks
             stuck_after = max(r.stucks for r in nxt.rows[:3])
@@ -370,7 +405,7 @@ class Report:
             if s.phase != "drive":
                 continue
             nxt = self.segs[k + 1] if k + 1 < len(self.segs) else None
-            if nxt is None or nxt.phase != "backoff":
+            if nxt is None or (nxt.phase != "backoff" and s.rows[-1].stop_n < 0):  # (a camera stop that had not moved has no back-off)
                 continue
             saved = (self.stucks, self.range_stops)  # (the counters are the legs section's)
             _, kind, detail = self._leg_end(s, nxt, math.hypot(s.rows[-1].x - s.rows[0].x, s.rows[-1].y - s.rows[0].y))
@@ -578,6 +613,46 @@ def frame_change(a: bytes, b: bytes) -> float | None:
         return None
 
 
+def rover_frame(run_dir: str, ms: float) -> tuple[float, bytes] | None:
+    """The rover's own camera frame nearest to `ms` (its sensor time on the boot clock) from the recording's frames.idx and frames.bin
+    (pi/vision/recording.hpp: 32-byte records int64 sensor_boot_ns, int64 arrival_ns, uint64 offset, uint32 size, uint32 flags). (ms off, JPEG bytes)."""
+    idx_path, bin_path = os.path.join(run_dir, "frames.idx"), os.path.join(run_dir, "frames.bin")
+    if not (os.path.exists(idx_path) and os.path.exists(bin_path)):
+        return None
+    with open(idx_path, "rb") as f:
+        idx = f.read()
+    best = None
+    for k in range(len(idx) // 32):
+        boot, _arr, off, size, _flags = struct.unpack_from("<qqQII", idx, 32 * k)
+        d = abs(boot / 1e6 - ms)
+        if best is None or d < best[0]:
+            best = (d, off, size)
+    if best is None or best[0] > 100.0:
+        return None
+    with open(bin_path, "rb") as f:
+        f.seek(best[1])
+        return best[0], f.read(best[2])
+
+
+def camera_stop_frames(rep: Report, run_dir: str) -> None:
+    """The rover's own frame at every camera stop, to OUT/frames/camera-stopNN.jpg: the picture the stop was made on (no boundary drawn: that is
+    `slam-replay --floor --floor-overlay`, tools/camera_stops.py)."""
+    if not rep.camera_stop_frames:
+        return
+    rep.p("ROVER CAMERA FRAMES AT THE CAMERA STOPS")
+    os.makedirs(os.path.join(rep.out, "frames"), exist_ok=True)
+    for n, ms, words in rep.camera_stop_frames:
+        got = rover_frame(run_dir, ms)
+        if got is None:
+            rep.p("  stop %d: no frame within 0.1 s of %.3f s in frames.idx (%s)" % (n, ms / 1000.0, words))
+            continue
+        path = os.path.join(rep.out, "frames", "camera-stop%02d.jpg" % n)
+        with open(path, "wb") as f:
+            f.write(got[1])
+        rep.p("  camera-stop%02d.jpg  %s (frame %+.0f ms from it)" % (n, words, got[0]))
+    rep.p()
+
+
 def lab_frames(rep: Report, root: str, session: str | None) -> None:
     rep.p("LAB CAMERA FRAMES")
     w0, w1 = rep.wall_of(rep.trace[0].t), rep.wall_of(rep.trace[-1].t)
@@ -662,6 +737,7 @@ def main(argv: list[str] | None = None) -> int:
     rep.corrections(args.corrections or os.path.join(run_dir, "corr.csv"))
     rep.gyro()
     rep.gains()
+    camera_stop_frames(rep, run_dir)
     if not args.no_frames:
         lab_frames(rep, args.lab_root, args.session)
     text = "\n".join(rep.lines) + "\n"
