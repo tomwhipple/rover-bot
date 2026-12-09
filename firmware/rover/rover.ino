@@ -11,8 +11,10 @@ const int PIN_SERVO = 9, PIN_VBAT = A0;
 
 // This chip's bandgap reference, the ADC's yardstick for the 5 V rail (the RAIL constants below): 1.0
 // to 1.2 V from chip to chip, steady on one. Set it once per board, in the same edit as
-// BANDGAP_CALIBRATED below.
-const int BANDGAP_MV = 1100;
+// BANDGAP_CALIBRATED below. This board, 2026-12-09: a meter on the shield's 5 V read 4.90 V while the
+// firmware reported 4922 mV (mean of 4913 and 4935, one count apart) with the constant at 1100, so
+// 1100 * 4900 / 4922 = 1095.
+const int BANDGAP_MV = 1095;
 // Whether the measured rail is to be trusted: set it to true in the same edit that sets BANDGAP_MV from
 // the meter. To calibrate: with the rover idle on the bench, put a meter on the 5 V pin, read the rail
 // the firmware reports (T's last field, mV), and set
@@ -21,7 +23,7 @@ const int BANDGAP_MV = 1100;
 // not raised on it, and packMv() goes on using 5000, so an unset constant can neither raise a false
 // RAIL nor drag the pack reading, and the low-pack refusal that comes with it, out of true. Until it is
 // set the reported rail is off by this chip's share of the 1.0 to 1.2 V spread, as much as 10 %.
-const bool BANDGAP_CALIBRATED = false;
+const bool BANDGAP_CALIBRATED = true;
 
 // Pan servo calibration, measured on the rover with firmware/pan_cal: the pulse width that points
 // the camera straight ahead, and the change in pulse width for 90 degrees to the left (9.8 degrees
