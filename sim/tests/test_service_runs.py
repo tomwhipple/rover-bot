@@ -197,7 +197,7 @@ def test_a_run_by_command_makes_exactly_one_recording(result):
     assert run["map_dir_name"] and run["map_dir_name"] == run["map_id"], run
     assert float(run["run_seconds"]) > 3.0
     trace = (d / "explore-trace.csv").read_text().splitlines()
-    assert trace[0].endswith("gyro_away,want,leg_m") and len(trace) > 20, trace[:2]
+    assert "gyro_away,want,leg_m," in trace[0] and trace[0].endswith("stop_along_m,stop_frame_ms") and len(trace) > 20, trace[:2]
     assert (d / "odom.csv").read_text().count("\n") > 20
     meta = kv(d / "meta.txt")
     assert meta.get("recorder_failed") == "no" and meta.get("run_end_reason") == "stopped_by_request", meta
