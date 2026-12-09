@@ -113,16 +113,28 @@ build/test/test_bno08x: pi/imu/test_bno08x.cpp pi/imu/bno08x.hpp pi/imu/capture_
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -o $@.tmp$$$$ $< && \
 	  mv -f $@.tmp$$$$ $@
 
+# The VL53L8CX reader's host test (pi/tof/), with ST's driver compiled as C under the same sanitizers.
+build/tof/uld-san.o: pi/tof/uld.c $(TOF_VENDOR) pi/tof/uld_config.h
+	@mkdir -p $(@D)
+	$(CXX) -x c -std=gnu11 -O2 -w -fno-strict-aliasing -g -fsanitize=address,undefined -fno-sanitize-recover=all -c -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+build/test/test_vl53l8cx: pi/tof/test_vl53l8cx.cpp pi/tof/vl53l8cx_port.cpp build/tof/uld-san.o $(TOF_HEADERS)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -I pi/tof/vendor -o $@.tmp$$$$ pi/tof/test_vl53l8cx.cpp pi/tof/vl53l8cx_port.cpp build/tof/uld-san.o && \
+	  mv -f $@.tmp$$$$ $@
+
 ifeq ($(ON_LINUX),)
 pi-test:
 	@echo "pi-test: SKIPPED: the Pi's programs are Linux-only; they are built and tested on Linux"
 else
-pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x $(SLAM_TESTS) ##pi/rover's argument and config handling and pi/rovercam's (its capture times from a stand-in camera), the vision, IMU and roverslam pieces (queues, frame source, recorder, frontiers), without hardware
+pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x build/test/test_vl53l8cx pi/tof/tof_dump $(SLAM_TESTS) ##pi/rover's argument and config handling and pi/rovercam's (its capture times from a stand-in camera), the vision, IMU and roverslam pieces (queues, frame source, recorder, frontiers), without hardware
 	@build/test/test_capture_stamps
 	@build/test/test_mjpeg_reader
 	@build/test/test_grid
 	@build/test/test_recording
 	@build/test/test_bno08x
+	@build/test/test_vl53l8cx
+	@sh pi/tof/test_vendor.sh
 	@build/test/test_spsc_ring
 	@build/test/test_odometry
 	@build/test/test_imu_witness
@@ -198,6 +210,7 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	@sh pi/test_rovercam.sh
 	@sh pi/test_board_clock.sh
 	@sh pi/test_board_imu.sh
+	@sh pi/test_board_tof.sh
 	@sh pi/test_board_journal.sh
 	@sh pi/test_build_opencv.sh
 	@sh pi/test_cross.sh

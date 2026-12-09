@@ -12,7 +12,7 @@
 set -eu
 prefix=${PREFIX:-/usr/local}
 man=$prefix/share/rover/manifest
-progs="rover rovercam imu_dump roverd roverslam"
+progs="rover rovercam imu_dump tof_dump roverd roverslam"
 
 if [ ! -r "$man" ]; then
   echo "programs: no manifest at $man: nothing was deployed from a cross-build yet (make deploy)"

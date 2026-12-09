@@ -1,5 +1,5 @@
 ##@ On the Pi: these act on PI_HOST over ssh; the sources are copied to ~/PI_DIR first
-.PHONY: sync deploy deploy-dry-run deployed pull-maps pi-remove-build-tools board-clock board-imu board-journal imu-dump hw-check drive-check firmware firmware-deps fw-send upload
+.PHONY: sync deploy deploy-dry-run deployed pull-maps pi-remove-build-tools board-clock board-imu board-tof board-journal imu-dump tof-dump hw-check drive-check firmware firmware-deps fw-send upload
 
 # By checksum, without the times: a file whose content changed lands newer than the last build on
 # the Pi, whatever its time here, and an unchanged one keeps its time, so nothing rebuilds.
@@ -33,6 +33,7 @@ deployed: ## what PI_HOST runs: each program's commit and whether the installed 
 	  echo "running: $$(ps -o args= -C roverd)"; \
 	  echo "running: $$(ps -o args= -C roverslam)"; \
 	  echo "imu_dump: $$([ -x $(PI_PREFIX)/bin/imu_dump ] && echo installed || echo "not installed (make deploy)")"; \
+	  echo "tof_dump: $$([ -x $(PI_PREFIX)/bin/tof_dump ] && echo installed || echo "not installed (make deploy)")"; \
 	  echo "roverslam: $$([ -x $(PI_PREFIX)/bin/roverslam ] && $(PI_PREFIX)/bin/roverslam --version || echo "not installed (make deploy)")"; \
 	  echo "firmware: $$(journalctl -u roverd --no-pager -o cat | grep "FIRMWARE_HELLO" | tail -1)"; \
 	  for s in roverd rovercam roverslam; do \
@@ -42,6 +43,7 @@ deployed: ## what PI_HOST runs: each program's commit and whether the installed 
 	  echo "clock: synchronised $$(timedatectl show -P NTPSynchronized), server $$(timedatectl show-timesync -P ServerName 2>/dev/null)"'
 	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-clock.sh || true
 	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-imu.sh || true
+	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-tof.sh || true
 	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-journal.sh || true
 	@ssh $(PI_HOST) 'if [ -r $(PI_OPENCV)/rover-build/manifest ]; then sed "s/^/opencv: /" $(PI_OPENCV)/rover-build/manifest; else echo "opencv: no Pi-built OpenCV tree (programs link OpenCV statically)"; fi'
 
@@ -54,11 +56,17 @@ board-clock: ## the aLaMode's battery-backed clock on PI_HOST: set it up and rep
 board-imu: ## the rover's IMU (a BNO085, on its own software I2C bus 3, GPIO4 and GPIO17) on PI_HOST: set up its bus and i2c-dev for every boot and now, and report (ARGS=--check: report only)
 	ssh $(PI_HOST) sh -s -- $(ARGS) < pi/board-imu.sh
 
+board-tof: ## look for the rover's time-of-flight sensor (a VL53L8CX at 0x29 on the IMU's bus 3) on PI_HOST and report; it changes nothing, and no sensor fitted is not an error
+	ssh $(PI_HOST) sh -s -- $(ARGS) < pi/board-tof.sh
+
 board-journal: ## the Pi's journal kept on the SD card across power cycles on PI_HOST (a journald drop-in with limits that protect the card): set it up and report (ARGS=--check: report only)
 	ssh $(PI_HOST) sh -s -- $(ARGS) < pi/board-journal.sh
 
 imu-dump: ## run imu_dump on PI_HOST (ARGS: its options, e.g. ARGS="--seconds 10 --stats --quiet"; reads /dev/i2c-3 unless ARGS has --dev); it only reads the IMU; installed by make deploy
 	ssh $(PI_HOST) '[ -x $(PI_PREFIX)/bin/imu_dump ] || { echo "imu-dump: $(PI_PREFIX)/bin/imu_dump is not installed on $(PI_HOST): make deploy"; exit 1; }; $(PI_PREFIX)/bin/imu_dump $(ARGS)'
+
+tof-dump: ## run tof_dump on PI_HOST (ARGS: its options, e.g. ARGS="--seconds 60 --stats --quiet"; reads /dev/i2c-3 at 0x29); it starts the sensor (the firmware goes over the bus first: seconds) and only reads it; installed by make deploy; stop roverslam first if it holds the IMU's bus at a rate you are measuring (docs/2026-12-09-tof-pi-side.md)
+	ssh $(PI_HOST) '[ -x $(PI_PREFIX)/bin/tof_dump ] || { echo "tof-dump: $(PI_PREFIX)/bin/tof_dump is not installed on $(PI_HOST): make deploy"; exit 1; }; $(PI_PREFIX)/bin/tof_dump $(ARGS)'
 
 # Against the real rover on the default bus namespace. It moves the pan; it refuses to send motion
 # unless the firmware reports LOW_PACK (the drive motors unpowered).

@@ -11,7 +11,7 @@ ifeq ($(ON_LINUX),)
 pi:
 	@echo "pi: SKIPPED: the Pi's programs are Linux-only; they are built and tested on Linux"
 else
-pi: pi/rover pi/rovercam pi/imu/imu_dump ## build pi/rover, pi/rovercam and pi/imu/imu_dump locally (a compile check off the Pi; Linux only)
+pi: pi/rover pi/rovercam pi/imu/imu_dump pi/tof/tof_dump ## build pi/rover, pi/rovercam, pi/imu/imu_dump and pi/tof/tof_dump locally (a compile check off the Pi; Linux only)
 endif
 
 # Several robo-control checkouts' gates build and run from this checkout at once (robo-control#67).
@@ -26,6 +26,18 @@ pi/rovercam: pi/rovercam.cpp pi/capture_stamps.hpp pi/rover_conf.hpp
 
 pi/imu/imu_dump: pi/imu/imu_dump.cpp pi/imu/bno08x.hpp
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+# The time-of-flight sensor (rover-bot#143). ST's driver is C and is compiled as C (the image has only g++, so
+# -x c; -fno-strict-aliasing and no warnings from ST's code: the review's conditions, pi/tof/vendor/README.md);
+# everything of ours is C++17 with the repo's warnings.
+TOF_HEADERS := $(wildcard pi/tof/*.hpp pi/tof/*.h) pi/slam/tof_frame.hpp
+TOF_VENDOR  := $(wildcard pi/tof/vendor/*.c pi/tof/vendor/*.h)
+build/tof/uld.o: pi/tof/uld.c $(TOF_VENDOR) pi/tof/uld_config.h
+	@mkdir -p $(@D)
+	$(CXX) -x c -std=gnu11 -O2 -w -fno-strict-aliasing -c -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+pi/tof/tof_dump: pi/tof/tof_dump.cpp pi/tof/vl53l8cx_port.cpp build/tof/uld.o $(TOF_HEADERS)
+	$(CXX) $(CXXFLAGS) $(PI_WARN) -I pi/tof/vendor -o $@.tmp$$$$ pi/tof/tof_dump.cpp pi/tof/vl53l8cx_port.cpp build/tof/uld.o && mv -f $@.tmp$$$$ $@
 
 # rovercam's capture-time logic on its own, under ASan/UBSan (pi-test runs it).
 build/test/test_capture_stamps: pi/test_capture_stamps.cpp pi/capture_stamps.hpp

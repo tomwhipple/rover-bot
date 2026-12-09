@@ -28,7 +28,7 @@ dry=${DEPLOY_DRY_RUN:-0}
 allow=${ALLOW_DIRTY:-0}
 case $allow in 0|1) ;; *) echo "deploy: ALLOW_DIRTY must be 0 or 1" >&2; exit 64 ;; esac
 rcdir=${ROBO_CONTROL_DIR:-../robo-control}
-progs="rover rovercam imu_dump roverd roverslam"
+progs="rover rovercam imu_dump tof_dump roverd roverslam"
 
 die() { echo "deploy: $*" >&2; exit 1; }
 run() {
@@ -66,9 +66,9 @@ elif [ "$dry" != 1 ]; then
 fi
 
 # 4: sources, then programs, then the manifest last (a half-sent set then fails the Pi's sha256 check)
-run rsync -rlpc --delete --exclude __pycache__ --exclude /pi/rover --exclude /pi/rovercam --exclude /pi/imu/imu_dump pi firmware "$PI_HOST:$PI_DIR/"
+run rsync -rlpc --delete --exclude __pycache__ --exclude /pi/rover --exclude /pi/rovercam --exclude /pi/imu/imu_dump --exclude /pi/tof/tof_dump pi firmware "$PI_HOST:$PI_DIR/"
 run ssh "$PI_HOST" mkdir -p "$PI_DIR/deploy-in"
-run rsync -c "$out/rover" "$out/rovercam" "$out/imu_dump" "$out/roverd" "$out/roverslam" "$PI_HOST:$PI_DIR/deploy-in/"
+run rsync -c "$out/rover" "$out/rovercam" "$out/imu_dump" "$out/tof_dump" "$out/roverd" "$out/roverslam" "$PI_HOST:$PI_DIR/deploy-in/"
 run rsync -c "$out/manifest" "$PI_HOST:$PI_DIR/deploy-in/manifest"
 
 # 5: the Pi installs
