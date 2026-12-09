@@ -155,11 +155,11 @@ inline bool range_sensor_is_none(const std::string& setting, const std::string& 
   };
   if (!flag.empty()) {
     say("--range-sensor");
-    return flag == "none";
+    return flag == "none" || flag == "tof";  // (tof: the camera's floor stays on beside the time-of-flight sensor, range_sensor_is_tof() below)
   }
-  if (setting == "none" || setting == "sonar") {
+  if (setting == "none" || setting == "sonar" || setting == "tof") {
     say("slam_range_sensor");
-    return setting == "none";
+    return setting != "sonar";
   }
   if (twin_profile || sim_sensors) {
     say("the default on the twin and on simulated sensors: the sonar is simulated");
@@ -167,6 +167,15 @@ inline bool range_sensor_is_none(const std::string& setting, const std::string& 
   }
   say("the default on the real rover: its sonar burned on 2026-12-07, the camera is the range sensor");
   return true;
+}
+
+// Whether roverslam runs with the time-of-flight sensor (rover-bot#143, docs/2026-12-09-tof-slam-side.md) beside the camera: an explicit flag or
+// setting "tof" says so; "auto" says so when the sensor's reader reports a source (`source_present`: the twin's --sim-tof file, or on the rover
+// the driver's); "none" and "sonar" say no. The real rover's default stays the camera alone until the part is fitted and proven: no reader, no tof.
+inline bool range_sensor_is_tof(const std::string& setting, const std::string& flag, bool source_present) {
+  if (!flag.empty()) return flag == "tof";
+  if (setting == "tof") return true;
+  return setting == "auto" && source_present;
 }
 
 // Settings that may be negative.
@@ -234,7 +243,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_floor_scale_permille") ok = std::stoi(val) >= 300 && std::stoi(val) <= 3000;
     if (ok && key == "slam_cam_calibrated") ok = val == "0" || val == "1";
     if (ok && key == "slam_cam_mount") ok = val == "level" || val == "pan";
-    if (ok && key == "slam_range_sensor") ok = val == "sonar" || val == "none" || val == "auto";
+    if (ok && key == "slam_range_sensor") ok = val == "sonar" || val == "none" || val == "tof" || val == "auto";
     if (ok && key == "slam_camera_stop") ok = val == "near" || val == "far";
     if (ok && key == "slam_rest_gap_mm") ok = std::stoi(val) <= 100;  // the owner's limit: at rest no more than 10 cm from the object
     if (ok && key == "slam_body_half_mm") ok = std::stoi(val) >= 30 && std::stoi(val) <= 300;

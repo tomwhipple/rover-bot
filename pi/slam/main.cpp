@@ -144,6 +144,8 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   // TWIN ONLY: the twin's simulated gyro (and, with --sim-true-pose, its true pose) from a file the twin appends to.
   // Refused unless the odometry profile is the twin's (slam_odom_profile = twin) and there is no real IMU.
   std::string sim_sensors;
+  std::string sim_tof;     // TWIN ONLY: the twin's time-of-flight frames (--sim-tof, rover-bot#143)
+  bool tof = false;        // the time-of-flight sensor beside the camera (rover_conf::range_sensor_is_tof)
   bool sim_true_pose = false;
   // TWIN ONLY: --rehearse-real-profile lets simulated sensors run with the REAL rover's odometry constants (slam_odom_profile = rover):
   // a rehearsal of the real rover's filter in closed loop (docs/2026-12-07-lab-rehearsal.md). Refused without simulated sensors.
@@ -184,7 +186,7 @@ const char* const kUsage =
     "  --no-map            do not run the sonar mapper (no map/tiles, and the pose's map_id stays empty)\n"
     "  --floor             the camera's floor in the map too (floor_layer.hpp): four frames a second, followed up the image, put in the map\n"
     "                      beside the sonar's (default: off; --no-floor says so)\n"
-    "  --range-sensor sonar|none   what stops the explorer (default slam_range_sensor, auto: none on the real rover, whose sonar\n"
+    "  --range-sensor sonar|none|tof   what stops the explorer (default slam_range_sensor, auto: none on the real rover, whose sonar\n"
     "                      burned on 2026-12-07, and sonar on the twin and on simulated sensors). none: the rover has no range sensor and\n"
     "                      the camera is it (camera_stop.hpp: stop at 0.62 m, 0.10 m/s at most, a leg ends when the camera has not\n"
     "                      vouched for the way for 0.30 m). It turns the camera's floor on (whatever --floor says), needs the map and a\n"
@@ -258,6 +260,8 @@ const char* const kUsage =
     "                      (default 0.85; 0: no limit)\n"
     "  --sim-sensors FILE  TWIN ONLY: the twin's simulated gyro from FILE (sim/rover_twin.py --sim-sensors); needs\n"
     "                      slam_odom_profile = twin and --no-imu, refused otherwise\n"
+    "  --sim-tof FILE      TWIN ONLY: the twin's time-of-flight frames from FILE (sim/rover_twin.py --sim-tof); with --range-sensor tof or\n"
+    "                      auto they are the sensor's (tof_stop.hpp: the stop for what it sees; the camera's rules stay in force)\n"
     "  --sim-true-pose     TWIN ONLY, with --sim-sensors: the pose is the twin's true pose, not the filter's\n"
     "  --rehearse-real-profile  TWIN ONLY, with --sim-sensors and --no-imu: run the simulated sensors with the REAL rover's odometry\n"
     "                      constants (slam_odom_profile = rover, the default; refused with twin), to rehearse the real filter in closed\n"
@@ -361,7 +365,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       o->floor = false;
     } else if (a == "--range-sensor") {
       const char* v = val();
-      if (v == nullptr || (std::string_view(v) != "sonar" && std::string_view(v) != "none")) return false;
+      if (v == nullptr || (std::string_view(v) != "sonar" && std::string_view(v) != "none" && std::string_view(v) != "tof")) return false;
       o->range_flag = v;
     } else if (a == "--camera-stop") {
       const char* v = val();
@@ -377,6 +381,10 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       else if (a == "--body-front") dst = &o->body_front_mm;
       else if (d > rover::slam::kMaxRestGapM * 1000.0) return false;  // the owner's limit: at rest no more than 10 cm from the object
       *dst = static_cast<int>(d);
+    } else if (a == "--sim-tof") {
+      const char* v = val();
+      if (v == nullptr || *v == '\0') return false;
+      o->sim_tof = v;
     } else if (a == "--new-map") {
       o->continue_map = false;
     } else if (a == "--continue-map") {
@@ -634,7 +642,12 @@ int main(int argc, char** argv) {
   }
   // The range sensor: the real rover has none (rover_conf.hpp range_sensor_is_none says which of the setting, the flag and the profile decided).
   o.range_none = rover_conf::range_sensor_is_none(o.range_setting, o.range_flag, conf.at("slam_odom_profile") == "twin", !o.sim_sensors.empty(), &o.range_why);
-  std::fprintf(stderr, "roverslam: range sensor: %s (%s)\n", o.range_none ? "none, the camera's floor boundary is the range" : "sonar", o.range_why.c_str());
+  // The time-of-flight sensor beside the camera (rover-bot#143): the camera stays the floor sensor, so it is "none" for everything but the stop.
+  o.tof = rover_conf::range_sensor_is_tof(o.range_setting, o.range_flag, !o.sim_tof.empty());
+  if (o.tof) o.range_none = true;
+  std::fprintf(stderr, "roverslam: range sensor: %s (%s)\n",
+               o.tof ? "time-of-flight beside the camera (the camera's rules stay in force)" : o.range_none ? "none, the camera's floor boundary is the range" : "sonar",
+               o.range_why.c_str());
   if (o.rehearse_real) {
     std::fputs("roverslam: REHEARSAL: simulated sensors with the REAL rover's odometry profile (slam_odom_profile = rover); the twin's camera\n"
                "  geometry comes from the settings (docs/2026-12-07-lab-rehearsal.md). Not a run of the real rover.\n",
@@ -733,6 +746,7 @@ int main(int argc, char** argv) {
   if (o.rehearse_real) core_conf["slam_floor_scale_permille"] = std::to_string(o.rehearse_floor_scale_permille);
   parts.core = core_config_from(core_conf);
   parts.sim_sensors = o.sim_sensors;
+  parts.sim_tof = o.sim_tof;
   parts.core.sim_true_pose = o.sim_true_pose;
 
   // The sonar map: made from the filter's poses and every State (map_service.hpp), on a thread of its own, and
@@ -742,6 +756,7 @@ int main(int argc, char** argv) {
   parts.map.enabled = map_on;
   parts.map.publish = map_on;
   parts.map.config = map_config_from(parts.core);
+  parts.map.config.tof.enabled = o.tof && map_on;
 
   // The explore service (explore_service.hpp): there whenever there is the bus (it is a controller) and the map (it plans on it), and
   // idle until the console asks for a run (MapCommand). --explore starts a run at once, as it always did.
@@ -756,6 +771,7 @@ int main(int argc, char** argv) {
     parts.explore.config = o.explore_cfg;
     parts.explore.config.track_m = parts.core.odom.track_m;
     parts.explore.config.camera_range = o.range_none;  // the camera is the range sensor (camera_stop.hpp)
+    parts.explore.config.tof_range = o.tof;            // ... with the time-of-flight sensor's rules beside it (tof_stop.hpp)
     if (o.range_none) {
       // The close approach and the body (docs/2026-12-09-close-approach.md): ONE half-width and margin for the planner's clearance and the stop's
       // corridor (the mapper's FloorConfig::corridor_half_m, set below); the sonar's explorer keeps the planner's own 0.10 + 0.08.
@@ -802,6 +818,13 @@ int main(int argc, char** argv) {
       // The stops of the first real camera-only runs (docs/2026-12-09-camera-stops-real.md): 22 of 31 came within 1.1 s of a leg's start.
       parts.explore.config.fast_start_stops = o.fast_start != 0;
       parts.explore.config.second_looks = o.second_looks >= 0 ? o.second_looks : 1;
+    }
+    if (o.tof) {
+      // The sensor sees 22.5 degrees each side of the head at once and certifies the floor to 1.1 m (and a level wall to 4 m) in each frame: a sweep
+      // of 30 degrees each side covers 52 degrees beyond the axis, which is the camera's 27 plus a margin, in 4.8 s of the 7.2 s of 45; and a frontier
+      // within 0.7 m of a station was looked at (the camera's confirms to 0.75 m). docs/2026-12-09-tof-slam-side.md says why.
+      parts.explore.config.sweep_half_deg = std::min(parts.explore.config.sweep_half_deg, 30.0);
+      parts.explore.config.look_r_m = std::min(std::max(parts.explore.config.look_r_m, 0.6), 0.7);
     }
     parts.explore.trace_path = o.explore_trace;
   }
@@ -1437,7 +1460,7 @@ int main(int argc, char** argv) {
                  static_cast<unsigned long long>(es.creep_ticks), static_cast<unsigned long long>(es.intents),
                  static_cast<unsigned long long>(slam.explore()->out_dropped()), static_cast<unsigned long long>(es.breakaways),
                  static_cast<unsigned long long>(es.blocked_legs), static_cast<double>(fl[0]), static_cast<double>(fl[1]),
-                 static_cast<double>(fl[2]), static_cast<double>(fl[3]), o.range_none ? "camera" : "sonar",
+                 static_cast<double>(fl[2]), static_cast<double>(fl[3]), o.tof ? "tof" : o.range_none ? "camera" : "sonar",
                  static_cast<unsigned long long>(es.range_stops_camera));
     if (o.range_none)
       std::fprintf(stderr,
@@ -1449,6 +1472,24 @@ int main(int argc, char** argv) {
                    static_cast<unsigned long long>(es.camera_stops_not_aborted), static_cast<unsigned long long>(es.uncertified_ends), es.frontiers_left,
                    static_cast<unsigned long long>(es.camera_start_stops), static_cast<unsigned long long>(es.quick_stations),
                    static_cast<unsigned long long>(es.second_looks));
+    if (o.tof && slam.map_worker() != nullptr && slam.map_worker()->mapper().tof_layer() != nullptr) {
+      const TofStats& ts = slam.map_worker()->mapper().tof_layer()->stats();
+      const double n = ts.timed > 0 ? static_cast<double>(ts.timed) : 1.0;
+      std::fprintf(stderr,
+                   "roverslam: explore: time-of-flight: %llu frames given, %llu on the map (%llu blinded, no pose %llu, turning %llu, uncertain %llu, "
+                   "dropped %llu), %llu range stops by the sensor (%llu drops), %llu camera feet it took over; columns: %llu hit, %llu drop, %llu free only; "
+                   "zones: %llu floor, %llu obstacle, %llu overhead, %llu drop, %llu none, %llu bad; %.1f us a frame (max %.1f us)\n",
+                   static_cast<unsigned long long>(slam.tof_frames()), static_cast<unsigned long long>(ts.used), static_cast<unsigned long long>(ts.blind),
+                   static_cast<unsigned long long>(ts.skip_no_pose), static_cast<unsigned long long>(ts.skip_turn),
+                   static_cast<unsigned long long>(ts.skip_uncertain), static_cast<unsigned long long>(slam.tof_frames_dropped()),
+                   static_cast<unsigned long long>(es.range_stops_tof), static_cast<unsigned long long>(es.tof_drop_stops),
+                   static_cast<unsigned long long>(es.tof_corroborated), static_cast<unsigned long long>(ts.columns_hit),
+                   static_cast<unsigned long long>(ts.columns_drop), static_cast<unsigned long long>(ts.columns_free_only),
+                   static_cast<unsigned long long>(ts.zones_floor), static_cast<unsigned long long>(ts.zones_obstacle),
+                   static_cast<unsigned long long>(ts.zones_overhead), static_cast<unsigned long long>(ts.zones_drop),
+                   static_cast<unsigned long long>(ts.zones_none), static_cast<unsigned long long>(ts.zones_bad),
+                   static_cast<double>(ts.ns_sum) / n / 1e3, static_cast<double>(ts.ns_max) / 1e3);
+    }
     std::fprintf(stderr, "roverslam: explore: gyro: held the wheels %llu times for %.1f s in all; away %.0f %% of the wanted driving at the end\n",
                  static_cast<unsigned long long>(es.gyro_holds), es.gyro_hold_s, 100.0 * ex.gyro_away_share());
   }

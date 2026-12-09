@@ -183,6 +183,10 @@ class ExploreService : private ExploreSink {
   void on_camera_range(std::int64_t now, const CameraRangeIn& in) {
     if (running_) ex_->on_camera_range(now, in);
   }
+  // ... and the time-of-flight sensor's (the mapper's tof_range(); only looked at with ExploreConfig::tof_range).
+  void on_tof_range(std::int64_t now, const TofRangeIn& in) {
+    if (running_) ex_->on_tof_range(now, in);
+  }
 
   // One pass: the inputs go to the Explorer of the run that is on, the requests are answered, and it is ticked on `grid`. True
   // when it did something.
@@ -548,7 +552,7 @@ class ExploreService : private ExploreSink {
       rb.box[3] = cfg.box_y1;
       rb.time_limit_s = cfg.max_run_s;
       rb.cruise_mps = cfg.cruise_mps;
-      rb.range_sensor = cfg.camera_range ? "camera" : "sonar";
+      rb.range_sensor = cfg.tof_range ? "tof" : cfg.camera_range ? "camera" : "sonar";
       range_sensor_ = rb.range_sensor;
       rb.creep_mps = cfg.creep_mps;
       const std::string dir = observer_->run_begin(rb, &note);

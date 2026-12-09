@@ -30,6 +30,7 @@ struct RecorderQueues {
   SpscRing<NoteMsg>* notes = nullptr;
   SpscRing<ImuMsg>* imu = nullptr;
   SpscRing<BusMsg>* bus = nullptr;
+  SpscRing<BusMsg>* tof = nullptr;  // time-of-flight frames (tof_record.hpp), a producer of their own
 };
 
 // What the recorder wrote; read from any thread.
@@ -141,6 +142,17 @@ class Recorder {
           lost();
         }
         q_.bus->pop();
+      }
+    }
+    if (q_.tof != nullptr) {
+      while (BusMsg* m = q_.tof->front()) {
+        any = true;
+        if (timed([&] { return w_.event(m->kind, m->t_ns, m->data, m->len); })) {
+          st_.bus_written.fetch_add(1, std::memory_order_relaxed);
+        } else {
+          lost();
+        }
+        q_.tof->pop();
       }
     }
     return any;

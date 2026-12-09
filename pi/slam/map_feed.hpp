@@ -14,12 +14,14 @@
 #include "map_service.hpp"  // map_config_from: the one place the mapper's settings come from the library's
 #include "mapper.hpp"
 #include "slam_lib.hpp"
+#include "tof_record.hpp"
 
 namespace rover {
 namespace slam {
 
-class MapFeed : public ResultSink, public StateTap {
+class MapFeed : public ResultSink, public StateTap, public TofTap {
  public:
+  void on_tof(const TofFrame& f) override { mapper_->on_tof_frame(f); }
   explicit MapFeed(Mapper* m) : mapper_(m) {}
 
   // A twin's truth rows (truth.csv, keyed by the frame's boot-clock ns): they give the frames' true poses for
