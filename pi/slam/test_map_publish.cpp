@@ -191,10 +191,10 @@ std::vector<EmitCase> emit_cases() {
     c.st.revision = 41;
     c.st.full = true;
     c.st.layer_mask = kAllLayers;
-    c.tiles = {{0, 0, 3, 5, 0}, {0, 0, 9, 1, 1}, {-1, 2, 7, 7, 2}, {1, -1, 255, 2, 1}};
+    c.tiles = {{0, 0, 3, 5, 0}, {0, 0, 9, 1, 1}, {-1, 2, 7, 7, 2}, {1, -1, 255, 2, 1}, {0, 0, 0, 1, 3}};
     out.push_back(c);
   }
-  {  // a full map of all three layers and no tile; one of two layers; an incremental of the surface only; one of stuck and occupancy
+  {  // a full map of all four layers and no tile; one of two layers; an incremental of the surface only; one of stuck and occupancy
     EmitCase c;
     c.st.source_time_ns = 2;
     c.st.full = true;
@@ -644,8 +644,10 @@ void test_layers() {
   check(cons.got.size() == 1 && cons.got[0].full && cons.got[0].base_revision == 0, "the first message is a full map");
   if (cons.got.size() == 1) {
     const DecodedMap& g = cons.got[0];
-    check(g.layers.size() == 3 && g.layers[0].name == "occupancy" && g.layers[1].name == "surface_gain" && g.layers[2].name == "stuck", "a full map describes all three layers");
-    if (g.layers.size() == 3) {
+    check(g.layers.size() == 4 && g.layers[0].name == "occupancy" && g.layers[1].name == "surface_gain" && g.layers[2].name == "stuck" &&
+              g.layers[3].name == "off_limits", "a full map describes all four layers");
+    if (g.layers.size() == 4) {
+      check(g.layers[3].type == 2 && g.layers[3].scale == 1.0f && g.layers[3].unit.empty() && g.layers[3].unknown_raw == 0, "off_limits: uint8, 1, no unit");
       check(g.layers[0].type == 1 && g.layers[0].scale == 0.1f && g.layers[0].unit == "log-odds", "occupancy: int8, 0.1, log-odds");
       check(g.layers[1].type == 2 && g.layers[1].scale == 0.01f && g.layers[1].unit == "m/s/V", "surface_gain: uint8, 0.01, m/s/V");
       check(g.layers[2].type == 2 && g.layers[2].scale == 1.0f && g.layers[2].unit.empty(), "stuck: uint8, 1, no unit");
@@ -855,6 +857,84 @@ void test_threads() {
 
 }  // namespace
 
+// The off-limits layer (Mapper::set_off_limits): 1 in each cell a rectangle covers (OffLimits::for_each_cell at the map's cell size) over
+// the tiles the occupancy layer has, sent as a new revision of the map when the list changes, and cleared when it is emptied.
+void test_off_limits_layer() {
+  const std::int64_t period = 1000000000;
+  MapConfig cfg = plain_cfg();
+  MapWorker w(cfg, 4096, period);
+  MapPublisher pub("map-test", cfg.max_tiles, 60000000000LL, cfg.cell_m);
+  pub.set_layers(kAllLayers, cfg.gain_lo, cfg.gain_hi);
+  MapConsumer cons;
+  const auto put = [&](const unsigned char* d, std::size_t n) { cons.on_message(d, n); return true; };
+  std::int64_t t = 1000000000;
+  const std::int64_t wall0 = 1796000000000000000LL;
+  push_sweep(&w, &t, 3.0, 0.0, 1.0);
+  w.step(t, true);
+  pub.poll(w.tiles(), put, true, t, wall0);
+  const auto ones = [&]() {
+    std::size_t n = 0;
+    for (const auto& kv : cons.layer_tiles)
+      if (kv.first.first == "off_limits")
+        for (std::size_t i = 0; i < kMapTileCells; ++i) n += kv.second[i] == 1 ? 1 : 0;
+    return n;
+  };
+  const auto off_tiles = [&]() {
+    std::size_t n = 0;
+    for (const auto& kv : cons.layer_tiles) n += kv.first.first == "off_limits" ? 1 : 0;
+    return n;
+  };
+  check(!cons.tiles.empty() && off_tiles() == 0, "a map and no off-limits list: no off_limits tile");
+  // a rectangle across two of the occupancy layer's tiles, and one far beyond them (no tile is made for it)
+  OffLimits list;
+  list.add(0.12, -0.31, 0.5, 0.21);
+  list.add(40, 40, 41, 41);
+  const std::uint64_t rev0 = cons.revision;
+  cons.got.clear();
+  w.set_off_limits(list);
+  w.step(t += period, true);
+  pub.poll(w.tiles(), put, true, t, wall0 + period);
+  std::size_t want = 0, bad = 0;
+  OffLimits::for_each_cell(list.at(0), static_cast<double>(cfg.cell_m), [&](int cx, int cy) {
+    ++want;
+    const auto it = cons.layer_tiles.find({"off_limits", {TileGrid::tile_of(cx), TileGrid::tile_of(cy)}});
+    if (it == cons.layer_tiles.end() || it->second[static_cast<std::size_t>(TileGrid::in_tile(cy)) * 64 + static_cast<std::size_t>(TileGrid::in_tile(cx))] != 1) ++bad;
+  });
+  check(cons.got.size() == 1 && !cons.got[0].full && cons.got[0].base_revision == rev0 && cons.got[0].revision > rev0, "a new list: an incremental revision");
+  check(cons.got.size() == 1 && !cons.got[0].tiles.empty() &&
+            std::all_of(cons.got[0].tiles.begin(), cons.got[0].tiles.end(), [](const DecodedTile& d) { return d.layer == "off_limits"; }),
+        "... holding only off_limits tiles");
+  check(want == 8 * 10 && bad == 0 && ones() == want, "every covered cell is 1 on the wire, and no other", static_cast<double>(ones()), static_cast<double>(want));
+  check(off_tiles() == 2, "tiles only where the occupancy layer has them", static_cast<double>(off_tiles()), 2);
+  check(cons.revision == w.mapper().map_revision(), "the revision is the map's");
+  // the same list again: nothing changes, nothing is sent
+  cons.got.clear();
+  w.set_off_limits(list);
+  w.step(t += period, true);
+  pub.poll(w.tiles(), put, true, t, wall0 + 2 * period);
+  check(cons.got.empty(), "the same list again: no new revision");
+  // the list emptied: the tiles go to 0
+  w.set_off_limits(OffLimits());
+  w.step(t += period, true);
+  pub.poll(w.tiles(), put, true, t, wall0 + 3 * period);
+  check(cons.got.size() == 1 && off_tiles() == 2 && ones() == 0, "the list emptied: its tiles are all 0", static_cast<double>(ones()), 0);
+  // a full answer carries the layer (the request names it)
+  cons.got.clear();
+  w.set_off_limits(list);
+  w.step(t += period, true);
+  pub.poll(w.tiles(), put, true, t, wall0 + 4 * period);
+  unsigned char req[64];
+  pb_out::Writer rw(req, sizeof req);
+  rw.string_field(3, "off_limits", 10);
+  MapConsumer late;
+  const auto reply = [&](const unsigned char* d, std::size_t n) { late.on_message(d, n); return true; };
+  const MapAnswer a = pub.answer(req, rw.size(), reply, true, t + 2 * period, wall0 + 5 * period);
+  std::size_t late_ones = 0;
+  for (const auto& kv : late.layer_tiles)
+    for (std::size_t i = 0; i < kMapTileCells; ++i) late_ones += kv.first.first == "off_limits" && kv.second[i] == 1 ? 1 : 0;
+  check(a == MapAnswer::kAnswered && late_ones == want && late.tiles.empty(), "a request for the off_limits layer: its cells", static_cast<double>(late_ones), static_cast<double>(want));
+}
+
 int main(int argc, char** argv) {
   if (argc == 2 && std::strcmp(argv[1], "--emit") == 0) {
     for (const EmitCase& c : emit_cases()) emit(c);
@@ -870,6 +950,7 @@ int main(int argc, char** argv) {
   test_publisher();
   test_worker();
   test_layers();
+  test_off_limits_layer();
   test_threads();
   if (failures != 0) {
     std::fprintf(stderr, "test_map_publish: %d failures\n", failures);

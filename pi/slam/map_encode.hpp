@@ -55,20 +55,23 @@ constexpr std::size_t kMaxMapMessageBytes = std::size_t{32} * 1024; // docs/inte
 constexpr std::size_t kTilesPerPart = 7;
 constexpr const char* kOccupancyLayer = "occupancy";
 
-// THE LAYERS (docs/2026-12-07-layers-on-the-bus.md). Index 0..2; robo-control's slam.layer_spec has the same three, byte for byte:
+// THE LAYERS (docs/2026-12-07-layers-on-the-bus.md). Index 0..3; robo-control's slam.layer_spec has the same four, byte for byte:
 //   occupancy     int8,  scale 0.1,  "log-odds", the mapper's byte as it is
 //   surface_gain  uint8, scale 0.01, "m/s/V",    the saved byte (1..127 from gain_lo to gain_hi) as gain / 0.01, rounded; 0 unknown
 //   stuck         uint8, scale 1,    "",         1 where the saved byte is above 0 (a mark the planner pays for), else 0
-constexpr std::size_t kMapLayers = 3;
-constexpr std::uint32_t kLayerOccupancy = 1, kLayerSurface = 2, kLayerStuck = 4;  // bits of a layer mask
-constexpr std::uint32_t kAllLayers = kLayerOccupancy | kLayerSurface | kLayerStuck;
+//   off_limits    uint8, scale 1,    "",         1 where an off-limits rectangle covers the cell (its centre: OffLimits::for_each_cell),
+//                                                else 0; over the tiles the occupancy layer has (Mapper::set_off_limits)
+constexpr std::size_t kMapLayers = 4;
+constexpr std::uint32_t kLayerOccupancy = 1, kLayerSurface = 2, kLayerStuck = 4, kLayerOffLimits = 8;  // bits of a layer mask
+constexpr std::uint32_t kAllLayers = kLayerOccupancy | kLayerSurface | kLayerStuck | kLayerOffLimits;
 struct LayerInfo {
   const char* name;
   std::uint32_t cell_type;  // CellType: INT8 1, UINT8 2
   float scale;
   const char* unit;
 };
-constexpr LayerInfo kLayerInfo[kMapLayers] = {{"occupancy", 1, 0.1f, "log-odds"}, {"surface_gain", 2, 0.01f, "m/s/V"}, {"stuck", 2, 1.0f, ""}};
+constexpr LayerInfo kLayerInfo[kMapLayers] = {{"occupancy", 1, 0.1f, "log-odds"}, {"surface_gain", 2, 0.01f, "m/s/V"}, {"stuck", 2, 1.0f, ""},
+                                               {"off_limits", 2, 1.0f, ""}};
 
 // The fields of one MapTiles that are not tiles.
 struct MapStamp {
@@ -89,7 +92,7 @@ struct MapStamp {
 struct TileView {
   int tx = 0, ty = 0;
   const std::int8_t* cells = nullptr;  // kMapTileCells bytes, as the layer's wire type has them (the caller has converted)
-  int layer = 0;                       // 0 occupancy, 1 surface_gain, 2 stuck
+  int layer = 0;                       // 0 occupancy, 1 surface_gain, 2 stuck, 3 off_limits
 };
 
 // The largest message encode_map_tiles makes: kTilesPerPart tiles, a 64-byte map id.

@@ -34,7 +34,17 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 BIN = pathlib.Path(os.environ.get("MAP_PUBLISH_BIN", REPO / "build/test/test_map_publish"))
 
 
-LAYER_NAMES = ("occupancy", "surface_gain", "stuck")
+LAYER_NAMES = ("occupancy", "surface_gain", "stuck", "off_limits")
+
+
+def spec_of(name):
+    """robo-control's spec of a layer; off_limits's as the schema's comment gives it when robo-control is from before it (robo-control#98)."""
+    try:
+        return slam.layer_spec(name)
+    except KeyError:
+        if name == "off_limits":
+            return pb.LayerSpec(name="off_limits", type=pb.CELL_UINT8, scale=1.0, unit="")
+        raise
 
 
 def pattern(a, b):
@@ -56,8 +66,8 @@ def expected(tokens):
         used.add(layer)
     mask = int(next(t).split(":")[1])
     # a full message describes every layer there is (the mask), an incremental one the layers its tiles use
-    described = used | ({k for k in range(3) if mask >> k & 1} if full else set())
-    layers = [slam.layer_spec(LAYER_NAMES[k]) for k in sorted(described)]
+    described = used | ({k for k in range(len(LAYER_NAMES)) if mask >> k & 1} if full else set())
+    layers = [spec_of(LAYER_NAMES[k]) for k in sorted(described)]
     return pb.MapTiles(header=pb.Header(source_time_ns=source_time, synced=bool(synced), seq=seq),
                        map_id="" if map_id == "-" else map_id, revision=revision, base_revision=base, full=bool(full),
                        cell_m=cell_m, tile_cells=64, compression=pb.TILE_NONE, layers=layers, tiles=tiles,
@@ -105,9 +115,9 @@ def test_a_message_of_every_kind_is_in_the_cases(cases):
     spec = slam.layer_spec("occupancy")
     assert all(list(m.layers) == [spec] for m in parsed if (m.full or m.tiles) and all(t.layer == "occupancy" for t in m.tiles)
                and len(m.layers) == 1 and m.layers[0].name == "occupancy")
-    # the layers: a full map of all three, one of two, an incremental of the surface only, one of stuck and occupancy
+    # the layers: a full map of all four, one of two, an incremental of the surface only, one of stuck and occupancy
     names = [[s.name for s in m.layers] for m in parsed]
-    assert ["occupancy", "surface_gain", "stuck"] in names
+    assert ["occupancy", "surface_gain", "stuck", "off_limits"] in names
     assert ["surface_gain", "stuck"] in names
     assert any(m.layers and [s.name for s in m.layers] == ["surface_gain"] and not m.full for m in parsed)
     assert any([s.name for s in m.layers] == ["occupancy", "stuck"] and not m.full for m in parsed)
@@ -133,7 +143,7 @@ def test_the_layers_tiles_decode_by_their_own_spec(cases):
             arr = slam.decode_cells(t.cells, specs[t.layer], m.compression, m.tile_cells)
             assert arr.shape == (64, 64) and arr.dtype.str == ("|i1" if t.layer == "occupancy" else "|u1")
             seen.add(t.layer)
-    assert seen == {"occupancy", "surface_gain", "stuck"}
+    assert seen == {"occupancy", "surface_gain", "stuck", "off_limits"}
 
 
 def test_requests_are_read_as_the_client_means_them():
@@ -144,6 +154,7 @@ def test_requests_are_read_as_the_client_means_them():
         pb.MapRequest(layers=["occupancy"]),
         pb.MapRequest(layers=["seen", "stuck"]),
         pb.MapRequest(layers=["surface_gain", "occupancy", "seen"], map_id="x"),
+        pb.MapRequest(layers=["off_limits"]),
         pb.MapRequest(map_id="m" * 64),
         pb.MapRequest(map_id="m" * 65),
     ]
@@ -157,8 +168,8 @@ def test_requests_are_read_as_the_client_means_them():
         assert fields[2] == str(int(bool(r.layers)))
         assert fields[3] == str(int(not r.layers or "occupancy" in r.layers))
         assert fields[4] == str(int(len(r.map_id) > 64))
-        bits = {"occupancy": 1, "surface_gain": 2, "stuck": 4}
-        assert fields[5] == str(sum(bits.get(n, 0) for n in set(r.layers)) if r.layers else 7)
+        bits = {"occupancy": 1, "surface_gain": 2, "stuck": 4, "off_limits": 8}
+        assert fields[5] == str(sum(bits.get(n, 0) for n in set(r.layers)) if r.layers else 15)
 
 
 def test_junk_is_not_a_request():

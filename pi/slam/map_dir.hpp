@@ -131,6 +131,11 @@ struct RevisionInfo {
   bool has_floors = false;
   float floors[4] = {0, 0, 0, 0};
   std::uint32_t surface_tiles = 0, stuck_tiles = 0;
+  // The off-limits rectangles in force when the revision was saved (OffLimits::to_text, "offlimits 1\n" and a line per rectangle): in the
+  // manifest as an "offlimits 1" line and an "offrect <id> <x0> <y0> <x1> <y1>" line per rectangle. A manifest from before has none
+  // (has_off_limits false: the configured list is used); a saved empty list is "offlimits 1" alone, and is a list like any other.
+  bool has_off_limits = false;
+  std::string off_limits_text;
 };
 
 // A map read back: the newest revision that checked out.
@@ -509,6 +514,17 @@ class MapDir {
     if (r.has_floors) add("floors %.9g %.9g %.9g %.9g\n", static_cast<double>(r.floors[0]), static_cast<double>(r.floors[1]), static_cast<double>(r.floors[2]), static_cast<double>(r.floors[3]));
     if (r.surface_tiles > 0 || r.stuck_tiles > 0) add("layers %u %u\n", static_cast<unsigned>(r.surface_tiles), static_cast<unsigned>(r.stuck_tiles));
     if (r.have_last_pose) add("last_pose %.17g %.17g %.17g\n", r.last_x, r.last_y, r.last_heading);
+    if (r.has_off_limits) {  // OffLimits::to_text: its first line as it is, each rectangle's behind "offrect "
+      std::size_t p = 0;
+      for (bool first = true; p < r.off_limits_text.size(); first = false) {
+        std::size_t e = r.off_limits_text.find('\n', p);
+        if (e == std::string::npos) e = r.off_limits_text.size();
+        if (!first) t += "offrect ";
+        t.append(r.off_limits_text, p, e - p);
+        t += "\n";
+        p = e + 1;
+      }
+    }
     for (const StationRow& s : r.stations) {
       add("station %u %.17g %.17g %.17g", static_cast<unsigned>(s.id), s.x, s.y, s.heading);
       for (int k = 0; k < 9; ++k) add(" %.17g", s.cov[k]);
@@ -613,6 +629,19 @@ inline bool parse_manifest(const std::vector<unsigned char>& bytes, RevisionInfo
       }
       r.surface_tiles = a;
       r.stuck_tiles = b;
+    } else if (k == "offlimits") {
+      if (std::atoi(s) != 1) {
+        *why = "an offlimits line is wrong";
+        return false;
+      }
+      r.has_off_limits = true;
+      r.off_limits_text = "offlimits 1\n";
+    } else if (k == "offrect") {
+      if (!r.has_off_limits || *s != ' ') {
+        *why = "an offrect line is wrong";
+        return false;
+      }
+      r.off_limits_text += std::string(s + 1) + "\n";
     } else if (k == "last_pose") {
       r.have_last_pose = std::sscanf(s, "%lf %lf %lf", &r.last_x, &r.last_y, &r.last_heading) == 3;
     } else if (k == "station") {

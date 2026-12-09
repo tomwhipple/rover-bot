@@ -78,6 +78,7 @@
 
 #include "camera_range.hpp"
 #include "floor_layer.hpp"
+#include "off_limits.hpp"
 #include "odometry.hpp"
 #include "surface_layer.hpp"
 
@@ -234,7 +235,7 @@ class MapSink {
   virtual void on_tile(int tx, int ty, std::uint64_t revision, const std::int8_t* cells) = 0;
   // After the tiles of one publish: the map's revision and the extent of its tiles.
   virtual void on_published(std::uint64_t revision, const MapBounds& bounds) = 0;
-  // A tile of the surface (layer 1) or the stuck layer (layer 2) that changed since the last publish (all of them in the first),
+  // A tile of the surface (layer 1), the stuck layer (layer 2) or the off-limits layer (layer 3) that changed since the last publish (all of them in the first),
   // with the layer grid's own tile revision; the cells are the saved bytes (docs/2026-12-07-layers-on-the-bus.md). A sink that does
   // not draw the layers ignores them. Called between on_tile and on_published, so `revision` there counts them.
   virtual void on_layer_tile(int layer, int tx, int ty, std::uint64_t revision, const std::int8_t* cells) {
@@ -284,6 +285,7 @@ class Mapper {
     if (cfg_.surface_layers) {
       surface_.reset(new TileGrid(cfg_.cell_m, cfg_.max_tiles));
       stuck_.reset(new TileGrid(cfg_.cell_m, cfg_.max_tiles));
+      off_.reset(new TileGrid(cfg_.cell_m, cfg_.max_tiles));
     }
     // Nested layers need to be widest first: sort by width (insertion, at most four).
     for (int i = 1; i < cfg_.n_layers; ++i)
@@ -333,10 +335,62 @@ class Mapper {
     return ok;
   }
 
-  // The map's revision as the bus has it: one counter for the occupancy grid and both layers (each only goes up, so the sum does, and
+  // ---- the off-limits layer ----
+  // The rectangles the rover keeps out of (the configured list, a continued map's, or the console's SET_OFF_LIMITS: explore_service.hpp)
+  // as a layer of their own: 1 in each cell whose centre a rectangle covers (OffLimits::for_each_cell's rule at the map's cell size),
+  // 0 elsewhere, over the tiles the occupancy grid has; a tile the grid gains is drawn at the next publish (update_off_layer). Null with
+  // MapConfig::surface_layers off. A tile whose cells change is stamped with a new revision of the layer's grid, so a change of the list
+  // is a new map revision whose changed tiles carry it. On the mapper's thread, like the other layers.
+  void set_off_limits(const OffLimits& list) {
+    off_list_ = list;
+    off_dirty_ = true;
+    update_off_layer();
+  }
+  const OffLimits& off_limits() const { return off_list_; }
+  const TileGrid* off_limits_grid() const { return off_.get(); }
+  // Draws the layer again when the list changed or the occupancy grid has gained tiles since it was last drawn (cheap otherwise).
+  void update_off_layer() {
+    if (!off_ || (!off_dirty_ && grid_.tiles() == off_drawn_tiles_)) return;
+    off_dirty_ = false;
+    off_drawn_tiles_ = grid_.tiles();
+    const double cell = static_cast<double>(grid_.cell_m());
+    bool begun = false;
+    std::int8_t want[TileGrid::kTileCells];
+    grid_.for_each_tile([&](int tx, int ty, const std::int8_t*) {
+      std::memset(want, 0, sizeof want);
+      bool any = false;
+      const int bx = tx * 64, by = ty * 64;
+      for (std::size_t k = 0; k < off_list_.size(); ++k) {
+        int cx0 = 0, cx1 = 0, cy0 = 0, cy1 = 0;
+        if (!OffLimits::cell_range(off_list_.at(k), cell, &cx0, &cx1, &cy0, &cy1)) continue;
+        cx0 = std::max(cx0, bx);
+        cx1 = std::min(cx1, bx + 63);
+        cy0 = std::max(cy0, by);
+        cy1 = std::min(cy1, by + 63);
+        for (int cy = cy0; cy <= cy1; ++cy)
+          for (int cx = cx0; cx <= cx1; ++cx) {
+            want[(cy - by) * 64 + (cx - bx)] = 1;
+            any = true;
+          }
+      }
+      const bool have = off_->tile_revision(tx, ty) != 0;  // (its tiles are made after a begin_revision: never at revision 0)
+      if (!have && !any) return;
+      if (have && std::memcmp(off_->tile_cells(tx, ty), want, sizeof want) == 0) return;
+      if (!begun) {
+        off_->begin_revision();
+        begun = true;
+      }
+      std::int8_t* c = off_->tile_cells(tx, ty);
+      if (c == nullptr) return;  // (as many tiles as the occupancy grid: never refused)
+      std::memcpy(c, want, sizeof want);
+      off_->mark_changed(tx, ty);
+    });
+  }
+
+  // The map's revision as the bus has it: one counter for the occupancy grid and the layers (each only goes up, so the sum does, and
   // it rises with every change in any of them; with no layer written it is the occupancy grid's own revision).
   std::uint64_t map_revision() const {
-    return grid_.revision() + (surface_ ? surface_->revision() : 0) + (stuck_ ? stuck_->revision() : 0);
+    return grid_.revision() + (surface_ ? surface_->revision() : 0) + (stuck_ ? stuck_->revision() : 0) + (off_ ? off_->revision() : 0);
   }
 
   // One State: its time on the boot clock, and the pan angle and the range it carried (either may be absent).
@@ -396,8 +450,9 @@ class Mapper {
     });
     published_rev_ = grid_.revision();
     // The layers, the same way: every tile in the first publish (a loaded layer's tiles carry old revisions), then the changed ones.
-    for (int k = 0; k < 2; ++k) {
-      const TileGrid* g = k == 0 ? surface_.get() : stuck_.get();
+    update_off_layer();
+    for (int k = 0; k < 3; ++k) {
+      const TileGrid* g = k == 0 ? surface_.get() : k == 1 ? stuck_.get() : off_.get();
       if (g == nullptr) continue;
       if (!layers_published_) {
         g->for_each_tile([&](int tx, int ty, const std::int8_t* cells) { sink_->on_layer_tile(k + 1, tx, ty, g->tile_revision(tx, ty), cells); });
@@ -1116,6 +1171,10 @@ class Mapper {
   MapConfig cfg_;
   std::unique_ptr<TileGrid> sonar_;
   std::unique_ptr<TileGrid> surface_, stuck_;  // the layers (MapConfig::layers)
+  std::unique_ptr<TileGrid> off_;              // the off-limits layer, drawn from off_list_ (set_off_limits)
+  OffLimits off_list_;
+  bool off_dirty_ = false;
+  std::size_t off_drawn_tiles_ = 0;
   std::unique_ptr<FloorLayer> floor_;
   std::unique_ptr<FloorPend[]> fp_;
   FloorObserver* floor_observer_ = nullptr;
@@ -1143,7 +1202,7 @@ class Mapper {
   std::int64_t near_t_ = 0;
   MapBounds bounds_;
   std::uint64_t published_rev_ = 0;  // the occupancy grid's revision at the last publish
-  std::uint64_t layer_published_rev_[2] = {0, 0};
+  std::uint64_t layer_published_rev_[3] = {0, 0, 0};
   std::uint64_t published_wire_rev_ = 0;
   bool layers_published_ = false;
   MapSink* sink_ = nullptr;

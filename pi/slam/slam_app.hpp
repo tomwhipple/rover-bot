@@ -322,6 +322,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     std::uint64_t saved_revision() const override { return keeper_ != nullptr ? keeper_->saved_revision() : 0; }
     const char* map_name() const override { return keeper_ != nullptr ? keeper_->map_name() : ""; }
+    void set_off_limits(const OffLimits& list) override { map_->set_off_limits(list); }  // the layer, and through the mapper the saved revisions
 
    private:
     MapWorker* map_;
@@ -340,6 +341,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       return false;
     }
     if (lm != nullptr) map_->mapper_for_feed()->load_layers(lm->surface.get(), lm->stuck.get());  // advisory: a layer that did not load is empty
+    map_->set_off_limits(parts_.explore.config.off_limits);  // the list at the start (configured, or the continued map's: main.cpp)
     if (explore_) {
       Mapper* mp = map_->mapper_for_feed();
       explore_->set_layers(mp->surface_grid(), mp->stuck_grid());

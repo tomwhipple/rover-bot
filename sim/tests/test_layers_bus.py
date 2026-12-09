@@ -50,6 +50,7 @@ ROVERSLAM = pathlib.Path(os.environ.get("ROVERSLAM_BIN", REPO / "build/roverslam
 CORE_LIB = pathlib.Path(os.environ.get("ROVER_CORE_LIB", REPO / "build/librover_core.so"))
 ROBOT = "rover"
 LAYERS = ("occupancy", "surface_gain", "stuck")
+DESCRIBED = LAYERS + ("off_limits",)  # a full map describes every layer there is: off_limits too (no rectangles here: no tiles of it)
 START = (-0.3, 0.9, 180.0)   # facing west, 0.9 m of carpet east of the deep patch (x -2.0..-1.2, y 0.6..1.4); inside room A, where the scorer wants it
 FIRST_LEG = "0,1.5"          # the first leg: 1.5 m ahead (the map's frame has x ahead of the start): carpet, then the patch, where it stalls
 SIM_LIMIT_S = 40.0           # simulated seconds; the scripted leg has stalled and marked well before (about 15 s)
@@ -216,9 +217,15 @@ def test_layers_on_the_bus(tools, tmp_path):
     sets = sets_of(msgs)
     assert len(sets) >= 5, "only %d map revisions reached the bus" % len(sets)
     assert msgs[0].full and msgs[0].base_revision == 0
-    assert [s.name for s in msgs[0].layers] == list(LAYERS), "a full map describes occupancy, surface_gain and stuck"
+    assert [s.name for s in msgs[0].layers] == list(DESCRIBED), "a full map describes occupancy, surface_gain, stuck and off_limits"
     for name in LAYERS:
         assert slam.layer_spec(name) in list(msgs[0].layers), "the %s spec is not robo-control's" % name
+    off_spec = pb.LayerSpec(name="off_limits", type=pb.CELL_UINT8, scale=1.0, unit="")
+    assert off_spec in list(msgs[0].layers), "the off_limits spec is not the schema's"
+    try:
+        assert slam.layer_spec("off_limits") == off_spec, "the off_limits spec is not robo-control's"
+    except KeyError:
+        pass  # (a robo-control from before the off-limits layer, robo-control#98: the schema's comment is the reference)
     held = 0
     for rev, base, full, parts in sets:
         n = parts[0].parts or 1
@@ -228,7 +235,7 @@ def test_layers_on_the_bus(tools, tmp_path):
             used = {t.layer for t in p.tiles}
             described = {s.name for s in p.layers}
             assert used <= described, "a tile of a layer the message does not describe: %s" % (used - described)
-            assert described == set(LAYERS) if full else described == used
+            assert described == set(DESCRIBED) if full else described == used
             for t in p.tiles:
                 assert len(t.cells) == 4096
         assert base == 0 if full else base == held, "revision %d has base %d, the consumer holds %d" % (rev, base, held)

@@ -190,7 +190,7 @@ class MapPublisher {
     t->rev = m.revision;
     if (layer == 1) {  // the surface: the saved byte (0 unknown, 1..127) as gain / 0.01
       for (std::size_t i = 0; i < kMapTileCells; ++i) t->cells[i] = static_cast<std::int8_t>(m.cells[i] > 0 ? surface_wire_[m.cells[i]] : 0);
-    } else if (layer == 2) {  // stuck: a mark is 1
+    } else if (layer == 2 || layer == 3) {  // stuck: a mark is 1; off_limits: a covered cell is 1
       for (std::size_t i = 0; i < kMapTileCells; ++i) t->cells[i] = m.cells[i] > 0 ? 1 : 0;
     } else {
       std::memcpy(t->cells, m.cells, sizeof t->cells);
