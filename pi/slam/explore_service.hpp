@@ -39,6 +39,7 @@
 #include "frame_origin.hpp"
 #include "map_command_wire.hpp"
 #include "messages.hpp"
+#include "off_limits.hpp"
 #include "run_observer.hpp"
 #include "spsc_ring.hpp"
 
@@ -82,6 +83,9 @@ class MapActions {
   virtual bool new_map(std::string* why) = 0;
   virtual std::uint64_t saved_revision() const = 0;
   virtual const char* map_name() const = 0;
+  // The off-limits rectangles changed (the console's SET_OFF_LIMITS, already checked): the map's off_limits layer is drawn again and the
+  // next saved revision keeps the list.
+  virtual void set_off_limits(const OffLimits& list) { (void)list; }
 };
 
 class ExploreService : private ExploreSink {
@@ -94,6 +98,7 @@ class ExploreService : private ExploreSink {
     std::snprintf(label_, sizeof label_, "%s", parts.config.label);
     map_wire::set_text(status_.map_id, map_wire::kMaxMapId, parts.map_id.c_str());
     describe_limits(parts.config);
+    describe_off_limits();
     if (!parts.trace_path.empty()) {
       trace_ = std::fopen(parts.trace_path.c_str(), "w");
       if (trace_ != nullptr) {
@@ -289,8 +294,59 @@ class ExploreService : private ExploreSink {
         return answer(c, true, map_wire::kRefNone, "saving this map and starting a new one: roverslam restarts");
       }
       case map_wire::kCmdSaveMap: return save_request(c);
+      case map_wire::kCmdSetOffLimits: return off_limits_request(now, c);
       default: return answer(c, false, map_wire::kRefNotSupported, "unknown command");
     }
+  }
+
+  // The rectangles of a SET_OFF_LIMITS as a list, all or nothing: false with `why` ("rectangle 3: ...", counted from 1) at the first
+  // one the list cannot hold. The rules are OffLimits::add's (finite, |v| <= 1000 m, each side at least 0.02 m once rounded to
+  // 0.0001 m), and min <= max as the schema says.
+  static bool off_limits_from(const map_wire::CommandIn& c, OffLimits* out, char* why, std::size_t cap) {
+    OffLimits list;
+    for (std::size_t i = 0; i < c.n_rects; ++i) {
+      const map_wire::RectIn& q = c.rects[i];
+      const float v[4] = {q.min_x, q.min_y, q.max_x, q.max_y};
+      const char* bad = nullptr;
+      for (const float x : v) {
+        if (!std::isfinite(x)) bad = "a coordinate is not a finite number";
+        else if (std::fabs(x) > OffLimits::kMaxCoord_m && bad == nullptr) bad = "a coordinate is farther than 1000 m";
+      }
+      if (bad == nullptr && (q.min_x > q.max_x || q.min_y > q.max_y)) bad = "a minimum is above its maximum";
+      if (bad == nullptr && list.add(q.min_x, q.min_y, q.max_x, q.max_y) == 0) bad = "a side is shorter than 0.02 m";
+      if (bad != nullptr) {
+        std::snprintf(why, cap, "rectangle %zu: %s", i + 1, bad);
+        return false;
+      }
+    }
+    *out = list;
+    return true;
+  }
+
+  // SET_OFF_LIMITS: the whole list is replaced, or nothing changes. It is the next run's, and the run that is on takes it at once
+  // (Explorer::set_off_limits, on this thread: the one that ticks it); the map's layer and the saved revisions follow (MapActions).
+  void off_limits_request(std::int64_t now, const map_wire::CommandIn& c) {
+    char b[map_wire::kMaxText + 1];
+    if (c.rects_over) return answer(c, false, map_wire::kRefBadOffLimits, "more than 64 rectangles");
+    OffLimits list;
+    if (!off_limits_from(c, &list, b, sizeof b)) return answer(c, false, map_wire::kRefBadOffLimits, b);
+    parts_.config.off_limits = list;
+    if (running_) ex_->set_off_limits(now, list);
+    if (actions_ != nullptr) actions_->set_off_limits(list);
+    describe_off_limits();
+    if (list.size() == 0) std::snprintf(b, sizeof b, "no off-limits rectangles");
+    else std::snprintf(b, sizeof b, "%zu off-limits rectangle%s in force%s", list.size(), list.size() == 1 ? "" : "s", running_ ? ", for this run too" : "");
+    answer(c, true, map_wire::kRefNone, b);
+  }
+
+  void describe_off_limits() {
+    const OffLimits& l = parts_.config.off_limits;
+    status_.n_off = std::min(l.size(), map_wire::kMaxRects);
+    for (std::size_t i = 0; i < status_.n_off; ++i) {
+      const OffRect& r = l.at(i);
+      status_.off_limits[i] = {static_cast<float>(r.x0), static_cast<float>(r.y0), static_cast<float>(r.x1), static_cast<float>(r.y1)};
+    }
+    ++lists_rev_;
   }
 
   static const char* name_problem(const map_wire::CommandIn& c) {
@@ -607,11 +663,12 @@ class ExploreService : private ExploreSink {
     last_status_ = now;
     published_ = true;
     pub_ = status_;
+    pub_lists_rev_ = lists_rev_;
   }
   bool changed() const {
     const map_wire::StatusOut& a = status_;
     const map_wire::StatusOut& b = pub_;
-    return a.state != b.state || a.activity != b.activity || a.end_reason != b.end_reason || a.refusal != b.refusal ||
+    return lists_rev_ != pub_lists_rev_ || a.state != b.state || a.activity != b.activity || a.end_reason != b.end_reason || a.refusal != b.refusal ||
            a.frontiers_known != b.frontiers_known || a.frontiers_left != b.frontiers_left || a.saved_revision != b.saved_revision ||
            a.reply_to != b.reply_to || a.reply_accepted != b.reply_accepted || std::strcmp(a.map_name, b.map_name) != 0 ||
            std::strcmp(a.end_text, b.end_text) != 0 || std::strcmp(a.reply_text, b.reply_text) != 0 || a.time_limit_s != b.time_limit_s ||
@@ -695,6 +752,7 @@ class ExploreService : private ExploreSink {
   std::size_t seen_next_ = 0;
   // the status
   map_wire::StatusOut status_, pub_;
+  std::uint64_t lists_rev_ = 0, pub_lists_rev_ = 0;  // the status's lists (off-limits rectangles, saved maps) changed: counted here
   bool published_ = false;
   std::int64_t last_status_ = 0;
   std::uint64_t seq_status_ = 0;

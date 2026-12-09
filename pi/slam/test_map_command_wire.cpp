@@ -6,11 +6,16 @@
 //                                          <has_box> <minx> <miny> <maxx> <maxy> <tl> <cap> <reply_to> <reply_kind> <reply_acc> <reply_ref> <reply_text>
 //                                          <seq> <time_ns> <synced> <hex>
 //                                     (floats as hex floats, exact; "-" for an empty string); that test decodes the bytes with robo-control's
-//                                     generated Python classes and compares them, byte for byte, with what the library serialises
+//                                     generated Python classes and compares them, byte for byte, with what the library serialises;
+//                                   then one line per MapStatus with off-limits rectangles or saved maps (robo-control#98):
+//                                     sx <the same fields as st> <n_off> <rects> <n_saved> <names> <hex>
+//                                     (rects: min_x,min_y,max_x,max_y of each, comma-joined hex floats; names: comma-joined hex; "-": none)
 //   test_map_command_wire --decode    reads one hex MapCommand per line on stdin and prints what the reader made of it, for the same test
+//                                     (after the name: <n_rects> <rects_over> <rects as above>)
 //
-// Checked here: a buffer that is too small gives 0 and never a partial message; the largest status fits kMaxStatusBytes; the reader
-// refuses truncated commands, cuts a long name and says so, and skips fields it does not know.
+// Checked here: a buffer that is too small gives 0 and never a partial message; the largest status (64 rectangles, 16 names at their
+// limit) fits kMaxStatusBytes; the reader refuses truncated commands and rectangles, cuts a long name and says so, keeps 64 rectangles
+// and flags more, and skips fields it does not know.
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -148,6 +153,69 @@ std::vector<Case> cases() {
   return v;
 }
 
+// Statuses with the fields robo-control#98 added: off-limits rectangles and saved maps' names.
+std::vector<Case> cases_ext() {
+  std::vector<Case> v;
+  {  // idle, two rectangles, one with a corner at 0 (not written), two saved maps
+    Case c;
+    mw::set_text(c.s.map_id, mw::kMaxMapId, "m");
+    c.s.n_off = 2;
+    c.s.off_limits[0] = {0.0f, -0.5f, 1.25f, 0.3f};
+    c.s.off_limits[1] = {-3.0f, 2.0f, -2.98f, 2.5f};
+    c.s.n_saved = 2;
+    mw::set_text(c.s.saved_maps[0], mw::kMaxName, "kitchen");
+    mw::set_text(c.s.saved_maps[1], mw::kMaxName, "k\xc3\xa4" "che \xe2\x98\x83");
+    c.s.reply_to = 9;
+    c.s.reply_kind = mw::kCmdSetOffLimits;
+    c.s.reply_accepted = true;
+    mw::set_text(c.s.reply_text, mw::kMaxText, "2 off-limits rectangles in force");
+    c.st.seq = 3;
+    v.push_back(c);
+  }
+  {  // a refused set, no rectangles, one saved map
+    Case c;
+    mw::set_text(c.s.map_id, mw::kMaxMapId, "m");
+    c.s.n_saved = 1;
+    mw::set_text(c.s.saved_maps[0], mw::kMaxName, "hall");
+    c.s.reply_to = 10;
+    c.s.reply_kind = mw::kCmdSetOffLimits;
+    c.s.reply_refusal = mw::kRefBadOffLimits;
+    mw::set_text(c.s.reply_text, mw::kMaxText, "rectangle 3: a side is shorter than 0.02 m");
+    c.st.seq = 4;
+    v.push_back(c);
+  }
+  {  // the largest: every string at its limit, 64 rectangles, 16 names of 256 bytes
+    Case c = cases().back();
+    c.s.n_off = mw::kMaxRects;
+    for (std::size_t i = 0; i < mw::kMaxRects; ++i)
+      c.s.off_limits[i] = {-999.9f + static_cast<float>(i), -999.5f, 999.25f - static_cast<float>(i), 998.0f + 0.125f * static_cast<float>(i)};
+    c.s.n_saved = mw::kMaxSavedMaps;
+    std::string big;
+    for (int k = 0; k < 64; ++k) big += "\xf0\x9f\x97\xba";  // 64 characters of 4 bytes: the most bytes a name has
+    for (std::size_t i = 0; i < mw::kMaxSavedMaps; ++i) {
+      big[big.size() - 1] = static_cast<char>(0x80 + i);  // each its own (still a 4-byte character)
+      mw::set_text(c.s.saved_maps[i], mw::kMaxName, big.c_str());
+    }
+    c.st.seq = 5;
+    v.push_back(c);
+  }
+  return v;
+}
+
+std::string rects_text(const mw::RectIn* r, std::size_t n) {
+  if (n == 0) return "-";
+  std::string t;
+  char b[64];
+  for (std::size_t i = 0; i < n; ++i) {
+    const float v[4] = {r[i].min_x, r[i].min_y, r[i].max_x, r[i].max_y};
+    for (int k = 0; k < 4; ++k) {
+      std::snprintf(b, sizeof b, "%s%a", t.empty() ? "" : ",", static_cast<double>(v[k]));
+      t += b;
+    }
+  }
+  return t;
+}
+
 void emit() {
   unsigned char buf[mw::kMaxStatusBytes];
   for (const Case& c : cases()) {
@@ -162,6 +230,20 @@ void emit() {
                 static_cast<unsigned long long>(c.st.seq), static_cast<unsigned long long>(c.st.source_time_ns), c.st.synced ? 1 : 0,
                 hex(buf, n).c_str());
   }
+  for (const Case& c : cases_ext()) {
+    const mw::StatusOut& s = c.s;
+    const std::size_t n = mw::encode_map_status(s, c.st, buf, sizeof buf);
+    std::string names;
+    for (std::size_t i = 0; i < s.n_saved; ++i) names += (i ? "," : "") + dash(s.saved_maps[i]);
+    std::printf("sx %s %s %llu %u %u %u %s %u %d %u %a %a %d %a %a %a %a %a %a %llu %u %d %u %s %llu %llu %d %zu %s %zu %s %s\n", dash(s.map_id).c_str(),
+                dash(s.map_name).c_str(), static_cast<unsigned long long>(s.saved_revision), s.state, s.activity, s.end_reason, dash(s.end_text).c_str(),
+                s.refusal, s.frontiers_known ? 1 : 0, s.frontiers_left, static_cast<double>(s.explore_time_s), static_cast<double>(s.path_m),
+                s.has_box ? 1 : 0, static_cast<double>(s.box_min_x), static_cast<double>(s.box_min_y), static_cast<double>(s.box_max_x),
+                static_cast<double>(s.box_max_y), static_cast<double>(s.time_limit_s), static_cast<double>(s.speed_cap_mps),
+                static_cast<unsigned long long>(s.reply_to), s.reply_kind, s.reply_accepted ? 1 : 0, s.reply_refusal, dash(s.reply_text).c_str(),
+                static_cast<unsigned long long>(c.st.seq), static_cast<unsigned long long>(c.st.source_time_ns), c.st.synced ? 1 : 0, s.n_off,
+                rects_text(s.off_limits, s.n_off).c_str(), s.n_saved, names.empty() ? "-" : names.c_str(), hex(buf, n).c_str());
+  }
 }
 
 bool unhex(const std::string& s, unsigned char* out, std::size_t* n) {
@@ -172,26 +254,26 @@ bool unhex(const std::string& s, unsigned char* out, std::size_t* n) {
 }
 
 void decode() {
-  char h[8192];
-  while (std::scanf("%8191s", h) == 1) {
-    unsigned char b[4096];
+  static char h[32768];
+  while (std::scanf("%32767s", h) == 1) {
+    static unsigned char b[16384];
     std::size_t n = 0;
     unhex(h, b, &n);
     mw::CommandIn c;
     const bool ok = mw::decode_map_command(b, n, &c);
     const std::string name_hex = hex(reinterpret_cast<const unsigned char*>(c.name), std::strlen(c.name));
     const std::string req_hex = hex(reinterpret_cast<const unsigned char*>(c.requester), std::strlen(c.requester));
-    std::printf("cmd %d %llu %u %d %a %a %a %a %a %a %s %s %d\n", ok ? 1 : 0, static_cast<unsigned long long>(c.request_id), c.kind,
+    std::printf("cmd %d %llu %u %d %a %a %a %a %a %a %s %s %d %zu %d %s\n", ok ? 1 : 0, static_cast<unsigned long long>(c.request_id), c.kind,
                 c.limits.has_box ? 1 : 0, static_cast<double>(c.limits.box_min_x), static_cast<double>(c.limits.box_min_y),
                 static_cast<double>(c.limits.box_max_x), static_cast<double>(c.limits.box_max_y), static_cast<double>(c.limits.time_limit_s),
                 static_cast<double>(c.limits.speed_cap_mps), name_hex.empty() ? "-" : name_hex.c_str(),
-                req_hex.empty() ? "-" : req_hex.c_str(), c.name_cut ? 1 : 0);
+                req_hex.empty() ? "-" : req_hex.c_str(), c.name_cut ? 1 : 0, c.n_rects, c.rects_over ? 1 : 0, rects_text(c.rects, c.n_rects).c_str());
   }
 }
 
 void checks() {
   unsigned char buf[mw::kMaxStatusBytes];
-  const std::vector<Case> cs = cases();
+  const std::vector<Case> cs = cases_ext();
   const Case& big = cs.back();
   const std::size_t n = mw::encode_map_status(big.s, big.st, buf, sizeof buf);
   check(n > 0 && n <= mw::kMaxStatusBytes, "the largest status fits", static_cast<double>(n), mw::kMaxStatusBytes);
@@ -213,6 +295,27 @@ void checks() {
   unsigned char longname[320] = {0x32, 0xac, 0x02};  // 300 bytes
   std::memset(longname + 3, 'n', 300);
   check(mw::decode_map_command(longname, 303, &c) && c.name_cut && std::strlen(c.name) == mw::kMaxName, "a long name is cut and flagged");
+
+  // SET_OFF_LIMITS: id 9, kind 5, field 7 MapRect {1 min_x 0.5, 3 max_x 1.5, 4 max_y 2, 9 unknown} and an empty MapRect
+  const unsigned char r[] = {0x18, 0x09, 0x20, 0x05, 0x3a, 0x11, 0x0d, 0x00, 0x00, 0x00, 0x3f, 0x1d, 0x00, 0x00, 0xc0, 0x3f, 0x25, 0x00, 0x00,
+                             0x00, 0x40, 0x48, 0x01, 0x3a, 0x00};
+  check(mw::decode_map_command(r, sizeof r, &c), "a SET_OFF_LIMITS reads");
+  check(c.kind == mw::kCmdSetOffLimits && c.n_rects == 2 && !c.rects_over, "its rectangles", static_cast<double>(c.n_rects), 2);
+  check(c.rects[0].min_x == 0.5f && c.rects[0].min_y == 0.0f && c.rects[0].max_x == 1.5f && c.rects[0].max_y == 2.0f, "the first");
+  check(c.rects[1].min_x == 0.0f && c.rects[1].max_y == 0.0f, "the empty one");
+  check(!mw::decode_map_command(r, sizeof r - 3, &c), "a command cut inside a rectangle is refused");
+  unsigned char bad[sizeof r];
+  std::memcpy(bad, r, sizeof r);
+  bad[5] = 0x0e;  // the MapRect's length one too short: its last float is cut
+  check(!mw::decode_map_command(bad, sizeof bad, &c), "a rectangle that does not parse refuses the command");
+  // 64 rectangles are kept; a 65th is flagged (and the command still reads: the service refuses it)
+  std::vector<unsigned char> many = {0x20, 0x05};
+  for (int i = 0; i < 65; ++i) {
+    const unsigned char one[] = {0x3a, 0x05, 0x0d, 0x00, 0x00, 0x80, 0x3f};  // min_x 1
+    many.insert(many.end(), one, one + sizeof one);
+  }
+  check(mw::decode_map_command(many.data(), many.size() - 7, &c) && c.n_rects == 64 && !c.rects_over, "64 rectangles kept");
+  check(mw::decode_map_command(many.data(), many.size(), &c) && c.n_rects == 64 && c.rects_over, "a 65th flagged");
 }
 
 }  // namespace

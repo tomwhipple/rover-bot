@@ -2,8 +2,10 @@
 // (robo-control's schemas/robo_v1.proto MapCommand and MapStatus, docs/interfaces.md section 10; rover-bot#46): no protobuf
 // library, no allocation, fixed buffers.
 //
-//   read      MapCommand on robot/<id>/map/command   (explore with limits, stop exploring, new map, save under a name)
-//   written   MapStatus  on robot/<id>/map/status    (idle, exploring or ended and why, what it does, the answer to the newest request)
+//   read      MapCommand on robot/<id>/map/command   (explore with limits, stop exploring, new map, save under a name, set the
+//                                                     off-limits rectangles, load a saved map by name)
+//   written   MapStatus  on robot/<id>/map/status    (idle, exploring or ended and why, what it does, the answer to the newest request,
+//                                                     the off-limits rectangles in force, the names of the saved maps)
 //
 // The enum numbers below are the schema's. The writer's bytes are the ones the library's own serialiser makes and the reader
 // reads what the library writes: test_map_command_wire.cpp --emit/--decode, held to robo-control's Python classes by
@@ -22,7 +24,7 @@ namespace slam {
 namespace map_wire {
 
 // MapCommandKind
-constexpr std::uint32_t kCmdExplore = 1, kCmdStopExploring = 2, kCmdNewMap = 3, kCmdSaveMap = 4;
+constexpr std::uint32_t kCmdExplore = 1, kCmdStopExploring = 2, kCmdNewMap = 3, kCmdSaveMap = 4, kCmdSetOffLimits = 5, kCmdLoadMap = 6;
 // ExploreState
 constexpr std::uint32_t kStateIdle = 1, kStateExploring = 2, kStateEnded = 3;
 // ExploreActivity
@@ -34,15 +36,22 @@ constexpr std::uint32_t kEndNone = 1, kEndDone = 2, kEndStoppedByRequest = 3, kE
 // MapRefusal
 constexpr std::uint32_t kRefNone = 0, kRefControlHeld = 1, kRefStopLatched = 2, kRefPoseLost = 3, kRefMapUnverified = 4, kRefRobotUnfit = 5,
                         kRefAlreadyExploring = 6, kRefBadLimits = 7, kRefBadName = 8, kRefNoMapStore = 9, kRefNotSupported = 10,
-                        kRefBusy = 11, kRefControlNotGranted = 12;
+                        kRefBusy = 11, kRefControlNotGranted = 12, kRefBadOffLimits = 13, kRefNoSuchMap = 14;
 
 constexpr std::size_t kMaxNameChars = 64;  // a map's name: 1 to 64 characters (the console's rule; the service counts UTF-8 characters)
 constexpr std::size_t kMaxName = 256;      // ... and so many bytes at most (4 per character)
 constexpr std::size_t kMaxMapId = 64;
 constexpr std::size_t kMaxText = 120;      // end_text, reply_text
 constexpr std::size_t kMaxRequester = 48;
-// The largest MapStatus (every string at its limit).
-constexpr std::size_t kMaxStatusBytes = 1024;
+constexpr std::size_t kMaxRects = 64;      // off-limits rectangles in a command and in the status (OffLimits::kMax)
+constexpr std::size_t kMaxSavedMaps = 16;  // names in MapStatus.saved_maps
+// The largest MapStatus (every string at its limit, 64 rectangles, 16 names of 256 bytes): test_map_command_wire checks it fits.
+constexpr std::size_t kMaxStatusBytes = 6400;
+
+// MapRect: a rectangle in the map frame, metres (the schema says min <= max; the service checks it).
+struct RectIn {
+  float min_x = 0, min_y = 0, max_x = 0, max_y = 0;
+};
 
 struct LimitsIn {
   bool has_box = false;
@@ -58,7 +67,32 @@ struct CommandIn {
   char name[kMaxName + 1] = {0};
   bool name_cut = false;  // longer than kMaxName: the service refuses it
   char requester[kMaxRequester + 1] = {0};
+  // MAP_COMMAND_SET_OFF_LIMITS: the rectangles, in the order sent; the first kMaxRects are kept and `rects_over` says there were more
+  // (the service refuses that).
+  RectIn rects[kMaxRects];
+  std::size_t n_rects = 0;
+  bool rects_over = false;
 };
+
+inline bool decode_rect(const unsigned char* data, std::size_t len, RectIn* out) {
+  using namespace pb_detail;
+  RectIn q;
+  Reader r{data, data + len};
+  std::uint32_t f = 0, w = 0;
+  while (r.p < r.end) {
+    if (!r.tag(&f, &w)) return false;
+    if (f >= 1 && f <= 4 && w == 5) {
+      float v = 0;
+      if (!r.fixed32(&v)) return false;
+      float* dst[] = {&q.min_x, &q.min_y, &q.max_x, &q.max_y};
+      *dst[f - 1] = v;
+    } else if (!r.skip(w)) {
+      return false;
+    }
+  }
+  *out = q;
+  return true;
+}
 
 inline bool decode_limits(const unsigned char* data, std::size_t len, LimitsIn* out) {
   using namespace pb_detail;
@@ -92,7 +126,7 @@ inline bool decode_map_command(const unsigned char* data, std::size_t len, Comma
   std::uint32_t f = 0, w = 0;
   while (r.p < r.end) {
     if (!r.tag(&f, &w)) return false;
-    if ((f == 2 || f == 5 || f == 6) && w == 2) {
+    if ((f == 2 || f == 5 || f == 6 || f == 7) && w == 2) {
       const unsigned char* d = nullptr;
       std::size_t n = 0;
       if (!r.bytes(&d, &n)) return false;
@@ -100,6 +134,11 @@ inline bool decode_map_command(const unsigned char* data, std::size_t len, Comma
         explore_wire::copy_string(d, n, c.requester, sizeof c.requester, nullptr);
       } else if (f == 6) {
         explore_wire::copy_string(d, n, c.name, sizeof c.name, &c.name_cut);
+      } else if (f == 7) {  // one MapRect of off_limits (each one must parse, also those past the limit)
+        RectIn q;
+        if (!decode_rect(d, n, &q)) return false;
+        if (c.n_rects < kMaxRects) c.rects[c.n_rects++] = q;
+        else c.rects_over = true;
       } else if (!decode_limits(d, n, &c.limits)) {
         return false;
       }
@@ -134,6 +173,10 @@ struct StatusOut {
   bool reply_accepted = false;
   std::uint32_t reply_refusal = kRefNone;
   char reply_text[kMaxText + 1] = {0};
+  RectIn off_limits[kMaxRects];  // the rectangles in force (all of them, always written)
+  std::size_t n_off = 0;
+  char saved_maps[kMaxSavedMaps][kMaxName + 1] = {};  // names a LOAD_MAP can use, newest saved first
+  std::size_t n_saved = 0;
 };
 
 inline void set_text(char* dst, std::size_t cap_without_nul, const char* src) {
@@ -174,6 +217,16 @@ inline std::size_t encode_map_status(const StatusOut& s, const explore_wire::Sta
   w.bool_field(17, s.reply_accepted);
   w.varint_field(18, s.reply_refusal);
   w.string_field(19, s.reply_text, explore_wire::clip(s.reply_text, kMaxText));
+  for (std::size_t i = 0; i < s.n_off && i < kMaxRects; ++i) {
+    const std::size_t r = w.begin(20);
+    w.float_field(1, s.off_limits[i].min_x);
+    w.float_field(2, s.off_limits[i].min_y);
+    w.float_field(3, s.off_limits[i].max_x);
+    w.float_field(4, s.off_limits[i].max_y);
+    w.end(r);
+  }
+  for (std::size_t i = 0; i < s.n_saved && i < kMaxSavedMaps; ++i)
+    w.string_always(21, s.saved_maps[i], explore_wire::clip(s.saved_maps[i], kMaxName));
   return w.size();
 }
 

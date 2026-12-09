@@ -1138,6 +1138,47 @@ void off_limits_start_inside_test() {
   check(!r.plant.touched_wall, "off limits: touched no wall", r.plant.min_wall_gap, 0.0);
 }
 
+// The console fences a place during the run (MapCommand SET_OFF_LIMITS, Explorer::set_off_limits): a rectangle across the leg being
+// driven, 0.15 m ahead of the rover. The leg is abandoned at once (the rover stops and sweeps), the next plan keeps out of it, the
+// rover's track never enters it, and the room is explored all the same.
+void off_limits_set_during_run_test() {
+  Run r;
+  r.cfg.max_run_s = 600;
+  r.cfg.max_path_m = 80;
+  r.start();
+  int n = 0;
+  bool set = false;
+  OffLimits fence;
+  Explorer::Phase after_set = Explorer::Phase::kDrive;
+  double closest = 1e9;
+  const std::int64_t end = r.now + static_cast<std::int64_t>(600e9);
+  while (!r.ex->ended() && r.now < end) {
+    r.tick(n++);
+    if (!set && r.ex->phase() == Explorer::Phase::kDrive && r.ex->leg_length_m() > 0.5) {
+      const double h = r.plant.th, ax = r.plant.x + std::cos(h) * 0.25, ay = r.plant.y + std::sin(h) * 0.25;
+      fence.add(ax - 0.1, ay - 0.1, ax + 0.1, ay + 0.1);
+      set = true;
+      r.ex->set_off_limits(r.now, fence);
+      after_set = r.ex->phase();
+    }
+    if (set) {
+      const OffRect& q = fence.at(0);
+      const double dx = std::max(std::max(q.x0 - r.plant.x, 0.0), r.plant.x - q.x1), dy = std::max(std::max(q.y0 - r.plant.y, 0.0), r.plant.y - q.y1);
+      closest = std::min(closest, std::sqrt(dx * dx + dy * dy));
+    }
+  }
+  std::printf("  off limits set during a run, across the leg 0.15 m ahead: %s after %.0f s; the leg abandoned %llu time(s); closest the rover came "
+              "to it %.3f m; legs done %llu, path %.1f m\n",
+              r.ex->reason(), r.sim_s, static_cast<unsigned long long>(r.ex->stats().off_limits_abandons), closest,
+              static_cast<unsigned long long>(r.ex->stats().legs_done), r.plant.path);
+  check(set, "off limits during a run: a leg was being driven to fence");
+  check(after_set == Explorer::Phase::kSettle, "off limits during a run: the leg is abandoned at once (stop, settle, sweep)");
+  check(r.ex->stats().off_limits_sets == 1 && r.ex->stats().off_limits_abandons == 1, "off limits during a run: counted");
+  check(closest > 0.0, "off limits during a run: the rover's track never entered the rectangle", closest, 0.0);
+  check(r.ex->ended() && r.ex->explored(), "off limits during a run: the room is explored all the same", r.sim_s, 0.0);
+  check(!r.plant.touched_wall, "off limits during a run: touched no wall", r.plant.min_wall_gap, 0.0);
+}
+
 }  // namespace
 
 int main() {
@@ -1161,6 +1202,7 @@ int main() {
   off_limits_parse_test();
   off_limits_room_test();
   off_limits_start_inside_test();
+  off_limits_set_during_run_test();
   if (failures == 0) std::printf("test_explorer: ok\n");
   return failures == 0 ? 0 : 1;
 }
