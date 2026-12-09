@@ -1101,6 +1101,10 @@ class Mapper {
       r.clear_to_m = cr.clear_to_m;
       r.bands_foot = cr.bands_foot;
       r.bands_clear = cr.bands_clear;
+      if (cr.foot) {
+        r.foot_bearing_rad = std::atan2(cr.foot_ay, cr.range_m);
+        r.foot_band = cr.foot_band;
+      }
       for (int b = 0; b < floor_->last_columns().bands; ++b) {
         if (pts[b].kind == kFloorFoot && pts[b].at_bottom) {
           const double ay = std::sin(rel) * pts[b].x + std::cos(rel) * pts[b].y;

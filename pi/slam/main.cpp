@@ -86,6 +86,8 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   int look_sweep = -1;      // --explore-look-sweep DEG: the half-sweep of a look at a frontier (-1: the default, 30; 0: the station's own; camera only)
   int roll = -1;           // --explore-roll 0|1: carry a leg on from where the rover is, with no station (camera range only; -1: the default, 1)
   int stop_aborts = -1;    // --explore-stop-aborts 0|1: a camera stop counts toward "no leg could be driven" (-1: the default, 1)
+  int fast_start = -1;      // --explore-fast-start 0|1: a camera stop with under 0.12 m travelled does not back off or sweep (camera only; -1: the default, 1)
+  int second_looks = -1;    // --explore-second-looks N: "no leg could be driven" is put off N times for a second look (camera only; -1: the default, 1)
   int retry_passes = -1;    // --explore-retry N: passes that forget the given-up frontiers (camera range only; -1: the default, 1)
   bool no_record = false;
   double seconds = 0;
@@ -227,6 +229,9 @@ const char* const kUsage =
     "  --explore-look-giveup N  camera range only: a frontier is given up at the Nth look at it from the same place (default 2)\n"
     "  --explore-look-sweep DEG  camera range only: the head's half-sweep when looking at a frontier the rover has faced (default 30; 0: as any station)\n"
     "  --explore-retry N   camera range only: passes that forget the frontiers given up and try them again before the run ends (default 1)\n"
+    "  --explore-fast-start 0|1  camera range only: a camera stop with under 12 cm travelled does not back off or sweep, it plans again (default 1;\n"
+    "                      docs/2026-12-09-camera-stops-real.md)\n"
+    "  --explore-second-looks N  camera range only: \"no leg could be driven\" is put off N times for a second look, the stops forgotten (default 1)\n"
     "  --explore-first-leg DEG,M   TWIN TESTS: the first leg is M metres at DEG degrees (the map's frame), not the planner's choice\n"
     "  --explore-blind N   when the camera has lost track and does not recover, go on N legs on the wheels alone at\n"
     "                      the creep (default 0: the run ends; for the twin's blank walls, not for the real rover)\n"
@@ -419,7 +424,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
         o->explore_cfg.leg_max_m = d;
       }
     } else if (a == "--explore-fwd-look" || a == "--explore-retry" || a == "--explore-stop-aborts" || a == "--explore-roll" ||
-               a == "--explore-look-giveup" || a == "--explore-look-sweep") {
+               a == "--explore-look-giveup" || a == "--explore-look-sweep" || a == "--explore-fast-start" || a == "--explore-second-looks") {
       const char* v = val();
       double d;
       if (v == nullptr || !to_double(v, &d) || d < 0 || d > 90) return false;
@@ -429,6 +434,8 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       else if (a == "--explore-roll") dst = &o->roll;
       else if (a == "--explore-look-giveup") dst = &o->look_giveup;
       else if (a == "--explore-look-sweep") dst = &o->look_sweep;
+      else if (a == "--explore-fast-start") dst = &o->fast_start;
+      else if (a == "--explore-second-looks") dst = &o->second_looks;
       *dst = static_cast<int>(d);
     } else if (a == "--explore-first-leg") {
       const char* v = val();
@@ -722,6 +729,9 @@ int main(int argc, char** argv) {
       parts.explore.config.roll_legs = o.roll == 1;  // off by default: on the twin's lab it carried a leg on 0 to 1 times a run (the doc)
       parts.explore.config.look_giveup = o.look_giveup >= 1 ? o.look_giveup : 2;
       parts.explore.config.look_sweep_half_deg = o.look_sweep >= 0 ? o.look_sweep : 30;
+      // The stops of the first real camera-only runs (docs/2026-12-09-camera-stops-real.md): 22 of 31 came within 1.1 s of a leg's start.
+      parts.explore.config.fast_start_stops = o.fast_start != 0;
+      parts.explore.config.second_looks = o.second_looks >= 0 ? o.second_looks : 1;
     }
     parts.explore.trace_path = o.explore_trace;
   }
@@ -1298,10 +1308,13 @@ int main(int argc, char** argv) {
     if (o.range_none)
       std::fprintf(stderr,
                    "roverslam: explore: camera rate: %llu forward looks (of %llu stations), %llu frontiers given up, %llu retry passes, %llu camera stops not "
-                   "counted as aborted legs, %llu runs ended with open floor not certified (%d frontiers)\n",
+                   "counted as aborted legs, %llu runs ended with open floor not certified (%d frontiers), %llu start stops (no back-off, no sweep: %llu quick "
+                   "stations), %llu second looks\n",
                    static_cast<unsigned long long>(es.fwd_stations), static_cast<unsigned long long>(es.stations),
                    static_cast<unsigned long long>(es.giveups), static_cast<unsigned long long>(es.retry_passes),
-                   static_cast<unsigned long long>(es.camera_stops_not_aborted), static_cast<unsigned long long>(es.uncertified_ends), es.frontiers_left);
+                   static_cast<unsigned long long>(es.camera_stops_not_aborted), static_cast<unsigned long long>(es.uncertified_ends), es.frontiers_left,
+                   static_cast<unsigned long long>(es.camera_start_stops), static_cast<unsigned long long>(es.quick_stations),
+                   static_cast<unsigned long long>(es.second_looks));
     std::fprintf(stderr, "roverslam: explore: gyro: held the wheels %llu times for %.1f s in all; away %.0f %% of the wanted driving at the end\n",
                  static_cast<unsigned long long>(es.gyro_holds), es.gyro_hold_s, 100.0 * ex.gyro_away_share());
   }

@@ -72,7 +72,11 @@ struct FloorParams {
   // Gradual change: a cell differs from the band's reference by no more than this.
   int step_y = 20, step_y_dark = 28, step_c = 12, step_t = 24;
   // The reference may not drift farther than this from the band's first row (the prototype it began at).
-  int drift_y = 100, drift_c = 24, drift_t = 80;
+  // (drift_c 40, was 24: on the real pale carpet the blue share of the floor's colour rises by 25 to 30 of 256 between the cells under the rover
+  // and the cells a metre ahead, and the band's first prototype is those near cells: a drift limit of 24 ended the floor at 0.7 to 0.85 m in
+  // open carpet, as far as the lens could see. 40 turns the taped approach to the bin from 68 of 114 frames within 15 % to 114 of 114 for 0.7 to
+  // 1.0 m, loses no box, bin or wall, and the dangerous misses of the study are the same: docs/2026-12-09-camera-stops-real.md.)
+  int drift_y = 100, drift_c = 40, drift_t = 80;
   int persist_win = 4, persist_need = 3;
   int ref_shift = 1;                // the reference moves by (cell - reference) >> ref_shift on a floor-like cell
   // A cell matches when it is within the limits scaled by this (a quarter) for the purpose of LEARNING it into a prototype.

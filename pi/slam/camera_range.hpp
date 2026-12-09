@@ -64,12 +64,16 @@ struct CorridorRange {
   double range_m = 0;      // from the body's front; the follower's reach (clear) when no foot
   int bands_foot = 0, bands_clear = 0, bands_unknown = 0;  // bands whose line of sight falls in the corridor, by what they said
   double clear_to_m = 0;   // how far the corridor's clear bands were followed: the shortest of them (0 with none)
+  double foot_ay = 0;      // the nearest foot's lateral place in the heading's frame (m, to the left): its bearing from the lens is atan2(foot_ay, range)
+  int foot_band = -1;      // the band the nearest foot is in (-1: no foot)
 };
 
 inline CorridorRange corridor_range(const BandPoint* pts, int bands, double rel_rad, double lens_to_front_m, double half_m) {
   CorridorRange r;
   const double c = std::cos(rel_rad), s = std::sin(rel_rad);
   double best = 1e9, clear_min = 1e9;
+  double best_ay = 0;
+  int best_band = -1;
   for (int b = 0; b < bands; ++b) {
     const BandPoint& p = pts[b];
     if (p.kind == kFloorUnknown) {
@@ -81,7 +85,11 @@ inline CorridorRange corridor_range(const BandPoint* pts, int bands, double rel_
     const double d = ax - lens_to_front_m;
     if (p.kind == kFloorFoot) {
       ++r.bands_foot;
-      best = std::min(best, d);
+      if (d < best) {
+        best = d;
+        best_ay = ay;
+        best_band = b;
+      }
     } else {
       ++r.bands_clear;
       clear_min = std::min(clear_min, d);
@@ -90,6 +98,8 @@ inline CorridorRange corridor_range(const BandPoint* pts, int bands, double rel_
   if (r.bands_foot > 0) {
     r.foot = true;
     r.range_m = best;
+    r.foot_ay = best_ay;
+    r.foot_band = best_band;
   } else if (r.bands_clear > 0) {
     r.range_m = clear_min;
   }
@@ -108,6 +118,8 @@ struct CameraRangeIn {
   double clear_to_m = 0;        // how far the clear bands in the corridor were followed (0: none)
   int bands_foot = 0, bands_clear = 0;
   bool at_bottom = false;       // the nearest foot is in the picture's bottom row: something at or inside the blind strip
+  double foot_bearing_rad = 0;  // the nearest foot's bearing from the lens, from the body's heading (to the left): atan2(its lateral place, range_m)
+  int foot_band = -1;           // the image band it is in (-1: none)
   double pan_rad = 0;           // the head's pan at the frame (State's, after the pan sign)
   const char* status = "";      // "used", or why the frame was not followed ("blur (turning)", "model does not describe the floor", ...)
 };

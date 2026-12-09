@@ -160,6 +160,43 @@ def test_report_on_a_synthetic_recording(tmp_path, capsys):
     assert abs((-5 + 0.1 * n) - (want_wall - WALL0)) < 0.2, (n, want_wall)
 
 
+def test_camera_stop_is_reported_with_its_reading_and_frame(tmp_path, capsys):
+    """A trace with the camera columns: the stop is the camera's, in the explorer's words, and the rover's own frame is saved."""
+    run = tmp_path / "run"
+    run.mkdir()
+    cols = HEADER + ["cam_foot_cm", "cam_bearing", "cam_vouch", "cam_stop_cm", "cam_n", "stop_n", "stop_by", "stop_range_cm", "stop_bearing",
+                     "stop_need_cm", "stop_along_m", "stop_frame_ms"]
+    rows = []
+    t = BOOT0
+    for i in range(12):
+        rows.append([f"{t:.3f}", "drive", f"{0.01 * i:.4f}", "0", "0", "0.15", "0", 0, 0, "0", "0.15", "0", 1, 1, 0, 1, 1, "0", "0", "1.0",
+                     "80", "-3.0", 1, "72", 0, 0, "none", "0", "0", "0", "0", "0"])
+        t += 0.1
+    for i in range(4):
+        rows.append([f"{t:.3f}", "backoff", "0.1", "0", "0", "0", "0", 0, 0, "0", "0", "0", 1, 1, 0, 1, 1, "0", "0", "1.0",
+                     "61", "-4.0", 0, "72", 2, 1, "camera", "61", "-4.0", "72", "0.110", f"{(BOOT0 + 1.1) * 1000:.0f}"])
+        t += 0.1
+    rows.append([f"{t:.3f}", "finish"] + ["0"] * (len(cols) - 2))
+    with open(run / "explore-trace.csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(cols)
+        w.writerows(rows)
+    # frames.idx / frames.bin: three frames, the middle one at the stop's frame time
+    blobs, idx = bytearray(), bytearray()
+    for k, tt in enumerate((BOOT0 + 1.0, BOOT0 + 1.1, BOOT0 + 1.2)):
+        data = b"ROVER%03d" % k
+        idx += struct.pack("<qqQII", int(tt * 1e9), int(tt * 1e9), len(blobs), len(data), 0)
+        blobs += data
+    (run / "frames.idx").write_bytes(bytes(idx))
+    (run / "frames.bin").write_bytes(bytes(blobs))
+    rc = run_report.main([str(run), "--no-frames"])
+    text = capsys.readouterr().out
+    assert rc == 0
+    assert "camera stop: nearest floor end 0.61 m at bearing -4 deg, stop distance 0.72 m" in text
+    assert "the camera, not the sonar" in text and "1 range stop(s)" in text
+    assert (run / "report" / "frames" / "camera-stop01.jpg").read_bytes() == b"ROVER001"
+
+
 def test_report_without_lab_session_or_run_txt(tmp_path, capsys):
     run = tmp_path / "run"
     run.mkdir()

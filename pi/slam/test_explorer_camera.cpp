@@ -407,7 +407,7 @@ void wall_test() {
   check(min_ahead >= 0.45, "wall: it never came nearer than 0.45 m of the lens", min_ahead, 0.45);
   check(!r.plant.touched_wall && r.plant.contact_speed < 0, "wall: no contact at all", r.plant.contact_speed, 0);
   check(r.plant.max_v <= kCapTrue, "wall: never faster than 0.10 m/s (plus the breakaway floor's overshoot)", r.plant.max_v, kCapTrue);
-  check(r.sink.logged("explore: camera range "), "wall: the stop is logged as the camera's");
+  check(r.sink.logged("explore: camera stop: nearest floor end "), "wall: the stop is logged as the camera's, with what it saw");
   check(!r.sink.logged("explore: range "), "wall: and not as the sonar's");
   check(st.camera_frames_used > 100, "wall: the frames were counted", static_cast<double>(st.camera_frames_used), 100);
 }
@@ -521,6 +521,73 @@ void fwd_look_test() {
   s.start();
   for (int i = 0; i < 12000 && !s.ex->ended(); ++i) s.tick();
   check(s.ex->stats().fwd_stations == 0, "forward look: none when the camera cannot vouch", static_cast<double>(s.ex->stats().fwd_stations), 0);
+}
+
+// ---- the stops of the first real camera-only runs (docs/2026-12-09-camera-stops-real.md) ----
+// (a) A leg that the camera stops before it has moved (the pole 0.68 m from the lens, the map not knowing it): with fast_start_stops the stop
+// does not back off and does not sweep, it plans again from where the rover stands, and the same stops cost less time. No contact either way.
+void start_stop_test() {
+  double t_stops[2] = {0, 0};
+  std::uint64_t starts[2] = {0, 0}, quick[2] = {0, 0}, stops[2] = {0, 0};
+  for (int fast = 0; fast < 2; ++fast) {
+    Run r;
+    r.cfg.fast_start_stops = fast == 1;
+    r.cfg.first_leg_m = 1.0;
+    r.cfg.first_leg_heading_rad = 0;
+    r.cfg.max_run_s = 200;
+    r.plant.poles.push_back(Seg{1.31, 0.3, 1.31, 2.7});
+    r.start();
+    int i = 0;
+    for (; i < 40000 && !r.ex->ended() && r.ex->stats().range_stops_camera < 3; ++i) r.tick();
+    const ExploreStats& st = r.ex->stats();
+    t_stops[fast] = i * 0.005;
+    starts[fast] = st.camera_start_stops;
+    quick[fast] = st.quick_stations;
+    stops[fast] = st.range_stops_camera;
+    std::printf("  start stop, fast %d: %llu camera stops by %.0f s (%llu without moving, %llu quick stations), %s\n", fast,
+                static_cast<unsigned long long>(st.range_stops_camera), t_stops[fast], static_cast<unsigned long long>(st.camera_start_stops),
+                static_cast<unsigned long long>(st.quick_stations), r.ex->reason());
+    check(!r.plant.touched_wall && r.plant.contact_speed < 0, "start stop: no contact", r.plant.contact_speed, 0);
+    check(r.sink.logged("explore: camera stop: nearest floor end "), "start stop: the stop is logged with what the camera saw");
+    check(std::strcmp(r.ex->stop_by(), "camera") == 0 && r.ex->stop_range_cm() > 30 && r.ex->stop_range_cm() < 72 && r.ex->stop_need_cm() >= 72,
+          "start stop: the last stop says camera, the foot's range and the stop distance in force", r.ex->stop_range_cm(), r.ex->stop_need_cm());
+  }
+  check(starts[0] == 0 && quick[0] == 0, "start stop off: none counted", static_cast<double>(starts[0]), 0);
+  check(starts[1] >= 1 && quick[1] >= 1, "start stop on: a stop with no travel was taken as one, with a quick station", static_cast<double>(starts[1]), 1);
+  check(stops[1] >= 3 && t_stops[1] < t_stops[0] - 5.0, "start stop on: the same number of stops comes sooner (no back-off, no sweep)", t_stops[1], t_stops[0]);
+}
+
+// (b) Everything the camera sees is nearer than the stop distance (poles on every side, the map empty of them): the first verdict "no leg could be
+// driven" is put off for a second look when second_looks = 1, the stops are forgotten, and the run ends only at the second round of them.
+void second_look_test() {
+  double t_end[2] = {0, 0};
+  std::uint64_t looks[2] = {0, 0};
+  for (int sl = 0; sl < 2; ++sl) {
+    Run r;
+    r.cfg.fast_start_stops = true;
+    r.cfg.second_looks = sl;
+    r.cfg.camera_stops_abort = true;
+    r.cfg.retry_passes = 0;
+    r.cfg.max_aborted_legs = 3;
+    r.cfg.look_giveup = 99;
+    r.cfg.max_run_s = 250;
+    // a pen round the start (0.5, 1.5), 0.81 m from it on three sides and the room's wall on the fourth: the map knows the room, not the pen
+    r.plant.poles.push_back(Seg{1.31, 0.69, 1.31, 2.31});
+    r.plant.poles.push_back(Seg{0.0, 0.69, 1.31, 0.69});
+    r.plant.poles.push_back(Seg{0.0, 2.31, 1.31, 2.31});
+    r.start();
+    int i = 0;
+    for (; i < 50000 && !r.ex->ended(); ++i) r.tick();
+    t_end[sl] = i * 0.005;
+    looks[sl] = r.ex->stats().second_looks;
+    std::printf("  second look %d: ended at %.0f s: %s (%llu camera stops, %llu second looks)\n", sl, t_end[sl], r.ex->reason(),
+                static_cast<unsigned long long>(r.ex->stats().range_stops_camera), static_cast<unsigned long long>(looks[sl]));
+    check(!r.plant.touched_wall && r.plant.contact_speed < 0, "second look: no contact", r.plant.contact_speed, 0);
+    if (sl == 0) check(std::strstr(r.ex->reason(), "no leg could be driven") != nullptr, "second look off: the run ends 'no leg could be driven'");
+  }
+  check(looks[0] == 0, "second look off: none made", static_cast<double>(looks[0]), 0);
+  check(looks[1] == 1, "second look on: one was made", static_cast<double>(looks[1]), 1);
+  check(t_end[1] > t_end[0] + 3.0, "second look on: the verdict came later, after a second round", t_end[1], t_end[0]);
 }
 
 // (2) a wall the map does not know that every frontier beyond it runs into: camera stops are not "no leg could be driven" (they are counted as
@@ -758,6 +825,8 @@ int main() {
   fast_wall_test(0.60, 0.30);
   fast_open_test();
   fwd_look_test();
+  start_stop_test();
+  second_look_test();
   uncertified_end_test();
   look_giveup_test();
   silent_test();
