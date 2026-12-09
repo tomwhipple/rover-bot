@@ -521,6 +521,9 @@ class Keeper : public StationHandler {
       info_.has_floors = true;
       for (int k = 0; k < 4; ++k) info_.floors[k] = floors_[k];
     }
+    // The off-limits rectangles in force (the mapper's list: its off_limits layer is drawn from it), kept with every revision.
+    info_.has_off_limits = true;
+    info_.off_limits_text = mapper.off_limits().to_text();
     if (md_.commit(&info_, refs.data(), refs.size(), &surf_refs, &stuck_refs, mapper.surface_grid() != nullptr ? mapper.surface_grid()->revision() : 0,
                    mapper.stuck_grid() != nullptr ? mapper.stuck_grid()->revision() : 0)) {
       ++next_seq_;

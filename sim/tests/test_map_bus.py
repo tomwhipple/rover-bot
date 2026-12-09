@@ -240,7 +240,7 @@ def check_schema_rules(run):
             # (the surface and stuck layers ride beside occupancy: test_layers_bus.py; an incremental describes the layers its tiles use)
             assert not (full or any(t.layer == "occupancy" for t in p.tiles)) or spec in list(p.layers), "the occupancy layer is not robo-control's occupancy spec"
             assert {t.layer for t in p.tiles} <= {s.name for s in p.layers} and all(len(t.cells) == 4096 for t in p.tiles)
-            assert all(slam.layer_spec(s.name) == s for s in p.layers), "a layer spec that is not robo-control's"
+            assert all(spec_of(slam, s.name) == s for s in p.layers), "a layer spec that is not robo-control's"
             assert len(p.tiles) <= 7
         if full:
             assert base == 0
@@ -437,3 +437,13 @@ def test_map_on_the_bus(tools, tmp_path, scenario):
             for t, kind, payload in sorted(run.tap.captured):
                 f.write(struct.pack("<qBI", t, kind, len(payload)) + payload)
         print("  captured %d messages to %s" % (len(run.tap.captured), out))
+
+
+def spec_of(slam, name):
+    """robo-control's spec of a layer; off_limits's as the schema's comment gives it when robo-control is from before it (robo-control#98)."""
+    try:
+        return slam.layer_spec(name)
+    except KeyError:
+        if name == "off_limits":
+            return pb.LayerSpec(name="off_limits", type=pb.CELL_UINT8, scale=1.0, unit="")
+        raise

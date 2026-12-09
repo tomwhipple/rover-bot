@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "map_dir.hpp"
+#include "off_limits.hpp"
 
 namespace {
 
@@ -411,7 +412,8 @@ void floors_and_layers() {
     check(commit(&md, &info, g, next, true), md.error().c_str());
     LoadedMap lm;
     std::string why;
-    check(load_map(root, "map-old", 64, &lm, &why) && !lm.info.has_floors && !lm.surface && !lm.stuck, "a map with no floors and no layers loads as before");
+    check(load_map(root, "map-old", 64, &lm, &why) && !lm.info.has_floors && !lm.surface && !lm.stuck && !lm.info.has_off_limits,
+          "a map with no floors, no layers and no off-limits list loads as before");
     float f[4];
     check(!last_saved_floors(root, f), "and no saved map has floors yet");
   }
@@ -438,6 +440,13 @@ void floors_and_layers() {
   info.floors[1] = 0.45f;
   info.floors[2] = 0.55f;
   info.floors[3] = 0.4f;
+  OffLimits off;
+  off.add(1.25, -0.5, 2, 0.75);
+  off.add(-3, -3, -2.98, -1);
+  off.remove(1);
+  off.add(0.1, 0.1, 0.2, 0.2);
+  info.has_off_limits = true;
+  info.off_limits_text = off.to_text();
   std::vector<MapStore::TileRef> refs;
   g.for_each_tile([&](int tx, int ty, const std::int8_t* c) { refs.push_back(MapStore::TileRef{tx, ty, g.tile_revision(tx, ty), c}); });
   check(md.commit(&info, refs.data(), refs.size(), &sr, &kr, surf.revision(), stuck.revision()), md.error().c_str());
@@ -446,6 +455,24 @@ void floors_and_layers() {
   check(load_map(root, "map-new", 64, &lm, &why), why.c_str());
   check(lm.info.has_floors && lm.info.floors[0] == 0.5f && lm.info.floors[1] == 0.45f && lm.info.floors[2] == 0.55f && lm.info.floors[3] == 0.4f, "the floors come back");
   check(lm.info.surface_tiles == sr.size() && lm.info.stuck_tiles == kr.size() && lm.surface && lm.stuck, "the layers load, with their tile counts");
+  {  // the off-limits list comes back as it was (ids and all), and an empty one is a list too
+    OffLimits back;
+    check(lm.info.has_off_limits && lm.info.off_limits_text == off.to_text() && back.from_text(lm.info.off_limits_text) && back.size() == 2 &&
+              back.at(0).id == 2 && back.at(1).id == 3,
+          "the off-limits list comes back");
+    RevisionInfo e = info;
+    e.off_limits_text = OffLimits().to_text();
+    const std::string et = MapDir::manifest_text(e);
+    std::vector<unsigned char> eb(et.begin(), et.end());
+    RevisionInfo ep;
+    check(parse_manifest(eb, &ep, &why) && ep.has_off_limits && ep.off_limits_text == "offlimits 1\n", "an empty off-limits list is kept as one");
+    const std::string orphan = "rovermap 1\nmap_id m\nseq 1\noffrect 1 0.0000 0.0000 1.0000 1.0000\nend\n";
+    char crc[32];
+    std::snprintf(crc, sizeof crc, "crc32 %08x\n", static_cast<unsigned>(crc32(orphan.data(), orphan.size())));
+    const std::string ot = orphan + crc;
+    std::vector<unsigned char> ob(ot.begin(), ot.end());
+    check(!parse_manifest(ob, &ep, &why), "an offrect line without its offlimits line is refused");
+  }
   bool same = lm.surface && lm.stuck;
   for (int i = 0; same && i < 30; ++i) same = lm.surface->get(i - 5, 3) == 40 + i && lm.stuck->get(2 * i, 9) == 20;
   check(same, "and every layer cell is what was saved");

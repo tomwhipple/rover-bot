@@ -822,6 +822,19 @@ int main(int argc, char** argv) {
                    static_cast<double>(parts.explore.floors[0]), static_cast<double>(parts.explore.floors[1]),
                    static_cast<double>(parts.explore.floors[2]), static_cast<double>(parts.explore.floors[3]));
   }
+  // The off-limits rectangles: a continued map's own (saved with each revision; the console may have changed them) win over the configured
+  // ones (--off-limits, slam_off_limits). A map saved before they were kept has none: the configured ones hold.
+  std::string off_limits_from;  // the continued map's id when its list is the one used
+  if (have_loaded && loaded.info.has_off_limits) {
+    OffLimits saved;
+    if (saved.from_text(loaded.info.off_limits_text)) {
+      o.explore_cfg.off_limits = saved;
+      parts.explore.config.off_limits = saved;
+      off_limits_from = loaded.info.map_id;
+    } else {
+      std::fprintf(stderr, "roverslam: warning: the continued map's off-limits rectangles cannot be read: the configured ones are used\n");
+    }
+  }
   {
     std::FILE* bf = std::fopen("/proc/sys/kernel/random/boot_id", "r");
     char bid[80] = {};
@@ -1165,7 +1178,11 @@ int main(int argc, char** argv) {
     if (frontend_on) std::fprintf(stderr, "roverslam: front end: %s, %d OpenCV threads\n", geometry_text(parts.core.camera).c_str(), o.cv_threads);
   }
   // The rectangles the rover keeps out of this run, as they were given (they hold whether or not the explorer is on).
-  if (o.explore_cfg.off_limits.size() > 0)
+  if (!off_limits_from.empty())
+    std::fprintf(stderr, "roverslam: off limits: %zu rectangle%s the rover keeps out of, as the continued map %s saved them (they win over the %s)\n",
+                 o.explore_cfg.off_limits.size(), o.explore_cfg.off_limits.size() == 1 ? "" : "s", off_limits_from.c_str(),
+                 o.off_limits_text.empty() ? "configured none" : ("configured " + o.off_limits_text).c_str());
+  else if (o.explore_cfg.off_limits.size() > 0)
     std::fprintf(stderr, "roverslam: off limits: %zu rectangle%s the rover keeps out of, as given: %s\n", o.explore_cfg.off_limits.size(),
                  o.explore_cfg.off_limits.size() == 1 ? "" : "s", o.off_limits_text.c_str());
 

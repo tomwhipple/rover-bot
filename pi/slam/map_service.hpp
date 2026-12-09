@@ -75,7 +75,7 @@ struct MapEvent {  // NOLINT(clang-analyzer-optin.performance.Padding)
 struct MapTileMsg {  // NOLINT(clang-analyzer-optin.performance.Padding)
   enum Kind : std::uint8_t { kTile = 1, kEnd = 2 };
   std::uint8_t kind = 0;
-  std::uint8_t layer = 0;              // tile: 0 occupancy, 1 surface, 2 stuck (the saved bytes of each; the publisher converts them)
+  std::uint8_t layer = 0;              // tile: 0 occupancy, 1 surface, 2 stuck, 3 off_limits (the saved bytes of each; the publisher converts them)
   std::int32_t tx = 0, ty = 0;
   std::uint64_t revision = 0;          // tile: the MAP revision of the batch it changed in (one counter for every layer). end: the same, after this batch
   std::int64_t change_boot_ns = 0;     // end: boot time of the newest event that changed the map in this batch
@@ -157,7 +157,7 @@ struct MapWorkerStats {
 class MapWorker : private MapSink {
  public:
   MapWorker(const MapConfig& cfg, std::size_t event_capacity = 2048, std::int64_t publish_period_ns = 1000000000)
-      : mapper_(cfg), events_(event_capacity), tiles_(cfg.max_tiles * (cfg.surface_layers ? 3 : 1) + 8), period_ns_(publish_period_ns) {
+      : mapper_(cfg), events_(event_capacity), tiles_(cfg.max_tiles * (cfg.surface_layers ? 4 : 1) + 8), period_ns_(publish_period_ns) {
     mapper_.set_sink(this);
   }
 
@@ -232,6 +232,10 @@ class MapWorker : private MapSink {
     if (publish_on && (!have_published_ || now_ns - last_publish_ns_ >= period_ns_)) any = publish_if_changed(now_ns) || any;
     return any;
   }
+
+  // The off-limits rectangles (the configured or restored list before the thread starts; the console's SET_OFF_LIMITS on rs-map's thread):
+  // the mapper's off_limits layer is drawn from them.
+  void set_off_limits(const OffLimits& list) { mapper_.set_off_limits(list); }
 
   // A save on request (the console's, through the explore service): on rs-map's thread, between two passes.
   bool save_now(const char* name, std::string* why) {
@@ -309,9 +313,11 @@ class MapWorker : private MapSink {
 
   // The changed tiles as a batch, when the map has changed since the last one and the ring has room.
   bool publish_if_changed(std::int64_t now_ns) {
+    mapper_.update_off_layer();  // the off-limits layer over tiles the grid has gained: part of this revision
     if (mapper_.map_revision() == mapper_.published_revision()) return false;
     const std::size_t need = mapper_.grid().tiles() + (mapper_.surface_grid() != nullptr ? mapper_.surface_grid()->tiles() : 0) +
-                             (mapper_.stuck_grid() != nullptr ? mapper_.stuck_grid()->tiles() : 0) + 1;
+                             (mapper_.stuck_grid() != nullptr ? mapper_.stuck_grid()->tiles() : 0) +
+                             (mapper_.off_limits_grid() != nullptr ? mapper_.off_limits_grid()->tiles() : 0) + 1;
     cur_rev_ = mapper_.map_revision();  // what every tile of this batch is stamped with (the mirror sends tiles newer than its last message)
     if (tiles_.capacity() - tiles_.size() < need) {
       ++stats_.deferred;

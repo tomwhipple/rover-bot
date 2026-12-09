@@ -214,16 +214,8 @@ class OffLimits {
   // caller's choice; the count is a size_t.)
   template <typename F>
   static std::size_t for_each_cell(const OffRect& r, double cell_m, F&& f) {
-    if (!std::isfinite(cell_m) || cell_m < 0.001) return 0;
-    // Written so that a NaN fails the test.
-    if (!(std::fabs(r.x0) <= kMaxCoord_m && std::fabs(r.y0) <= kMaxCoord_m && std::fabs(r.x1) <= kMaxCoord_m &&
-          std::fabs(r.y1) <= kMaxCoord_m))
-      return 0;
-    const double fx = std::ceil(r.x0 / cell_m - 0.5), lx = std::floor(r.x1 / cell_m - 0.5);
-    const double fy = std::ceil(r.y0 / cell_m - 0.5), ly = std::floor(r.y1 / cell_m - 0.5);
-    if (fx > lx || fy > ly) return 0;
-    const int cx0 = static_cast<int>(fx), cx1 = static_cast<int>(lx);
-    const int cy0 = static_cast<int>(fy), cy1 = static_cast<int>(ly);
+    int cx0 = 0, cx1 = 0, cy0 = 0, cy1 = 0;
+    if (!cell_range(r, cell_m, &cx0, &cx1, &cy0, &cy1)) return 0;
     std::size_t n = 0;
     for (int cy = cy0; cy <= cy1; ++cy) {
       for (int cx = cx0; cx <= cx1; ++cx) {
@@ -232,6 +224,24 @@ class OffLimits {
       }
     }
     return n;
+  }
+
+  // The cells for_each_cell visits, as ranges (both ends included): false when it visits none. For a caller that wants only a part
+  // of them (the map's off_limits layer, tile by tile) without stepping through the rest.
+  static bool cell_range(const OffRect& r, double cell_m, int* cx0, int* cx1, int* cy0, int* cy1) {
+    if (!std::isfinite(cell_m) || cell_m < 0.001) return false;
+    // Written so that a NaN fails the test.
+    if (!(std::fabs(r.x0) <= kMaxCoord_m && std::fabs(r.y0) <= kMaxCoord_m && std::fabs(r.x1) <= kMaxCoord_m &&
+          std::fabs(r.y1) <= kMaxCoord_m))
+      return false;
+    const double fx = std::ceil(r.x0 / cell_m - 0.5), lx = std::floor(r.x1 / cell_m - 0.5);
+    const double fy = std::ceil(r.y0 / cell_m - 0.5), ly = std::floor(r.y1 / cell_m - 0.5);
+    if (fx > lx || fy > ly) return false;
+    *cx0 = static_cast<int>(fx);
+    *cx1 = static_cast<int>(lx);
+    *cy0 = static_cast<int>(fy);
+    *cy1 = static_cast<int>(ly);
+    return true;
   }
 
  private:
