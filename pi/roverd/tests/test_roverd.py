@@ -434,9 +434,50 @@ def test_drive_trim(rig_factory, trim):
     assert (actuator(state, "left_wheel").commanded, actuator(state, "right_wheel").commanded) == want
 
 
-def test_drive_trim_default_is_zero(rig):
-    assert "drive trim 0" in rig.log_text()
+def test_drive_trim_default_is_zero_on_the_twin(rig):
+    assert "drive trim 0 (the default under --simulated" in rig.log_text()
     assert rig.bus.wait("info", lambda m: m.firmware_version != "").limits["drive_trim"] == "0"
+
+
+ROVER_DRIVE_TRIM = 150  # protocol.hpp's: the real rover's default (rover-bot#29, docs/2026-12-09-drive-trim.md)
+
+
+@pytest.mark.parametrize("conf", ["", "drive_trim = auto\n"])
+def test_drive_trim_default_on_the_real_rover(rig_factory, conf):
+    """Without --simulated a missing (or auto) drive_trim is the real rover's: make deploy never rewrites /etc/rover.conf,
+    so a rover whose file leaves the key out gets it with the new roverd."""
+    rig = rig_factory(conf=conf, simulated=False)
+    assert f"drive trim {ROVER_DRIVE_TRIM} (the default on the real rover" in rig.log_text()
+    info = rig.bus.wait("info", lambda m: m.firmware_version != "")
+    assert info.limits["drive_trim"] == str(ROVER_DRIVE_TRIM) and not info.simulated
+
+
+def test_drive_trim_in_the_settings_wins_on_the_real_rover(rig_factory):
+    rig = rig_factory(conf="drive_trim = 0\n", simulated=False)
+    assert "drive trim 0 (drive_trim in the settings)" in rig.log_text()
+
+
+@pytest.mark.parametrize("role", [HUMAN, AGENT])
+def test_own_trim_intents_are_not_trimmed(rig_factory, role):
+    """rover-bot#29: the trims never stack. drive_trim applies to every controller's Intents (a person's console, an agent's
+    open-loop drive) except one that carries own_trim = 1, which trims the wheels itself (roverslam's explorer): its mix goes
+    to the firmware untouched. own_trim 0 or absent is trimmed."""
+    trim = ROVER_DRIVE_TRIM
+    rig = rig_factory(conf=f"drive_trim = {trim}\n")
+    bus, fake = rig.bus, rig.fake
+    bus.wait("info", lambda m: m.firmware_version != "")
+    bus.take_and_wait("ctl", role)
+    for lin, ang in [(0.6, 0.0), (0.6, 0.048), (-0.5, 0.0), (0.0, 0.45), (0.3, -0.2)]:
+        for own, want in [(1.0, expected_wheels(lin, ang, 150)), (None, trimmed(expected_wheels(lin, ang, 150), trim)),
+                          (0.0, trimmed(expected_wheels(lin, ang, 150), trim))]:
+            t = time.monotonic()
+            if own is None:
+                bus.intent("ctl", linear=lin, angular=ang, pan=0.0)
+            else:
+                bus.intent("ctl", linear=lin, angular=ang, pan=0.0, own_trim=own)
+            (v,) = fake.wait_received("V", since=t)
+            left, right, _ = (int(x) for x in v.split()[1:])
+            assert (left, right) == want, (lin, ang, own)
 
 
 def test_bad_drive_trim_refuses_to_start(tmp_path):

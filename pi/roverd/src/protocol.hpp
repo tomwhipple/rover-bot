@@ -132,6 +132,23 @@ constexpr int MAX_DRIVE_TRIM = 300;
 // left wheel, negative the right, by |drive_trim| / 1000; the other wheel is untouched. Rounds to
 // nearest, and a nonzero wheel stays nonzero.
 Wheels trim(Wheels w, int drive_trim);
+
+// Who corrects the unequal wheels (rover-bot#29): roverd's drive_trim, for every controller that drives
+// open loop (the console, the agent interface, scripted drives), or the controller itself. An Intent whose
+// channel OWN_TRIM_CHANNEL is over 0.5 says the sender trims the wheels itself (roverslam's explorer, with
+// its learned steer trim): roverd then relays the mix untrimmed, so the two trims never stack. The channel
+// is the adapter's, not the robot description's: the console never shows or sends it.
+inline constexpr const char* OWN_TRIM_CHANNEL = "own_trim";
+// The mix of one Intent with the trim that applies to it: drive_trim, or none when own_trim is over 0.5
+// (NaN is not).
+Wheels intent_wheels(double linear, double angular, double own_trim, int pwm_max, int drive_trim);
+
+// drive_trim when /etc/rover.conf leaves it out (or says "auto"): on the real rover this value, the
+// carpet's (rover-bot#29, docs/2026-12-09-drive-trim.md); under --simulated 0, as the twin's default
+// wheels are equal. A whole number in the setting always wins.
+constexpr int ROVER_DRIVE_TRIM = 150;
+// The setting ("auto" or a whole number, as rover_conf checked it) -> the trim, and in *why what decided.
+int resolve_drive_trim(const std::string& setting, bool simulated, std::string* why);
 // Clamp to [0, 180] and round; NaN gives nullopt.
 std::optional<int> pan_degrees(double value);
 

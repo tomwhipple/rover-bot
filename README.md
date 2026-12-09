@@ -62,8 +62,9 @@ twin's tests, but has not run on the board: a bench check with a meter, and the 
   Pi's file differs from it: values that changed, keys the shipped file knows nowhere, and keys the
   Pi's file lacks.
   `drive_trim` is the wheel trim that makes the rover drive straight: tenths of a percent,
-  -300..300, default 0; positive slows the left wheel, negative the right. Edit it on the Pi and
-  `sudo systemctl restart roverd`; no rebuild or deploy. How to set it:
+  -300..300; positive slows the left wheel, negative the right; left out, 150 on the real rover and 0
+  on the twin. It applies to every controller but the explorer, which trims the wheels itself. Edit it
+  on the Pi and `sudo systemctl restart roverd`; no rebuild or deploy. How to set it:
   [docs/serial-protocol.md](docs/serial-protocol.md#wheel-trim). `pi/roverd.service` and
   `pi/rovercam.service` start `roverd` and `rovercam` at boot, as `robot`: the Pi's service account,
   which cannot log in and has no sudo. The lab's Pi flashing script and its Ansible play

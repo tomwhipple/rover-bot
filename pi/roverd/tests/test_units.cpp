@@ -167,6 +167,44 @@ static void test_trim() {
     }
 }
 
+// rover-bot#29: the two trims never stack. An Intent with own_trim over 0.5 (the explorer's, which trims the wheels
+// itself) gets the bare mix whatever drive_trim is; any other (no channel, 0, NaN) gets drive_trim.
+static void test_intent_wheels() {
+    const double nan = std::nan("");
+    for (int t : {-300, -150, 0, 150, 300}) {
+        for (double lin : {-1.0, -0.6, 0.0, 0.3, 0.6, 1.0}) {
+            for (double ang : {-0.5, 0.0, 0.08, 0.5}) {
+                const Wheels bare = mix(lin, ang, 150);
+                const Wheels own = intent_wheels(lin, ang, 1.0, 150, t);
+                CHECK(own.left == bare.left && own.right == bare.right);
+                for (double o : {0.0, 0.5, -1.0, nan}) {
+                    const Wheels w = intent_wheels(lin, ang, o, 150, t);
+                    const Wheels want = trim(bare, t);
+                    CHECK(w.left == want.left && w.right == want.right);
+                }
+            }
+        }
+    }
+    // The cruise level straight (0.6): 150 slows the left wheel by 15 %, own_trim leaves it alone.
+    Wheels w = intent_wheels(0.6, 0, 0, 150, ROVER_DRIVE_TRIM);
+    CHECK(w.left == 77 && w.right == 90);
+    w = intent_wheels(0.6, 0, 1, 150, ROVER_DRIVE_TRIM);
+    CHECK(w.left == 90 && w.right == 90);
+}
+
+static void test_resolve_drive_trim() {
+    std::string why;
+    CHECK(resolve_drive_trim("auto", false, &why) == ROVER_DRIVE_TRIM && why.find("real rover") != std::string::npos);
+    CHECK(resolve_drive_trim("auto", true, &why) == 0 && why.find("--simulated") != std::string::npos);
+    CHECK(resolve_drive_trim("", false, nullptr) == ROVER_DRIVE_TRIM);
+    for (bool sim : {false, true}) {  // a number in the settings always wins
+        CHECK(resolve_drive_trim("0", sim, &why) == 0 && why == "drive_trim in the settings");
+        CHECK(resolve_drive_trim("-25", sim, nullptr) == -25);
+        CHECK(resolve_drive_trim("300", sim, nullptr) == 300);
+    }
+    CHECK(ROVER_DRIVE_TRIM > 0 && ROVER_DRIVE_TRIM <= MAX_DRIVE_TRIM);  // positive: slows the left wheel, the strong one
+}
+
 static void test_parse_error() {
     auto e = parse_error("E 3 bad drive  args");
     CHECK(e && e->code == 3 && e->text == "bad drive  args");
@@ -270,6 +308,8 @@ int main() {
     test_parse_error();
     test_mix();
     test_trim();
+    test_intent_wheels();
+    test_resolve_drive_trim();
     test_flag_names();
     test_clock_basic();
     test_clock_window();

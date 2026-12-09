@@ -190,9 +190,10 @@ class Rig:
 
 def start_roverd(tmp_path: Path, fake_kwargs: dict | None = None, args: list[str] | None = None,
                  port: int | None = None, listen: bool = True, name: str = "roverd",
-                 conf: str = ""):
+                 conf: str = "", simulated: bool = True):
     """listen=False leaves ROBO_ZENOH_LISTEN unset (the adapter's default); then `port` is where it is
-    expected to listen."""
+    expected to listen. simulated=False leaves out --simulated (what differs: Info.simulated, State's
+    firmware time and the defaults that differ between the real rover and the twin, such as drive_trim)."""
     ns = "t" + uuid.uuid4().hex[:12]
     port = port or free_port()
     fake = FakeFirmware(tmp_path / f"{name}-tty", **(fake_kwargs or {}))
@@ -209,7 +210,7 @@ def start_roverd(tmp_path: Path, fake_kwargs: dict | None = None, args: list[str
     log = tmp_path / f"{name}.log"
     cmd = [str(ROVERD_BIN), "--serial", str(tmp_path / f"{name}-tty"),
            "--camera", "mast=http://127.0.0.1:8081/stream", "--camera", "overview=http://127.0.0.1:8082/x",
-           "--simulated", "--description-commit", "abc123"]
+           *(["--simulated"] if simulated else []), "--description-commit", "abc123"]
     started = time.monotonic()
     log_fh = open(log, "wb")
     proc = subprocess.Popen(cmd + (args or []), env=env, stdout=subprocess.DEVNULL, stderr=log_fh)
@@ -248,7 +249,8 @@ def rig_factory(tmp_path):
     rigs: list[Rig] = []
 
     def make(**kw) -> Rig:
-        rig = start_roverd(tmp_path, kw.get("fake"), kw.get("args"), conf=kw.get("conf", ""))
+        rig = start_roverd(tmp_path, kw.get("fake"), kw.get("args"), conf=kw.get("conf", ""),
+                           simulated=kw.get("simulated", True))
         rigs.append(rig)
         return rig
 

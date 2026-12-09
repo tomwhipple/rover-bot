@@ -23,7 +23,7 @@ inline Conf defaults() {
           {"stream_fps", "15"},
           {"stream_port", "8080"},
           {"stream_capture_times", "1"},  // 1: frames carry their capture time (rovercam), 0: they do not
-          {"drive_trim", "0"},  // roverd: tenths of a percent, -300..300 (the only signed setting)
+          {"drive_trim", "auto"},  // roverd: tenths of a percent, -300..300, or auto: the real rover's (roverd::ROVER_DRIVE_TRIM), 0 under --simulated
           // roverslam. The three text settings are the only ones that are not whole numbers.
           {"slam_stream_url", ""},          // "" = http://127.0.0.1:<stream_port>/mast.mjpg
           {"slam_imu_dev", "/dev/i2c-3"},   // the IMU's I2C device: its own software bus on GPIO4 and GPIO17 (pi/board-imu.sh, #43)
@@ -168,12 +168,15 @@ inline Conf read(const char* prog) {
     // slam_off_limits is the one text setting that may be written empty (none), and a list of rectangles (at most 64 of four numbers:
     // under 3000 characters), so longer than the others. Its form is not read here: roverslam alone uses it, and says what is wrong.
     if (conf.count(key) && key == "slam_off_limits") ok = val.size() <= 4096;
+    // drive_trim is a whole number or "auto" (what a missing key means: roverd's resolve_drive_trim).
+    const bool trim_auto = key == "drive_trim" && val == "auto";
+    if (trim_auto) ok = true;
     if (ok && key == "slam_odom_profile") ok = val == "rover" || val == "twin";
     if (ok && key == "slam_imu_addr") ok = std::stoi(val) >= 8 && std::stoi(val) <= 119 && std::stoi(val) != 104;
     if (ok && key == "slam_imu_hz") ok = std::stoi(val) <= 1000;
     if (ok && key == "slam_imu_poll_ms") ok = std::stoi(val) >= 1 && std::stoi(val) <= 50;
     if (ok && key == "camera_rotation") ok = val == "0" || val == "180";
-    if (ok && key == "drive_trim") ok = std::abs(std::stoi(val)) <= 300;
+    if (ok && key == "drive_trim" && !trim_auto) ok = std::abs(std::stoi(val)) <= 300;
     if (ok && key == "slam_cam_focal_px") ok = std::stoi(val) >= 100 && std::stoi(val) <= 2000;
     if (ok && key == "slam_cam_height_mm") ok = std::stoi(val) >= 50 && std::stoi(val) <= 2000;
     if (ok && key == "slam_cam_tilt_decideg") ok = std::abs(std::stoi(val)) <= 600;

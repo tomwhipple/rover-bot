@@ -7,7 +7,8 @@ Talks to roverd on the default bus namespace as an agent controller, takes contr
 --level, with --pause between. For each move it reads the States of that window and compares the
 wheel PWM the firmware applied with the PWM the adapter's mix gives for the command
 (left = (linear - angular) * pwm_max, right = (linear + angular) * pwm_max, scaled down together
-when either exceeds pwm_max). It ends with HOME and a release.
+when either exceeds pwm_max), with roverd's drive_trim (Info's limits) on top: its Intents are
+trimmed like the console's (rover-bot#29). It ends with HOME and a release.
 
 It cannot see the wheels. Its verdict is about the command path and what the firmware applied; which
 way each wheel turned, and whether the head swept the full range (the firmware has no pan feedback),
@@ -32,7 +33,8 @@ from pathlib import Path
 from typing import Any
 
 import robo_v1_pb2 as pb
-from check_common import (PAN_LIMIT, REPO, Abort, ControllerCheck, Recorder, Rx, actuator, ev_str, sensor)
+from check_common import (PAN_LIMIT, REPO, Abort, ControllerCheck, Recorder, Rx, actuator, ev_str, sensor,
+                          info_drive_trim, trimmed)
 from robo import bus as busmod
 
 LOW_PACK_V = 10.5
@@ -119,6 +121,7 @@ class DriveCheck(ControllerCheck):
         super().__init__(args, LABEL, self.drec)
         robot = json.loads((REPO / "robo" / "robot.json").read_text())
         self.pwm_max = int(next(a for a in robot["actuators"] if a["name"] == "left_wheel")["max"])
+        self.drive_trim = 0  # roverd's, from Info's limits (preconditions)
         self.moves: list[dict[str, Any]] = []
 
     def _pwm(self, s: pb.State, name: str) -> tuple[float, float]:
@@ -143,6 +146,7 @@ class DriveCheck(ControllerCheck):
         limit = dict(info.limits).get("pwm_max")
         if limit is not None and int(limit) != self.pwm_max:
             return f"the firmware's pwm_max is {limit}, robo/robot.json says {self.pwm_max}"
+        self.drive_trim = info_drive_trim(info)
         if c.holder_id:
             who = "a human" if c.holder_role == pb.ROLE_HUMAN else "another controller"
             return f"{who} holds control ({c.holder_label!r}, {c.holder_id}); not taking it"
@@ -195,10 +199,10 @@ class DriveCheck(ControllerCheck):
     def drive(self, name: str, sl: int, sa: int, see: str) -> None:
         level = self.args.level
         linear, angular = sl * level, sa * level
-        exp = expected_wheels(linear, angular, self.pwm_max)
+        exp = trimmed(expected_wheels(linear, angular, self.pwm_max), self.drive_trim)
         r = self.result(len(self.results) + 1,
                         f"{name} (linear {linear:+g}, angular {angular:+g}) for {self.args.seconds:g} s")
-        r.note(f"expected PWM left/right {exp[0]:+d}/{exp[1]:+d}")
+        r.note(f"expected PWM left/right {exp[0]:+d}/{exp[1]:+d} (roverd's drive trim {self.drive_trim})")
         r.note(f"watch for: {see}")
         before = self.rec.states_since(time.time_ns() - 500_000_000)
         pack_before = statistics.mean(x.msg.pack_v for x in before) if before else self.fresh_state().pack_v
