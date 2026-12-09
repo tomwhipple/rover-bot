@@ -313,6 +313,16 @@ covered 95 to 96 %, but its heading error had a tail (63 to 101 degrees, never f
 with "the gyro was away N % of the last 40 s of driving: not exploring on this pose" over 85 %; the median pose error is not better, the tail is
 ([2026-12-07-explorer-gyro-dropouts.md](2026-12-07-explorer-gyro-dropouts.md)).
 
+**Off limits** (robo-control#98, built 2026-12-09, twin only). The rectangles a person marks (axis-aligned in the map frame, at most 64,
+`pi/slam/off_limits.hpp`) are one list, in force for the explorer whether or not a run is on: the planner keeps the body's radius and
+its margin from them, a frontier inside that clearance is not gone for, a leg whose body's width meets one is abandoned, and a rover that
+stands in one leaves by the shortest way out. The list at the start is the continued map's (saved with it, below), else the configured
+one (`--off-limits`, `slam_off_limits`). The console replaces the whole list with `MAP_COMMAND_SET_OFF_LIMITS` (On the bus), also
+during a run: the running explorer takes it at once on its own thread (`Explorer::set_off_limits`), and a leg being turned to or driven
+whose rest comes within the body's radius of a rectangle is abandoned there (stop, sweep, plan); the next plan keeps out of it. On the
+plant (`test_explorer`), a rectangle set 0.15 m ahead of a driven leg: the leg abandoned at once, the track never inside it (closest
+0.14 m), the room explored.
+
 ## Keeping the map
 
 The map (station graph, tiles, layers, keyframes, labels) is saved on the Pi at each station and
@@ -326,6 +336,16 @@ revisions kept, saved by `rs-map` at each station and at a clean shutdown. A sta
 saved ones does not exist yet. `make pull-maps` copies the revisions to `~/rover-data/maps/`. Measured, rule and
 limits: [2026-12-06-stations-keyframes-saving.md](2026-12-06-stations-keyframes-saving.md). Still to build: matching,
 the pose graph's corrections, joining maps, landmarks.*
+
+*Off limits and loading by name (robo-control#98, built 2026-12-09, twin only).* Each revision's manifest keeps the off-limits list in
+force (`offlimits 1` and an `offrect <id> <x0> <y0> <x1> <y1>` line per rectangle: `OffLimits::to_text`'s lines, under the manifest's
+CRC; an empty list is kept too). A continued map restores it, and it wins over `--off-limits` and `slam_off_limits` (the log says which
+list holds); a revision saved before has none, and the configured list holds. The console loads a saved map by its name
+(`MAP_COMMAND_LOAD_MAP`): as for a new map, this map is saved as roverslam ends with exit code 75, and the marker
+`<maps dir>/.start-load` holds the chosen map's id; the next start removes it and continues that map exactly as `--continue-map --map-id
+ID` does (its poses say `MAP_UNVERIFIED`, a start from the console is refused until something confirms where the rover is). The names a
+load can use are those of `<map>/name` (a save's), newest saved first; a map never named is not listed, and of two maps with one name
+the newer is the one loaded.
 
 ## On the bus
 
@@ -355,13 +375,28 @@ Additive messages in robo-control's schema, none of them specific to this rover:
   the planner and the explorer's breakaway ([2026-12-07-surfaces-and-breakaway.md](2026-12-07-surfaces-and-breakaway.md)), and *(2026-12-07, twin only)*
   published beside occupancy as `surface_gain` (gain / 0.01) and `stuck` (1), one revision counter for the whole map, in the incremental
   tiles, the 60 s full map and the `MapRequest` answer; a twin test holds the console's model to the mapper's cells; a continued map on the twin
-  restores floors and layers ([2026-12-07-layers-on-the-bus.md](2026-12-07-layers-on-the-bus.md)). The camera floor has no layer kind: it stays inside occupancy.
+  restores floors and layers ([2026-12-07-layers-on-the-bus.md](2026-12-07-layers-on-the-bus.md)). The camera floor has no layer kind: it stays inside occupancy. *Built (2026-12-09, twin only):* a fourth layer, `off_limits`
+  (uint8, scale 1, no unit): 1 in each cell whose centre an off-limits rectangle covers (`OffLimits::for_each_cell` at the map's cell size),
+  0 elsewhere, over the tiles the occupancy layer has (a tile the grid gains is drawn before the next batch). A change of the list is a new
+  map revision whose changed tiles carry it; the full map and the `MapRequest` answer carry it like the other layers.
 - `robot/<id>/map/command` (in) and `robot/<id>/map/status` (out): the console's requests to the mapper (explore with limits, stop
   exploring, new map, save under a name) and the mapper's answer: idle / exploring / ended and why, what it is doing, frontiers left,
   time, the limits in force, and what became of the newest request. *Built (2026-12-07):* the explore service
   (`pi/slam/explore_service.hpp`, codec `pi/slam/map_command_wire.hpp`); status on change, 1 Hz while exploring, every 2 s idle.
   A save is a revision now with the name in `<map>/name`; a new map saves, ends roverslam with exit code 75 and the next start begins
-  a new map (marker `<maps dir>/.start-new`). [2026-12-07-explore-control.md](2026-12-07-explore-control.md).
+  a new map (marker `<maps dir>/.start-new`). [2026-12-07-explore-control.md](2026-12-07-explore-control.md). *Built (2026-12-09, twin only):*
+  `MAP_COMMAND_SET_OFF_LIMITS` replaces the off-limits list with the command's `off_limits` rectangles, all or nothing (an empty list:
+  none), applied at once, a run on or not. Each rectangle must have finite coordinates within 1000 m, min <= max and each side at least
+  0.02 m once rounded to 0.1 mm; otherwise `REFUSAL_BAD_OFF_LIMITS` with "rectangle N: <why>" (counted from 1; "a coordinate is not a
+  finite number", "a coordinate is farther than 1000 m", "a minimum is above its maximum", "a side is shorter than 0.02 m") or "more
+  than 64 rectangles"; accepted, "N off-limits rectangles in force" (", for this run too" during a run) or "no off-limits rectangles".
+  `MAP_COMMAND_LOAD_MAP` loads a saved map by `name` (Keeping the map): refused during a run (`REFUSAL_BUSY`, "stop exploring
+  first"), while restarting (`REFUSAL_BUSY`), for a bad name (`REFUSAL_BAD_NAME`), without a maps directory (`REFUSAL_NO_MAP_STORE`) and
+  for a name no saved map has (`REFUSAL_NO_SUCH_MAP`, "no saved map called '<name>'"); accepted, "saving this map and loading '<name>':
+  roverslam restarts". `MapStatus.off_limits` is always the list in force (all of it, as the robot holds it: rounded to 0.1 mm) and
+  `saved_maps` the names a load can use, newest first, at most 16 (read at the start and after each save). The codec is strict as before: a
+  `MapRect` that does not parse refuses the message. `sim/tests/test_off_limits_bus.py` runs it all on the twin: set, refuse, the layer's
+  cells on the bus, save, load, and the next start continuing the map with its list.
 - `robot/<id>/map/stations`: the station graph, so the path redraws after a correction. *Built (2026-12-06):* the
   whole graph (stations, and the chain of `odometry` edges, since no correction exists yet) at each station and every
   30 s, in parts of 150 stations.
