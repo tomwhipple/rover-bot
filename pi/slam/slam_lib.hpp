@@ -27,6 +27,7 @@
 
 #include "attitude.hpp"
 #include "body_inputs.hpp"
+#include "gyro_despike.hpp"
 #include "fix_slot.hpp"
 #include "frame_result.hpp"
 #include "imu_witness.hpp"
@@ -177,6 +178,7 @@ struct Report {
   std::uint64_t imu_restarts = 0;
   std::uint64_t bus_undecoded = 0;       // State or Intent messages that did not parse
   std::uint64_t gyro_refused = 0;        // gyro samples whose time went backwards
+  std::uint64_t gyro_spikes = 0;         // gyro samples dropped for a jump no body makes (a flipped bit on the bus; gyro_despike.hpp)
   FrontEndStats fe;
   // The camera's turn against the gyro's, over the frames that have both (body turn = far-field turn
   // less the head's): corr() near +1 says the gyro sign is right, near -1 that it is flipped.
@@ -203,6 +205,7 @@ class Core {
   Core(const CoreConfig& cfg, ImageTracker* tracker, ResultSink* sink)
       : cfg_(cfg), tracker_(tracker), sink_(sink), odom_(cfg.odom) {
     gyro_.configure(cfg.gyro_sign, cfg.gyro_gap_ns);
+    despike_on_ = cfg.gyro_despike;
     ImuWitnessConfig w;
     w.gap_ns = cfg.gyro_gap_ns;
     witness_.configure(w);
@@ -264,6 +267,11 @@ class Core {
       attitude_->add_accel(s.t_ns, static_cast<double>(s.v[0]), static_cast<double>(s.v[1]), static_cast<double>(s.v[2]));
     }
     if (s.report_id == 0x02) {
+      if (despike_on_ && !despike_.accept(s.t_ns, static_cast<double>(s.v[0]), static_cast<double>(s.v[1]), static_cast<double>(s.v[2]))) {
+        ++r_.gyro_spikes;  // a flipped bit that stayed inside the sensor's range: integrated, 18 degrees of heading from one sample
+        advance(s.t_ns);
+        return;
+      }
       const std::uint64_t before = gyro_.refused();
       gyro_.add_sample(s.t_ns, static_cast<double>(s.v[2]));  // the IMU's up axis is +Z
       r_.gyro_refused += gyro_.refused() - before;
@@ -276,6 +284,7 @@ class Core {
   void on_imu_restart(const ImuRestartIn& e) {
     ++r_.imu_restarts;
     gyro_.add_restart(e.t_ns);
+    despike_.restart();
     witness_.add_restart(e.t_ns);
     gyro3_.add_restart(e.t_ns);
     advance(e.t_ns);
@@ -532,6 +541,8 @@ class Core {
   ImageTracker* tracker_;
   ResultSink* sink_;
   GyroIntegrator gyro_;
+  GyroDespike despike_;
+  bool despike_on_ = true;
   ImuWitness witness_;
   GyroTrack3 gyro3_;  // the three axes, for a tracker that takes the head's pitch and roll out of its floor fit (rotation_source.hpp)
   BusHistory bus_;

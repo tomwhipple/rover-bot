@@ -276,9 +276,9 @@ inline void print_replay_summary(std::FILE* f, const std::string& dir, const Rep
   std::fprintf(f, "frames           %llu read, %llu decode failures, %llu with a frame before\n",
                static_cast<unsigned long long>(r.frames_read), static_cast<unsigned long long>(r.decode_failures),
                static_cast<unsigned long long>(fe.tracked_frames));
-  std::fprintf(f, "imu              %llu samples, %llu restarts, %llu gyro samples refused (time went back)\n",
+  std::fprintf(f, "imu              %llu samples, %llu restarts, %llu gyro samples refused (time went back), %llu dropped as spikes (a jump no body makes)\n",
                static_cast<unsigned long long>(r.imu_read), static_cast<unsigned long long>(p.imu_restarts),
-               static_cast<unsigned long long>(p.gyro_refused));
+               static_cast<unsigned long long>(p.gyro_refused), static_cast<unsigned long long>(p.gyro_spikes));
   std::fprintf(f, "bus              %llu messages, %llu that did not parse\n", static_cast<unsigned long long>(r.bus_read),
                static_cast<unsigned long long>(p.bus_undecoded));
   std::fprintf(f, "results          %llu\n", static_cast<unsigned long long>(fe.results));

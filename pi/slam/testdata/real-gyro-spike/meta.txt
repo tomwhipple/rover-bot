@@ -1,0 +1,11 @@
+format=1
+roverslam=0.1.0
+cut_from=/home/claw/rover-data/recordings/20261209-205533
+cut_start_s=47
+cut_end_s=54
+host=rover
+imu_status=on
+robot_id=rover
+stream_url=http://127.0.0.1:8080/mast.mjpg
+frames_in_cut=105
+events_in_cut=2748

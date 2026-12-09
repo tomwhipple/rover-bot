@@ -136,6 +136,7 @@ inline KeyValues summary_pairs(const Summary& s, double duration_s, std::uint64_
     add("frontend_results", num(fe.results));
     add("frontend_gyro_valid_frames", num(fe.gyro_valid_frames));
     add("frontend_gyro_gap_frames", num(fe.gyro_gap_frames));
+    add("gyro_spikes_dropped", num(s.core.gyro_spikes));
     add("frontend_gyro_vs_camera_n", num(static_cast<std::uint64_t>(s.core.gyro_vs_camera.n)));
     add("frontend_gyro_vs_camera_corr", dec(s.core.gyro_vs_camera.corr(), 4));
     add("frontend_cv_threads", num(static_cast<std::int64_t>(s.frontend_threads)));

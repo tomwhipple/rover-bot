@@ -18,6 +18,7 @@
 #include <new>
 
 #include "camera_model.hpp"
+#include "gyro_despike.hpp"
 #include "odometry.hpp"
 
 namespace {
@@ -1223,6 +1224,56 @@ double mean_gain_after_a_curve(bool diff_only) {
   return 0.5 * (r.out.gain_l + r.out.gain_r);
 }
 
+// A bit flipped on the IMU's bus gave a gyro sample of -1872 deg/s in a pivot at -40 deg/s (2026-12-09, run 3: -18 degrees of heading from one sample,
+// another of -506 deg/s gave -4.6): gyro_despike.hpp drops a sample that jumps by more than a body can, and still follows a rate that really changes.
+void test_a_gyro_spike_is_dropped() {
+  const double kDps = 3.14159265358979323846 / 180.0;
+  rover::slam::GyroDespike d;
+  std::int64_t t = 1000000000;
+  double integral = 0, last = 0;
+  bool first = true;
+  int dropped = 0;
+  for (int i = 0; i < 400; ++i) {  // 4 s at 100 Hz: the rate rises 0 -> -40 deg/s in 0.3 s, holds, and has two flipped samples
+    const double s = i * 0.01;
+    double w = -40.0 * kDps * (s < 0.3 ? s / 0.3 : 1.0);
+    const double truth = w;
+    if (i == 150) w = -1872.0 * kDps;
+    if (i == 250) w = -506.0 * kDps;
+    if (!d.accept(t, 0.0, 0.0, w)) {
+      ++dropped;
+    } else {
+      if (!first) integral += 0.5 * (last + w) * 0.01;
+      last = w;
+      first = false;
+    }
+    (void)truth;
+    t += 10000000;
+  }
+  check(dropped == 2 && d.dropped() == 2, "a gyro spike: both flipped samples are dropped, nothing else", dropped, 2);
+  // what the kept samples integrate to against the true profile (the held neighbours replace the two dropped, 20 ms each)
+  const double want = -40.0 * kDps * (0.3 / 2 + 3.7);
+  // (without the despiker the two samples add -22.9 degrees; the 1.2 degrees of slack is the 10 ms of the first and last sample and the ramp's steps)
+  check(std::fabs(integral - want) < 1.5 * kDps, "and the heading over the pivot is the true one within 1.5 degrees", integral / kDps, want / kDps);
+  // a step the body really made (a hit: 0 -> 300 deg/s) is lost for three samples, then believed
+  rover::slam::GyroDespike e;
+  t = 1000000000;
+  int kept_after = -1;
+  for (int i = 0; i < 20; ++i) {
+    const double w = (i < 10 ? 0.0 : 300.0) * kDps;
+    const bool ok = e.accept(t, 0, 0, w);
+    if (i >= 10 && ok && kept_after < 0) kept_after = i - 10;
+    t += 10000000;
+  }
+  check(kept_after == 3, "a rate that really steps is believed from the fourth sample", kept_after, 3);
+  // a restart, a long silence, and a NaN
+  rover::slam::GyroDespike f;
+  check(f.accept(t, 0, 0, 0.0), "first sample kept");
+  f.restart();
+  check(f.accept(t + 10000000, 0, 0, 300.0 * kDps), "after a restart the next sample is believed");
+  check(f.accept(t + 500000000, 0, 0, 0.0), "after 0.4 s without a sample the next is believed");
+  check(!f.accept(t + 510000000, 0, 0, std::nan("")), "a NaN is dropped");
+}
+
 void test_a_turn_does_not_teach_the_speed_scale() {
   const double with = mean_gain_after_a_curve(true), without = mean_gain_after_a_curve(false);
   std::printf("  a curve with no speed measurement: the mean gain %.4f (turns teach the difference only), %.4f (the old rule); prior 0.09\n", with, without);
@@ -1467,6 +1518,7 @@ void test_pose_fix_costs_nothing_to_allocate() {
 }
 
 int main() {
+  test_a_gyro_spike_is_dropped();
   test_a_gyro_gap_in_a_pivot_takes_the_best_witness();
   test_a_turn_does_not_teach_the_speed_scale();
   test_the_gains_sd_is_capped();
