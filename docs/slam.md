@@ -114,10 +114,11 @@ tested against the twin only; numbers in docs/2026-12-06-slam-odometry-twin.md. 
 bus (`robot/<id>/pose`, below) and `roverslam` is a service on the Pi (see "Programs"); both are proven on the
 twin and by the cross-build, and have not run on the Pi.*
 
-*Status 2026-12-07 (#39, #42): the camera's attitude is a function of the pan in the front end's floor fit, the far-field turn and the
-floor follower (`slam_cam_mount = pan`, off by default: the measured camera does not improve the odometry numbers we have, so the real profile
-stays `level`). The floor fit rejected frames with the measured tilt because the floor band held too few corners, not because of the tilt.
-See [docs/2026-12-07-measured-camera.md](2026-12-07-measured-camera.md).*
+*Status 2026-12-09 (#39, #42): the camera's attitude is a function of the pan in the front end's floor fit, the far-field turn and the
+floor follower (`slam_cam_mount = pan`, the real rover's default; the twin's camera is level). The gyro's pitch and roll are taken out of the
+floor pairs in the camera's own frame at the pan; with that the front end reads the taped drives at 0.98 of the tape with no factor, and the
+filter's floor scale is 1.15. See [docs/2026-12-07-measured-camera.md](2026-12-07-measured-camera.md) and
+[docs/2026-12-09-measured-camera-adopted.md](2026-12-09-measured-camera-adopted.md).*
 
 A filter holds the pose (x, y, heading), the forward and turning speeds, and the **surface
 gains** (below). It predicts from the wheels and is corrected by the camera, the sonar and the

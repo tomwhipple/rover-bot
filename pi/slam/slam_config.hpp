@@ -65,7 +65,8 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
     c.odom.imu_rest_release_rms = 2.0 * c.odom.imu_rest_rms;
     c.odom.imu_rest_quiet_s = std::stod(conf.at("slam_imu_rest_quiet_ms")) / 1000.0;
   }
-  if (conf.at("slam_cam_mount") == "pan") {
+  // The twin's camera is level by construction (its renderer): the mount is the real rover's only.
+  if (conf.at("slam_cam_mount") == "pan" && !c.twin_profile) {
     PanMount& m = c.camera.mount;
     c.camera.mounted = true;
     m.axis_pitch = deg_to_rad(std::stod(conf.at("slam_mount_axis_pitch_decideg")) / 10.0);
@@ -103,9 +104,13 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
 // What the floor scale says (nothing when it is 1): the factor, where it comes from and how uncertain it is.
 inline std::string scale_text(const CameraConfig& c) {
   if (c.floor_scale == 1.0) return "";
-  char b[160];
-  std::snprintf(b, sizeof b, "; floor scale x%.2f, fitted to taped drives 2026-12-07 (+-0.2, cause not separated: docs/2026-12-07-floor-tracking-carpet.md)",
-                c.floor_scale);
+  char b[200];
+  if (c.mounted)
+    std::snprintf(b, sizeof b, "; floor scale x%.2f, fitted to taped drives 2026-12-07 (+-0.1; the front end alone reads them at 0.98: docs/2026-12-09-measured-camera-adopted.md)",
+                  c.floor_scale);
+  else
+    std::snprintf(b, sizeof b, "; floor scale x%.2f, fitted to taped drives 2026-12-07 (+-0.2, cause not separated: docs/2026-12-07-floor-tracking-carpet.md)",
+                  c.floor_scale);
   return b;
 }
 

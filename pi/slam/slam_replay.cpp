@@ -50,7 +50,9 @@ const char* const kUsage =
     "                  ransac_tol_px, min_kept, floor_gap_px, far_gap_px, the cell sizes, lk_levels, lk_window); may repeat\n"
     "  --odom-param K=V an odometry filter setting for this run (OdomConfig: far_sigma, far_turn_rel, far_parallax_per_m, floor_turn_sigma,\n"
     "                  floor_turn_rel, gyro_sigma, gyro_scale_sigma, bias_sigma0, q_bias, q_w, w_step_rel, floor_left_sigma, track_m, gain_sigma_max, uncertain_pos_sigma_m,\n"
-    "                  lost_pos_sigma_m, and the switches gyro_first, gyro_first_fuse, gain_turn_diff_only as 0 or 1); may repeat\n"
+    "                  lost_pos_sigma_m, the floor's forward measurement floor_fwd_sigma, floor_rel_sigma, floor_rel_sigma_uncalibrated,\n"
+    "                  fwd_min_quality, fwd_max_rms_px, fwd_max_turn_rad, fwd_min_inliers, fwd_strong_inliers, stuck_min_inliers, the prior gain0,\n"
+    "                  and the switches gyro_first, gyro_first_fuse, gain_turn_diff_only as 0 or 1); may repeat\n"
     "  --decoder NAME  tj (libturbojpeg) or libjpeg, whichever this build has (default: tj, else libjpeg)\n"
     "  --map OUT       make the sonar map (pi/slam/mapper.hpp) at the filter's pose and write it to the directory OUT:\n"
     "                  tiles/ (one file per tile, see map_files.hpp), map.txt, map.png and path.png (one pixel a cell),\n"
@@ -112,7 +114,19 @@ bool set_odom_param(rover::slam::OdomConfig* c, const std::string& kv) {
       {"gain_sigma_max", &c->gain_sigma_max},
       {"uncertain_pos_sigma_m", &c->uncertain_pos_sigma_m},
       {"lost_pos_sigma_m", &c->lost_pos_sigma_m},
+      // the floor's forward measurement (rover-bot#39: the measured camera's re-tune)
+      {"floor_fwd_sigma", &c->floor_fwd_sigma},
+      {"floor_rel_sigma", &c->floor_rel_sigma},
+      {"floor_rel_sigma_uncalibrated", &c->floor_rel_sigma_uncalibrated},
+      {"fwd_min_quality", &c->fwd_min_quality},
+      {"fwd_max_rms_px", &c->fwd_max_rms_px},
+      {"fwd_max_turn_rad", &c->fwd_max_turn_rad},
+      {"gain0", &c->gain0},
   };
+  if (k == "fwd_min_inliers" || k == "fwd_strong_inliers" || k == "stuck_min_inliers") {
+    (k == "fwd_min_inliers" ? c->fwd_min_inliers : k == "fwd_strong_inliers" ? c->fwd_strong_inliers : c->stuck_min_inliers) = static_cast<int>(d);
+    return true;
+  }
   if (k == "gyro_first" || k == "gyro_first_fuse" || k == "gain_turn_diff_only") {
     (k == "gyro_first" ? c->gyro_first : k == "gyro_first_fuse" ? c->gyro_first_fuse : c->gain_turn_diff_only) = d != 0.0;
     return true;

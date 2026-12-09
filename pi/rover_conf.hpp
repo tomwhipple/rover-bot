@@ -44,16 +44,18 @@ inline Conf defaults() {
           {"slam_cam_roll_decideg", "0"},    // its roll about the optical axis, tenths of a degree, positive: image's right side down
                                              // (station matching's estimate, docs/2026-12-06-station-matching.md; not used by the floor fit)
           {"slam_cam_calibrated", "0"},      // 1 when the two above are measured
-          {"slam_floor_scale_permille", "2100"},  // an overall factor on the floor fit's metres, in thousandths (1000 = none): the real rover's,
-                                                  // fitted to the taped drives of 2026-12-07 with the head's pitch and roll taken out of the fit,
-                                                  // +-200 (docs/2026-12-07-floor-tracking-carpet.md; it was 1350 on the noisier fit before, see
-                                                  // docs/2026-12-07-tape-drive.md); ignored by the twin profile
-          // The camera on a head with a tilted pan axis (pi/slam/pan_mount.hpp, docs/2026-12-07-measured-camera.md). "level": the model of
-          // the three keys above (the twin's, and what the real rover used until the mount was measured); "pan": the camera's pitch and
-          // roll are those of the mount below at the head's pan angle, in the floor fit, the far field's turn and the floor follower
-          // (the three keys above, slam_cam_height_mm included, are then not used by them). The numbers are the fit to the 2026-12-06
-          // recordings (about 0.4 to 0.5 degree uncertain in truth). Angles in tenths of a degree, pitch positive down.
-          {"slam_cam_mount", "level"},
+          {"slam_floor_scale_permille", "1150"},  // an overall factor on the floor fit's metres, in thousandths (1000 = none): the real rover's
+                                                  // with the measured camera (slam_cam_mount = pan), fitted to the taped drives of 2026-12-07,
+                                                  // +-100 (docs/2026-12-09-measured-camera-adopted.md; the front end alone reads the tape at 0.98,
+                                                  // the rest is the filter's). The level model needs about 2100 (docs/2026-12-07-floor-tracking-
+                                                  // carpet.md). Ignored by the twin profile
+          // The camera on a head with a tilted pan axis (pi/slam/pan_mount.hpp, docs/2026-12-07-measured-camera.md). "pan" (the real rover's):
+          // the camera's pitch and roll are those of the mount below at the head's pan angle, in the floor fit (the gyro's pitch and roll
+          // turned into the camera's frame at the pan), the far field's turn and the floor follower (the three keys above, slam_cam_height_mm
+          // included, are then not used by them). "level": the model of the three keys above (what the real rover used until the mount was
+          // measured). The twin's camera is level whatever this says (its profile). The numbers are the fit to the 2026-12-06 recordings
+          // (about 0.4 to 0.5 degree uncertain in truth). Angles in tenths of a degree, pitch positive down.
+          {"slam_cam_mount", "pan"},
           {"slam_mount_axis_pitch_decideg", "-20"},   // the head's pan axis against the body, pitch down
           {"slam_mount_axis_roll_decideg", "-2"},     // roll, positive: the right side down
           {"slam_mount_pitch_decideg", "-27"},        // the camera against the head, pitch down (negative: up)
