@@ -745,6 +745,26 @@ int main(int argc, char** argv) {
         std::remove(marker.c_str());
       }
     }
+    {  // the console asked to load a saved map (MapCommand LOAD_MAP; the run before this one saved its map and ended): continue that one,
+       // as --continue-map --map-id ID would, whatever was configured
+      const std::string marker = o.maps_dir + "/" + kStartLoadMarker;
+      if (std::FILE* mf = std::fopen(marker.c_str(), "r")) {
+        char b[128] = {};
+        const std::size_t got = std::fread(b, 1, sizeof b - 1, mf);
+        std::fclose(mf);
+        std::string id(b, got);
+        while (!id.empty() && (id.back() == '\n' || id.back() == '\r')) id.pop_back();
+        std::remove(marker.c_str());
+        if (valid_map_id(id)) {
+          std::fprintf(stderr, "roverslam: the console asked to load the saved map %s: continuing it\n", id.c_str());
+          o.continue_map = true;
+          o.map_id = id;
+          o.map_id_given = true;
+        } else {
+          std::fprintf(stderr, "roverslam: warning: the marker %s does not hold a map id: ignored\n", marker.c_str());
+        }
+      }
+    }
     const std::vector<MapSummary> saved = list_maps(o.maps_dir);
     if (o.continue_map) {
       std::string note;
@@ -1206,10 +1226,11 @@ int main(int argc, char** argv) {
       break;
     }
     if (slam.explore() != nullptr && slam.explore()->restart_requested()) {
-      // A new map was asked for (MapCommand NEW_MAP): end as for a signal (the map is saved at the end), with a code that the service manager
-      // restarts (roverslam.service has Restart=on-failure); the next start reads the marker in the maps' directory.
+      // A new map or a saved one was asked for (MapCommand NEW_MAP, LOAD_MAP): end as for a signal (the map is saved at the end), with a
+      // code that the service manager restarts (roverslam.service has Restart=on-failure); the next start reads the marker in the maps'
+      // directory.
       sleep_for_ns(1000000000);  // the answer (in the status) is on its way out of the session
-      std::fputs("roverslam: ending for a new map (exit code 75: the service manager starts it again)\n", stderr);
+      std::fputs("roverslam: ending for a new map or a saved one (exit code 75: the service manager starts it again)\n", stderr);
       restart_for_new_map = true;
       break;
     }

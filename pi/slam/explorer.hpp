@@ -41,10 +41,11 @@
 //   pose or State     no pose for 0.4 s or no State for 0.5 s zeroes motion; 5 s of it ends the run
 //   limits            max_run_s (600) of run time and max_path_m (40) of path ends the run; the area is a box (box_*, in
 //                     the map frame, origin where the rover started): nothing outside it is planned
-//   off limits        the rectangles the operator fenced before the run (ExploreConfig::off_limits, from --off-limits or
-//                     slam_off_limits; off_limits.hpp): the planner keeps its clearance from them (grid_planner.hpp), a frontier
-//                     in it is not gone for, and a leg whose body's width meets one is abandoned. A rover that starts inside one
-//                     does not refuse to move: it leaves by the shortest way out, says so once, and keeps out from then on
+//   off limits        the rectangles a person fenced (ExploreConfig::off_limits: --off-limits, slam_off_limits or the continued map's;
+//                     off_limits.hpp; the console's SET_OFF_LIMITS during the run: set_off_limits): the planner keeps its clearance
+//                     from them (grid_planner.hpp), a frontier in it is not gone for, and a leg whose body's width meets one is
+//                     abandoned (a new list: at once). A rover that starts inside one does not refuse to move: it leaves by the
+//                     shortest way out, says so once, and keeps out from then on
 //   breakaway         every level the explorer asks for goes through the breakaway controller (breakaway.hpp), per kind of
 //                     move (forward, reverse, pivot left, pivot right): the level is raised while it is asked for and the
 //                     rover is not seen to move, never above the kind's cap (forward and reverse max_pwm / 150 = 0.73,

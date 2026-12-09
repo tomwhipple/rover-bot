@@ -32,6 +32,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "boot_clock.hpp"
 #include "explore_wire.hpp"
@@ -86,6 +87,16 @@ class MapActions {
   // The off-limits rectangles changed (the console's SET_OFF_LIMITS, already checked): the map's off_limits layer is drawn again and the
   // next saved revision keeps the list.
   virtual void set_off_limits(const OffLimits& list) { (void)list; }
+  // The names of the saved maps a LOAD_MAP can use, newest saved first (a map never named is not listed; of two with one name, the newer).
+  virtual std::vector<std::string> saved_map_names() const { return {}; }
+  // Makes the next start continue the saved map called `name` (a marker the next start reads, as new_map's); false with the reason in
+  // *why, and *no_such set when no saved map has that name.
+  virtual bool load_map(const char* name, std::string* why, bool* no_such) {
+    (void)name;
+    *no_such = false;
+    *why = "this run keeps no saved maps";
+    return false;
+  }
 };
 
 class ExploreService : private ExploreSink {
@@ -120,7 +131,10 @@ class ExploreService : private ExploreSink {
   SpscRing<ExploreOut>& out() { return out_; }           // consumer: the bus thread
 
   void set_clock(ClockFn c) { clock_ = c; }
-  void set_actions(MapActions* a) { actions_ = a; }
+  void set_actions(MapActions* a) {
+    actions_ = a;
+    describe_saved_maps();
+  }
   // Told when a run begins and ends (run_observer.hpp): the run's recording. Before the thread starts. A run that began with a command
   // asking for "exploring" says in the answer when the observer could not record it.
   void set_run_observer(RunObserver* o) { observer_ = o; }
@@ -295,6 +309,7 @@ class ExploreService : private ExploreSink {
       }
       case map_wire::kCmdSaveMap: return save_request(c);
       case map_wire::kCmdSetOffLimits: return off_limits_request(now, c);
+      case map_wire::kCmdLoadMap: return load_request(c);
       default: return answer(c, false, map_wire::kRefNotSupported, "unknown command");
     }
   }
@@ -368,9 +383,38 @@ class ExploreService : private ExploreSink {
     if (actions_ == nullptr || !parts_.have_store) return answer(c, false, map_wire::kRefNoMapStore, "the robot keeps no saved maps");
     std::string why;
     if (!actions_->save(c.name, &why)) return answer(c, false, map_wire::kRefNone, why.c_str());
+    describe_saved_maps();  // (the name is one a load can use now)
     char b[map_wire::kMaxText + 1];
     std::snprintf(b, sizeof b, "saved revision %llu as '%.60s'", static_cast<unsigned long long>(actions_->saved_revision()), c.name);
     answer(c, true, map_wire::kRefNone, b);
+  }
+
+  // LOAD_MAP: as NEW_MAP, this map is saved as roverslam ends (exit code 75) and the service manager starts it again; the next start
+  // continues the saved map called `name` (MapActions::load_map's marker), as --continue-map --map-id would: its poses say MAP_UNVERIFIED.
+  void load_request(const map_wire::CommandIn& c) {
+    if (running_) return answer(c, false, map_wire::kRefBusy, "stop exploring first");
+    if (restart_flag_.load(std::memory_order_acquire)) return answer(c, false, map_wire::kRefBusy, "roverslam is restarting");
+    if (const char* bad = name_problem(c)) return answer(c, false, map_wire::kRefBadName, bad);
+    if (actions_ == nullptr || !parts_.have_store) return answer(c, false, map_wire::kRefNoMapStore, "the robot keeps no saved maps");
+    std::string why;
+    bool no_such = false;
+    if (!actions_->load_map(c.name, &why, &no_such)) return answer(c, false, no_such ? map_wire::kRefNoSuchMap : map_wire::kRefNone, why.c_str());
+    restart_flag_.store(true, std::memory_order_release);
+    char b[map_wire::kMaxText + 1];
+    std::snprintf(b, sizeof b, "saving this map and loading '%.60s': roverslam restarts", c.name);
+    answer(c, true, map_wire::kRefNone, b);
+  }
+
+  // MapStatus.saved_maps from the maps' directory: at the start and after each save (allocates and reads files: never in the tick).
+  void describe_saved_maps() {
+    status_.n_saved = 0;
+    if (actions_ != nullptr && parts_.have_store) {
+      for (const std::string& n : actions_->saved_map_names()) {
+        if (status_.n_saved >= map_wire::kMaxSavedMaps) break;
+        map_wire::set_text(status_.saved_maps[status_.n_saved++], map_wire::kMaxName, n.c_str());
+      }
+    }
+    ++lists_rev_;
   }
 
   // The limits a start asks for, or why not.

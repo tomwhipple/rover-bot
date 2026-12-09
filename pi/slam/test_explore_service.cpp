@@ -37,6 +37,7 @@ struct FakeActions : MapActions {
     }
     ++saves;
     last_name = name;
+    names.insert(names.begin(), name);
     ++rev;
     return true;
   }
@@ -46,6 +47,22 @@ struct FakeActions : MapActions {
   }
   std::uint64_t saved_revision() const override { return rev; }
   const char* map_name() const override { return last_name.c_str(); }
+  std::vector<std::string> names = {"hall", "kitchen"};  // the saved maps' names, newest first
+  int loads = 0;
+  std::string loaded;
+  std::vector<std::string> saved_map_names() const override { return names; }
+  bool load_map(const char* name, std::string* why, bool* no_such) override {
+    *no_such = false;
+    for (const std::string& n : names)
+      if (n == name) {
+        ++loads;
+        loaded = name;
+        return true;
+      }
+    *no_such = true;
+    *why = std::string("no saved map called '") + name + "'";
+    return false;
+  }
   int off_sets = 0;
   OffLimits off;
   void set_off_limits(const OffLimits& l) override {
@@ -623,6 +640,53 @@ void test_off_limits() {
   check(x.st().state == mw::kStateExploring, "the run goes on");
 }
 
+void test_load_map() {
+  {
+    Rig r;
+    r.run(0.1);
+    check(r.st().n_saved == 2 && !std::strcmp(r.st().saved_maps[0], "hall") && !std::strcmp(r.st().saved_maps[1], "kitchen"),
+          "the saved maps' names in the status, newest first");
+    r.command(mw::kCmdSaveMap, "porch");
+    r.run(0.1);
+    check(r.st().reply_accepted && r.st().n_saved == 3 && !std::strcmp(r.st().saved_maps[0], "porch"), "a save puts its name first");
+    r.command(mw::kCmdLoadMap, "");
+    r.run(0.1);
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefBadName, "no name: refused");
+    r.command(mw::kCmdLoadMap, "attic");
+    r.run(0.1);
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefNoSuchMap && !std::strcmp(r.st().reply_text, "no saved map called 'attic'"),
+          "a name no saved map has: refused, naming it");
+    check(!r.svc->restart_requested() && r.actions.loads == 0, "... and nothing happens");
+    r.command(mw::kCmdLoadMap, "kitchen");
+    r.run(0.1);
+    check(r.st().reply_accepted && r.st().reply_kind == mw::kCmdLoadMap && std::strstr(r.st().reply_text, "loading 'kitchen'") != nullptr,
+          "a saved map's name: accepted");
+    check(r.svc->restart_requested() && r.actions.loaded == "kitchen", "roverslam restarts for it");
+    r.command(mw::kCmdLoadMap, "hall");
+    r.run(0.1);
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefBusy && r.actions.loads == 1, "a second load while restarting: busy");
+  }
+  {
+    Rig r(false, false, false);  // no maps' directory
+    r.run(0.1);
+    check(r.st().n_saved == 0, "no store: no saved maps listed");
+    r.command(mw::kCmdLoadMap, "kitchen");
+    r.run(0.1);
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefNoMapStore, "no store: refused");
+  }
+  {
+    Rig r;
+    ready(r);
+    r.command(mw::kCmdExplore);
+    r.run(0.2);
+    r.command(mw::kCmdLoadMap, "kitchen");
+    r.run(0.1);
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefBusy && !std::strcmp(r.st().reply_text, "stop exploring first"),
+          "a load during a run: busy");
+    check(!r.svc->restart_requested() && r.actions.loads == 0, "... and nothing happens");
+  }
+}
+
 int main() {
   test_the_observer_is_told();
   test_idle_and_heartbeat();
@@ -634,6 +698,7 @@ int main() {
   test_a_request_acts_once();
   test_start_now();
   test_off_limits();
+  test_load_map();
   if (failures == 0) std::printf("test_explore_service: ok\n");
   return failures == 0 ? 0 : 1;
 }
