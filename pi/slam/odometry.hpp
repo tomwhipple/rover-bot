@@ -325,13 +325,13 @@ struct OdomConfig {
   int slip_min_inliers = 20;         // and the fit good by its own numbers (0 = any fit that passed the filter's own gate)
   bool gyro_first = true;            // the gyro carries the heading (see "THE GYRO FIRST" above)
   bool gyro_first_fuse = true;       // and the camera's turns still go into w (above)
-  bool gap_witness = true;           // in a gyro gap the heading advances by the best witness (the camera's far-field turn, else the gyro's last rate, else the model)
-  double gap_far_scale = 0.94;       // the far field reads 1.03 to 1.10 (mean 1.06) of the gyro's turn in the 7 real pivots round the 2026-12-09 gaps: its turn is scaled back
-  double gap_max_s = 0.5;            // a gyro gap is the gyro away for up to this long after it delivered (the hub's restarts: 0.27 to 0.33 s, every one of the 17 on 2026-12-09); longer: the model, as before (the camera's per-frame noise adds up over a longer stretch)
-  double gap_rate_hold_s = 0.0;     // the gyro's last rate is held this long into a gap where the camera has no turn (off: on the twin's rehearsal plant it ran the gaps' mean heading error from 6.3 to 8.0 degrees, and on the real gaps it was no nearer the camera than the model: see the doc)
   bool gain_turn_diff_only = true;   // a turn measurement (the gyro's, the camera's) teaches the gains' DIFFERENCE only, never their common part (the speed's scale)
   bool gain_rules = true;          // false: the filter as it was before (the gains learn in any frame, any size of step, inside gain_min..gain_max)
-  double lost_pos_sigma_m = 1.0, lost_heading_sigma_rad = 0.5;                  // the hard limit: LOST
+  bool gap_witness = true;           // in a gyro gap the heading advances by the best witness (the camera's far-field turn, else the gyro's last rate, else the model)
+  double gap_far_scale = 0.94;       // the far field reads 1.03 to 1.10 (mean 1.06) of the gyro's turn in the 7 real pivots round the 2026-12-09 gaps: its turn is scaled back
+  double gap_max_s = 0.5;            // a gyro gap is the gyro away for up to this long after it delivered (the hub's restarts: 0.27 to 0.33 s, every one of the 17 on 2026-12-09); longer: the model, as before
+  double gap_rate_hold_s = 0.0;      // the gyro's last rate is held this long into a gap where the camera has no turn (off: worse than the model on the twin's plant, no nearer the camera on the real gaps: see the doc)
+  double lost_pos_sigma_m = 1.0, lost_heading_sigma_rad = 0.5;                 // the hard limit: LOST
   double uncertain_pos_sigma_m = 0.5, uncertain_heading_sigma_rad = 0.25;       // the soft one: UNCERTAIN (the filter's sd is the whole drift since the start: nothing corrects it)
   double max_dt_s = 1.0;             // a frame interval longer than this has its process noise scaled by dt/max_dt (never less)
   // POSE FIXES (apply_fix): the gate on the fix's whole innovation, as a multiple of the chi-square 99.7 % point for its number of rows (9.0, 11.8, 14.2),
@@ -1412,11 +1412,11 @@ class OdometryFilter {
   std::uint32_t flags_ = 0, events_ = 0, used_ = 0, gated_ = 0;
   double rest_s_ = 0;
   // The gyro first (OdomConfig::gyro_first): this frame's state of it.
-  bool gyro_heading_ = false, bias_ok_ = true, far_dev_valid_ = false, floor_dev_valid_ = false;
   double gturn_ = 0, far_dev_ = 0, floor_dev_ = 0;
-  bool gap_frame_ = false, far_gap_ok_ = false;                         // a gyro gap (no gyro this frame); the far field's turn is a witness for it
   double far_gap_turn_ = 0, far_gap_var_ = 0, held_rate_ = 0, since_gyro_s_ = 1e9;  // the witnesses of a gap: the far field's turn and its variance; the gyro's last rate and its age
   int gap_source_ = 0;
+  bool gyro_heading_ = false, bias_ok_ = true, far_dev_valid_ = false, floor_dev_valid_ = false;
+  bool gap_frame_ = false, far_gap_ok_ = false;  // a gyro gap (no gyro this frame); the far field's turn is a witness for it
   bool driven_ = false, still_ = false, nearly_still_ = false, fit_still_ = false, hold_ = false, head_moving_ = false, turning_gyro_ = false;
   double drive_s_ = 0;                // how long the wheels have been driven without a break
   double pred_v_ = 0, model_v_ = 0, meas_v_ = 0, ratio_ = 0;
