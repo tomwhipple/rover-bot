@@ -13,6 +13,7 @@ schema has MapRect, and those tests are skipped, saying so, when it does not.
 import os
 import pathlib
 import subprocess
+import typing
 
 import pytest
 
@@ -144,7 +145,7 @@ def test_cpp_status_lists_are_the_librarys(emitted):
 
 
 def rect_commands():
-    R = pb.MapRect if HAS_RECT else None
+    R: typing.Any = getattr(pb, "MapRect", None)  # (a schema without it: the tests that use these are skipped)
     return [
         pb.MapCommand(request_id=20, kind=pb.MAP_COMMAND_SET_OFF_LIMITS),  # the empty list: none
         pb.MapCommand(request_id=21, kind=pb.MAP_COMMAND_SET_OFF_LIMITS,
