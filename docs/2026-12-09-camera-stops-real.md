@@ -70,8 +70,20 @@ the stop logged with what the camera saw, `stop_by` "camera"), `second_look_test
 
 ## Twin
 
-The eight camera-only seeds, before and after, are run separately from this change's push (real-time runs, two at a time); the numbers are added to this record
-when they are in (`tools/explore_rate_table.py`). Not established at the time of the push.
+The eight camera-only seeds, 420 s, `lab_norange`, two at a time (`tools/explore_rate_table.py before after`):
+
+| | before (main) | after |
+|---|---|---|
+| coverage, mean (per seed 40.7 to 49.5 / 32.1 to 57.6) | 45.3 % | 44.2 % |
+| path | 7.10 m | 6.10 m |
+| legs | 27 | 34 |
+| contacts | 0 | 0 |
+| nearest approach (the smallest over the seeds) | 4.2 cm | 5.6 cm |
+| false free, mean | 13.6 % | 12.6 % |
+
+Coverage is the same within the twin's noise (about 5 points a seed); there are more and shorter legs, no contact, and the nearest approach is not
+nearer. The twin's carpet is not the real one (no colour gradient, a clear room), so it shows that nothing got worse, not that the real stops fall: that is
+for the first real run.
 
 ## What is not established
 
