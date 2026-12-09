@@ -15,7 +15,7 @@ if(NOT OPENCV_PREFIX AND CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64" AND IS_D
   set(OPENCV_PREFIX /opt/rover/opencv-5.1.0)
 endif()
 if(NOT EXISTS "${OPENCV_PREFIX}/lib/cmake/opencv5/OpenCVConfig.cmake")
-  message(FATAL_ERROR "OpenCV 5.1.0 is not built at '${OPENCV_PREFIX}': run `make opencv` on this machine or `make pi-opencv` for the Pi (or pass -DOPENCV_PREFIX=...)")
+  message(FATAL_ERROR "OpenCV 5.1.0 is not built at '${OPENCV_PREFIX}': run `make opencv` on this machine, or `make cross-opencv` for the Pi (or pass -DOPENCV_PREFIX=...)")
 endif()
 
 # The static OpenCV's link interface names Eigen3::Eigen (the system's 3.4.0, as at build time).

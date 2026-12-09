@@ -3,7 +3,7 @@
 // conditions 8 and 9) have one place to be read and one place to be enforced.
 //
 // Built from source, static, six modules only: core, flann, geometry, imgproc, features, video
-// (pi/build-opencv.sh; `make opencv` here, `make pi-opencv` for the Pi). Nothing else exists to link.
+// (pi/build-opencv.sh; `make opencv` here, `make cross-opencv` for the Pi). Nothing else exists to link.
 //
 // Rules for code (condition 8):
 //   * Include only what is below: core, geometry, features, video/tracking, imgproc. Never

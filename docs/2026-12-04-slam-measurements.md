@@ -41,7 +41,7 @@ is inside the libraries.
 
 ### With OpenCV 5.1.0 built from source
 
-The same benchmark (`pi/bench`, `make pi-bench`) and frames against the build of
+The same benchmark (`pi/bench`, run on the Pi by `make pi-bench`; at the time built there) and frames against the build of
 `pi/build-opencv.sh`: 5.1.0, static, six modules, NEON baseline with no dispatch,
 `-march=armv8-a+crc -mtune=cortex-a72`, OpenCV's own pthreads pool, no acceleration layer
 (KleidiCV and Carotene are off). The build took 35 minutes on the Pi at three jobs. Median of

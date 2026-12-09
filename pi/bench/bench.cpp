@@ -1,7 +1,7 @@
 // Tracking-pipeline micro-benchmark for the reviewed OpenCV 5.1.0 (rover-bot#37), through cv.hpp.
 // Ported from the OpenCV 4.10 benchmark behind docs/2026-12-04-slam-measurements.md; the same
 // measurements and the same output: name, threads, median ms, p90 ms, note (tab separated), at 1, 2
-// and 4 threads. Built by pi/vision/CMakeLists.txt (`make bench` here, `make pi-bench` on the Pi).
+// and 4 threads. Built by pi/vision/CMakeLists.txt (`make bench` here; `make pi-bench` runs the cross-built binary on the Pi).
 //
 //   bench A B [iterations=200]   A and B are two frames: JPEG (decoded with libturbojpeg, where it is
 //                                built in) or binary PGM (P5; the JPEG rows are then skipped and
