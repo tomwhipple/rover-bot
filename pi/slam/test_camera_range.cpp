@@ -317,10 +317,10 @@ void rule_on_clips(GreyDecoder* dec) {
   //   (All of this is at the speed the rover really drives: 0.10 is asked, 0.20 is the least it sustains, so the stop is at 0.62 + 0.5 * 0.20 = 0.72 m.)
   check(by[0].stop >= 0 && by[0].range_at_stop < 0.72, "leg 3: the tape measure on the carpet stops the rule (a safe error)", by[0].range_at_stop, 0.71);
   check(by[1].stop >= 0 && by[1].range_at_stop < 0.72, "leg 6: the tape measure stops the rule (a safe error)", by[1].range_at_stop, 0.58);
-  // * tape-leg7 ends 0.93 m short of the bin's face: the nearest trusted foot at its end is about 0.77 m (the camera, 0.16 m short of the truth: the
-  //   safe side), and the rule makes it creep on a good part of the frames and stops it on the last ones (0.69 m, inside 0.72): at the speed it really
-  //   drives the stop is 0.2 m farther from the wall than the request's would be.
-  check(by[2].stop >= 0 && by[2].range_at_stop < 0.72, "leg 7, 0.93 m short of the bin: the rule stops it at the end, inside 0.72 m", by[2].range_at_stop, 0.69);
+  // * tape-leg7 ends 0.93 m short of the bin's face. With the follower's drift_c 24 the carpet's colour gradient put a false foot at 0.77 m (0.16 m short
+  //   of the truth) and the rule stopped it on the last frames (0.69 m); with drift_c 40 (docs/2026-12-09-camera-stops-real.md) the foot is the bin's,
+  //   the rule slows it on the way in and does NOT stop it 0.93 m short, which is right (the stop is 0.72 m).
+  check(by[2].stop < 0, "leg 7, 0.93 m short of the bin: the rule does not stop it (the bin is beyond the stop distance)", by[2].stop, -1);
   check(by[2].last_range > 0.6 && by[2].last_range < 1.0, "leg 7: the last trusted foot is 0.6 to 1.0 m", by[2].last_range, 0.77);
   check(by[2].slow >= 10, "leg 7: the slow-down is asked on the way in", by[2].slow, 23);
   // * open carpet, 6.8 s straight (floor-05): never stops, slows on at most 4 frames (a foot at the 1.0 m edge, the slow-down's 1.0 m), vouched on every

@@ -35,7 +35,8 @@ foot drawn (copied under each recording's `report/`: `stopNN_j_<rec>.png`). The 
 ## What changed
 
 * `floor_follower.hpp`: `drift_c` 24 to 40. On the taped approach to the bin the frames within 15 % of the tape for 0.7 to 1.0 m go from 68 of 114 to
-  114 of 114; the box and the bin still stop; the range study's dangerous-miss table is the same (the study tools are unchanged: `make range-study`).
+  114 of 114; the box and the bin still stop (the clip that ends 0.93 m short of the bin, `tape-leg7`, used to be stopped on its last frames by the
+  carpet's false foot at 0.77 m and is no longer: pinned in `test_camera_range`; legs 3 and 6 still stop on the tape measure, as before); the range study's dangerous-miss table is the same (the study tools are unchanged: `make range-study`).
   Trust 1.0 m, the blind strip, the stop distance by speed and the 0.30 m unvouched limit are untouched.
 * `explorer.hpp`, camera range only, `fast_start_stops` (default on with `--range-sensor none`, `--explore-fast-start 0` to turn off): a camera stop made
   under 0.12 m into a leg, within 0.3 m and 60 s of the last station, does not back off and does not sweep: a quick station (settle, post, plan).

@@ -166,7 +166,7 @@ def test_camera_stop_is_reported_with_its_reading_and_frame(tmp_path, capsys):
     run.mkdir()
     cols = HEADER + ["cam_foot_cm", "cam_bearing", "cam_vouch", "cam_stop_cm", "cam_n", "stop_n", "stop_by", "stop_range_cm", "stop_bearing",
                      "stop_need_cm", "stop_along_m", "stop_frame_ms"]
-    rows = []
+    rows: list[list[object]] = []
     t = BOOT0
     for i in range(12):
         rows.append([f"{t:.3f}", "drive", f"{0.01 * i:.4f}", "0", "0", "0.15", "0", 0, 0, "0", "0.15", "0", 1, 1, 0, 1, 1, "0", "0", "1.0",
@@ -176,7 +176,7 @@ def test_camera_stop_is_reported_with_its_reading_and_frame(tmp_path, capsys):
         rows.append([f"{t:.3f}", "backoff", "0.1", "0", "0", "0", "0", 0, 0, "0", "0", "0", 1, 1, 0, 1, 1, "0", "0", "1.0",
                      "61", "-4.0", 0, "72", 2, 1, "camera", "61", "-4.0", "72", "0.110", f"{(BOOT0 + 1.1) * 1000:.0f}"])
         t += 0.1
-    rows.append([f"{t:.3f}", "finish"] + ["0"] * (len(cols) - 2))
+    rows.append([f"{t:.3f}", "finish", *(["0"] * (len(cols) - 2))])
     with open(run / "explore-trace.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(cols)
