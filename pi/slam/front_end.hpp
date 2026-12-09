@@ -114,7 +114,7 @@ class CvTracker : public ImageTracker {
     const std::int64_t t = now();
     Slot& s = slots_[static_cast<std::size_t>((out->fit_ticket - 1) % slots_.size())];
     if (s.ticket != out->fit_ticket) return;
-    fit_floor(s.pairs.data(), s.n, s.t_prev, s.t_cur, s.pose_prev, s.pose_cur, s.far_ok, s.far_dy, rot_ != nullptr, out);
+    fit_floor(s.pairs.data(), s.n, s.t_prev, s.t_cur, s.pose_prev, s.pose_cur, s.cam_in_body, s.far_ok, s.far_dy, rot_ != nullptr, out);
     out->ns_fits += now() - t;
     out->ns_total += now() - t;
   }
@@ -137,6 +137,8 @@ class CvTracker : public ImageTracker {
       if (f.pan_valid) pan_last_ = f.pan_rad;  // none: the last one held
       pose_cur_ = model_.pose_at(pan_last_);
       if (!pose_cur_.ok) pose_cur_ = model_.pose_at(0.0);
+      const PanPose pb = pan_pose(cam_.mount, pan_last_);  // the camera in the BODY frame, where the gyro's axes are
+      cam_in_body_ = pb.ok ? pb.r : pan_pose(cam_.mount, 0.0).r;
       if (!have_prev_) pose_prev_ = pose_cur_;
       out->mounted = true;
       out->pan_known = f.pan_valid;
@@ -187,6 +189,7 @@ class CvTracker : public ImageTracker {
     bool far_ok = false;
     float far_dy = 0;
     CameraModel::Pose pose_prev, pose_cur;
+    Mat3 cam_in_body;  // mounted camera: the camera's forward frame to the body frame at this frame's pan
     std::vector<PxPair> pairs;
   };
 
@@ -201,6 +204,7 @@ class CvTracker : public ImageTracker {
     cur_ = 0;
     pan_last_ = 0;
     pose_cur_ = pose_prev_ = model_.mounted() ? model_.pose_at(0.0) : CameraModel::Pose();
+    cam_in_body_ = model_.mounted() ? pan_pose(cam_.mount, 0.0).r : Mat3();
     build_cells();
     const std::size_t cap = cells_.size();
     pts_.clear();
@@ -371,9 +375,10 @@ class CvTracker : public ImageTracker {
       out->far_turn_rad = static_cast<double>(med);
       out->far_spread_rad = 1.4826 * static_cast<double>(median_inplace(far_d_.data(), n_far));
     }
-    // (Not with the mounted camera, slam_cam_mount = pan: tried in rover-bot#42 and the stall clip's STUCK then comes at 2.6 s, not 1.67 s;
-    // docs/2026-12-07-floor-tracking-carpet.md, "The measured camera".)
-    if (rot_ != nullptr && prm_.derotate && !mounted) {
+    // The mounted camera (slam_cam_mount = pan) too: its gyro rates are turned into the camera's frame at the pan (fit_floor). Without that
+    // turn, the gyro's x and y taken as the camera's pitch and roll at every pan, the stall clip's STUCK came at 2.6 s, not 1.67 s
+    // (docs/2026-12-07-floor-tracking-carpet.md, "The measured camera"; docs/2026-12-09-measured-camera-adopted.md).
+    if (rot_ != nullptr && prm_.derotate) {
       // The fit waits for the gyro to cover the rows' exposure (Core calls finish_fit): the pairs are kept in a slot.
       Slot& s = slots_[static_cast<std::size_t>(ticket_ % slots_.size())];
       s.ticket = ++ticket_;
@@ -385,11 +390,12 @@ class CvTracker : public ImageTracker {
       s.far_dy = far_dy;
       s.pose_prev = pose_prev_;
       s.pose_cur = pose_cur_;
+      s.cam_in_body = cam_in_body_;
       out->fit_pending = true;
       out->fit_ticket = s.ticket;
       out->fit_ahead_ns = static_cast<std::int64_t>((prm_.shutter_t0_ms + prm_.readout_ms + 2.0) * 1e6);
     } else {
-      fit_floor(fpx_.data(), n_fpx, t_prev_, t_cur_, pose_prev_, pose_cur_, far_dy_ok, far_dy, false, out);
+      fit_floor(fpx_.data(), n_fpx, t_prev_, t_cur_, pose_prev_, pose_cur_, cam_in_body_, far_dy_ok, far_dy, false, out);
     }
     out->ns_fits = now() - t;
   }
@@ -399,12 +405,28 @@ class CvTracker : public ImageTracker {
     return static_cast<std::int64_t>((prm_.shutter_t0_ms + prm_.readout_ms * y / static_cast<double>(h_)) * 1e6);
   }
 
+  // The gyro's rotation (about the IMU's x, y, z) as the camera's own small rotation, in its forward frame (x along the optical axis, y to the
+  // image's left, z to its top), for the mounted camera: the body's pitch and roll only (the turn about the vertical is the fit's), the IMU's
+  // axes being the body's as the level model reads them (x: nose up = the content down, y: about the axis ahead), turned into the camera's frame at
+  // its pan (R^T, R the camera's forward frame to the body frame). With a level mount at pan 0 it is (roll, -pitch, 0): the level model's.
+  void camera_rate(const Mat3& r, const double w[3], double oc[3]) const {
+    const double bx = prm_.roll_sign * w[1], by = -prm_.pitch_scale * w[0];
+    for (int k = 0; k < 3; ++k) oc[k] = r.m[0][k] * bx + r.m[1][k] * by;
+  }
+
   // The floor pairs (pixels) to the rigid fit: through the camera model to metres, with the head's pitch and roll taken out first
   // when `use_rot` (the gyro between the two exposures of each point, or the far field's shift: see FrontEndParams).
   void fit_floor(const PxPair* v, int n, std::int64_t t_prev, std::int64_t t_cur, const CameraModel::Pose& pose_prev,
-                 const CameraModel::Pose& pose_cur, bool far_ok, float far_dy, bool use_rot, TrackerOut* out) {
+                 const CameraModel::Pose& pose_cur, const Mat3& cam_in_body, bool far_ok, float far_dy, bool use_rot, TrackerOut* out) {
     const bool mounted = model_.mounted();
     const double f = model_.focal(), cx = model_.cx(), cy = model_.cy();
+    // The image's vertical shift (pixels, content down) the gyro's rotation w makes at the image's centre column: the camera's pitch.
+    auto pitch_px = [&](const double w[3]) {
+      if (!mounted) return f * prm_.pitch_scale * w[0];
+      double oc[3];
+      camera_rate(cam_in_body, w, oc);
+      return -f * oc[1];
+    };
     int src = 0;
     std::int64_t shift_ns = 0;  // the gyro window's shift for this frame (src == 1)
     double pitch_far = 0;       // used when src == 2
@@ -414,7 +436,7 @@ class CvTracker : public ImageTracker {
       double w[3];
       const std::int64_t off = row_offset_ns(y_chk);
       bool gyro_ok = rot_->rotation_between(t_prev + off, t_cur + off, w);
-      double best = gyro_ok ? std::fabs(f * prm_.pitch_scale * w[0] - static_cast<double>(far_dy)) : 1e9;
+      double best = gyro_ok ? std::fabs(pitch_px(w) - static_cast<double>(far_dy)) : 1e9;
       // The clocks of the camera and the gyro differ by a few ms from frame to frame, and the head's pitch moves 10 to 30 degrees a
       // second: a shift of the gyro's window by up to search_ms that brings its pitch to the far field's is kept for the frame's rows.
       if (far_ok && gyro_ok && prm_.shutter_search_ms > 0) {
@@ -424,7 +446,7 @@ class CvTracker : public ImageTracker {
           const std::int64_t d = static_cast<std::int64_t>(tau * 1e6);
           double w2[3];
           if (!rot_->rotation_between(t_prev + off + d, t_cur + off + d, w2)) continue;
-          const double e = std::fabs(f * prm_.pitch_scale * w2[0] - static_cast<double>(far_dy)) + 0.02 * std::fabs(tau);  // a small pull to no shift
+          const double e = std::fabs(pitch_px(w2) - static_cast<double>(far_dy)) + 0.02 * std::fabs(tau);  // a small pull to no shift
           if (e < best - 1e-9) {
             best = e;
             shift_ns = d;
@@ -444,18 +466,27 @@ class CvTracker : public ImageTracker {
       const PxPair& pr = v[i];
       double qx = pr.qx, qy = pr.qy;
       if (src != 0) {
-        double pitch = pitch_far, roll = 0;
+        double pitch = pitch_far, roll = 0, yaw = 0;  // the camera's: content down, right side down, content right
         bool have = true;
         if (src == 1) {
           double w[3];
           have = rot_->rotation_between(t_prev + shift_ns + row_offset_ns(pr.py), t_cur + shift_ns + row_offset_ns(pr.qy), w);
-          pitch = prm_.pitch_scale * w[0];
-          roll = prm_.roll_sign * w[1];
+          if (mounted) {
+            double oc[3];
+            camera_rate(cam_in_body, w, oc);
+            roll = oc[0];
+            pitch = -oc[1];
+            yaw = oc[2];
+          } else {
+            pitch = prm_.pitch_scale * w[0];
+            roll = prm_.roll_sign * w[1];
+          }
         }
-        if (have) {  // the image motion a rotation makes at q (small angles): pitch moves the content down, roll turns it about the axis
+        if (have) {  // the image motion a rotation makes at q (small angles): pitch moves the content down, roll turns it about the axis,
+                     // and (the mounted camera away from pan 0) the body's pitch and roll seen as the camera's turn move it sideways
           const double xn = (qx - cx) / f, yn = (qy - cy) / f;
-          qx -= f * (roll * yn + pitch * xn * yn);
-          qy -= f * (pitch * (1.0 + yn * yn) - roll * xn);
+          qx -= f * (roll * yn + pitch * xn * yn + yaw * (1.0 + xn * xn));
+          qy -= f * (pitch * (1.0 + yn * yn) - roll * xn + yaw * xn * yn);
           sum_pitch += pitch;
           sum_roll += roll;
         }
@@ -549,6 +580,7 @@ class CvTracker : public ImageTracker {
   FrontEndParams prm_;
   CameraModel model_;
   CameraModel::Pose pose_cur_, pose_prev_;  // mounted camera only: the attitude at this frame's pan and the frame before's
+  Mat3 cam_in_body_;                         // mounted camera only: this frame's camera forward frame to the body frame (the gyro's)
   double pan_last_ = 0;
   ClockFn clock_ = nullptr;
   int w_ = 0, h_ = 0;

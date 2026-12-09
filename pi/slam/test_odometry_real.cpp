@@ -54,7 +54,7 @@ const std::string& data_dir() {
   return d;
 }
 
-bool g_mounted = false;  // the clips again with the camera on its head's tilted axis (slam_cam_mount = pan)
+bool g_level = false;    // the clips again with the level camera at its own factor (slam_cam_mount = level, slam_floor_scale_permille 2100)
 bool g_legacy = false;   // the filter as it was before docs/2026-12-07-false-stuck.md: the gains learn anywhere, the noisy fit is believed, STUCK on a single frame
 bool g_blind = false;    // a camera with nothing to say for STUCK: no fit is good enough to be evidence (stuck_min_inliers 1000), the real frames otherwise
 bool g_imu_off = false;  // the IMU's rest witness off (slam_imu_rest_mrads = 0)
@@ -64,7 +64,10 @@ bool run_clip(GreyDecoder* dec, const char* name, std::vector<FrameResult>* res)
   opt.decoder = dec;
   opt.threads = 2;
   rover_conf::Conf conf = rover_conf::defaults();
-  if (g_mounted) conf["slam_cam_mount"] = "pan";
+  if (g_level || g_legacy) {
+    conf["slam_cam_mount"] = "level";
+    conf["slam_floor_scale_permille"] = "2100";
+  }
   opt.core = core_config_from(conf);
   if (g_legacy) {
     // the front end as it was too (the floor fit without the gyro's pitch and roll taken out, rover-bot#42), at its scale of then
@@ -139,12 +142,16 @@ struct TapeRun {
   long inliers = 0, pairs = 0;      // over the driven frames
 };
 
-TapeRun tape_replay(GreyDecoder* dec, const char* name, int scale_permille, bool derotate) {
+TapeRun tape_replay(GreyDecoder* dec, const char* name, int scale_permille, bool derotate, bool level = false) {
   TapeRun t;
   ReplayOptions opt;
   opt.decoder = dec;
   opt.threads = 2;
   rover_conf::Conf conf = rover_conf::defaults();
+  if (level) {  // the level camera, at the factor it was fitted with (docs/2026-12-07-floor-tracking-carpet.md)
+    conf["slam_cam_mount"] = "level";
+    conf["slam_floor_scale_permille"] = "2100";
+  }
   if (scale_permille > 0) conf["slam_floor_scale_permille"] = std::to_string(scale_permille);
   opt.core = core_config_from(conf);
   opt.front.derotate = derotate;
@@ -173,35 +180,47 @@ void run_tape(GreyDecoder* dec) {
     double tape_mm;
   };
   const Leg legs[] = {{"real-tape-leg6", 800.0}, {"real-tape-leg7", 343.0}, {"real-tape-leg3", 356.0}};
-  int all_driven = 0, all_now = 0, all_off = 0;
-  for (const Leg& leg : legs) {
-    const TapeRun now = tape_replay(dec, leg.name, 0, true);          // the shipped configuration
-    const TapeRun one = tape_replay(dec, leg.name, 1000, true);       // the geometry as it stood (scale 1)
-    const TapeRun off = tape_replay(dec, leg.name, 0, false);         // the shipped scale on the fit without the gyro's rotation
-    if (!now.ok || !one.ok || !off.ok) return;
-    const double share_now = now.pairs > 0 ? static_cast<double>(now.inliers) / static_cast<double>(now.pairs) : 0.0;
-    const double share_off = off.pairs > 0 ? static_cast<double>(off.inliers) / static_cast<double>(off.pairs) : 0.0;
-    std::printf("%-15s tape %.0f mm: shipped %.0f mm (%+.0f), scale 1 %.0f mm (%+.0f); driven %d, floor used %d (without the rotation %d), "
-                "inliers %.0f %% (%.0f %%)\n",
-                leg.name, leg.tape_mm, now.end_mm, now.end_mm - leg.tape_mm, one.end_mm, one.end_mm - leg.tape_mm, now.driven, now.accepted,
-                off.accepted, 100.0 * share_now, 100.0 * share_off);
-    // (50 mm; 60 for the 4 s leg since the turns stopped teaching the gains' sum: that clip ends 56 mm long, 46 more than before, the five whole recordings
-    // end at -26 -> +3 -> -53 -> +24 -> +7 mm, rms 29 against 30; the tape's own reading is good to about 35 mm: docs/2026-12-08-pose-lost-poor-floor.md.)
-    check(std::fabs(now.end_mm - leg.tape_mm) <= (leg.tape_mm > 600 ? 60.0 : 50.0), "the shipped configuration is within the reading error of the tape", now.end_mm, leg.tape_mm);
-    check(std::fabs(one.end_mm - leg.tape_mm) > 50.0, "the geometry as it stood (scale 1) was not", one.end_mm, leg.tape_mm);
-    check(now.driven >= 28, "the clip has its driven frames", now.driven, 28);
-    check(share_now >= 0.85, "the fit keeps 85 % of its pairs as inliers on the carpet", share_now, 0.85);
-    check(share_now >= share_off + 0.10, "the gyro's rotation raises the inlier share by 10 points", share_now, share_off + 0.10);
-    check(now.accepted >= off.accepted + 3, "the filter's good-fit test passes on more frames than without the rotation", now.accepted, off.accepted);
-    all_driven += now.driven;
-    all_now += now.accepted;
-    all_off += off.accepted;
+  // Both cameras: the shipped one (the measured camera on its tilted pan axis, slam_cam_mount = pan, its gyro rates turned into the camera's
+  // frame at the pan; docs/2026-12-09-measured-camera-adopted.md) and the level model at its own factor of 2.1, each against the same tape and
+  // with the same bound. The level camera's pins are the ones it had; the mounted camera's floor band is 42 rows where the level one's is 68
+  // (docs/2026-12-07-measured-camera.md), so it has fewer pairs and its pins are its own: on these clips it keeps 84 to 90 % of them as
+  // inliers (level 92 to 98) and the filter takes the floor on 37 % of the driven frames (level 53 %).
+  for (int level = 0; level < 2; ++level) {
+    const char* cam = level != 0 ? "level 2.1" : "shipped";
+    const double min_share = level != 0 ? 0.85 : 0.80, min_used = level != 0 ? 0.45 : 0.33;
+    int all_driven = 0, all_now = 0, all_off = 0;
+    for (const Leg& leg : legs) {
+      const TapeRun now = tape_replay(dec, leg.name, 0, true, level != 0);   // this camera, as configured
+      const TapeRun off = tape_replay(dec, leg.name, 0, false, level != 0);  // the same on the fit without the gyro's rotation
+      if (!now.ok || !off.ok) return;
+      const double share_now = now.pairs > 0 ? static_cast<double>(now.inliers) / static_cast<double>(now.pairs) : 0.0;
+      const double share_off = off.pairs > 0 ? static_cast<double>(off.inliers) / static_cast<double>(off.pairs) : 0.0;
+      std::printf("%-15s %-9s tape %.0f mm: %.0f mm (%+.0f); driven %d, floor used %d (without the rotation %d), inliers %.0f %% (%.0f %%)\n", leg.name,
+                  cam, leg.tape_mm, now.end_mm, now.end_mm - leg.tape_mm, now.driven, now.accepted, off.accepted, 100.0 * share_now, 100.0 * share_off);
+      // (50 mm; 60 for the 4 s leg since the turns stopped teaching the gains' sum: that clip ends 56 mm long, 46 more than before, the five whole recordings
+      // end at -26 -> +3 -> -53 -> +24 -> +7 mm, rms 29 against 30; the tape's own reading is good to about 35 mm: docs/2026-12-08-pose-lost-poor-floor.md.)
+      check(std::fabs(now.end_mm - leg.tape_mm) <= (leg.tape_mm > 600 ? 60.0 : 50.0), "the camera is within the reading error of the tape", now.end_mm, leg.tape_mm);
+      check(now.driven >= 28, "the clip has its driven frames", now.driven, 28);
+      check(share_now >= min_share, "the fit keeps its share of pairs as inliers on the carpet (85 % level, 80 % mounted)", share_now, min_share);
+      check(share_now >= share_off + 0.10, "the gyro's rotation raises the inlier share by 10 points", share_now, share_off + 0.10);
+      check(now.accepted >= off.accepted + 3, "the filter's good-fit test passes on more frames than without the rotation", now.accepted, off.accepted);
+      all_driven += now.driven;
+      all_now += now.accepted;
+      all_off += off.accepted;
+      if (level == 0) {  // the geometry as it stood before any measurement (the level camera at the ruler's height, no factor) was not within it
+        const TapeRun one = tape_replay(dec, leg.name, 1000, true, true);
+        std::printf("%-15s level 1.0 tape %.0f mm: %.0f mm (%+.0f)\n", leg.name, leg.tape_mm, one.end_mm, one.end_mm - leg.tape_mm);
+        check(one.ok && std::fabs(one.end_mm - leg.tape_mm) > 50.0, "the geometry as it stood (level, scale 1) was not", one.end_mm, leg.tape_mm);
+      }
+    }
+    // The filter of docs/2026-12-07-false-stuck.md takes a floor forward value only from a good fit (20 inliers, quality 0.5, rms 0.45 px):
+    // the three clips, 124 driven frames, pass it with the level camera on 12 frames without the rotation taken out and 66 with it; with the
+    // mounted camera on 13 and 46.
+    std::printf("tape clips, %s: good-fit floor used on %d of %d driven frames (without the rotation %d)\n", cam, all_now, all_driven, all_off);
+    check(static_cast<double>(all_now) >= min_used * all_driven, "the filter takes the floor on its share of the driven frames (45 % level, 33 % mounted)",
+          all_now, min_used * all_driven);
+    check(all_now >= 3 * all_off, "at least three times as many as without the rotation", all_now, 3.0 * all_off);
   }
-  // The filter of docs/2026-12-07-false-stuck.md takes a floor forward value only from a good fit (20 inliers, quality 0.5, rms 0.45 px):
-  // the three clips, 124 driven frames, pass it on 12 frames without the rotation taken out and 66 with it.
-  std::printf("tape clips: good-fit floor used on %d of %d driven frames (without the rotation %d)\n", all_now, all_driven, all_off);
-  check(static_cast<double>(all_now) >= 0.45 * all_driven, "the filter takes the floor on 45 % of the driven frames of the three clips", all_now, 0.45 * all_driven);
-  check(all_now >= 3 * all_off, "at least three times as many as without the rotation", all_now, 3.0 * all_off);
 }
 
 // Two cuts of the real rover's second explorer run (x-a, 2026-12-07, docs/2026-12-07-false-stuck.md), where the filter went wrong and the
@@ -452,25 +471,28 @@ int main() {
 #else
   LibjpegDecoder dec;
 #endif
-  {  // the settings: the default is the level camera, the twin's profile is not touched, the mount sets what the legacy fields report
-    const CoreConfig lv = core_config_from(rover_conf::defaults());
+  {  // the settings: the default is the measured camera (pan), the level model is there by its key, the twin's profile is always level,
+     // the mount sets what the legacy fields report
+    rover_conf::Conf lvc = rover_conf::defaults();
+    lvc["slam_cam_mount"] = "level";
+    const CoreConfig lv = core_config_from(lvc);
     check(!lv.camera.mounted && lv.camera.tilt_deg == 0.0 && lv.odom.pan_turn_gain == 0.87 && lv.odom.head_ahead_m > 0.0799 && lv.odom.head_ahead_m < 0.0801,
-          "the default camera is the level model and the rover's head constants", lv.odom.pan_turn_gain, 0.87);
+          "slam_cam_mount = level is the level model and the rover's head constants", lv.odom.pan_turn_gain, 0.87);
     rover_conf::Conf tw = rover_conf::defaults();
     tw["slam_odom_profile"] = "twin";
     const CoreConfig tc = core_config_from(tw);
     check(!tc.camera.mounted && tc.odom.pan_turn_gain == 1.0 && tc.odom.pan_lever_left_m == 0.05, "the twin profile is the level model and the twin's constants");
-    rover_conf::Conf pm = rover_conf::defaults();
-    pm["slam_cam_mount"] = "pan";
-    const CoreConfig pc = core_config_from(pm);
-    check(pc.camera.mounted, "slam_cam_mount = pan mounts the camera");
+    tw["slam_cam_mount"] = "pan";
+    check(!core_config_from(tw).camera.mounted, "the twin profile is the level model whatever slam_cam_mount says (its camera is level)");
+    const CoreConfig pc = core_config_from(rover_conf::defaults());
+    check(pc.camera.mounted, "the shipped default mounts the camera (slam_cam_mount = pan)");
     check(std::fabs(pc.camera.tilt_deg + 4.7) < 0.05 && std::fabs(pc.camera.roll_deg - 2.1) < 0.2,
           "the legacy tilt and roll are the attitude at pan 0 (up 4.7, right side down 2.1 degrees)", pc.camera.tilt_deg, -4.7);
     check(std::fabs(pc.odom.head_ahead_m - 0.08) < 1e-9, "the pan axis stays where it was (130 mm - 50 mm)", pc.odom.head_ahead_m, 0.08);
     check(pc.odom.pan_turn_gain == 0.985 && pc.odom.pan_lever_fwd_m == 0.07, "the mounted camera's head constants", pc.odom.pan_turn_gain, 0.985);
   }
   {  // the floor scale: the real rover's, fitted to the taped drives; the twin's camera is true and keeps 1
-    check(std::fabs(core_config_from(rover_conf::defaults()).camera.floor_scale - 2.1) < 1e-9, "the shipped floor scale is 2.1", 0, 2.1);
+    check(std::fabs(core_config_from(rover_conf::defaults()).camera.floor_scale - 1.15) < 1e-9, "the shipped floor scale is 1.15 (the measured camera's)", 0, 1.15);
     rover_conf::Conf tw = rover_conf::defaults();
     tw["slam_odom_profile"] = "twin";
     check(core_config_from(tw).camera.floor_scale == 1.0, "the twin keeps a floor scale of 1", core_config_from(tw).camera.floor_scale, 1.0);
@@ -481,10 +503,10 @@ int main() {
   run_heading(&dec);
   run_x_a(dec);
   run_imu_witness(dec);
-  std::puts("the shipped defaults (slam_cam_mount = level):");
+  std::puts("the shipped defaults (slam_cam_mount = pan, the camera on its tilted pan axis):");
   run_clips(dec);
-  std::puts("the camera on its tilted pan axis (slam_cam_mount = pan):");
-  g_mounted = true;
+  std::puts("the level camera (slam_cam_mount = level, floor scale 2.1):");
+  g_level = true;
   run_clips(dec);
   if (failures != 0) {
     std::fprintf(stderr, "test_odometry_real: %d failures\n", failures);

@@ -470,8 +470,9 @@ int main(int argc, char** argv) {
 
   {
     const CoreConfig c = real_core();
-    // (2.1 since #120; this check had gone stale on main. The plant's floor below still reads at the old 1.35 x 0.65 of the distance: not re-fitted here.)
-    check(std::fabs(c.camera.floor_scale - 2.1) < 1e-9, "the real profile: floor scale 2.1", c.camera.floor_scale, 2.1);
+    // (1.15 with the measured camera since rover-bot#39, docs/2026-12-09-measured-camera-adopted.md; 2.1 for the level camera since #120. The plant's
+    // floor below still reads at the old 1.35 x 0.65 of the distance: not re-fitted here.)
+    check(c.camera.mounted && std::fabs(c.camera.floor_scale - 1.15) < 1e-9, "the real profile: the measured camera, floor scale 1.15", c.camera.floor_scale, 1.15);
     check(c.odom.imu_rest_rms > 0, "the real profile: the IMU rest witness is on", c.odom.imu_rest_rms, 0);
   }
 

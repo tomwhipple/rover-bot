@@ -126,7 +126,7 @@ SCENARIOS["lab_line"] = dict(world="lab_2026_12_07", start=(-2.6, 0.0, 0.0), pan
 # With the twin's head made fast (--pan-kp) its pan follows the command: no lag to model (the default head's servo is tau 0.19 s).
 FAST_HEAD = {"slam_pan_lag_ms": "0", "slam_pan_tau_ms": "0"}
 
-TWIN_CAMERA = {"slam_cam_height_mm": "267", "slam_cam_calibrated": "1", "slam_pan_lag_ms": "10", "slam_pan_tau_ms": "190", "slam_odom_profile": "twin"}
+TWIN_CAMERA = {"slam_cam_height_mm": "267", "slam_cam_mount": "level", "slam_cam_calibrated": "1", "slam_pan_lag_ms": "10", "slam_pan_tau_ms": "190", "slam_odom_profile": "twin"}
 
 
 def read_pose(path):

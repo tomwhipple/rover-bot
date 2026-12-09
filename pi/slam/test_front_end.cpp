@@ -241,6 +241,63 @@ void test_pitch_taken_out() {
   near(b2.floor_fwd_m, 0.02, 0.008, "and the fit uses the far field's pitch instead (8 mm)");
 }
 
+// The mounted camera (CameraConfig::mounted, slam_cam_mount = pan) takes the gyro's pitch and roll out too, turned into the camera's frame at
+// the head's pan (rover-bot#39, docs/2026-12-09-measured-camera-adopted.md). The IMU is on the body: with the head straight a body pitch is
+// the camera's pitch, with the head turned 90 degrees to the left it is the camera's roll about its own axis (the image's right side, the
+// body's front, goes up), and the camera's pitch is then none of it. A level mount at pan 0 takes out what the level camera does.
+void test_mounted_rotation() {
+  CameraConfig lc = default_camera();
+  const CameraModel cam(lc, kW, kH);
+  CameraConfig mc = lc;
+  mc.mounted = true;
+  mc.mount = PanMount();
+  mc.mount.axis_pitch = mc.mount.axis_roll = mc.mount.mount_pitch = mc.mount.mount_roll = 0;
+  mc.mount.gain = 1.0;
+  mc.mount.lens_ahead_m = 0;
+  mc.mount.pivot_height_m = lc.height_m;
+  const cv::Mat far_field = noise_image(kW, kH, 21);
+  const cv::Mat a = render(cam, Motion(), far_field);
+  Motion m;
+  m.fwd = 0.02;
+  const cv::Mat moved = render(cam, m, far_field);
+  const double pitch_px = 3.0;
+  cv::Mat down, M = cv::Mat::eye(2, 3, CV_64F);
+  M.at<double>(1, 2) = pitch_px;
+  cv::warpAffine(moved, down, M, moved.size(), cv::INTER_CUBIC, cv::BORDER_REFLECT_101);
+  const SteadyPitch gyro(pitch_px, cam.focal());
+
+  auto run = [&](const CameraConfig& c, const cv::Mat& second, double pan_rad, TrackerOut* o2) {
+    CvTracker t(c);
+    t.set_rotation(&gyro);
+    TrackerOut o1;
+    FrameIn f0 = frame_of(a, 0, 0), f1 = frame_of(second, 66666667, 1);
+    f0.pan_valid = f1.pan_valid = true;
+    f0.pan_rad = f1.pan_rad = pan_rad;
+    t.track(f0, &o1);
+    t.track(f1, o2);
+    t.finish_fit(o2);
+  };
+  TrackerOut lv, mt;
+  run(lc, down, 0.0, &lv);
+  run(mc, down, 0.0, &mt);
+  check(mt.mounted && mt.rot_source == 1 && lv.rot_source == 1, "both cameras take the gyro's rotation", mt.rot_source, 1);
+  near(mt.rot_pitch_rad * cam.focal(), pitch_px, 0.2, "mounted, head straight: the body's pitch is the camera's");
+  near(mt.rot_roll_rad, 0.0, 1e-9, "and no roll");
+  near(mt.rot_pitch_rad * cam.focal(), lv.rot_pitch_rad * cam.focal(), 0.02,
+       "a level mount at pan 0 takes out what the level camera does (0.02 px: the mean over its points, which the mounted band picks with its own corner threshold)");
+  check(mt.floor_valid, "the mounted fit is made", mt.floor_valid, 1);
+  near(mt.floor_fwd_m, 0.02, 0.006, "and reads the 20 mm with the pitch taken out (6 mm)");
+
+  // The head turned 90 degrees left; the picture has no pitch in it (the far field agrees with a camera pitch of none), the gyro the body's 3 px.
+  TrackerOut side;
+  run(mc, moved, kPi / 2, &side);
+  check(side.rot_source == 1, "head turned: the gyro is believed (its camera pitch is none, as the far field says)", side.rot_source, 1);
+  near(side.rot_pitch_rad, 0.0, 1e-6, "head turned 90 degrees: none of the body's pitch is the camera's pitch");
+  near(side.rot_roll_rad * cam.focal(), -pitch_px, 0.2, "it is the camera's roll, the image's right side up");
+  std::printf("  mounted: head straight pitch %.2f px, fwd %+.1f mm; head left 90: pitch %.3f px, roll %+.2f px\n", mt.rot_pitch_rad * cam.focal(),
+              1000 * mt.floor_fwd_m, side.rot_pitch_rad * cam.focal(), side.rot_roll_rad * cam.focal());
+}
+
 void test_still_and_blank() {
   const CameraModel cam(default_camera(), kW, kH);
   const cv::Mat far_field = noise_image(kW, kH, 21);
@@ -363,6 +420,7 @@ int main() {
   test_far_turn();
   test_floor_motion();
   test_pitch_taken_out();
+  test_mounted_rotation();
   test_still_and_blank();
   test_bands_and_grid();
   test_size_change();

@@ -52,7 +52,7 @@ constexpr int kW = 324, kH = 243;
 
 CameraConfig real_camera(bool mounted) {
   rover_conf::Conf conf = rover_conf::defaults();
-  if (mounted) conf["slam_cam_mount"] = "pan";
+  conf["slam_cam_mount"] = mounted ? "pan" : "level";
   return core_config_from(conf).camera;
 }
 
