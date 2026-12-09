@@ -161,6 +161,7 @@ inline bool analyze_recording(const std::string& dir, RecordingInfo* info, std::
         if (it.size >= 1 && it.data[0] == 2) ++info->imu_unsolicited_restarts;
         for (ImuSeries& s : info->imu) s.have_seq = false;  // the sequence starts over after a restart
         break;
+      case kEvTof: break;  // a time-of-flight frame (rover-bot#143): not counted here
       case kEvStream:
         if (it.size == kStreamPayload) {
           switch (it.data[0]) {

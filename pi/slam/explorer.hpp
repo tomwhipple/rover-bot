@@ -82,6 +82,7 @@
 #include "grid_planner.hpp"
 #include "gyro_watch.hpp"
 #include "odometry.hpp"
+#include "tof_stop.hpp"
 
 namespace rover {
 namespace slam {
@@ -261,6 +262,12 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // and the "cannot vouch" rule, with camera_stop.hpp's numbers; the sonar's reading is not looked at. Off: everything above as it was.
   bool camera_range = false;
   CameraStopConfig camera;
+  // A time-of-flight sensor beside the camera (slam_range_sensor = tof, rover-bot#143, tof_stop.hpp): needs camera_range too (the camera stays the
+  // floor sensor and its rules stay in force; tof_stop.hpp says how the two combine). The sensor's nearest obstacle in the body's corridor (on_tof_range)
+  // is the stop and the slow-down for what it sees, at tof.stop_m plus the run-on, and a camera foot it corroborates is not stopped at the camera's
+  // distance. Off: nothing here is looked at.
+  bool tof_range = false;
+  TofStopConfig tof;
   double camera_evidence_wait_s = 10;  // no frontier and no camera frame has answered yet: wait this long, then end "no camera evidence"
   // The camera's rate (rover-bot#123, docs/2026-12-08-camera-explore-rate.md). Camera mode only; off here so that nothing else moves.
   //   fwd_look: after a leg that was driven to its end with the camera vouching for the way, the station is a FORWARD LOOK (settle, the head
@@ -377,6 +384,11 @@ struct ExploreStats {
   std::uint64_t range_stops_camera = 0;  // the share of range_stops that came from the camera (range_stops is the total)
   std::uint64_t camera_blind_legs = 0;   // legs ended because the camera had not vouched for the way for camera.blind_travel_m
   std::uint64_t camera_frames_used = 0;  // camera frames the explorer was given that the follower followed (status "used")
+  std::uint64_t range_stops_tof = 0;     // the share of range_stops that came from the time-of-flight sensor (an obstacle or a drop)
+  std::uint64_t tof_drop_stops = 0;      // ... of them, for a drop (the floor ends)
+  std::uint64_t tof_frames_used = 0;     // sensor frames the explorer was given that the mapper placed
+  std::uint64_t tof_corroborated = 0;    // camera frames whose foot stop or slow-down the sensor's return took over
+  std::uint64_t tof_slow_ticks = 0;      // drive ticks at the creep because the sensor saw an obstacle inside the slow-down distance
   std::uint64_t blocked_legs = 0;    // drive legs given up because the controller said blocked, or STUCK at the cap (a share of `stucks`)
   std::uint64_t legs_rolled = 0;     // legs carried on from where the rover was at their end, with no station (ExploreConfig::roll_legs)
   std::uint64_t fwd_stations = 0;   // stations that were a forward look (no sweep of the head): camera mode, ExploreConfig::fwd_look
@@ -511,6 +523,16 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // It vouches for the way when the camera saw far enough for a stop at the speed the rover really drives (camera_stop.hpp vouches()).
     cam_vouch_last_ = cam_used_ && vouches(cfg_.camera, in, effective_speed(cfg_.camera, pose_.v));
     if (cam_vouch_last_) cam_vouch_pending_ = true;
+  }
+  // What the time-of-flight sensor says in the body's corridor, for a frame the mapper dealt with (mapper.hpp tof_range(); the owner calls it when
+  // `in.seq` changed). Only looked at with cfg.tof_range.
+  void on_tof_range(std::int64_t now, const TofRangeIn& in) {
+    if (!cfg_.tof_range) return;
+    tof_ = in;
+    tof_.status = "";  // (the pointer is not kept)
+    tof_rx_ = now;
+    have_tof_ = true;
+    if (in.answered) ++stats_.tof_frames_used;
   }
   void on_control_state(std::int64_t now, const explore_wire::ControlStateIn& cs) {
     have_cs_ = true;
@@ -1531,8 +1553,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       along_hist_.push(now, along);
       double stop_rng = cam_.range_m;  // the nearest foot, from the lens, that the stop is for
       bool cam_stop = false;
+      const bool tof_has_it = cfg_.tof_range && tof_takes_over_foot(now);
       if (have_cam_ && cam_.seq != cam_judged_seq_) {  // each frame is counted once
         cam_judged_seq_ = cam_.seq;
+        if (tof_has_it && cam_used_ && foot_trusted(cfg_.camera, cam_)) ++stats_.tof_corroborated;
         const bool usable = centred && since(now, cam_rx_) <= cfg_.camera.fresh_s && cam_used_;
         if (near) {
           // The frame goes into the leg's memory where the body was when the frame was taken (the odometry's progress at the frame's time).
@@ -1547,7 +1571,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
           } else {
             mem_.streak = 0;
           }
-        } else if (usable && foot_trusted(cfg_.camera, cam_) && cam_.range_m < stop_range_m(cfg_.camera, v_eff)) {
+        } else if (usable && foot_trusted(cfg_.camera, cam_) && cam_.range_m < stop_range_m(cfg_.camera, v_eff) && !tof_has_it) {
           ++stop_count_;
         } else {
           stop_count_ = 0;
@@ -1555,7 +1579,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
       if (near) {
         stop_count_ = mem_.streak;
-        if (centred && mem_.foot) {
+        if (centred && mem_.foot && !tof_has_it) {  // a foot the sensor sees too is the sensor's stop (tof_stop.hpp), at the same rest gap
           const double gap = mem_.foot_gap(front_s);
           if (gap <= near_trigger_m(cfg_.camera, v_eff)) {
             cam_stop = true;
@@ -1662,6 +1686,32 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
     } else {
       stop_count_ = 0;
+    }
+
+    // The time-of-flight sensor (tof_stop.hpp): an obstacle or a drop in the corridor nearer than its stop distance, on two frames in a row.
+    // Any head angle: the corridor is in the body's frame (the pan is added to each column's bearing).
+    if (cfg_.tof_range && have_tof_) {
+      if (tof_.seq != tof_judged_seq_) {  // each frame is counted once
+        tof_judged_seq_ = tof_.seq;
+        if (since(now, tof_rx_) <= cfg_.tof.fresh_s && tof_says_stop(cfg_.tof, tof_, effective_speed(cfg_.camera, pose_.v))) ++tof_count_;
+        else tof_count_ = 0;
+      }
+      if (tof_count_ >= cfg_.tof.stop_frames) {
+        ++stats_.range_stops;
+        ++stats_.range_stops_tof;
+        if (tof_.drop) ++stats_.tof_drop_stops;
+        if (tof_.drop) note("explore: time-of-flight drop at %.0f cm: stopped, backing off and marking it", tof_.range_m * 100.0);
+        else note("explore: time-of-flight range %.0f cm: stopped, backing off and marking it", tof_.range_m * 100.0);
+        range_backoff_ = true;
+        range_from_tof_ = true;
+        mark_range();
+        range_from_tof_ = false;
+        tof_count_ = 0;
+        phase_ = Phase::kBackoff;
+        t_phase_ = now;
+        set_cmd(0, 0, 0);
+        return;
+      }
     }
 
     // A leg that is about to end and whose way goes on straight is carried on from where the rover is, without a station (camera mode,
@@ -1837,7 +1887,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // With the camera as the sensor the range is the foot's from the lens, and the lens is 0.13 m ahead of the axle.
   void mark_range(double cam_range_m) {
     const double ux = std::cos(pose_.heading), uy = std::sin(pose_.heading);
-    const double d = cfg_.camera_range ? cam_range_m + cfg_.camera.lens_ahead_m + 0.04 : range_cm_ / 100.0 + 0.135 + 0.04;
+    const double d = range_from_tof_ ? tof_.range_m + cfg_.tof.sensor_ahead_m + 0.04
+                     : cfg_.camera_range ? cam_range_m + cfg_.camera.lens_ahead_m + 0.04 : range_cm_ / 100.0 + 0.135 + 0.04;
     const double cx = pose_.x + ux * d, cy = pose_.y + uy * d;
     NoGo g;
     // The capsule is as wide as the corridor that stopped the rover (the body and its margin) in the close approach, not 0.30 m: the floor
@@ -2051,6 +2102,17 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool nofloor_stop_ = false;      // the stop being made is for them
   std::int64_t cam_rx_ = 0;
   std::uint64_t cam_judged_seq_ = 0;  // the frame whose range was last counted toward a stop
+  // the time-of-flight sensor (cfg_.tof_range)
+  TofRangeIn tof_;
+  bool have_tof_ = false, range_from_tof_ = false;
+  std::int64_t tof_rx_ = 0;
+  std::uint64_t tof_judged_seq_ = 0;
+  int tof_count_ = 0;
+
+  // The sensor sees the camera's foot as an obstacle of its own (tof_stop.hpp "who certifies what"): the camera's stop is then the sensor's.
+  bool tof_takes_over_foot(std::int64_t now) const {
+    return cfg_.tof_range && have_tof_ && since(now, tof_rx_) <= cfg_.tof.fresh_s && tof_corroborates(cfg_.tof, tof_, cam_.range_m);
+  }
   double vouch_along_ = 0;         // the leg's progress (m) when a frame last vouched for the way
   bool camera_config_ok_ = true;
   struct ObjStop {

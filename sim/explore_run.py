@@ -390,7 +390,7 @@ def replay_map(tiles_msgs, upto_boot_ns=None):
 
 def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit_s=420.0, wall_limit_s=2400.0,
                 mismatch=0.0, intervene=None, speed=None, leg=None, box=None, slam_extra=(), quiet=False, sensors="none",
-                twin_extra=(), maps_dir=None, tap=None, rehearse=False, seed=0, record=False, jpeg=(10, True), conf_set=()):
+                twin_extra=(), maps_dir=None, tap=None, rehearse=False, seed=0, record=False, jpeg=(10, True), conf_set=(), tof=False):
     """One exploring run. `sensors`: "none" (the filter without a gyro, as before), "gyro" (the twin's simulated gyro through
     roverslam's --sim-sensors), "truth" (the gyro and the twin's true pose in place of the filter's: a bound on the explorer
     itself). `twin_extra`: more arguments for rover_twin.py (a textured world, the gyro's dropouts). `intervene` = dict(kind="human"|"agent"|"stop", at="sim seconds" or ("legs", n)) plays a second
@@ -422,6 +422,8 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
     use_world_room(world)
     if sensors != "none":
         twin_cmd += ["--sim-sensors", str(out / "sim_sensors.bin")]
+    if tof:  # the time-of-flight sensor (rover-bot#143): the twin writes its frames, roverslam reads them; the sonar is gone as in lab_norange
+        twin_cmd += ["--range-model", "tof", "--sim-tof", str(out / "sim_tof.bin")]
     twin_cmd += list(twin_extra)
     procs = []
     mon = None
@@ -476,6 +478,8 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
             args += ["--sim-sensors", str(out / "sim_sensors.bin")]
         if sensors == "truth":
             args += ["--sim-true-pose"]
+        if tof:
+            args += ["--sim-tof", str(out / "sim_tof.bin"), "--range-sensor", "tof"]
         if rehearse:
             if sensors == "none":
                 raise ValueError("a rehearsal needs the simulated sensors (sensors='gyro')")
@@ -711,6 +715,9 @@ def named_runs():
     # the real rover's range sensor burned (#123): the same with no range sensor at all (the firmware's 999 for ever), on the camera alone
     runs["lab_norange"] = dict(runs["lab_rehearsal"], twin_extra=tuple(a for a in REHEARSAL_TWIN if a not in ("--sonar-faults", "floor-2026-12-07"))
                                + ("--range-model", "none"))
+    # the VL53L8CX time-of-flight sensor beside the camera (#143, docs/2026-12-09-tof-slam-side.md): the same run, the sonar gone, the sensor's
+    # frames from the twin (sim/tof_model.py) and roverslam on --range-sensor tof
+    runs["lab_tof"] = dict(runs["lab_norange"], tof=True)
     # the targeted push: the same with a soft panel across the room 1.2 m from the start (the sonar never answers it)
     runs["lab_panel"] = dict(runs["lab_rehearsal"], world="lab_2026_12_07_panel", sim_limit_s=150.0)
     runs["mismatch"] = dict(world="doorway", start=STARTS["east"], mismatch=0.08)

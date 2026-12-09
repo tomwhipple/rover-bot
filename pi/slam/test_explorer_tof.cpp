@@ -1,0 +1,416 @@
+// Host test of the explorer with a time-of-flight sensor beside the camera (slam_range_sensor = tof, rover-bot#143, pi/slam/tof_stop.hpp), on the
+// kinematic stand-in of test_explorer_camera.cpp. The camera's range is made from the plant's geometry as there; the sensor's is the nearest
+// obstacle in the body's corridor from the sensor (0.135 m ahead of the axle), 15 frames a second, with +-1.5 cm of noise. Simulated time only.
+//
+// Checked: (a) the stop rule's numbers; (b) a wall the map does not know ahead of a 1.0 m first leg, both sensors seeing it: the stop is the
+// sensor's, the rover ends nearer to the wall than the camera alone allows (0.45 m of the lens) and never touches it; (c) a thing only the camera
+// sees (a cable laid across the way): the camera stops the rover at the camera's distance, the sensor's silence changes nothing; (d) the sensor
+// reporting nothing (no frames): the run is the camera's, to its stop distance; (e) tof_range off: frames are ignored.
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "camera_stop.hpp"
+#include "explorer.hpp"
+#include "tof_stop.hpp"
+
+namespace {
+
+using namespace rover;
+using namespace rover::slam;
+namespace ew = rover::slam::explore_wire;
+
+int failures = 0;
+void check(bool ok, const char* what, double a = 0, double b = 0) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s (%.6g vs %.6g)\n", what, a, b);
+    ++failures;
+  }
+}
+
+constexpr std::int64_t kTick = 5000000;  // 5 ms
+
+void stop_rule_tests() {
+  const TofStopConfig c;
+  check(std::fabs(tof_stop_range_m(c, 0.0) - 0.25) < 1e-12, "stop range at rest");
+  check(std::fabs(tof_stop_range_m(c, 0.20) - 0.35) < 1e-12, "stop range at 0.20 m/s: 0.5 s of run-on", tof_stop_range_m(c, 0.20), 0.35);
+  check(tof_drop_range_m(c, 0.20) > tof_stop_range_m(c, 0.20), "a drop is stopped for earlier than a thing");
+  TofRangeIn in;
+  in.answered = true;
+  in.obstacle = true;
+  in.range_m = 0.30;
+  check(tof_says_stop(c, in, 0.20), "an obstacle at 0.30 m stops at 0.20 m/s");
+  in.range_m = 0.40;
+  check(!tof_says_stop(c, in, 0.20), "... not at 0.40 m");
+  in.drop = true;
+  in.range_m = 0.55;
+  check(tof_says_stop(c, in, 0.20), "a drop at 0.55 m stops");
+  in.answered = false;
+  check(!tof_says_stop(c, in, 0.20), "a frame the mapper did not place says nothing");
+  in.answered = true;
+  in.drop = false;
+  in.range_m = 0.7;
+  check(tof_corroborates(c, in, 0.72), "a return at the foot is the foot");
+  in.range_m = 1.5;
+  check(!tof_corroborates(c, in, 0.72), "a return far beyond the foot is not");
+  in.drop = true;
+  in.range_m = 0.7;
+  check(!tof_corroborates(c, in, 0.72), "a drop is not the camera's foot");
+}
+
+struct Sink : ExploreSink {
+  int takes = 0;
+  double lin = 0, ang = 0, pan = 0;
+  std::int64_t last_intent_t = 0, now = 0;
+  int intents = 0;
+  std::vector<std::string> log_lines;
+  void take() override { ++takes; }
+  void release() override {}
+  void home() override {}
+  void intent(double l, double a, double p) override {
+    ++intents;
+    lin = l;
+    ang = a;
+    pan = p;
+    last_intent_t = now;
+  }
+  void log(const char* s) override { log_lines.push_back(s); }
+  bool logged(const char* sub) const {
+    for (const auto& l : log_lines)
+      if (l.find(sub) != std::string::npos) return true;
+    return false;
+  }
+};
+
+struct Seg {
+  double x0, y0, x1, y1;
+};
+
+struct Plant {
+  double x = 0.5, y = 1.5, th = 0.0, pan = 0;
+  double cmd_lin = 0, cmd_ang = 0, cmd_pan = 0;
+  std::int64_t cmd_t = 0;
+  double vl = 0, vr = 0, last_v = 0, last_w = 0;
+  double room_x0 = 0, room_y0 = 0, room_x1 = 3.0, room_y1 = 3.0;
+  std::vector<Seg> poles;   // blocks; the camera and the sensor both see it (and the map does not know it)
+  std::vector<Seg> cables;  // blocks; only the camera sees it
+  double gain = 0.115, deadband = 1.7, pack = 11.0, track = 0.18, body_r = 0.10;
+  std::uint32_t flags = 0;
+  double blocked_s = 0, path = 0, min_wall_gap = 1e9;
+  bool touched_wall = false, was_blocked = false;
+  double contact_speed = -1;
+  double max_v = 0;
+
+  static double seg_dist(double px, double py, const Seg& s) {
+    const double dx = s.x1 - s.x0, dy = s.y1 - s.y0;
+    const double l2 = dx * dx + dy * dy;
+    double t = l2 > 0 ? ((px - s.x0) * dx + (py - s.y0) * dy) / l2 : 0;
+    t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    return std::hypot(px - (s.x0 + t * dx), py - (s.y0 + t * dy));
+  }
+  double wall_gap(double px, double py) const {
+    double g = std::min(std::min(px - room_x0, room_x1 - px), std::min(py - room_y0, room_y1 - py));
+    for (const Seg& s : poles) g = std::min(g, seg_dist(px, py, s));
+    for (const Seg& s : cables) g = std::min(g, seg_dist(px, py, s));
+    return g - body_r;
+  }
+  double ray(double ox, double oy, double a, bool poles_too, bool cables_too) const {
+    for (double d = 0.02; d < 3.9; d += 0.01) {
+      const double px = ox + d * std::cos(a), py = oy + d * std::sin(a);
+      if (px < room_x0 || px > room_x1 || py < room_y0 || py > room_y1) return d;
+      if (poles_too)
+        for (const Seg& s : poles)
+          if (seg_dist(px, py, s) < 0.02) return d;
+      if (cables_too)
+        for (const Seg& s : cables)
+          if (seg_dist(px, py, s) < 0.02) return d;
+    }
+    return 99;
+  }
+  // The nearest foot in the body's corridor (0.16 m either side), from a point `ahead` m ahead of the axle, along the body's heading.
+  double corridor(double ahead, bool poles_too, bool cables_too) const {
+    double best = 99;
+    for (const double off : {-0.16, 0.0, 0.16}) {
+      const double lx = x + ahead * std::cos(th) - off * std::sin(th), ly = y + ahead * std::sin(th) + off * std::cos(th);
+      best = std::min(best, ray(lx, ly, th, poles_too, cables_too));
+    }
+    return best;
+  }
+  void step(std::int64_t now, double dt) {
+    const bool timed_out = cmd_t == 0 || (now - cmd_t) > 300000000;
+    if (timed_out) {
+      vl = vr = 0;
+    } else {
+      const double l = std::max(-150.0, std::min(150.0, (cmd_lin - cmd_ang) * 150.0));
+      const double r = std::max(-150.0, std::min(150.0, (cmd_lin + cmd_ang) * 150.0));
+      auto speed = [&](double pwm) {
+        if (pwm == 0) return 0.0;
+        const double v = gain * std::max(0.0, (pack - 2.6) * std::fabs(pwm) / 255.0 - deadband);
+        return pwm > 0 ? v : -v;
+      };
+      vl = speed(l);
+      vr = speed(r);
+    }
+    const double d = cmd_pan - pan, m = 62.5 * dt;
+    pan += std::fabs(d) <= m ? d : (d > 0 ? m : -m);
+    double v = (vl + vr) / 2;
+    const double w = (vr - vl) / track;
+    const double nx = x + v * std::cos(th) * dt, ny = y + v * std::sin(th) * dt;
+    const bool blocked = v > 0 && wall_gap(nx, ny) < 0;
+    if (blocked) {
+      if (!was_blocked && contact_speed < 0) contact_speed = v;
+      v = 0;
+      blocked_s += dt;
+    } else {
+      blocked_s = 0;
+      if (v > max_v) max_v = v;
+    }
+    was_blocked = blocked;
+    const double px = x, py = y;
+    x += v * std::cos(th) * dt;
+    y += v * std::sin(th) * dt;
+    th += w * dt;
+    while (th > kPi) th -= 2 * kPi;
+    while (th <= -kPi) th += 2 * kPi;
+    path += std::hypot(x - px, y - py);
+    last_v = v;
+    last_w = w;
+    const double g = wall_gap(x, y);
+    if (g < min_wall_gap) min_wall_gap = g;
+    if (g < -0.005) touched_wall = true;
+    const bool driving_fwd = !timed_out && cmd_lin > 0.2;
+    if (driving_fwd && blocked_s > 1.0) flags |= kFlagStuck;
+    if (!driving_fwd || std::fabs(v) > 0.02) flags &= ~static_cast<std::uint32_t>(kFlagStuck);
+  }
+};
+
+struct World {
+  TileGrid grid{0.05f, 64};
+  void reveal(const Plant& p, double reach) {
+    const double cell = 0.05;
+    const int x0 = static_cast<int>(std::floor((p.x - reach) / cell)), x1 = static_cast<int>(std::floor((p.x + reach) / cell));
+    const int y0 = static_cast<int>(std::floor((p.y - reach) / cell)), y1 = static_cast<int>(std::floor((p.y + reach) / cell));
+    for (int cy = y0; cy <= y1; ++cy) {
+      for (int cx = x0; cx <= x1; ++cx) {
+        const double px = (cx + 0.5) * cell, py = (cy + 0.5) * cell;
+        if (std::hypot(px - p.x, py - p.y) > reach) continue;
+        const bool inside = px > p.room_x0 + 0.025 && px < p.room_x1 - 0.025 && py > p.room_y0 + 0.025 && py < p.room_y1 - 0.025;
+        const bool wall = !inside && px > p.room_x0 - 0.1 && px < p.room_x1 + 0.1 && py > p.room_y0 - 0.1 && py < p.room_y1 + 0.1;
+        const int want = inside ? -30 : (wall ? 30 : 0);
+        if (want == 0) continue;
+        const int have = grid.get(cx, cy);
+        if (have != want) grid.add(cx, cy, want - have);
+      }
+    }
+  }
+};
+
+struct Run {
+  Sink sink;
+  Plant plant;
+  World world;
+  ExploreConfig cfg;
+  std::unique_ptr<Explorer> ex;
+  std::int64_t now = 1000000000;
+  bool holder_set = false;
+  std::string holder;
+  bool feed_tof = true;       // the owner calls on_tof_range
+  bool tof_sees_cables = false;
+  std::uint64_t cam_seq = 0, tof_seq = 0;
+  std::int64_t cam_next = 0, tof_next = 0;
+  std::uint32_t rng = 12345;
+  int tick_no = 0;
+
+  explicit Run(bool tof) {
+    cfg.box_x0 = -0.2;
+    cfg.box_y0 = -0.2;
+    cfg.box_x1 = 3.2;
+    cfg.box_y1 = 3.2;
+    cfg.settle_s = 0.2;
+    cfg.camera_range = true;
+    cfg.tof_range = tof;
+  }
+  void start() { ex.reset(new Explorer(cfg, &sink)); }
+
+  double uniform() {
+    rng = rng * 1664525u + 1013904223u;
+    return static_cast<double>(rng >> 8) / 8388608.0 - 1.0;
+  }
+  void send_cs() {
+    ew::ControlStateIn cs;
+    std::snprintf(cs.holder_id, sizeof cs.holder_id, "%s", holder.c_str());
+    cs.holder_role = holder.empty() ? 0 : 2;
+    ex->on_control_state(now, cs);
+  }
+  void feed_cam() {
+    if (now < cam_next) return;
+    cam_next = cam_next == 0 ? now + 66666667 : cam_next + 66666667;
+    CameraRangeIn in;
+    in.seq = ++cam_seq;
+    in.t_ns = now;
+    in.status = "used";
+    const double d = plant.corridor(0.13, true, true);
+    in.answered = true;
+    if (d <= 1.5) {
+      in.foot = true;
+      in.bands_foot = 3;
+      in.range_m = std::max(0.05, d + 0.1 * uniform());
+      in.at_bottom = d < 0.55;
+    } else {
+      in.range_m = 1.5;
+      in.clear_to_m = 1.5;
+      in.bands_clear = 5;
+    }
+    ex->on_camera_range(now, in);
+  }
+  void feed_tof_frame() {
+    if (!feed_tof || now < tof_next) return;
+    tof_next = tof_next == 0 ? now + 66666667 : tof_next + 66666667;
+    TofRangeIn in;
+    in.seq = ++tof_seq;
+    in.t_ns = now;
+    in.answered = true;
+    in.status = "used";
+    const double d = plant.corridor(0.135, true, tof_sees_cables);
+    if (d <= 4.0) {
+      in.obstacle = true;
+      in.range_m = std::max(0.02, d + 0.015 * uniform());
+    } else {
+      in.clear_to_m = 4.0;
+    }
+    ex->on_tof_range(now, in);
+  }
+  void tick() {
+    sink.now = now;
+    const int n = tick_no++;
+    if (n % 13 == 0) {
+      ExplorePose p;
+      p.t_ns = now;
+      p.valid = true;
+      p.x = plant.x;
+      p.y = plant.y;
+      p.heading = plant.th;
+      p.v = plant.last_v;
+      p.w = plant.last_w;
+      p.gain_l = plant.gain;
+      p.gain_r = plant.gain;
+      p.deadband = plant.deadband;
+      p.flags = plant.flags;
+      p.gyro_valid = true;
+      ex->on_pose(now, p);
+    }
+    if (n % 20 == 0) {
+      BusState s;
+      s.have_pan = true;
+      s.pan_applied_deg = static_cast<float>(plant.pan);
+      s.have_range = false;
+      s.range_cm = 999;
+      s.pack_v = static_cast<float>(plant.pack);
+      ew::StateStatusIn st;
+      std::snprintf(st.mode, sizeof st.mode, "IDLE");
+      st.pack_v = static_cast<float>(plant.pack);
+      ex->on_state(now, s, st);
+      world.reveal(plant, 1.2);
+    }
+    if (n % 100 == 0) send_cs();
+    feed_cam();
+    feed_tof_frame();
+    const int takes_before = sink.takes;
+    ex->tick(now, world.grid);
+    if (sink.takes > takes_before && holder.empty()) {
+      holder = cfg.controller_id;
+      send_cs();
+    }
+    if (sink.intents > 0 && sink.last_intent_t == now) {
+      plant.cmd_lin = sink.lin;
+      plant.cmd_ang = sink.ang;
+      plant.cmd_pan = sink.pan;
+      plant.cmd_t = now;
+    }
+    plant.step(now, kTick / 1e9);
+    now += kTick;
+  }
+};
+
+struct Result {
+  double min_sensor_gap = 1e9;  // the nearest the sensor came to the wall (m) while driving
+  double min_lens_gap = 1e9;
+  std::uint64_t tof_stops = 0, cam_stops = 0, stops = 0, corroborated = 0;
+  bool touched = false;
+};
+
+Result drive_wall(bool tof, bool cable, bool tof_on_feed = true) {
+  Run r(tof);
+  r.feed_tof = tof_on_feed;
+  r.cfg.first_leg_m = 1.0;
+  r.cfg.first_leg_heading_rad = 0;
+  if (cable) r.plant.cables.push_back(Seg{1.6, 0.3, 1.6, 2.7});
+  else r.plant.poles.push_back(Seg{1.6, 0.3, 1.6, 2.7});
+  r.start();
+  Result res;
+  for (int i = 0; i < 40000 && !r.ex->ended(); ++i) {
+    r.tick();
+    if (r.ex->phase() == Explorer::Phase::kDrive && r.plant.last_v > 0.02) {
+      res.min_sensor_gap = std::min(res.min_sensor_gap, r.plant.corridor(0.135, true, true));
+      res.min_lens_gap = std::min(res.min_lens_gap, r.plant.corridor(0.13, true, true));
+    }
+    if (r.ex->stats().range_stops >= 2 || r.plant.touched_wall) break;
+  }
+  const ExploreStats& st = r.ex->stats();
+  res.tof_stops = st.range_stops_tof;
+  res.cam_stops = st.range_stops_camera;
+  res.stops = st.range_stops;
+  res.corroborated = st.tof_corroborated;
+  res.touched = r.plant.touched_wall || r.plant.contact_speed >= 0;
+  return res;
+}
+
+}  // namespace
+
+int main() {
+  stop_rule_tests();
+  const Result cam = drive_wall(false, false);
+  const Result tof = drive_wall(true, false);
+  std::printf("  wall: camera alone came to %.3f m of the lens (%llu camera stops); with the sensor %.3f m of the sensor (%llu sensor stops, %llu camera foots taken over)\n",
+              cam.min_lens_gap, static_cast<unsigned long long>(cam.cam_stops), tof.min_sensor_gap, static_cast<unsigned long long>(tof.tof_stops),
+              static_cast<unsigned long long>(tof.corroborated));
+  check(cam.cam_stops >= 1 && cam.tof_stops == 0, "camera alone: the stops are the camera's");
+  check(cam.min_lens_gap >= 0.45 && !cam.touched, "camera alone: stops 0.45 m or more off and no contact", cam.min_lens_gap, 0.45);
+  check(tof.tof_stops >= 1, "with the sensor: a stop is the sensor's", static_cast<double>(tof.tof_stops), 1);
+  check(!tof.touched, "with the sensor: no contact");
+  check(tof.min_sensor_gap < cam.min_lens_gap - 0.10, "with the sensor the rover goes nearer to the wall than the camera alone allows", tof.min_sensor_gap,
+        cam.min_lens_gap);
+  check(tof.min_sensor_gap >= 0.20, "... and never nearer than 0.20 m to it", tof.min_sensor_gap, 0.20);
+  check(tof.corroborated >= 1, "the sensor took the camera's foot over", static_cast<double>(tof.corroborated), 1);
+
+  // a cable only the camera sees: the camera stops it, the sensor sees nothing
+  const Result cable = drive_wall(true, true);
+  std::printf("  cable: camera stops %llu, sensor stops %llu, nearest %.3f m of the lens\n", static_cast<unsigned long long>(cable.cam_stops),
+              static_cast<unsigned long long>(cable.tof_stops), cable.min_lens_gap);
+  check(cable.cam_stops >= 1 && cable.tof_stops == 0, "a cable: the camera stops, the sensor does not", static_cast<double>(cable.cam_stops), 1);
+  check(!cable.touched && cable.min_lens_gap >= 0.45, "a cable: stopped at the camera's distance, no contact", cable.min_lens_gap, 0.45);
+
+  // the sensor's frames do not come (the reader reports nothing): the run is the camera's
+  const Result silent = drive_wall(true, false, false);
+  check(silent.cam_stops >= 1 && silent.tof_stops == 0 && !silent.touched && silent.min_lens_gap >= 0.45, "no frames: the camera's rules alone", silent.min_lens_gap,
+        0.45);
+
+  // tof_range off: frames fed are ignored
+  Run off(false);
+  off.cfg.first_leg_m = 1.0;
+  off.cfg.first_leg_heading_rad = 0;
+  off.plant.poles.push_back(Seg{1.6, 0.3, 1.6, 2.7});
+  off.start();
+  for (int i = 0; i < 20000 && !off.ex->ended(); ++i) off.tick();
+  check(off.ex->stats().tof_frames_used == 0 && off.ex->stats().range_stops_tof == 0, "tof_range off: the sensor's frames are ignored");
+
+  if (failures != 0) {
+    std::fprintf(stderr, "%d failures\n", failures);
+    return 1;
+  }
+  std::printf("test_explorer_tof: ok\n");
+  return 0;
+}

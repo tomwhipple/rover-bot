@@ -47,6 +47,7 @@ enum EventKind : std::uint16_t {
   kEvImu = 16,
   kEvImuRestart = 17,
   kEvStream = 18,
+  kEvTof = 19,  // a time-of-flight depth frame (tof_frame.hpp, rover-bot#143): boot_ns = the frame's, payload as tof_record.hpp
 };
 
 // Sizes. A frame of the camera's 648 x 486 is some 40 KB; a slot holds up to half a megabyte (a bigger

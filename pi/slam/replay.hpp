@@ -21,6 +21,7 @@
 #include "odom_csv.hpp"
 #include "slam_config.hpp"
 #include "slam_lib.hpp"
+#include "tof_record.hpp"
 
 namespace rover {
 namespace slam {
@@ -33,6 +34,7 @@ class FrameTap {
 };
 
 struct ReplayOptions {
+  TofTap* tof_tap = nullptr;        // not owned
   FrameTap* frame_tap = nullptr;    // the keyframe probe (keyframe_probe.hpp); not owned
   CoreConfig core;
   FrontEndParams front;
@@ -217,6 +219,11 @@ inline ReplayResult replay_recording(const std::string& dir, const ReplayOptions
         for (int k = 0; k < 4; ++k) in.v[k] = m.v[k];
         ++res.imu_read;
         core.on_imu(in);
+        break;
+      }
+      case kEvTof: {
+        TofFrame tf;
+        if (opt.tof_tap != nullptr && decode_tof(it.boot_ns, it.data, it.size, &tf)) opt.tof_tap->on_tof(tf);
         break;
       }
       case kEvImuRestart: {

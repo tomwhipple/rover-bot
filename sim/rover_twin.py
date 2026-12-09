@@ -35,6 +35,7 @@ sys.path.insert(0, str(HERE))
 import wheel_model  # noqa: E402
 import sonar_faults  # noqa: E402
 import imu_vibration  # noqa: E402
+import tof_model  # noqa: E402
 REPO = HERE.parent
 
 # Nominal electrical parameters; none measured.
@@ -399,8 +400,10 @@ def main():
     ap.add_argument("--lib", help="firmware core host library")
     ap.add_argument("--model", default=str(HERE / "rover.xml"))
     ap.add_argument("--world", metavar="NAME", help="a world of sim/worlds/ (e.g. home), in place of --model")
-    ap.add_argument("--range-model", choices=("nearest", "echo", "none"), default=None,
-                    help="none: no range sensor (it burned; the firmware reports 999, no echo, for ever); "
+    ap.add_argument("--range-model", choices=("nearest", "echo", "none", "tof"), default=None,
+                    help="tof: the sonar is gone as with none, and the VL53L8CX time-of-flight sensor (sim/tof_model.py) writes its frames "
+                         "to --sim-tof PATH; "
+                         "none: no range sensor (it burned; the firmware reports 999, no echo, for ever); "
                          "nearest: the nearest hit in the cone answers; echo: one object answers, the one "
                          "with the strongest echo, so two objects in the cone flip (default: the model's "
                          "twin_range_echo, else nearest)")
@@ -472,6 +475,13 @@ def main():
     ap.add_argument("--sim-sensors", metavar="PATH",
                     help="write the simulated gyro and the true pose to PATH for `roverslam --sim-sensors PATH` "
                          "(SimSensors: noise, bias and timing from the real recordings)")
+    ap.add_argument("--sim-tof", metavar="PATH",
+                    help="write the time-of-flight sensor's frames (sim/tof_model.py: 8 x 8 zones, 45 degrees, 15 a second, on the head beside "
+                         "the camera, level) to PATH for `roverslam --sim-tof PATH`; with --range-model tof")
+    ap.add_argument("--tof-ambient-klux", type=float, default=0.0, metavar="KLUX",
+                    help="the ambient light on the time-of-flight sensor (datasheet table 19: dark, or 5 kLux)")
+    ap.add_argument("--tof-noise", type=float, default=1.0, metavar="X", help="scale of the time-of-flight sensor's range noise (0: none, and no random detection)")
+    ap.add_argument("--tof-pitch", type=float, default=0.0, metavar="DEG", help="the time-of-flight sensor's mount pitch (up positive): a mount error to study")
     ap.add_argument("--max-catchup", type=float, default=MAX_CATCHUP_S, metavar="S",
                     help="the most the twin's simulated time may fall behind the wall clock (a starved CPU) before "
                          "it drops the rest, so that sim time then lags wall time; it steps the missed time at once "
@@ -494,6 +504,8 @@ def main():
     args = ap.parse_args()
     if args.gyro_vibration and not args.sim_sensors:
         ap.error("--gyro-vibration needs --sim-sensors")
+    if args.range_model == "tof" and not args.sim_tof:
+        ap.error("--range-model tof needs --sim-tof PATH")
     if args.world:
         wp = HERE / "worlds" / (args.world + ".xml")
         if not wp.exists():
@@ -636,6 +648,10 @@ def main():
     sensors = SimSensors(args.sim_sensors, args.start, args.seed, noise=args.gyro_noise,
                          dropout_rate=args.gyro_dropouts, gaps=args.gyro_gaps, vibration=args.gyro_vibration) if args.sim_sensors else None
 
+    tof = tof_model.TofSampler(model, data, site_id, rover_bid, args.sim_tof,
+                               tof_model.TofParams(ambient_klux=args.tof_ambient_klux, noise_scale=args.tof_noise, pitch_deg=args.tof_pitch),
+                               args.seed) if args.sim_tof else None
+
     print(f"READY pty={slave_path} http={port}", flush=True)
 
     pack_v = args.pack_mv / 1000.0
@@ -751,7 +767,7 @@ def main():
                 sim_t = target - args.max_catchup
             while sim_t < target:
                 if sim_t >= next_range:
-                    range_cm = RANGE_NONE_CM if args.range_model == "none" else measure_range()  # none: the sensor is gone (burned), no echo for ever
+                    range_cm = RANGE_NONE_CM if args.range_model in ("none", "tof") else measure_range()  # none: the sensor is gone (burned), no echo for ever
                     next_range = sim_t + RANGE_PERIOD_S
                 core.rc_host_tick(rc, int(sim_t * 1000) & 0xFFFFFFFF, args.pack_mv, args.rail_mv, 1, range_cm, LOOP_US,
                                   ctypes.byref(left), ctypes.byref(right), ctypes.byref(pan))
@@ -762,6 +778,8 @@ def main():
                 data.ctrl[act_pan] = math.radians(max(-90, min(pan.value, 90))) + pan_off
                 mujoco.mj_step(model, data)
                 sim_t += STEP_S
+                if tof is not None and sim_t >= tof.next_t:
+                    tof.step(sim_t, time.clock_gettime_ns(time.CLOCK_BOOTTIME) - int((target - sim_t) * 1e9))
                 if sensors is not None and sim_t >= sensors.next_t:
                     w_, qx_, qy_, qz_ = data.qpos[qa + 3:qa + 7]
                     sensors.step(sim_t, time.clock_gettime_ns(time.CLOCK_BOOTTIME) - int((target - sim_t) * 1e9),
@@ -816,6 +834,8 @@ def main():
             truth_f.close()
         if sensors is not None:
             sensors.close()
+        if tof is not None:
+            tof.close()
         if bus_session is not None:
             bus_session.close()
         if link is not None:

@@ -81,6 +81,7 @@
 #include "off_limits.hpp"
 #include "odometry.hpp"
 #include "surface_layer.hpp"
+#include "tof_map.hpp"
 
 namespace rover {
 namespace slam {
@@ -163,6 +164,10 @@ struct MapConfig {
 
   // The camera's floor (floor_layer.hpp). Off unless asked: with it off the mapper is the sonar mapper, cell for cell.
   FloorConfig floor;
+
+  // The time-of-flight sensor's depth grid (tof_map.hpp, rover-bot#143): off unless asked. Its evidence goes where the sonar's does (the sonar's
+  // own grid with the camera on, so the camera's fusion applies to it as it does to the sonar's).
+  TofMapConfig tof;
 
   // The surface and stuck layers (surface_layer.hpp, docs/2026-12-07-surfaces-and-breakaway.md): two more grids of the same cells,
   // beside the occupancy grid and never mixed into it.
@@ -282,6 +287,10 @@ class Mapper {
       floor_.reset(new FloorLayer(cfg_.floor));
       fp_.reset(new FloorPend[kFloorPending]);
     }
+    if (cfg_.tof.enabled) {
+      tof_.reset(new TofLayer(cfg_.tof, static_cast<double>(cfg_.cell_m)));
+      tp_.reset(new TofPend[kTofPending]);
+    }
     if (cfg_.surface_layers) {
       surface_.reset(new TileGrid(cfg_.cell_m, cfg_.max_tiles));
       stuck_.reset(new TileGrid(cfg_.cell_m, cfg_.max_tiles));
@@ -303,8 +312,33 @@ class Mapper {
   // The filter's pose at a frame, in time order (an earlier time than the last is refused).
   void on_pose(const PoseIn& p) {
     if (surface_) stamp_layers(p);
-    if (poses_.push(p.t_ns, p)) drain(false);
+    if (poses_.push(p.t_ns, p)) {
+      drain(false);
+      drain_tof(false);
+    }
   }
+
+  // ---- the time-of-flight sensor (tof_map.hpp) ----
+  bool tof_on() const { return tof_ != nullptr; }
+  // What the frame just dealt with says straight ahead of the body (seq 0 until there is one), and the layer's counts.
+  const TofRangeIn& tof_range() const { return tof_range_; }
+  const TofLayer* tof_layer() const { return tof_.get(); }
+  // One frame, stamped at the end of its read on the boot clock. It is dealt with when its pose and the States around it have arrived; at
+  // most kTofPending wait, and a newer frame pushes the oldest out (counted).
+  void on_tof_frame(const TofFrame& f) {
+    if (!tof_) return;
+    if (tof_n_ >= kTofPending) {
+      tof_head_ = (tof_head_ + 1) % kTofPending;
+      --tof_n_;
+      ++tof_dropped_;
+    }
+    TofPend& s = tp_[(tof_head_ + tof_n_) % kTofPending];
+    s.t = static_cast<std::int64_t>(f.boot_ns) + cfg_.tof.time_offset_ns;
+    s.f = f;
+    ++tof_n_;
+    drain_tof(false);
+  }
+  std::uint64_t tof_dropped() const { return tof_dropped_; }
 
   // ---- the surface and stuck layers ----
   // Both are the mapper's own grids (the same cell size as the occupancy grid; null with MapConfig::layers off). Written here, on the
@@ -403,6 +437,7 @@ class Mapper {
     s.range_cm = range_cm;
     if (states_.push(t_ns, s)) ++pushed_;
     drain(false);
+    drain_tof(false);
   }
 
   // The input has ended: puts on the map what the last pose allows and gives up on the rest.
@@ -410,6 +445,7 @@ class Mapper {
     drain(true);
     run_close(false);
     drain_floor(true);
+    drain_tof(true);
   }
 
   // ---- the camera's floor ----
@@ -533,6 +569,7 @@ class Mapper {
     run_start_real_ = false;
     have_prev_ = false;
     fp_n_ = 0;
+    tof_n_ = 0;
     ++redraws_;
     return ok;
   }
@@ -1082,6 +1119,122 @@ class Mapper {
     }
   }
 
+  // ---- the time-of-flight frames waiting for their pose ----
+  static constexpr std::size_t kTofPending = 16;  // 1 s of frames: the pose comes 100 to 250 ms after the frame (the camera's decode and the filter)
+  struct TofPend {
+    std::int64_t t = 0;
+    TofFrame f;
+  };
+
+  // The pose, the pan and the beam's turn at a frame's time, and the pose's weight (as the sonar's: the growth of the uncertainty over
+  // rel_window_s, at the sensor's reach).
+  void fill_tof_context(std::int64_t t, TofContext* c) {
+    const long ia = poses_.at_or_before(t);
+    if (ia < 0) return;
+    const PoseIn& a = poses_.value(static_cast<std::size_t>(ia));
+    PoseIn p = a;
+    if (poses_.time(static_cast<std::size_t>(ia)) != t) {
+      if (static_cast<std::size_t>(ia) + 1 >= poses_.size()) return;
+      const PoseIn& b = poses_.value(static_cast<std::size_t>(ia) + 1);
+      const std::int64_t ta = poses_.time(static_cast<std::size_t>(ia)), tb = poses_.time(static_cast<std::size_t>(ia) + 1);
+      if (tb - ta > cfg_.max_pose_gap_ns) return;
+      if (!b.valid || (b.flags & kFlagLost)) return;
+      const double f = static_cast<double>(t - ta) / static_cast<double>(tb - ta);
+      p.x = a.x + (b.x - a.x) * f;
+      p.y = a.y + (b.y - a.y) * f;
+      p.heading = wrap(a.heading + wrap(b.heading - a.heading) * f);
+      p.w = a.w + (b.w - a.w) * f;
+      p.var_x = std::max(a.var_x, b.var_x);
+      p.var_y = std::max(a.var_y, b.var_y);
+      p.var_h = std::max(a.var_h, b.var_h);
+    }
+    if (!a.valid || (a.flags & kFlagLost)) return;
+    const std::int64_t tp = t - cfg_.pan_lag_ns;
+    double pan = 0, pa = 0, pb = 0, rate = 0;
+    if (!pan_at(tp, &pan)) return;
+    const std::int64_t half = 50000000;
+    const bool oa = pan_at(tp - half, &pa), ob = pan_at(tp + half, &pb);
+    if (oa && ob) rate = (pb - pa) / 0.1;
+    else if (oa) rate = (pan - pa) / 0.05;
+    else if (ob) rate = (pb - pan) / 0.05;
+    c->ok = true;
+    c->x = p.x;
+    c->y = p.y;
+    c->heading = p.heading;
+    c->head_ahead_m = cfg_.head_ahead_m;
+    c->pan_rad = cfg_.pan_sign * pan * kPi / 180.0;
+    c->rate_dps = std::fabs(p.w * 180.0 / kPi + cfg_.pan_sign * rate);
+    const long io = poses_.at_or_before(t - static_cast<std::int64_t>(cfg_.rel_window_s * 1e9));
+    const PoseIn& o = poses_.value(static_cast<std::size_t>(io < 0 ? 0 : io));
+    const double vpos = std::max(0.0, 0.5 * (p.var_x + p.var_y) - 0.5 * (o.var_x + o.var_y));
+    const double vh = std::max(0.0, p.var_h - o.var_h);
+    const double sigma = std::sqrt(vpos + 4.0 * vh);
+    c->wgt = sigma > cfg_.sigma0_m ? std::max(0.0, (cfg_.sigma1_m - sigma) / (cfg_.sigma1_m - cfg_.sigma0_m)) : 1.0;
+  }
+
+  // Deals with the waiting frames whose pose is in and whose States (the pan around the frame) have come.
+  void drain_tof(bool final) {
+    while (tof_n_ > 0) {
+      TofPend& s = tp_[tof_head_];
+      const bool pose_in = poses_.size() > 0 && poses_.last_time() >= s.t;
+      const bool states_in = states_.size() > 0 && states_.last_time() >= s.t + 60000000;
+      if (!final && !(pose_in && states_in)) return;
+      const std::int64_t t0 = clock_ != nullptr ? clock_() : 0;
+      TofContext c;
+      if (pose_in) fill_tof_context(s.t, &c);
+      TileGrid& son = sonar_ ? *sonar_ : grid_;
+      grid_.begin_revision();
+      std::int8_t* tile = nullptr;
+      std::int8_t* ftile = nullptr;
+      int tcx0 = 1, tcx1 = 0, tty = 0, cur_tx = 0;
+      bool changed = false;
+      const auto flush = [&] {
+        if (tile != nullptr && changed) {
+          grid_.mark_changed(cur_tx, tty);
+          note_tile(cur_tx, tty);
+        }
+        changed = false;
+      };
+      tof_->apply(s.f, c, [&](int cx, int cy, int delta) {
+        if (cx < tcx0 || cx > tcx1 || TileGrid::tile_of(cy) != tty) {
+          flush();
+          cur_tx = TileGrid::tile_of(cx);
+          tty = TileGrid::tile_of(cy);
+          tcx0 = cur_tx * TileGrid::kTileSide;
+          tcx1 = tcx0 + TileGrid::kTileSide - 1;
+          tile = son.tile_cells(cur_tx, tty);
+          ftile = floor_ ? grid_.tile_cells(cur_tx, tty) : nullptr;
+          if (tile == nullptr || (floor_ && ftile == nullptr)) {
+            tile = nullptr;
+            ++stats_.tiles_refused;
+          }
+        }
+        if (tile == nullptr) return;
+        const int k = TileGrid::in_tile(cy) * TileGrid::kTileSide + TileGrid::in_tile(cx);
+        std::int8_t& cell = tile[k];
+        const int v = std::min(cfg_.clamp_hi, std::max(cfg_.clamp_lo, static_cast<int>(cell) + delta));
+        if (v == static_cast<int>(cell)) return;
+        cell = static_cast<std::int8_t>(v);
+        if (floor_) {
+          const int fv = floor_->fused_of(cx, cy, v);
+          if (fv != static_cast<int>(ftile[k])) {
+            ftile[k] = static_cast<std::int8_t>(fv);
+            changed = true;
+            ++stats_.cells_changed;
+          }
+        } else {
+          changed = true;
+          ++stats_.cells_changed;
+        }
+      });
+      flush();
+      tof_range_ = tof_->range();
+      if (clock_ != nullptr) tof_->note_time(clock_() - t0);
+      tof_head_ = (tof_head_ + 1) % kTofPending;
+      --tof_n_;
+    }
+  }
+
   // What the frame just dealt with says straight ahead of the body (camera_range.hpp).
   void make_camera_range(std::int64_t t, const FloorContext& c) {
     CameraRangeIn r;
@@ -1184,6 +1337,11 @@ class Mapper {
   FloorObserver* floor_observer_ = nullptr;
   CameraRangeIn cam_range_;
   std::size_t fp_head_ = 0, fp_n_ = 0;
+  std::unique_ptr<TofLayer> tof_;
+  std::unique_ptr<TofPend[]> tp_;
+  TofRangeIn tof_range_;
+  std::size_t tof_head_ = 0, tof_n_ = 0;
+  std::uint64_t tof_dropped_ = 0;
   TileGrid grid_;
   TimeRing<PoseIn> poses_;
   TimeRing<Sample> states_;

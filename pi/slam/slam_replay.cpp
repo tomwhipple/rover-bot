@@ -242,6 +242,13 @@ bool set_map_param(rover::slam::MapConfig* m, const std::string& kv) {
   else if (k == "weak_core") m->weak_hit[4] = i;
   else if (k == "clamp_lo") m->clamp_lo = i;
   else if (k == "clamp_hi") m->clamp_hi = i;
+  else if (k == "tof") m->tof.enabled = i != 0;  // the time-of-flight frames of the recording (kEvTof) go on the map
+  else if (k == "tof_free_delta") m->tof.free_delta = i;
+  else if (k == "tof_hit_delta") m->tof.hit_delta = i;
+  else if (k == "tof_no_target_clear_m") m->tof.no_target_clear_m = d;
+  else if (k == "tof_height_m") m->tof.mount.height_m = d;
+  else if (k == "tof_pitch_deg") m->tof.mount.pitch_deg = d;
+  else if (k == "tof_ahead_m") m->tof.mount.ahead_m = d;
   else if (k == "layers") m->n_layers = std::max(1, std::min(rover::slam::MapConfig::kMaxLayers, i));
   else if (k.size() >= 9 && k.compare(0, 5, "layer") == 0 && k[5] >= '0' && k[5] <= '4' && k[6] == '_') {
     rover::slam::MapLayer& l = m->layers[k[5] - '0'];
@@ -483,6 +490,7 @@ int main(int argc, char** argv) {
     }
     tee_map = std::make_unique<TeeSink>(&tee, feed.get());
     opt.state_tap = feed.get();
+    opt.tof_tap = feed.get();
   } else if (!truth_path.empty() || true_pose || !world_path.empty() || !map_params.empty()) {
     std::fputs("slam-replay: --truth, --true-pose, --world and --map-param go with --map\n", stderr);
     return 2;
