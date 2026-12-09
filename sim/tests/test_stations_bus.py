@@ -5,8 +5,8 @@ controller and `roverslam`, driven through the head-sweep tours `tour_a` and `to
 drive a leg, again). A robo-control Python client subscribes to the pose, the tiles, the stations and the keyframes and feeds
 the console's `MapModel` (no Qt); each announced keyframe's URL is fetched at once over HTTP.
 
-  test_stations_and_keyframes      a tour yields the stations its sweeps make (tour_a: 4 of its 5; the filter is LOST at the
-                                   fifth, and a pose that is not trusted makes no station; tour_b: 4 of 4); the console's model
+  test_stations_and_keyframes      a tour yields the stations its sweeps make (tour_a: 4 or 5 of its 5, 5 the usual; the
+                                   filter is far off at the fifth stop, which makes a station or not; tour_b: 4 of 4); the console's model
                                    shows them, with their keyframes and the chain of edges; every keyframe's JPEG fetched over
                                    HTTP is byte for byte the camera's frame in the run's recording (and the file on disk is
                                    the same); the messages hold what robo-control's labeller needs (docs/labeller.md); the map
@@ -212,15 +212,14 @@ def stat(log, name):
     return m.group(1) if m else "?"
 
 
-# tour_a scripts five sweeps and tour_b four. How many become stations is not the host's load (rover-bot#77): the same
-# recording gives the same stations on replay, but two runs of the same tour give different recordings, because the
-# frames' times differ by a few milliseconds, and the filter's heading wanders while the head sweeps: replays of
-# tour_a's recordings put the heading 8 to 9 degrees off the anchor's at one stop in a run in 10 (10 runs alone: 3, 4
-# and 5 stations were found), and the rule (station.hpp rule 2, still_heading_rad 0.14 = 8 degrees) ends the candidate there
-# with no sweep. tour_a's last stop also has a filter that is lost or 37 degrees off (sd 27 degrees), so it makes a
-# station or not. So the stations are only held to what each of the first three sweeps, which the filter holds in every run seen,
-# makes, and to the rule's other checks below, whatever their number; the heading wander is a roverslam matter (rover-bot#45).
-@pytest.mark.parametrize("scenario,allowed", [("tour_a", (3, 4, 5)), ("tour_b", (3, 4))])
+# tour_a scripts five sweeps and tour_b four. The count is not the host's load (rover-bot#77): the same recording gives the
+# same stations on replay, but two runs of the same tour give different recordings (frame times differ by a few
+# milliseconds). Since the filter holds its heading while the head sweeps (rover-bot#88), measured on 2026-12-09
+# (docs/2026-12-09-quiet-night.md): tour_a made 5 stations in 20 of 20 runs under 24 busy processes (on 2026-12-08, 8 runs
+# alone gave 5, 5, 5, 4, 5, 4, 5, 5), tour_b made 4 in 20 of 20. tour_a stays a range, 4 or 5: its last stop has a
+# filter that is far off, so it makes a station or not. 3 (a first three sweeps that failed, or a candidate that ended with
+# no sweep) is a broken rule, or a filter whose heading wanders again. tour_b's four sweeps must all make one.
+@pytest.mark.parametrize("scenario,allowed", [("tour_a", (4, 5)), ("tour_b", (4,))])
 def test_stations_and_keyframes(tools, tmp_path, scenario, allowed):
     port = free_port()
     tap, drive, maps = run_tour(scenario, tmp_path, port)
