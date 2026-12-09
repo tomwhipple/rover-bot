@@ -548,6 +548,21 @@ send
 expect_rc 1 "deploy-send: a manifest that does not say"
 has "without OpenCV" "deploy-send front end missing"
 
+# --- the Pi-built OpenCV tree is removed when present, once, and only by its exact name ---
+mkdir -p "$t/old/opencv-5.1.0/lib" "$t/old/other-tree"
+printf 'x' > "$t/old/opencv-5.1.0/lib/f"; printf 'x' > "$t/old/other-tree/f"
+deploy OPENCV_PREFIX="$t/old/other-tree"
+expect_rc 0 "deploy with OPENCV_PREFIX not named opencv-5.1.0"
+[ -e "$t/old/other-tree/f" ] || fail "a tree not named opencv-5.1.0 was removed"
+lacks "removing the Pi-built OpenCV" "other tree"
+deploy OPENCV_PREFIX="$t/old/opencv-5.1.0"
+expect_rc 0 "deploy with a Pi-built OpenCV tree"
+has "removing the Pi-built OpenCV tree $t/old/opencv-5.1.0" "removal is announced"
+[ ! -e "$t/old/opencv-5.1.0" ] || fail "the Pi-built OpenCV tree is still there"
+deploy OPENCV_PREFIX="$t/old/opencv-5.1.0"
+expect_rc 0 "deploy again, no tree"
+lacks "removing the Pi-built OpenCV" "second deploy removes nothing"
+
 # --- the gate with no image: skipped, and not a failure ---
 printf '#!/bin/sh\nexit 1\n' > "$t/bin/docker-none"; chmod +x "$t/bin/docker-none"
 for dk in "$t/bin/docker-none" "$t/bin/no-such-docker"; do

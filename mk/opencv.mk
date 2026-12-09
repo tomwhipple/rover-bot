@@ -1,5 +1,5 @@
 ##@ OpenCV 5.1.0 from source (#37): static, six modules, reviewed; the pre-push gate uses the build here when it exists
-.PHONY: opencv opencv-test bench bench-frames pi-opencv pi-bench _vision
+.PHONY: opencv opencv-test bench bench-frames pi-bench _vision
 
 # The prefix is keyed by version and by a hash of the configure flags (pi/build-opencv.sh --print-key),
 # in the user's cache, where the gate's sandbox reads it. Recursive on purpose: only the targets that
@@ -41,15 +41,9 @@ bench: _vision ## build and run the tracking benchmark here on BENCH_A and BENCH
 	  $(MAKE) --no-print-directory bench-frames && build/vision/bench build/bench/a.pgm build/bench/b.pgm $(BENCH_ITERS); \
 	else build/vision/bench $(BENCH_A) $(BENCH_B) $(BENCH_ITERS); fi
 
-##@ On the Pi, for OpenCV: these act on PI_HOST over ssh (PI_OPENCV: where it is installed, default /opt/rover/opencv-5.1.0)
-pi-opencv: sync ## (the old on-Pi route; make cross-opencv builds it here in 2 minutes) copy the tarball to PI_HOST and build OpenCV there (pi/build-opencv.sh; sudo only for the install); streams the output; about an hour; safe to re-run
-	ssh $(PI_HOST) mkdir -p $(PI_DIR)/opencv-src
-	rsync -c --partial $(OPENCV_TARBALL) $(PI_HOST):$(PI_DIR)/opencv-src/
-	ssh -o ServerAliveInterval=30 $(PI_HOST) 'bash $(PI_DIR)/pi/build-opencv.sh $(PI_DIR)/opencv-src/$(notdir $(OPENCV_TARBALL)) $(PI_OPENCV) pi'
-
-pi-bench: sync ## (the old on-Pi route, a measurement tool: it compiles on the Pi; the cross-built bench is in build/pi) build the tracking benchmark on PI_HOST against its OpenCV and run it on BENCH_A and BENCH_B (JPEGs, decoded by libturbojpeg)
+##@ On the Pi, for OpenCV: acts on PI_HOST over ssh; nothing is compiled there (#56)
+pi-bench: ## run the cross-built tracking benchmark (CROSS_OUT/bench, from make cross-opencv then make cross-build) on PI_HOST against BENCH_A and BENCH_B (JPEGs, decoded by libturbojpeg); copies the binary and frames to ~/PI_DIR/build/bench, installs nothing
+	@test -x $(CROSS_OUT)/bench || { echo "pi-bench: no cross-built bench in $(CROSS_OUT): run make cross-opencv, then make cross-build"; exit 1; }
 	ssh $(PI_HOST) mkdir -p $(PI_DIR)/build/bench
-	scp -q $(BENCH_A) $(PI_HOST):$(PI_DIR)/build/bench/a.jpg
-	scp -q $(BENCH_B) $(PI_HOST):$(PI_DIR)/build/bench/b.jpg
-	ssh $(PI_HOST) 'cd $(PI_DIR) && cmake -S pi/vision -B build/vision -DOPENCV_PREFIX=$(PI_OPENCV) -DCMAKE_BUILD_TYPE=Release >/dev/null && \
-	  cmake --build build/vision --target bench -j2 && build/vision/bench build/bench/a.jpg build/bench/b.jpg $(BENCH_ITERS)'
+	scp -q $(CROSS_OUT)/bench $(BENCH_A) $(BENCH_B) $(PI_HOST):$(PI_DIR)/build/bench/
+	ssh $(PI_HOST) 'cd $(PI_DIR)/build/bench && ./bench $(notdir $(BENCH_A)) $(notdir $(BENCH_B)) $(BENCH_ITERS)'

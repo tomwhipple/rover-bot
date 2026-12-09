@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds OpenCV 5.1.0 from the reviewed source tarball, static and minimal, for `roverslam` (#37).
-# Runs on either host: the Pi (`make pi-opencv` copies it and the tarball there) or this machine
+# Runs on either host: the Pi (a Pi build is retired, #56; `make cross-opencv` builds for the Pi) or this machine
 # (`make opencv`).
 #
 #   usage: build-opencv.sh [-j N] [--configure-only] TARBALL PREFIX pi|host

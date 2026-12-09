@@ -385,7 +385,7 @@ What the hardware offers, and what each part of the design does with it.
 - **NEON.** The Cortex-A72 has NEON (Advanced SIMD) and nothing newer: no SVE, no dot-product or
   half-float extensions. The image work is OpenCV's (pyramids, gradients, corner detection,
   Lucas-Kanade, descriptors). It is OpenCV 5.1.0 built from the reviewed source tarball
-  (`pi/build-opencv.sh`; `make pi-opencv`, installed in `/opt/rover/opencv-5.1.0`, root's), static,
+  (`pi/build-opencv.sh`; `make cross-opencv` builds it on the lab server and the programs link it statically), static,
   with six modules only (core, flann, geometry, imgproc, features, video), no downloads and no
   plugins. Its baseline is armv8-a NEON (`-march=armv8-a+crc -mtune=cortex-a72`) with no runtime
   dispatch, so no instruction beyond the A72's is in the binary; threads are OpenCV's own pthreads
@@ -417,7 +417,7 @@ What the hardware offers, and what each part of the design does with it.
   on full frames (the floor follower at full resolution).
 - **The budget.** A frame arrives every 67 ms. Tracking one at 324 x 243 (decode, pyramid, 150
   points forward and back, the motion fit, new corners) takes 21 ms on one core, 14 ms on
-  two and 10 ms on four, measured on the Pi with the 5.1.0 build (`make pi-bench`); most of it
+  two and 10 ms on four, measured on the Pi with the 5.1.0 build (the Pi-built tree, `make pi-bench` at the time; now the cross-built bench); most of it
   is Lucas-Kanade. `roverslam` gives OpenCV two threads: the third and fourth buy 3.5 ms and
   are the cores `roverd` and `rovercam` run on. A frame is tracked and fused within 30 ms of
   its exposure, and `roverslam` as a whole stays under one core on average, checked in the

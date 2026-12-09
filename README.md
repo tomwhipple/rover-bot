@@ -216,7 +216,7 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   programs and `rpicam-vid` load (`ldd`, `dpkg -S`), marks those packages manual (a dry run simulates
   as if they were, without marking), simulates `apt-get remove --autoremove`, and refuses if that
   would remove one of them or anything outside its allow-list; after removing it re-runs the `ldd`
-  check and the services' states. It leaves `/opt/rover/opencv-5.1.0` alone and says how big it is.
+  check and the services' states. It leaves `/opt/rover/opencv-5.1.0` alone and says how big it is (`make deploy` removes that tree).
 - `make deployed` prints what the Pi runs: for each program (`rover`, `rovercam`, `imu_dump`,
   `roverd`) the commit it was built from and whether the installed file matches the manifest it was
   deployed with (its sha256; `DIFFERS` or `NOT INSTALLED` otherwise), the image it was built in,
@@ -229,15 +229,15 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   static, with six modules, no downloads and no plugins, by `pi/build-opencv.sh`. `make opencv`
   builds it on this machine (10 to 20 minutes, in `~/.cache/rover-bot/opencv/<version>-<flags
   hash>-host`, where the pre-push gate's sandbox reads it; quick when already built).
-  `make pi-opencv` (the old on-Pi route, kept for now; `make cross-opencv` builds the same tree here
-  in two minutes) copies the tarball and the script to the Pi, builds there (about an hour, `-j3`)
-  and installs into `/opt/rover/opencv-5.1.0`, root's, with sudo for the install only. The deploy
-  never builds it; it says whether it is there. A program links it through `pi/vision/CMakeLists.txt`
+  `make cross-opencv` builds the same tree for the Pi on this machine in two minutes; the programs
+  link it statically, so the Pi needs no OpenCV tree: `make deploy` removes the old Pi-built
+  `/opt/rover/opencv-5.1.0` when it finds one (#56), and `make pi-opencv` is retired. A program links it through `pi/vision/CMakeLists.txt`
   (`find_package` exact, `rover_cv`) and includes OpenCV only through `pi/vision/cv.hpp`, whose
   comment is the list of rules for code. `make opencv-test` checks the numbers (Lucas-Kanade, RANSAC
   affine, homography, PnP, ORB with the Hamming matcher) and is skipped with a message until
-  `make opencv` has run; the pre-push gate runs it. `make bench` and `make pi-bench` run the tracking
-  benchmark (`pi/bench/bench.cpp`) here and on the Pi.
+  `make opencv` has run; the pre-push gate runs it. `make bench` runs the tracking benchmark
+  (`pi/bench/bench.cpp`) here; `make pi-bench` copies the cross-built one (`build/pi/bench`, after
+  `make cross-opencv` and `make cross-build`) and the two frames to the Pi and runs it there.
 - The cross-build (#56) compiles what runs on the Pi on this machine, in a container of `pi/cross/`:
   Debian 13 (the Pi's release) pinned by digest, Debian's arm64 cross compiler 14.2 and the arm64
   `-dev` packages (protobuf 3.21.12, turbojpeg, Eigen) at exact versions from a dated snapshot of the

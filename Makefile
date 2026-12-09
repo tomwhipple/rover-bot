@@ -12,7 +12,7 @@
 ## ALLOW_DIRTY=0|1  deploy: 1 allows programs built from a dirty tree (the record then says -dirty); default 0 refuses
 ## SIM=0|1        console: 1 (default) opens the console on the local simulation, 0 on the real rover
 ## OPENCV_PREFIX=dir  where `make opencv` installs OpenCV 5.1.0 here (default ~/.cache/rover-bot/opencv/<version>-<flags hash>-host); PI_OPENCV: on the Pi (default /opt/rover/opencv-5.1.0)
-## BENCH_A=file BENCH_B=file BENCH_ITERS=n  the two frames and the run count for bench and pi-bench
+## BENCH_A=file BENCH_B=file BENCH_ITERS=n  the two frames and the run count for bench and pi-bench (pi-bench runs the cross-built bench on the Pi)
 ## ARGS="..."     more arguments for the program behind the target (console, hw-check)
 ## ROBO_CONTROL_DIR=dir  the robo-control checkout (default ../robo-control): roverd, console, tests, deploy, hw-check
 ## ROBO_CONTROL_BUILD=dir  where roverd builds for that checkout (default build): dir/roverd; robo-control passes one of its own
@@ -26,8 +26,8 @@
 ## ROVERD_SANITIZE=1  build roverd with ASan/UBSan into build/roverd-asan, beside build/roverd (roverd, roverd-test)
 
 # The Pi's programs are cross-built on the lab server and installed from ~/$(PI_DIR)/deploy-in there
-# (make deploy); its sources (units, scripts) live in ~/$(PI_DIR). Only the sketch and the old OpenCV
-# route (pi-opencv, pi-bench) still compile on the Pi.
+# (make deploy); its sources (units, scripts) live in ~/$(PI_DIR). Only the sketch
+# route is gone (#56).
 PI_HOST   ?= rover.local
 PI_DIR    ?= rover-cam
 PI_RC_DIR ?= robo-control

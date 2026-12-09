@@ -29,8 +29,8 @@
 # reads the IMU, so `robot` joins the i2c group (once; the service then starts again).
 #
 # Environment: PI_DIR (under ~), PREFIX, CONF; IN (where the programs arrived, under ~; default
-# $PI_DIR/deploy-in); ALLOW_DIRTY (0 or 1); OPENCV_PREFIX (default /opt/rover/opencv-5.1.0; only
-# reported). For tests only: SUDO (default sudo; may be empty), UNIT_DIR, TIMESYNC_DIR,
+# $PI_DIR/deploy-in); ALLOW_DIRTY (0 or 1); OPENCV_PREFIX (default /opt/rover/opencv-5.1.0; the
+# Pi-built tree there is removed when present, see the end). For tests only: SUDO (default sudo; may be empty), UNIT_DIR, TIMESYNC_DIR,
 # DEPLOY_LDD (default ldd), DEPLOY_SETTLE (seconds to wait before checking the services, default 2).
 set -eu
 cd "$HOME"
@@ -256,10 +256,11 @@ for s in roverd rovercam roverslam; do
 done
 echo "deploy: $("$PREFIX/bin/roverd" --version), description commit $desc"
 echo "deploy: $("$PREFIX/bin/roverslam" --version), running as a service, not recording"
-# OpenCV is installed from `make cross-opencv`'s tree (or built by `make pi-opencv`), never here; say whether it is there.
+# OpenCV: the programs link it statically from the cross-build (rover-bot#56), so the Pi-built tree
+# (33 MB, only the old on-Pi `make pi-bench` used it) is dead weight: remove it, only when it is there.
+# The guard requires the directory to be named opencv-5.1.0.
 ocv=${OPENCV_PREFIX:-/opt/rover/opencv-5.1.0}
-if [ -r "$ocv/rover-build/manifest" ]; then
-  echo "deploy: OpenCV $(sed -n 's/^opencv=//p' "$ocv/rover-build/manifest") present at $ocv, built $(sed -n 's/^built_at=//p' "$ocv/rover-build/manifest")"
-else
-  echo "deploy: no OpenCV build at $ocv (the lab server's cross-opencv target builds one; the deploy does not install it yet)"
+if [ -d "$ocv" ] && [ "${ocv##*/}" = opencv-5.1.0 ]; then
+  echo "deploy: removing the Pi-built OpenCV tree $ocv (programs link OpenCV statically)"
+  $sudo rm -rf "$ocv" || die "could not remove $ocv"
 fi
