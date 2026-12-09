@@ -946,6 +946,37 @@ inline std::vector<MapSummary> list_maps(const std::string& root) {
   return out;
 }
 
+// The name a console gave a saved map (MapCommand SAVE_MAP: the file <root>/<id>/name, the name's bytes alone); "" when it has none.
+inline std::string saved_map_name(const std::string& root, const std::string& id) {
+  std::string name;
+  if (std::FILE* f = std::fopen((root + "/" + id + "/name").c_str(), "r")) {
+    char b[512] = {};
+    const std::size_t got = std::fread(b, 1, sizeof b - 1, f);
+    std::fclose(f);
+    name.assign(b, got);
+  }
+  return name;
+}
+
+// The saved maps a console can load by name (MapCommand LOAD_MAP), newest saved first: (name, id), at most `max`. A map never named is
+// not listed; of maps with the same name only the newest is (it is the one a load by that name takes).
+inline std::vector<std::pair<std::string, std::string>> named_maps(const std::string& root, std::size_t max = 1000) {
+  std::vector<std::pair<std::string, std::string>> out;
+  for (const MapSummary& m : list_maps(root)) {
+    if (out.size() >= max) break;
+    const std::string name = saved_map_name(root, m.id);
+    if (name.empty()) continue;
+    bool dup = false;
+    for (const auto& p : out) dup = dup || p.first == name;
+    if (!dup) out.emplace_back(name, m.id);
+  }
+  return out;
+}
+
+// A file in the maps' directory beside .start-new: the console asked to load a saved map. It holds that map's id (and a newline); the
+// next start of roverslam continues that map as --continue-map --map-id ID would, and removes the file.
+constexpr const char* kStartLoadMarker = ".start-load";
+
 // The floors (breakaway.hpp) of the newest saved map under `root` that has any: what a NEW map starts from (the floors belong to the rover and
 // the floors it lives on, not to one room; the explorer lets a floor that is too high sink by 0.02 at each start that moves at once). `from` (if
 // not null) gets that map's id. Reads only manifests, not tiles. False when no saved map has floors.

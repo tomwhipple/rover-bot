@@ -318,6 +318,42 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         *why = "cannot write the marker for the next start: " + err;
         return false;
       }
+      std::remove((root_ + "/" + kStartLoadMarker).c_str());  // (the last request wins)
+      return true;
+    }
+    std::vector<std::string> saved_map_names() const override {
+      std::vector<std::string> out;
+      if (keeper_ == nullptr || root_.empty()) return out;
+      for (const auto& m : named_maps(root_, map_wire::kMaxSavedMaps)) out.push_back(m.first);
+      return out;
+    }
+    bool load_map(const char* name, std::string* why, bool* no_such) override {
+      *no_such = false;
+      if (keeper_ == nullptr || root_.empty()) {
+        *why = "this run keeps no saved map (no maps directory)";
+        return false;
+      }
+      std::string id;
+      for (const auto& m : named_maps(root_)) {
+        if (m.first == name) {
+          id = m.second;
+          break;
+        }
+      }
+      if (id.empty()) {
+        *no_such = true;
+        char b[map_wire::kMaxText + 1];
+        std::snprintf(b, sizeof b, "no saved map called '%.80s'", name);
+        *why = b;
+        return false;
+      }
+      const std::string text = id + "\n";
+      std::string err;
+      if (!map_dir_detail::atomic_write(root_ + "/" + kStartLoadMarker, text.data(), text.size(), &err)) {
+        *why = "cannot write the marker for the next start: " + err;
+        return false;
+      }
+      std::remove((root_ + "/" + kStartNewMarker).c_str());  // (the last request wins)
       return true;
     }
     std::uint64_t saved_revision() const override { return keeper_ != nullptr ? keeper_->saved_revision() : 0; }

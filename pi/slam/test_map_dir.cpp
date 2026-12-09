@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
@@ -502,9 +503,48 @@ void floors_and_layers() {
   remove_map(root, "map-new");
 }
 
+// The names a LOAD_MAP can use (named_maps): newest saved first, a map never named left out, of two with one name only the newer.
+void names_for_loading() {
+  const std::string root = temp_root();
+  const auto make = [&](const char* id, std::int64_t wall, const char* name) {
+    MapDir md(root, id);
+    std::uint64_t next = 0;
+    md.open(&next);
+    TileGrid g(0.05f, 64);
+    fill_grid(&g, 1);
+    RevisionInfo info;
+    info.seq = next;
+    info.map_revision = g.revision();
+    info.saved_wall_ns = wall;
+    info.cell_m = 0.05f;
+    std::vector<MapStore::TileRef> refs;
+    g.for_each_tile([&](int tx, int ty, const std::int8_t* c) { refs.push_back(MapStore::TileRef{tx, ty, g.tile_revision(tx, ty), c}); });
+    check(md.commit(&info, refs.data(), refs.size()), md.error().c_str());
+    if (name != nullptr) {
+      std::string err;
+      check(map_dir_detail::atomic_write(md.path() + "/name", name, std::strlen(name), &err), err.c_str());
+    }
+  };
+  make("map-a", 1000, "kitchen");
+  make("map-b", 3000, "hall way");
+  make("map-c", 2000, nullptr);
+  make("map-d", 4000, "kitchen");
+  const auto got = named_maps(root);
+  check(got.size() == 2 && got[0].first == "kitchen" && got[0].second == "map-d" && got[1].first == "hall way" && got[1].second == "map-b",
+        "named maps: newest first, unnamed left out, a name once (the newer map)", static_cast<double>(got.size()), 2);
+  check(named_maps(root, 1).size() == 1, "named maps: at most as many as asked");
+  check(saved_map_name(root, "map-c").empty() && saved_map_name(root, "map-b") == "hall way", "a map's name, or none");
+  check(named_maps(root + "/nowhere").empty(), "no maps' directory: none");
+  for (const char* id : {"map-a", "map-b", "map-c", "map-d"}) {
+    std::remove((root + "/" + id + "/name").c_str());
+    remove_map(root, id);
+  }
+}
+
 }  // namespace
 
 int main() {
+  names_for_loading();
   floors_and_layers();
   round_trip_and_fallbacks();
   leftovers_and_pruning();

@@ -175,7 +175,7 @@ struct StatusOut {
   char reply_text[kMaxText + 1] = {0};
   RectIn off_limits[kMaxRects];  // the rectangles in force (all of them, always written)
   std::size_t n_off = 0;
-  char saved_maps[kMaxSavedMaps][kMaxName + 1] = {};  // names a LOAD_MAP can use, newest saved first
+  char saved_maps[kMaxSavedMaps][kMaxName + 1] = {};  // names a LOAD_MAP can use, newest saved first (MapActions::saved_map_names)
   std::size_t n_saved = 0;
 };
 
