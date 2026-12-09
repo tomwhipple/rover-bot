@@ -481,6 +481,8 @@ def main():
     ap.add_argument("--tof-ambient-klux", type=float, default=0.0, metavar="KLUX",
                     help="the ambient light on the time-of-flight sensor (datasheet table 19: dark, or 5 kLux)")
     ap.add_argument("--tof-noise", type=float, default=1.0, metavar="X", help="scale of the time-of-flight sensor's range noise (0: none, and no random detection)")
+    ap.add_argument("--tof-mode", choices=("8x8@15", "8x8@5", "4x4@10"), default="8x8@15",
+                    help="the time-of-flight sensor's resolution and rate: 8x8@15 (the datasheet's), 8x8@5 and 4x4@10 (what the shared IMU bus will probably give)")
     ap.add_argument("--tof-pitch", type=float, default=0.0, metavar="DEG", help="the time-of-flight sensor's mount pitch (up positive): a mount error to study")
     ap.add_argument("--max-catchup", type=float, default=MAX_CATCHUP_S, metavar="S",
                     help="the most the twin's simulated time may fall behind the wall clock (a starved CPU) before "
@@ -649,7 +651,8 @@ def main():
                          dropout_rate=args.gyro_dropouts, gaps=args.gyro_gaps, vibration=args.gyro_vibration) if args.sim_sensors else None
 
     tof = tof_model.TofSampler(model, data, site_id, rover_bid, args.sim_tof,
-                               tof_model.TofParams(ambient_klux=args.tof_ambient_klux, noise_scale=args.tof_noise, pitch_deg=args.tof_pitch),
+                               tof_model.TofParams(ambient_klux=args.tof_ambient_klux, noise_scale=args.tof_noise, pitch_deg=args.tof_pitch,
+                                                    side=int(args.tof_mode[0]), rate_hz=float(args.tof_mode.split("@")[1])),
                                args.seed) if args.sim_tof else None
 
     print(f"READY pty={slave_path} http={port}", flush=True)

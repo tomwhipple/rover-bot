@@ -14,6 +14,7 @@
 
 #include "mapper.hpp"
 #include "tof_geometry.hpp"
+#include "tof_record.hpp"
 #include "tof_world.hpp"
 
 namespace {
@@ -127,6 +128,26 @@ void test_geometry() {
   check(s5 > 3.0 * s7, "one degree of pitch moves the far floor row several times the near one", s5, 3.0 * s7);
   TofRules r;
   check(g.floor_tolerance_m(g.zone(5, 3), r, 0.02) > 2.0 * g.floor_tolerance_m(g.zone(7, 3), r, 0.02), "the tolerance follows the lever");
+}
+
+void test_record() {
+  for (const int side : {8, 4}) {
+    TofFrame f;
+    f.side = static_cast<std::uint8_t>(side);
+    f.boot_ns = 77;
+    for (int k = 0; k < side * side; ++k) {
+      f.range_mm[static_cast<std::size_t>(k)] = static_cast<std::uint16_t>(100 + k);
+      f.sigma_mm[static_cast<std::size_t>(k)] = static_cast<std::uint16_t>(k);
+      f.status[static_cast<std::size_t>(k)] = 5;
+      f.valid[static_cast<std::size_t>(k)] = static_cast<std::uint8_t>(k & 1);
+    }
+    unsigned char buf[kTofRecordMax];
+    const std::size_t n = encode_tof(f, buf);
+    check(n == 8 + static_cast<std::size_t>(side * side) * 6, "the record's size", static_cast<double>(n), 0);
+    TofFrame g;
+    check(decode_tof(77, buf, n, &g) && g.side == side && g.range_mm == f.range_mm && g.valid == f.valid && g.boot_ns == 77, "a record reads back");
+    check(!decode_tof(77, buf, n - 1, &g), "a short record is refused");
+  }
 }
 
 void test_model() {
@@ -255,6 +276,7 @@ void test_drop() {
 
 int main() {
   test_geometry();
+  test_record();
   test_model();
   test_mapper_wall();
   test_floor_rows_paint_no_wall();

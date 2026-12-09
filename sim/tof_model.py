@@ -57,6 +57,8 @@ class TofParams:
     noise_scale: float = 1.0
     detect_edge: float = 0.05
     pitch_deg: float = 0.0       # the mount's pitch (up positive), a mount error to study
+    side: int = SIDE             # 8 (8 x 8) or 4 (4 x 4): the real bus will probably give 8 x 8 at 5 Hz or 4 x 4 at 10 Hz, not 15 Hz (the Pi-side report)
+    rate_hz: float = RATE_HZ     # frames a second (the ranges of table 19 are for 8 x 8 at 15 Hz; the other modes are not in the model: not established)
     floor_rho: float = 0.30
     height_m: float = 0.165      # above the floor (the camera's height on the pan head, docs/2026-12-07-camera-range.md)
 
@@ -122,16 +124,22 @@ def zone_reading(hits: Sequence[Tuple[int, float, float, bool]], par: TofParams,
     return int(round(meas * 1000)), int(round(sd * 1000)), status, 1
 
 
-def pack_record(boot_ns: int, rng_mm: Sequence[int], sigma_mm: Sequence[int], status: Sequence[int], valid: Sequence[int]) -> bytes:
-    n = SIDE * SIDE
-    return (struct.pack("<q", boot_ns) + bytes([SIDE]) + bytes(7) + struct.pack("<%dH" % n, *rng_mm) + struct.pack("<%dH" % n, *sigma_mm)
+RECORD_BYTES = 8 + 8 + SIDE * SIDE * 6
+
+
+def pack_record(boot_ns: int, rng_mm: Sequence[int], sigma_mm: Sequence[int], status: Sequence[int], valid: Sequence[int], side: int = SIDE) -> bytes:
+    """A record is always RECORD_BYTES long; a 4 x 4 frame is the first 8 + 16 * 6 bytes of the payload and the rest zeros."""
+    n = side * side
+    body = (struct.pack("<q", boot_ns) + bytes([side]) + bytes(7) + struct.pack("<%dH" % n, *rng_mm) + struct.pack("<%dH" % n, *sigma_mm)
             + bytes(status) + bytes(valid))
+    return body + bytes(RECORD_BYTES - len(body))
 
 
 def unpack_record(rec: bytes):
     """(boot_ns, range_mm, sigma_mm, status, valid) from a record (the tests)."""
-    n = SIDE * SIDE
-    assert len(rec) == 8 + 8 + n * 6 and rec[8] == SIDE
+    side = rec[8]
+    n = side * side
+    assert len(rec) == RECORD_BYTES and side in (4, 8)
     t = struct.unpack_from("<q", rec, 0)[0]
     r = list(struct.unpack_from("<%dH" % n, rec, 16))
     s = list(struct.unpack_from("<%dH" % n, rec, 16 + 2 * n))
@@ -150,7 +158,7 @@ class TofSampler:
         self.model, self.data, self.site_id, self.body_exclude = model, data, site_id, body_exclude
         self.par = par
         self.rng = random.Random(seed * 104729 + 7)
-        self.dirs = zone_directions(pitch_deg=par.pitch_deg).reshape(-1, 3)
+        self.dirs = zone_directions(side=par.side, pitch_deg=par.pitch_deg).reshape(-1, 3)
         self.f = open(path, "wb", buffering=0)
         self.rho = {}
         self.shiny = {}
@@ -185,7 +193,7 @@ class TofSampler:
         normal = normal.reshape(n, 3)
         per_zone = SUB * SUB
         rng_mm, sig, stat, val = [], [], [], []
-        for z in range(SIDE * SIDE):
+        for z in range(self.par.side * self.par.side):
             hits = []
             for k in range(z * per_zone, (z + 1) * per_zone):
                 gid = int(geomid[k])
@@ -202,13 +210,13 @@ class TofSampler:
             sig.append(s)
             stat.append(st)
             val.append(v)
-        return pack_record(boot_ns, rng_mm, sig, stat, val)
+        return pack_record(boot_ns, rng_mm, sig, stat, val, self.par.side)
 
     def step(self, sim_t: float, boot_ns: int) -> None:
         """One frame when it is due (15 a second of simulated time); boot_ns is the time at the end of the read."""
         if sim_t < self.next_t:
             return
-        self.next_t = sim_t + 1.0 / RATE_HZ if self.next_t == 0.0 else self.next_t + 1.0 / RATE_HZ
+        self.next_t = sim_t + 1.0 / self.par.rate_hz if self.next_t == 0.0 else self.next_t + 1.0 / self.par.rate_hz
         self.f.write(self.frame(boot_ns))
 
     def close(self) -> None:
