@@ -498,6 +498,42 @@ void run_gap(GreyDecoder* dec) {
   check(std::fabs(turn[0] - far[0]) > 0.9, "(the model alone was over the camera's turn by more than a degree)", turn[0] - far[0], 0.9);
 }
 
+// Two flipped bits in the gyro (docs/2026-12-09-heading-drift-source.md). real-gyro-spike is 47 to 54 s of the 2026-12-09 20:55 camera-only Explore: a pivot
+// at -40 to -50 deg/s with two gyro samples that read -1872 and -506 deg/s (inside the sensor's range, so the reader kept them). Integrated they were -22.9
+// degrees of heading in 10 ms each; the camera's far-field turn over the pivot agrees with the true rate. With the despiker the filter's turn over the clip
+// is the camera's within a few degrees; without it, 23 degrees more.
+void run_spike(GreyDecoder* dec) {
+  double turn[2] = {0, 0}, far = 0;
+  std::uint64_t spikes[2] = {0, 0};
+  for (int on = 0; on < 2; ++on) {
+    ReplayOptions opt;
+    opt.decoder = dec;
+    opt.threads = 2;
+    opt.core = core_config_from(rover_conf::defaults());
+    opt.core.gyro_despike = on != 0;
+    VectorSink keep;
+    const ReplayResult r = replay_recording(data_dir() + "/real-gyro-spike", opt, &keep);
+    if (!r.ok || keep.results.size() < 50) {
+      std::fprintf(stderr, "FAIL: replay of real-gyro-spike: %s\n", r.error.c_str());
+      ++failures;
+      return;
+    }
+    spikes[on] = r.report.gyro_spikes;
+    for (std::size_t i = 1; i < keep.results.size(); ++i) {
+      const FrameResult& f = keep.results[i];
+      turn[on] += deg(std::remainder(f.odom.heading - keep.results[i - 1].odom.heading, 2.0 * kPi));
+      if (on != 0 && f.cam.far_valid) far += deg(f.cam.far_turn_rad);  // (printed, for the record)
+    }
+  }
+  std::printf("real-gyro-spike: filter turn %+.1f deg with the despiker (%llu dropped), %+.1f without (%llu); the camera's far field %+.1f\n", turn[1],
+              static_cast<unsigned long long>(spikes[1]), turn[0], static_cast<unsigned long long>(spikes[0]), far);
+  check(spikes[1] == 2 && spikes[0] == 0, "both flipped samples are dropped, and none when the despiker is off", static_cast<double>(spikes[1]), 2);
+  check(std::fabs((turn[0] - turn[1]) + 22.9) < 2.0, "without it the heading takes 22.9 degrees from them, within 2", turn[0] - turn[1], -22.9);
+  // (the clip's -110.6 degrees: the gyro's integral over it without the two samples, bias-corrected, is -110.6 too; the camera's far field, which also
+  // sees the head, reads more)
+  check(std::fabs(turn[1] + 110.6) < 2.0, "with it the filter's turn over the clip is the gyro's, -110.6 degrees within 2", turn[1], -110.6);
+}
+
 int main() {
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
   TjDecoder dec;
@@ -539,6 +575,7 @@ int main() {
   run_tape(&dec);
   run_heading(&dec);
   run_gap(&dec);
+  run_spike(&dec);
   run_x_a(dec);
   run_imu_witness(dec);
   std::puts("the shipped defaults (slam_cam_mount = pan, the camera on its tilted pan axis):");

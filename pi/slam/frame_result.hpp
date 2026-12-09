@@ -140,6 +140,7 @@ struct CoreConfig {
   double gyro_sign = 1.0;               // multiplies the gyro's z rate; the right sign is read off a floor turn
   double pan_sign = 1.0;                // multiplies the pan angle's change: a positive pan is a turn to the left when +1
   std::int64_t gyro_gap_ns = 50000000;  // no integration across a gap longer than this between gyro samples
+  bool gyro_despike = true;             // a gyro sample that jumps by more than a body can (a flipped bit on the bus) is dropped (gyro_despike.hpp); false = before 2026-12-09
   std::int64_t pan_lag_ns = 0;          // the image shows a pan angle this long after State reported it: the image at
                                         // time t is paired with the pan State gave at t - pan_lag (measured on a pan sweep)
   std::int64_t result_wait_ns = 60000000;  // a result is given up on waiting for the next State after this

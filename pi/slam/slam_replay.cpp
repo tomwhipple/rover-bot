@@ -43,6 +43,7 @@ const char* const kUsage =
     "pi/slam/odom_csv.hpp) and a summary (--summary, default stdout).\n"
     "  --conf FILE     settings in the format of /etc/rover.conf (default: ROVER_CONF, else /etc/rover.conf)\n"
     "  --threads N     OpenCV's threads (default slam_cv_threads, 2); the results do not depend on it\n"
+    "  --no-despike    keep the gyro samples that jump by more than a body can (the filter before 2026-12-09; gyro_despike.hpp)\n"
     "  --time          add the stage times (microseconds) to the CSV and the cost to the summary\n"
     "  --from S --to S replay only this part, seconds from the recording's first item\n"
     "  --set KEY=VALUE a setting of /etc/rover.conf for this run (e.g. slam_pan_lag_ms=40, slam_gyro_sign=-1); may repeat\n"
@@ -269,6 +270,7 @@ int main(int argc, char** argv) {
   int floor_every = 1;
   std::vector<std::string> map_params, station_params, floor_params, odom_params;
   bool timing = false;
+  bool despike = true;
   rover::slam::FrontEndParams front;
   std::vector<std::pair<std::string, std::string>> overrides;
   int threads = -1;
@@ -277,7 +279,9 @@ int main(int argc, char** argv) {
     const std::string_view a = argv[i];
     const auto val = [&]() -> const char* { return i + 1 < argc ? argv[++i] : nullptr; };
     const char* v = nullptr;
-    if (a == "--time") {
+    if (a == "--no-despike") {
+      despike = false;
+    } else if (a == "--time") {
       timing = true;
     } else if (a == "--csv" || a == "--odom" || a == "--summary" || a == "--conf" || a == "--decoder") {
       v = val();
@@ -397,6 +401,7 @@ int main(int argc, char** argv) {
 
   ReplayOptions opt;
   opt.core = core_config_from(conf);
+  opt.core.gyro_despike = despike;
   for (const std::string& kv : odom_params) set_odom_param(&opt.core.odom, kv);  // (validated above)
   opt.front = front;
   opt.threads = threads >= 0 ? threads : std::stoi(conf.at("slam_cv_threads"));
