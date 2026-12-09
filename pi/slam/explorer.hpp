@@ -349,6 +349,8 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
 struct ExploreStats {
   std::uint64_t plans = 0, legs = 0, legs_done = 0, stations = 0, stucks = 0, range_stops = 0, map_abandons = 0,
                 lost_stops = 0, pivot_stalls = 0, no_progress = 0, intents = 0, creep_ticks = 0, frame_changes = 0, frame_replans = 0;
+  std::uint64_t off_limits_sets = 0;      // new off-limits lists the console set during the run (set_off_limits)
+  std::uint64_t off_limits_abandons = 0;  // ... after which the leg being turned to or driven met one and was abandoned
   std::uint64_t revisit_trips = 0;    // trips to an earlier place because the pose was UNCERTAIN (the revisit rule)
   std::uint64_t revisit_arrivals = 0; // ... that arrived and swept
   std::uint64_t revisit_cleared = 0;  // ... after which the pose was no longer UNCERTAIN
@@ -403,6 +405,20 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
   // The map's surface and stuck layers (mapper.hpp), read by the planner as a soft cost (grid_planner.hpp). Null: no cost.
   void set_layers(const TileGrid* surface, const TileGrid* stuck) { planner_->set_layers(surface, stuck); }
+  // The off-limits rectangles the console set while the run is on (MapCommand SET_OFF_LIMITS, explore_service.hpp), on the thread that
+  // ticks: in force from now. The planner reads the list at its next plan (it holds a pointer to cfg_'s), the corridor check at its
+  // next look. A leg being turned to or driven whose rest comes within the body's radius of a rectangle is abandoned at once (stop,
+  // sweep, plan), as one the map changed under is (a rover that is that near one already: the next plan is the planner's way out).
+  void set_off_limits(std::int64_t now, const OffLimits& list) {
+    cfg_.off_limits = list;
+    inside_noted_ = false;
+    ++stats_.off_limits_sets;
+    const bool on_leg = phase_ == Phase::kDrive || (phase_ == Phase::kTurn && after_ == After::kDrive);
+    if (!on_leg || !cfg_.off_limits.segment_near(pose_.x, pose_.y, leg_.x, leg_.y, cfg_.plan.body_radius_m)) return;
+    ++stats_.off_limits_abandons;
+    note("explore: the off-limits rectangles changed and the leg meets one: abandoned");
+    abandon_leg(now);
+  }
 
   void set_clock(ClockFn c) { clock_ = c; }
 

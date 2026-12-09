@@ -1,6 +1,7 @@
 // Host test of the explore service (pi/slam/explore_service.hpp): idle until the console asks, what it refuses and why, a run through the
 // control rules (a person's TAKE ends it and it does not resume, a stop request ends it and releases), save and new map, --explore
 // starting at once, and the status it publishes. Scripted bus messages and simulated time; no zenoh, protobuf or OpenCV.
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -45,6 +46,12 @@ struct FakeActions : MapActions {
   }
   std::uint64_t saved_revision() const override { return rev; }
   const char* map_name() const override { return last_name.c_str(); }
+  int off_sets = 0;
+  OffLimits off;
+  void set_off_limits(const OffLimits& l) override {
+    ++off_sets;
+    off = l;
+  }
 };
 
 struct Counts {
@@ -137,6 +144,23 @@ struct Rig {
     }
     w.string_field(6, name, std::strlen(name));
     put(kEvMapCommand, b, w.size());
+  }
+  // MAP_COMMAND_SET_OFF_LIMITS with these rectangles (min_x, min_y, max_x, max_y each).
+  void set_off_limits(const std::vector<mw::RectIn>& rs) {
+    std::vector<unsigned char> b(64 + 24 * rs.size());
+    pb_out::Writer w(b.data(), b.size());
+    w.varint_field(3, ++next_id);
+    w.varint_field(4, mw::kCmdSetOffLimits);
+    for (const mw::RectIn& q : rs) {
+      const std::size_t m = w.begin(7);
+      w.float_field(1, q.min_x);
+      w.float_field(2, q.min_y);
+      w.float_field(3, q.max_x);
+      w.float_field(4, q.max_y);
+      w.end(m);
+    }
+    check(w.size() > 0 && w.size() <= sizeof(BusMsg::data), "the command fits a bus message");
+    put(kEvMapCommand, b.data(), w.size());
   }
   void drain() {
     while (ExploreOut* o = svc->out().front()) {
@@ -536,6 +560,69 @@ void test_the_observer_is_told() {
 
 }  // namespace
 
+void test_off_limits() {
+  {  // the configured list is the one in force at the start, and the status says it
+    Rig r;
+    r.parts.config.off_limits.add(1, 1, 1.5, 2);
+    r.svc.reset(new ExploreService(r.parts));
+    r.svc->set_actions(&r.actions);
+    r.run(0.1);
+    check(r.st().n_off == 1 && r.st().off_limits[0].min_x == 1.0f && r.st().off_limits[0].max_y == 2.0f, "the configured list in the status");
+  }
+  Rig r;
+  r.run(0.1);
+  check(r.st().n_off == 0, "none configured: none in the status");
+  const int st0 = r.n.status;
+  r.set_off_limits({{1.0f, -0.5f, 2.0f, 0.5f}, {-1.30004f, 0.2f, -1.0f, 0.6f}});
+  r.run(0.1);
+  check(r.st().reply_accepted && r.st().reply_kind == mw::kCmdSetOffLimits && !std::strcmp(r.st().reply_text, "2 off-limits rectangles in force"),
+        "a set of two: accepted");
+  check(r.st().n_off == 2 && r.st().off_limits[1].min_x == -1.3f && r.st().off_limits[0].max_x == 2.0f, "the status holds them (rounded to 0.1 mm)");
+  check(r.actions.off_sets == 1 && r.actions.off.size() == 2, "the map's keeping is told");
+  check(r.n.status > st0, "a status at once");
+  const auto refused = [&](const std::vector<mw::RectIn>& rs, const char* text) {
+    r.set_off_limits(rs);
+    r.run(0.1);
+    char b[200];
+    std::snprintf(b, sizeof b, "refused with '%s' (got '%s')", text, r.st().reply_text);
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefBadOffLimits && !std::strcmp(r.st().reply_text, text), b);
+    check(r.st().n_off == 2 && r.actions.off_sets == 1, "a refused set changes nothing");
+  };
+  refused({{0, 0, 1, 1}, {0, 0, 0.01f, 1}}, "rectangle 2: a side is shorter than 0.02 m");
+  refused({{0, 0, 1, 1}, {0, 0, 1, 1}, {0, 0, 0.0199f, 1}}, "rectangle 3: a side is shorter than 0.02 m");
+  refused({{std::nanf(""), 0, 1, 1}}, "rectangle 1: a coordinate is not a finite number");
+  refused({{0, 0, 1, INFINITY}}, "rectangle 1: a coordinate is not a finite number");
+  refused({{0, 0, 1000.5f, 1}}, "rectangle 1: a coordinate is farther than 1000 m");
+  refused({{2, 0, 1, 1}}, "rectangle 1: a minimum is above its maximum");
+  std::vector<mw::RectIn> many(65, mw::RectIn{0, 0, 1, 1});
+  refused(many, "more than 64 rectangles");
+  many.resize(64);
+  r.set_off_limits(many);
+  r.run(0.1);
+  check(r.st().reply_accepted && r.st().n_off == 64 && r.actions.off.size() == 64, "64 rectangles: accepted");
+  r.set_off_limits({{0, 0, 0.02f, 0.02f}});
+  r.run(0.1);
+  check(r.st().reply_accepted && r.st().n_off == 1, "a side of exactly 0.02 m: accepted");
+  r.set_off_limits({});
+  r.run(0.1);
+  check(r.st().reply_accepted && !std::strcmp(r.st().reply_text, "no off-limits rectangles") && r.st().n_off == 0 && r.actions.off.size() == 0,
+        "the empty list: none");
+
+  // during a run: the explorer takes the list at once (its own thread is the service's)
+  Rig x;
+  ready(x);
+  x.command(mw::kCmdExplore);
+  x.run(0.2);
+  x.grant();
+  x.run(1.0);
+  check(x.st().state == mw::kStateExploring, "a run is on");
+  x.set_off_limits({{2.0f, 2.0f, 2.5f, 2.5f}});
+  x.run(0.1);
+  check(x.st().reply_accepted && std::strstr(x.st().reply_text, "for this run too") != nullptr && x.st().n_off == 1, "accepted during a run");
+  check(x.svc->explorer() != nullptr && x.svc->explorer()->stats().off_limits_sets == 1, "the run's explorer has it");
+  check(x.st().state == mw::kStateExploring, "the run goes on");
+}
+
 int main() {
   test_the_observer_is_told();
   test_idle_and_heartbeat();
@@ -546,6 +633,7 @@ int main() {
   test_save_and_new_map();
   test_a_request_acts_once();
   test_start_now();
+  test_off_limits();
   if (failures == 0) std::printf("test_explore_service: ok\n");
   return failures == 0 ? 0 : 1;
 }

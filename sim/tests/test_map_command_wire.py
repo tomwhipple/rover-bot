@@ -6,7 +6,9 @@ states (idle, exploring with limits, ended, refused, a save answered, every stri
 the library builds from the same fields, and be the library's own deterministic bytes. `--decode` runs the other way: MapCommand
 messages the library serialised go to the C++ reader, which must say what they hold.
 
-Needs the robo-control that has MapCommand and MapStatus (ROBO_CONTROL_DIR: robo-control's pull request for #98).
+Needs the robo-control that has MapCommand and MapStatus (ROBO_CONTROL_DIR: robo-control's pull request for #98). The fields added for
+off-limits rectangles and loading a saved map (MapRect, MapCommand.off_limits, MapStatus.off_limits and saved_maps) are checked when its
+schema has MapRect, and those tests are skipped, saying so, when it does not.
 """
 import os
 import pathlib
@@ -18,6 +20,10 @@ import robo_v1_pb2 as pb
 
 if not hasattr(pb, "MapStatus"):
     pytest.skip("robo-control without MapStatus/MapCommand (robo-control #98): ROBO_CONTROL_DIR must have its pull request", allow_module_level=True)
+
+HAS_RECT = hasattr(pb, "MapRect")
+needs_rect = pytest.mark.skipif(not HAS_RECT, reason="robo-control without MapRect (off-limits rectangles and saved maps in MapCommand and "
+                                "MapStatus, robo-control#98): ROBO_CONTROL_DIR must have that schema")
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -41,22 +47,30 @@ def f(tok):
     return float.fromhex(tok)
 
 
+def status_of(r):
+    """The MapStatus the library builds from the first 28 fields of an st or sx line."""
+    (_, map_id, name, saved, state, act, end, end_text, refusal, fk, fl, t, path, has_box, minx, miny, maxx, maxy, tl, cap,
+     reply_to, rkind, racc, rref, rtext, seq, time_ns, synced) = r[:28]
+    want = pb.MapStatus(
+        header=pb.Header(source_time_ns=int(time_ns), synced=bool(int(synced)), seq=int(seq)),
+        map_id=s(map_id)[:64], map_name=s(name)[:256], saved_revision=int(saved), explore_state=int(state), activity=int(act),
+        end_reason=int(end), end_text=s(end_text)[:120], refusal=int(refusal), frontiers_known=bool(int(fk)),
+        frontiers_left=int(fl), explore_time_s=f(t), path_m=f(path),
+        limits=pb.ExploreLimits(has_box=bool(int(has_box)), box_min_x_m=f(minx), box_min_y_m=f(miny), box_max_x_m=f(maxx),
+                                box_max_y_m=f(maxy), time_limit_s=f(tl), speed_cap_mps=f(cap)),
+        reply_to=int(reply_to), reply_kind=int(rkind), reply_accepted=bool(int(racc)), reply_refusal=int(rref),
+        reply_text=s(rtext)[:120])
+    want.limits.SetInParent()                                   # the C++ side always writes the limits in force
+    return want
+
+
 def test_cpp_status_bytes_are_the_librarys(emitted):
-    assert len(emitted) >= 6
-    for r in emitted:
-        assert r[0] == "st" and len(r) == 29, r
-        (_, map_id, name, saved, state, act, end, end_text, refusal, fk, fl, t, path, has_box, minx, miny, maxx, maxy, tl, cap,
-         reply_to, rkind, racc, rref, rtext, seq, time_ns, synced, hexb) = r
-        want = pb.MapStatus(
-            header=pb.Header(source_time_ns=int(time_ns), synced=bool(int(synced)), seq=int(seq)),
-            map_id=s(map_id)[:64], map_name=s(name)[:256], saved_revision=int(saved), explore_state=int(state), activity=int(act),
-            end_reason=int(end), end_text=s(end_text)[:120], refusal=int(refusal), frontiers_known=bool(int(fk)),
-            frontiers_left=int(fl), explore_time_s=f(t), path_m=f(path),
-            limits=pb.ExploreLimits(has_box=bool(int(has_box)), box_min_x_m=f(minx), box_min_y_m=f(miny), box_max_x_m=f(maxx),
-                                    box_max_y_m=f(maxy), time_limit_s=f(tl), speed_cap_mps=f(cap)),
-            reply_to=int(reply_to), reply_kind=int(rkind), reply_accepted=bool(int(racc)), reply_refusal=int(rref),
-            reply_text=s(rtext)[:120])
-        want.limits.SetInParent()                                   # the C++ side always writes the limits in force
+    rows = [r for r in emitted if r[0] == "st"]
+    assert len(rows) >= 6
+    for r in rows:
+        assert len(r) == 29, r
+        hexb = r[-1]
+        want = status_of(r)
         got = pb.MapStatus()
         got.ParseFromString(bytes.fromhex(hexb))
         assert got == want, "C++ bytes decode to a different message: %s" % " ".join(r[:-1])
@@ -97,3 +111,67 @@ def test_cpp_reads_what_the_library_writes():
         assert got_name == raw[:256]
         assert r[13] == ("1" if len(raw) > 256 else "0")
         assert (b"" if r[12] == "-" else bytes.fromhex(r[12])) == c.requester.encode()
+
+
+def rects(tok):
+    """(min_x, min_y, max_x, max_y) tuples from the comma-joined hex floats ("-": none)."""
+    if tok == "-":
+        return []
+    v = [f(x) for x in tok.split(",")]
+    assert len(v) % 4 == 0
+    return [tuple(v[i:i + 4]) for i in range(0, len(v), 4)]
+
+
+@needs_rect
+def test_cpp_status_lists_are_the_librarys(emitted):
+    """MapStatus.off_limits (20) and saved_maps (21): the C++ bytes are the library's, the largest status included."""
+    rows = [r for r in emitted if r[0] == "sx"]
+    assert len(rows) >= 3
+    for r in rows:
+        assert len(r) == 33, r
+        n_off, rect_tok, n_saved, names_tok, hexb = r[28:]
+        want = status_of(r)
+        for q in rects(rect_tok):
+            want.off_limits.add(min_x_m=q[0], min_y_m=q[1], max_x_m=q[2], max_y_m=q[3])
+        names = [] if names_tok == "-" else [bytes.fromhex(n).decode() for n in names_tok.split(",")]
+        want.saved_maps.extend(names)
+        assert len(want.off_limits) == int(n_off) and len(want.saved_maps) == int(n_saved)
+        got = pb.MapStatus()
+        got.ParseFromString(bytes.fromhex(hexb))
+        assert got == want, "C++ bytes decode to a different message: %s" % " ".join(r[:-1])
+        assert bytes.fromhex(hexb) == want.SerializeToString(deterministic=True), "C++ bytes differ from the library's: %s" % " ".join(r[:-1])
+    assert max(int(r[28]) for r in rows) == 64 and max(int(r[30]) for r in rows) == 16  # the largest status was among them
+
+
+def rect_commands():
+    R = pb.MapRect if HAS_RECT else None
+    return [
+        pb.MapCommand(request_id=20, kind=pb.MAP_COMMAND_SET_OFF_LIMITS),  # the empty list: none
+        pb.MapCommand(request_id=21, kind=pb.MAP_COMMAND_SET_OFF_LIMITS,
+                      off_limits=[R(min_x_m=0.5, min_y_m=-1.25, max_x_m=1.5, max_y_m=0.0), R(min_x_m=-3, min_y_m=2, max_x_m=-2.98, max_y_m=2.5)]),
+        pb.MapCommand(request_id=22, kind=pb.MAP_COMMAND_SET_OFF_LIMITS,
+                      off_limits=[R(min_x_m=i, min_y_m=0, max_x_m=i + 0.5, max_y_m=1) for i in range(64)]),
+        pb.MapCommand(request_id=23, kind=pb.MAP_COMMAND_SET_OFF_LIMITS,
+                      off_limits=[R(min_x_m=i, min_y_m=0, max_x_m=i + 0.5, max_y_m=1) for i in range(65)]),
+        pb.MapCommand(request_id=24, kind=pb.MAP_COMMAND_LOAD_MAP, name="kitchen"),
+    ]
+
+
+@needs_rect
+def test_cpp_reads_rectangles_the_library_writes():
+    """MapCommand.off_limits (7): every rectangle read as sent, 64 at most kept, more flagged; LOAD_MAP's name."""
+    if not BIN.exists():
+        pytest.fail("%s is not built: make build/test/test_map_command_wire (make sim-test does)" % BIN)
+    cmds = rect_commands()
+    inp = "".join(c.SerializeToString().hex() + "\n" for c in cmds)
+    out = subprocess.run([str(BIN), "--decode"], input=inp, check=True, capture_output=True, text=True, timeout=60).stdout
+    rows = [line.split() for line in out.splitlines() if line.strip()]
+    assert len(rows) == len(cmds)
+    for c, r in zip(cmds, rows):
+        assert r[0] == "cmd" and r[1] == "1" and len(r) == 17, r
+        assert int(r[2]) == c.request_id and int(r[3]) == c.kind
+        sent = [(q.min_x_m, q.min_y_m, q.max_x_m, q.max_y_m) for q in c.off_limits]
+        assert int(r[14]) == min(len(sent), 64)
+        assert r[15] == ("1" if len(sent) > 64 else "0")
+        assert rects(r[16]) == sent[:64]                          # floats both ways: exact
+        assert (b"" if r[11] == "-" else bytes.fromhex(r[11])) == c.name.encode()
