@@ -191,7 +191,9 @@ inline TofRangeIn tof_corridor(const TofFrameRead& r, const TofGeometry& g, cons
 template <class Fn>
 inline void tof_wedge(double sx, double sy, double c0, double s0, double d0, double d1, double tan_half, double min_half, double cell, Fn&& fn) {
   constexpr double kSeg = 0.5;
-  for (double a = d0; a < d1; a += kSeg) {
+  const int n_seg = static_cast<int>(std::ceil((d1 - d0) / kSeg - 1e-9));
+  for (int s = 0; s < n_seg; ++s) {
+    const double a = d0 + s * kSeg;
     const double b = std::min(a + kSeg, d1);
     const double wa = a * tan_half + min_half, wb = b * tan_half + min_half;
     const double w = std::max(wa, wb);
