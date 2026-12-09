@@ -72,6 +72,14 @@ def test_record_round_trips():
     assert t == 12345 and r2 == r and s2 == [x + 1 for x in r] and st == [5] * 64 and v == [1] * 64
 
 
+def test_4x4_record_is_padded_and_round_trips():
+    r = list(range(16))
+    rec = tof_model.pack_record(9, r, r, [5] * 16, [1] * 16, side=4)
+    assert len(rec) == tof_model.RECORD_BYTES and rec[8] == 4
+    t, r2, s2, st, v = tof_model.unpack_record(rec)
+    assert t == 9 and r2 == r and st == [5] * 16
+
+
 def test_sampler_on_the_lab_world():
     mujoco = pytest.importorskip("mujoco")
     model = mujoco.MjModel.from_xml_path(str(SIM / "worlds" / "lab_2026_12_07.xml"))

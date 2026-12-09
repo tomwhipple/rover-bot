@@ -36,7 +36,7 @@ struct TofStopConfig {
   double drop_stop_m = 0.50;      // a drop in the corridor: stop when nearer than this plus the run-on
   double lead_s = 0.5;            // the run-on, in seconds of travel at the speed it really drives (camera_stop.hpp's)
   double sensor_ahead_m = 0.135;  // the sensor ahead of the axle (the head 0.08 m, the sensor 0.055 m on it)
-  double fresh_s = 0.3;           // a frame older than this says nothing (the sensor's frames come every 67 ms)
+  double fresh_s = 0.5;           // a frame older than this says nothing (frames come every 67 ms at 15 Hz, 100 ms at 10, 200 ms at 5)
   double corroborate_m = 0.20;    // the sensor's return counts as the camera's foot when it is no farther than the foot plus this (the foot's
                                   // own error inside 1 m is 0.10 m; a cable laid within 0.2 m of a wall is hidden by it: not established)
   int stop_frames = 2;            // frames in a row that must say stop

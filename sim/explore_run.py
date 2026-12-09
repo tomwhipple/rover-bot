@@ -718,6 +718,9 @@ def named_runs():
     # the VL53L8CX time-of-flight sensor beside the camera (#143, docs/2026-12-09-tof-slam-side.md): the same run, the sonar gone, the sensor's
     # frames from the twin (sim/tof_model.py) and roverslam on --range-sensor tof
     runs["lab_tof"] = dict(runs["lab_norange"], tof=True)
+    # the modes the shared IMU bus will probably give (the Pi-side report): 8 x 8 at 5 Hz, and 4 x 4 at 10 Hz as the fallback
+    runs["lab_tof_8x8_5hz"] = dict(runs["lab_tof"], twin_extra=tuple(runs["lab_tof"]["twin_extra"]) + ("--tof-mode", "8x8@5"))
+    runs["lab_tof_4x4_10hz"] = dict(runs["lab_tof"], twin_extra=tuple(runs["lab_tof"]["twin_extra"]) + ("--tof-mode", "4x4@10"))
     # the targeted push: the same with a soft panel across the room 1.2 m from the start (the sonar never answers it)
     runs["lab_panel"] = dict(runs["lab_rehearsal"], world="lab_2026_12_07_panel", sim_limit_s=150.0)
     runs["mismatch"] = dict(world="doorway", start=STARTS["east"], mismatch=0.08)

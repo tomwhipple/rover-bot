@@ -869,7 +869,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       std::int64_t t_ns;
       std::memcpy(&t_ns, rec, 8);
       TofFrame fr;
-      if (decode_tof(t_ns, rec + 8, kRec - 8, &fr)) push_tof(fr);
+      const std::size_t side = rec[8];  // a 4 x 4 frame is the first 8 + 96 bytes of the payload, the rest zeros
+      if (decode_tof(t_ns, rec + 8, 8 + side * side * 6, &fr)) push_tof(fr);
     }
     std::fclose(f);
   }
