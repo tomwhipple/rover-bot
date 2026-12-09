@@ -157,6 +157,9 @@ inline KeyValues summary_pairs(const Summary& s, double duration_s, std::uint64_
     add("odom_slip_frames", num(fe.odom_slip_frames));
     add("odom_vision_lost_events", num(fe.odom_vision_lost_events));
     add("odom_resets", num(fe.odom_resets));
+    add("odom_gap_frames_camera", num(fe.odom_gap_frames[0]));
+    add("odom_gap_frames_gyro_rate", num(fe.odom_gap_frames[1]));
+    add("odom_gap_frames_model", num(fe.odom_gap_frames[2]));
   }
   // The pose message on the bus (pose_publisher.hpp): what the bus thread did with the filter's results.
   add("pose_published_on_bus", s.pose_on ? "yes" : "no");

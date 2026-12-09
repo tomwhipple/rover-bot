@@ -325,6 +325,10 @@ struct OdomConfig {
   int slip_min_inliers = 20;         // and the fit good by its own numbers (0 = any fit that passed the filter's own gate)
   bool gyro_first = true;            // the gyro carries the heading (see "THE GYRO FIRST" above)
   bool gyro_first_fuse = true;       // and the camera's turns still go into w (above)
+  bool gap_witness = true;           // in a gyro gap the heading advances by the best witness (the camera's far-field turn, else the gyro's last rate, else the model)
+  double gap_far_scale = 0.94;       // the far field reads 1.03 to 1.10 (mean 1.06) of the gyro's turn in the 7 real pivots round the 2026-12-09 gaps: its turn is scaled back
+  double gap_max_s = 0.5;            // a gyro gap is the gyro away for up to this long after it delivered (the hub's restarts: 0.27 to 0.33 s, every one of the 17 on 2026-12-09); longer: the model, as before (the camera's per-frame noise adds up over a longer stretch)
+  double gap_rate_hold_s = 0.0;     // the gyro's last rate is held this long into a gap where the camera has no turn (off: on the twin's rehearsal plant it ran the gaps' mean heading error from 6.3 to 8.0 degrees, and on the real gaps it was no nearer the camera than the model: see the doc)
   bool gain_turn_diff_only = true;   // a turn measurement (the gyro's, the camera's) teaches the gains' DIFFERENCE only, never their common part (the speed's scale)
   bool gain_rules = true;          // false: the filter as it was before (the gains learn in any frame, any size of step, inside gain_min..gain_max)
   double lost_pos_sigma_m = 1.0, lost_heading_sigma_rad = 0.5;                  // the hard limit: LOST
@@ -419,6 +423,7 @@ struct OdomOut {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double far_dev_rad = 0, floor_dev_rad = 0;
   bool far_dev_valid = false, floor_dev_valid = false;
   bool gyro_heading = false;  // the heading advanced by the gyro's turn on this frame
+  int gap_source = 0;         // no gyro this frame (body moving): the heading advanced by 1 the camera's far-field turn, 2 the gyro's last rate, 3 the motor model; 0 not a gap frame
   double imu_rms = 0;       // OdomIn::imu_rms when it was valid (else 0)
   double imu_quiet_s = 0;   // how long the IMU's band has been quiet with the wheels driven (the witness's count)
   std::uint32_t flags = 0, events = 0, used = 0, gated = 0;
@@ -509,6 +514,13 @@ class OdometryFilter {
     gturn_ = in.gyro_valid ? in.gyro_turn_rad : 0.0;
     far_dev_valid_ = floor_dev_valid_ = false;
     far_dev_ = floor_dev_ = 0;
+    far_gap_ok_ = false;
+    far_gap_turn_ = 0;
+    // A gap is the gyro going away after it was delivering (the hub's restarts: 0.3 s); a rover without a gyro is not in one, and keeps the model.
+    if (!in.gyro_valid) since_gyro_s_ += dt;
+    else since_gyro_s_ = 0;
+    gap_frame_ = !in.gyro_valid && since_gyro_s_ <= cfg_.gap_max_s;
+    if (in.gyro_valid) held_rate_ = still_ || dt <= 1e-4 ? 0.0 : (in.gyro_turn_rad - x_[kBias] * dt) / dt;  // the rate the gyro last carried a moving body at (held into a gap)
     // "Nearly still": the front end's still flag flickers at the noise floor when the body is held (sub-mm
     // fits); a fit of under stuck_floor_speed, turning less than stuck_floor_turn, counts for the stuck test.
     // While the head pans, the floor fit (taken out of the head's turn, camera_updates) is a body measurement
@@ -1002,6 +1014,11 @@ class OdometryFilter {
       const double r = sq(cfg_.far_sigma) + sq(cfg_.far_parallax_per_m * std::fabs(s_pred)) +
                        sq(cfg_.far_turn_rel * turn_mag) + 0.25 * dt * dt * pw_prev_ + pan_var;
       bool ok;
+      if (!in.gyro_valid && std::fabs(in.far_turn_rad - pc) < 0.5) {  // no gyro: the far field's turn is the heading's witness (integrate_pose)
+        far_gap_ok_ = true;
+        far_gap_turn_ = in.far_turn_rad - pc;
+        far_gap_var_ = r - 0.25 * dt * dt * pw_prev_;  // its own noise, without the model's
+      }
       if (gyro_heading_) {
         const bool agrees = turn_check(in.far_turn_rad - pc, r, &far_dev_, &far_dev_valid_);
         ok = cfg_.gyro_first_fuse ? update(h, in.far_turn_rad - pc - pred, r, 3, true, false) : agrees;
@@ -1140,7 +1157,25 @@ class OdometryFilter {
     const double s = vbar * dt;
     // The gyro first: the heading advances by what the gyro measured (less its bias), not by the filter's turning rate.
     const bool gh = gyro_heading_ && !still_;
-    const double dth = gh ? gturn_ - x_[kBias] * dt : wbar * dt;
+    double dth = gh ? gturn_ - x_[kBias] * dt : wbar * dt;
+    // A gyro gap with the body moving (the hub restarts: 0.3 s, inside a pivot 20 degrees): the heading takes the best witness there is, not the
+    // motor model's pivot rate (which ran 2 to 20 degrees a gap past what the camera saw: docs/2026-12-09-heading-across-gyro-gaps.md).
+    gap_source_ = 0;
+    double gap_var = 0;
+    if (cfg_.gap_witness && cfg_.gyro_first && !gh && !still_ && gap_frame_) {
+      if (far_gap_ok_) {
+        dth = cfg_.gap_far_scale * far_gap_turn_;
+        gap_source_ = 1;
+        gap_var = far_gap_var_;
+      } else if (since_gyro_s_ <= cfg_.gap_rate_hold_s && held_rate_ * wbar >= 0) {
+        const double hold = held_rate_ * dt;
+        if (std::fabs(hold) < std::fabs(dth)) dth = hold;  // never faster than the gyro was
+        gap_source_ = 2;
+        gap_var = sq(0.3 * dth);
+      } else {
+        gap_source_ = 3;
+      }
+    }
     const double thm = x_[kTh] + 0.5 * dth;
     const double c = std::cos(thm), sn = std::sin(thm);
     x_[kX] += s * c;
@@ -1156,6 +1191,7 @@ class OdometryFilter {
     f[kY][kV] = half * sn;
     f[kY][kW] = s * c * 0.25 * dt * (half > 0 ? 1.0 : 0.0);
     f[kTh][kW] = half;
+    if (gap_source_ == 1 || gap_source_ == 2) f[kX][kW] = f[kY][kW] = f[kTh][kW] = 0.0;  // the heading is the witness's, not w
     if (gh) {  // the heading depends on the gyro and its bias, not on w
       f[kX][kW] = f[kY][kW] = f[kTh][kW] = 0.0;
       f[kTh][kBias] = -dt;
@@ -1176,6 +1212,7 @@ class OdometryFilter {
         p_[i][j] = p_[j][i] = a;
       }
     if (gh) p_[kTh][kTh] += sq(cfg_.gyro_sigma) + sq(cfg_.gyro_scale_sigma * gturn_);  // what the gyro's own noise adds to the heading
+    if (gap_source_ == 1 || gap_source_ == 2) p_[kTh][kTh] += gap_var;                   // and the witness's in a gap
     // the speed's variance, kept for the next frame's mean of the two speeds
     pv_prev_ = p_[kV][kV];
     pw_prev_ = p_[kW][kW];
@@ -1353,6 +1390,7 @@ class OdometryFilter {
     o->far_dev_valid = far_dev_valid_;
     o->floor_dev_valid = floor_dev_valid_;
     o->gyro_heading = gyro_heading_ && !still_;
+    o->gap_source = gap_source_;
     o->imu_rms = in.imu_valid ? in.imu_rms : 0.0;
     o->imu_quiet_s = imu_quiet_s_;
     o->imu_stuck = imu_stuck_ && (flags_ & kFlagStuck) != 0;
@@ -1376,6 +1414,9 @@ class OdometryFilter {
   // The gyro first (OdomConfig::gyro_first): this frame's state of it.
   bool gyro_heading_ = false, bias_ok_ = true, far_dev_valid_ = false, floor_dev_valid_ = false;
   double gturn_ = 0, far_dev_ = 0, floor_dev_ = 0;
+  bool gap_frame_ = false, far_gap_ok_ = false;                         // a gyro gap (no gyro this frame); the far field's turn is a witness for it
+  double far_gap_turn_ = 0, far_gap_var_ = 0, held_rate_ = 0, since_gyro_s_ = 1e9;  // the witnesses of a gap: the far field's turn and its variance; the gyro's last rate and its age
+  int gap_source_ = 0;
   bool driven_ = false, still_ = false, nearly_still_ = false, fit_still_ = false, hold_ = false, head_moving_ = false, turning_gyro_ = false;
   double drive_s_ = 0;                // how long the wheels have been driven without a break
   double pred_v_ = 0, model_v_ = 0, meas_v_ = 0, ratio_ = 0;

@@ -461,6 +461,43 @@ void run_heading(GreyDecoder* dec) {
   check(std::fabs(a.end_deg - b.end_deg) < 0.5, "without the gyro the heading is what it was before the rule", a.end_deg - b.end_deg, 0);
 }
 
+// A gyro gap inside a pivot (docs/2026-12-09-heading-across-gyro-gaps.md). real-restart-pivot is 217 to 224.5 s of the 2026-12-09 20:49 camera-only Explore:
+// the IMU hub restarted at 221.0 s with the rover pivoting at 74 degrees a second, and the gyro was away for four frames (0.27 s). The camera's far-field
+// turn saw -14.3 degrees over the gap (its scale against the gyro in that pivot, 1.04: the gyro's own bridge, -9.9, is no witness, the pivot ended
+// in the gap); the motor model alone carried -15.6. With the rule the heading takes the camera's turn (scaled by gap_far_scale, 0.94: -13.4) on all four.
+void run_gap(GreyDecoder* dec) {
+  double turn[2] = {0, 0}, far[2] = {0, 0};
+  int frames[2] = {0, 0}, camera[2] = {0, 0};
+  for (int on = 0; on < 2; ++on) {
+    ReplayOptions opt;
+    opt.decoder = dec;
+    opt.threads = 2;
+    opt.core = core_config_from(rover_conf::defaults());
+    opt.core.odom.gap_witness = on != 0;
+    VectorSink keep;
+    const ReplayResult r = replay_recording(data_dir() + "/real-restart-pivot", opt, &keep);
+    if (!r.ok || keep.results.size() < 50) {
+      std::fprintf(stderr, "FAIL: replay of real-restart-pivot: %s\n", r.error.c_str());
+      ++failures;
+      return;
+    }
+    for (std::size_t i = 1; i < keep.results.size(); ++i) {
+      const FrameResult& f = keep.results[i];
+      if (f.gyro_valid || !f.cam.far_valid) continue;  // the gap's frames (the camera tracking on every one)
+      ++frames[on];
+      if (f.odom.gap_source == 1) ++camera[on];
+      turn[on] += deg(std::remainder(f.odom.heading - keep.results[i - 1].odom.heading, 2.0 * kPi));
+      far[on] += deg(f.cam.far_turn_rad);
+    }
+  }
+  std::printf("real-restart-pivot, the gap's turn: filter %+.1f deg with the rule (camera on %d of %d gap frames), %+.1f before; the camera's far field %+.1f\n", turn[1],
+              camera[1], frames[1], turn[0], far[0]);
+  check(frames[1] == 4 && camera[1] == 4, "the gap's four frames take the camera's far-field turn", camera[1], 4);
+  check(camera[0] == 0, "(without the rule none is a witnessed gap frame)", camera[0], 0);
+  check(std::fabs(turn[1] - 0.94 * far[1]) < 0.6, "and the filter turned what the camera saw (scaled), within 0.6 degrees", turn[1], 0.94 * far[1]);
+  check(std::fabs(turn[0] - far[0]) > 0.9, "(the model alone was over the camera's turn by more than a degree)", turn[0] - far[0], 0.9);
+}
+
 int main() {
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
   TjDecoder dec;
@@ -501,6 +538,7 @@ int main() {
   }
   run_tape(&dec);
   run_heading(&dec);
+  run_gap(&dec);
   run_x_a(dec);
   run_imu_witness(dec);
   std::puts("the shipped defaults (slam_cam_mount = pan, the camera on its tilted pan axis):");
