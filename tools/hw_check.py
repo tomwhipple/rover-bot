@@ -31,7 +31,7 @@ from typing import Any
 
 import robo_v1_pb2 as pb
 from check_common import (PAN_LIMIT, PAN_RATE, REPO, Abort, ControllerCheck, Recorder, Rx, actuator, ev_str, ms,
-                          pan_of, sensor)
+                          info_drive_trim, pan_of, sensor, trimmed)
 from robo import bus as busmod
 from robo.controller import Controller
 
@@ -178,8 +178,10 @@ class Check(ControllerCheck):
             r.note("  events: " + ("; ".join(evs) or "none"))
             r.data[f"{linear:+g}"] = {"commanded": cmd, "applied": app, "modes": modes, "flags": flags,
                                       "events": evs}
-            pwm = linear * 150
-            asked = any(abs(c[0] - pwm) < 1 and abs(c[1] - pwm) < 1 for c in cmd)
+            # roverd's drive_trim slows one wheel of what was asked (rover-bot#29)
+            pwm = round(linear * 150)
+            want = trimmed((pwm, pwm), info_drive_trim(self.rec.info.msg if self.rec.info else None))
+            asked = any(abs(c[0] - want[0]) < 1 and abs(c[1] - want[1]) < 1 for c in cmd)
             ok = ok and app == [(0.0, 0.0)] and modes == ["LOW_PACK"] and asked
             if linear < 0:
                 ok = ok and any(e.startswith("FIRMWARE_ERROR: 4") for e in evs)

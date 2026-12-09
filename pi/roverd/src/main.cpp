@@ -4,6 +4,7 @@
 #include <cstring>
 #include <string>
 
+#include "protocol.hpp"
 #include "rover_conf.hpp"
 #include "roverd.hpp"
 
@@ -18,8 +19,10 @@ void usage(FILE* out) {
                  "ROBO_ZENOH_CONNECT and ROBO_ZENOH_SCOUTING. Without ROBO_ZENOH_LISTEN it listens on\n"
                  "tcp/[::]:7447 (a free port if that one is taken).\n"
                  "drive_trim in /etc/rover.conf (tenths of a percent, -300..300) slows the left wheel when positive,\n"
-                 "the right when negative.\n"
-                 "--home names a position channel's home value; the rover has pan (-90..90, default 0).\n");
+                 "the right when negative; left out (or auto): %d on the real rover, 0 with --simulated. It applies\n"
+                 "to every Intent but one whose own_trim channel is 1 (a controller that trims the wheels itself).\n"
+                 "--home names a position channel's home value; the rover has pan (-90..90, default 0).\n",
+                 roverd::ROVER_DRIVE_TRIM);
 }
 
 // "pan=0" -> opts.home_pan; false on anything else.
@@ -92,6 +95,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     // Settings the service reads at start: /etc/rover.conf, or the file $ROVER_CONF names.
-    opts.drive_trim = std::stoi(rover_conf::read("roverd").at("drive_trim"));
+    // drive_trim: a whole number, or "auto" (the key left out): the real rover's value, 0 under --simulated.
+    opts.drive_trim =
+        roverd::resolve_drive_trim(rover_conf::read("roverd").at("drive_trim"), opts.simulated, &opts.drive_trim_why);
     return roverd::run(opts);
 }

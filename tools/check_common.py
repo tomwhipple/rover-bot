@@ -6,6 +6,7 @@ Needs robo-control on PYTHONPATH (its root and build/gen/py); the Makefile sets 
 from __future__ import annotations
 
 import argparse
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -98,6 +99,23 @@ class Recorder:
     def check_safe(self) -> None:
         if self.unsafe is not None:
             raise Abort(self.unsafe)
+
+
+def trimmed(wheels: tuple[int, int], drive_trim: int) -> tuple[int, int]:
+    """roverd's trim (pi/roverd/src/protocol.cpp), which every Intent of these checks gets (rover-bot#29): positive slows the
+    left wheel, negative the right, by |drive_trim| / 1000, rounded to nearest; a nonzero wheel stays nonzero."""
+    t = max(-300, min(300, drive_trim))
+
+    def slow(v: int) -> int:
+        return 0 if v == 0 else int(math.copysign(max(1, (abs(v) * (1000 - abs(t)) * 2 + 1000) // 2000), v))
+
+    left, right = wheels
+    return (slow(left), right) if t > 0 else (left, slow(right)) if t < 0 else (left, right)
+
+
+def info_drive_trim(info: pb.Info | None) -> int:
+    """roverd's drive_trim as its Info reports it in limits (0 when it does not)."""
+    return int(dict(info.limits).get("drive_trim", "0")) if info is not None else 0
 
 
 def actuator(s: pb.State, name: str) -> Any:

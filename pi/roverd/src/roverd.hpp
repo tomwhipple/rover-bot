@@ -13,6 +13,7 @@ struct Options {
     bool simulated = false;
     std::string description_commit;
     int drive_trim = 0;  // tenths of a percent, -300..300: positive slows the left wheel, negative the right
+    std::string drive_trim_why;  // what decided it (resolve_drive_trim), for the start log
     int home_pan = 0;  // the pan, in degrees (0 straight ahead, + left), of the rover's HOME state
 };
 

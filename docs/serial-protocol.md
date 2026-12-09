@@ -64,22 +64,31 @@ down together when either exceeds `pwm_max`), then applies the static trim `driv
 `/etc/rover.conf` and sends the result in `V`; the `commanded` values it publishes for `left_wheel`
 and `right_wheel` are the trimmed ones.
 
-- `drive_trim` is a whole number in tenths of a percent, -300..300, default 0 (a missing key is 0).
+- `drive_trim` is a whole number in tenths of a percent, -300..300, or `auto`. `auto`, which a missing
+  key means, is 150 on the real rover (its right wheel is the weak one: the carpet's,
+  [2026-12-09-drive-trim.md](2026-12-09-drive-trim.md)) and 0 under `--simulated` (the twin's default
+  wheels are equal). A number in the file always wins.
 - Positive slows the left wheel, negative the right, by `|drive_trim| / 1000`: that wheel's value is
   multiplied by `1 - |drive_trim| / 1000` and rounded to nearest (a nonzero value stays nonzero); the
   other wheel is untouched. A trim only slows a wheel, so no output exceeds what the mix produced and
   `pwm_max` still holds.
 - It applies to that wheel in both directions and to pivots. One factor is a first-order
-  correction: a motor pair can need a different trim forward and in reverse, and the setting does not
-  distinguish them.
-- `roverd` reads it at start, logs `drive trim N` in its first line and reports it in Info's
-  `limits` as `drive_trim`.
+  correction: a motor pair can need a different trim forward and in reverse, and at a different level
+  (the weak wheel's start threshold is not a gain), and the setting does not distinguish them.
+- **It applies to every Intent except one that carries the channel `own_trim` = 1** (over 0.5): a
+  controller that corrects the wheels itself. `roverslam`'s explorer does (its learned steer trim,
+  `pi/slam/explorer.hpp`), and every Intent it sends says so, so roverd relays its mix untrimmed and
+  the two trims never stack. Everything that drives open loop (the console, robo-control's agent
+  interface and autonomy runner, scripted drives, `make drive-check`) is trimmed. `own_trim` is the
+  adapter's channel, not the robot description's: the console never shows or sends it.
+- `roverd` reads it at start, logs `drive trim N (what decided it)` in its first line and reports it
+  in Info's `limits` as `drive_trim`.
 
-To set it: drive straight for a fixed time at a fixed level (for example 2 s at `linear = 0.5`) on
-the floor the rover will use. Curving left means the left wheel is the slower, so slow the right:
-negative trim. Curving right: positive trim. Set `drive_trim` in `/etc/rover.conf` on the Pi, run
-`sudo systemctl restart roverd`, and repeat with the same drive until it holds a line. Start with
-about 50 (5 %) and change it in steps of 10 to 20.
+To change it: drive straight for a fixed time at the cruise level (2 s at `linear = 0.6`) on the floor
+the rover will use, as the console does (not the explorer, which ignores it). Curving left means the
+left wheel is the slower, so slow the right: lower the trim (negative slows the right wheel). Curving
+right: raise it. Set `drive_trim` in `/etc/rover.conf` on the Pi, run `sudo systemctl restart roverd`,
+and repeat with the same drive until it holds a line, in steps of 10 to 20.
 
 ## Limits
 

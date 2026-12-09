@@ -2,7 +2,7 @@
 
 The explorer (pi/slam/explorer.hpp) takes control of the rover over the bus with a small hand-written encoder
 (pi/slam/explore_wire.hpp), not the protobuf library. `test_explore_wire --emit` prints ControlRequest (take and
-release, long ids and labels that the encoder cuts), Intent (the three channels, exact floats, every varint
+release, long ids and labels that the encoder cuts), Intent (the three channels and own_trim, exact floats, every varint
 length of the header's numbers), Home and Stop; each must decode to the message the library builds from the same
 inputs, and be the library's own deterministic bytes. `--decode` runs the other way: ControlState, Event and State
 messages the library serialised go to the C++ readers, which must say what they hold.
@@ -56,7 +56,8 @@ def test_cpp_bytes_are_the_librarys(emitted):
         elif r[0] == "int":
             _, cid, lin, ang, pan, seq, t, syn, _hex = r
             check(r, pb.Intent(header=header(seq, t, syn), controller_id=s(cid, 32),
-                               channels={"linear": float.fromhex(lin), "angular": float.fromhex(ang), "pan": float.fromhex(pan)}))
+                               channels={"linear": float.fromhex(lin), "angular": float.fromhex(ang), "pan": float.fromhex(pan),
+                                         "own_trim": 1.0}))
         elif r[0] == "home":
             _, cid, seq, t, syn, _hex = r
             check(r, pb.Home(header=header(seq, t, syn), controller_id=s(cid, 32)))
@@ -73,6 +74,18 @@ def test_requests_are_agent_role_and_the_right_action(emitted):
     row = next(r for r in emitted if r[0] == "req" and r[2] == "2")
     m.ParseFromString(bytes.fromhex(row[-1]))
     assert m.action == pb.ControlRequest.ACTION_RELEASE
+
+
+def test_every_intent_says_the_explorer_trims_the_wheels_itself(emitted):
+    """rover-bot#29: roverd's drive_trim must not stack on the explorer's own learned trim. Every Intent roverslam writes
+    carries own_trim = 1, which tells roverd to relay the mix untrimmed (pi/roverd/tests/test_roverd.py holds roverd to it)."""
+    rows = [r for r in emitted if r[0] == "int"]
+    assert rows
+    for r in rows:
+        m = pb.Intent()
+        m.ParseFromString(bytes.fromhex(r[-1]))
+        assert m.channels["own_trim"] == 1.0, " ".join(r[:-1])
+        assert set(m.channels) == {"linear", "angular", "pan", "own_trim"}
 
 
 def run_decode(lines):

@@ -2,7 +2,7 @@
 // schemas/robo_v1.proto, docs/interfaces.md section 2), by hand like pose_encode.hpp and state_decode.hpp: no
 // protobuf library, no allocation, fixed buffers.
 //
-//   written   ControlRequest (take, release), Intent (linear, angular, pan), Home, Stop
+//   written   ControlRequest (take, release), Intent (linear, angular, pan, and own_trim = 1 for roverd), Home, Stop
 //   read      ControlState (who holds control, whether a Stop is latched), Event (the code), State's status
 //             (mode, flags, at_home: what decides whether the robot is fit to drive)
 //
@@ -65,8 +65,10 @@ inline std::size_t encode_control_request(const char* controller_id, std::uint32
   return w.size();
 }
 
-// robot/<id>/cmd/intent with the three channels of the rover's description. The map's entries go in key order
-// (angular, linear, pan), as the library's deterministic serialiser writes them; a zero value is written.
+// robot/<id>/cmd/intent with the three channels of the rover's description, and roverd's own_trim = 1: the explorer
+// steers the unequal wheels with its own learned trim (explorer.hpp, steer_trim0), so roverd must not add its
+// drive_trim on top (rover-bot#29; roverd's protocol.hpp, OWN_TRIM_CHANNEL). The map's entries go in key order
+// (angular, linear, own_trim, pan), as the library's deterministic serialiser writes them; a zero value is written.
 inline std::size_t encode_intent(const char* controller_id, float linear, float angular, float pan_deg,
                                  const Stamp& st, unsigned char* buf, std::size_t cap) {
   pb_out::Writer w(buf, cap);
@@ -75,7 +77,7 @@ inline std::size_t encode_intent(const char* controller_id, float linear, float 
   const struct {
     const char* key;
     float value;
-  } ch[] = {{"angular", angular}, {"linear", linear}, {"pan", pan_deg}};
+  } ch[] = {{"angular", angular}, {"linear", linear}, {"own_trim", 1.0f}, {"pan", pan_deg}};
   for (const auto& c : ch) {
     const std::size_t m = w.begin(3);
     w.string_always(1, c.key, std::strlen(c.key));

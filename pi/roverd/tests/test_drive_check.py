@@ -14,7 +14,7 @@ import pytest
 
 import robo_v1_pb2 as pb
 from conftest import REPO
-from test_roverd import expected_wheels
+from test_roverd import expected_wheels, trimmed
 
 ROBO_CONTROL = Path(os.environ.get("ROBO_CONTROL_DIR", REPO.parent / "robo-control")).resolve()
 if not (ROBO_CONTROL / "robo" / "bus").is_dir():
@@ -68,6 +68,13 @@ def test_expected_wheels_convention():
     assert drive_check.expected_wheels(-0.3, 0, 150) == (-45, -45)
     assert drive_check.expected_wheels(0, 0.3, 150) == (-45, 45)  # positive angular turns left
     assert drive_check.expected_wheels(0, -0.3, 150) == (45, -45)
+
+
+@pytest.mark.parametrize("trim", [0, 150, -150, 300, -300, 7])
+def test_trimmed_matches_roverd(trim):
+    for lin, ang in [(0.3, 0), (-0.3, 0), (0, 0.3), (0, -0.3), (1, 0), (0.01, 0)]:
+        w = expected_wheels(lin, ang, 150)
+        assert drive_check.trimmed(w, trim) == trimmed(w, trim)
 
 
 def test_refusal_codes():
@@ -156,6 +163,18 @@ def test_full_run_passes(rig, tmp_path):
     assert rig.bus.msgs("control/state")[-1].holder_id == ""
     rig.bus.wait("state", lambda s: all(a.applied == 0 for a in s.actuators if a.name != "pan"),
                  since=time.monotonic() - 0.2)
+
+
+def test_full_run_passes_with_roverds_trim(rig_factory, tmp_path):
+    """With a drive_trim the check expects the trimmed PWM (Info's limits), as its own Intents are trimmed (rover-bot#29)."""
+    rig = rig_factory(conf="drive_trim = 150\n")
+    rc, out = finish(run_tool(rig, tmp_path, "--wheels-up", "--no-pan", "--seconds", "0.5", "--pause", "0.4"), 60)
+    assert rc == 0, out
+    assert "drive trim 150" in out
+    res = json.loads((tmp_path / "result.json").read_text())
+    assert [m["verdict"] for m in res["moves"]] == ["PASS"] * 4
+    drives = {tuple(int(x) for x in p.split()[1:3]) for p in rig.fake.received("V")}
+    assert {(38, 45), (-38, -45), (-38, 45), (38, -45)} <= drives
 
 
 def test_no_pan_skips_the_sweep(rig, tmp_path):

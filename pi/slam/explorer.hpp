@@ -221,7 +221,9 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // 0.05 at a linear level of 0.6), is learned from what the heading loop has to
   // add (an integral with time constant steer_trim_ti_s, held within +-steer_trim_max, only on a leg at cruise with the pose good), and
   // is kept from leg to leg. The filter's per-side gains are NOT used to steer: on the real rover their ratio ranged from 0.17 to 1.02 between
-  // runs on the same carpet; only their mean (kept within gain_ref_ratio of gain_ref) turns a speed into a level.
+  // runs on the same carpet; only their mean (kept within gain_ref_ratio of gain_ref) turns a speed into a level. This trim is the only
+  // one on the explorer's wheels: its Intents carry own_trim = 1 (explore_wire.hpp), so roverd relays them without its drive_trim, which
+  // is for the controllers that drive open loop (rover-bot#29, docs/2026-12-09-drive-trim.md).
   double kd_heading = 0.4;       // omega per rad/s of turn rate; the loop's gain and phase margin are in the dated record
   double steer_trim0 = 0.08;     // angular level per unit of linear level, positive turns left (the right wheel is the weak one)
   double steer_trim_max = 0.25;

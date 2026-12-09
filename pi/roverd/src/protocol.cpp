@@ -188,6 +188,23 @@ Wheels trim(Wheels w, int drive_trim) {
     return w;
 }
 
+Wheels intent_wheels(double linear, double angular, double own_trim, int pwm_max, int drive_trim) {
+    return trim(mix(linear, angular, pwm_max), own_trim > 0.5 ? 0 : drive_trim);
+}
+
+int resolve_drive_trim(const std::string& setting, bool simulated, std::string* why) {
+    if (setting != "auto" && !setting.empty()) {
+        if (why) *why = "drive_trim in the settings";
+        return std::clamp(std::stoi(setting), -MAX_DRIVE_TRIM, MAX_DRIVE_TRIM);
+    }
+    if (simulated) {
+        if (why) *why = "the default under --simulated: the twin's wheels are equal";
+        return 0;
+    }
+    if (why) *why = "the default on the real rover: its right wheel is the weak one";
+    return ROVER_DRIVE_TRIM;
+}
+
 std::optional<int> pan_degrees(double value) {
     if (std::isnan(value)) return std::nullopt;
     return static_cast<int>(std::lround(std::clamp(value, -90.0, 90.0)));
