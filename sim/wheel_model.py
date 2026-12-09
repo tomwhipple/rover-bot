@@ -29,9 +29,11 @@ WHEEL_R = 0.033
 MOTOR_KT, MOTOR_KV = 0.025, 3.5
 K_N_PER_MS = MOTOR_KT / (MOTOR_KV * WHEEL_R ** 2)
 G_NOMINAL = MOTOR_KV * WHEEL_R
+CASTER_X_M = 0.08  # the caster's distance behind the axle (robo/robot.json caster_x_m; nominal)
 MASS_KG = 1.54
 INERTIA_KGM2 = 0.014
 SMOOTH_MS = 0.004  # s(u) = clamp(u / SMOOTH_MS, -1, 1)
+BREAKAWAY_RAD_S = 3.0 * SMOOTH_MS / TRACK_M  # a breakaway holds a turn under this rate (3.8 deg/s); above it, the turn is free
 
 
 @dataclasses.dataclass(frozen=True)
@@ -47,9 +49,23 @@ class Wheels:
     drag_n: float      # R
     scrub_nm: float    # S
     delay_s: float     # from the State's PWM to the wheel's volts (the gyro's own lag is in it)
+    # A breakaway torque against starting a left (counter-clockwise) turn in place, N m: the real rover does not start a left pivot at
+    # 0.35 where it starts a right one at 18 deg/s, and once turning it pivots left about as fast as right (0.45, 0.55), while its
+    # straight lines curve as much forward as in reverse, which rules out the wheels (docs/2026-12-09-twin-fit.md). It acts only while
+    # the turn rate is under BREAKAWAY_RAD_S, and is scaled by the share of the caster's motion that is sideways (1 in a pivot, small
+    # while the body also rolls), so it holds a pivot's start and leaves the curves of straight lines alone. The cause is not known; the
+    # caster is the candidate.
+    breakaway_left_nm: float = 0.0
 
     def deadband_v(self, side: Side) -> float:
         return side.friction_n / (K_N_PER_MS * side.gain)
+
+    def left_breakaway(self, v: float, om: float) -> float:
+        """The torque (N m, against the turn) of breakaway_left_nm at forward speed v and turn rate om."""
+        if not self.breakaway_left_nm or om <= 0.0 or om >= BREAKAWAY_RAD_S:
+            return 0.0
+        side = om * CASTER_X_M
+        return self.breakaway_left_nm * sat(om / (SMOOTH_MS / TRACK_M)) * side / math.hypot(side, v)
 
 
 # EQUAL: the matched pair of every scenario before this one: the twin's nominal motors (G 0.1155, the wheel's frictionloss 0.02 N m
@@ -62,6 +78,13 @@ WHEELS = {
     # straight legs and has almost none, so a pivot at the explorer's 0.45 turned 90 to 95 deg/s in the twin where the real rover's explorer
     # and drive recordings of the day turn 44 to 53 (x-a, x-leg1). The scrub is tuned on the twin's own pivots (docs/2026-12-07-lab-rehearsal.md).
     "carpet-2026-12-07-pivot": Wheels(Side(0.1487, 0.591), Side(0.1376, 0.955), 1.964, 0.09, 0.033),
+    # Fitted on the twin's own physics to the straight speeds and curves and the pivot rates of 2026-12-06 at 0.35 to 0.70, together
+    # with the day after's pulses and taped legs at a quarter of their weight (sim/floor_figures.py --fit --with-2026-12-07;
+    # docs/2026-12-09-twin-fit.md; robo-control#10): the right wheel's gain 19 % under the left's, its friction 8 % over (deadbands
+    # 1.29 V left, 1.72 V right: the right wheel starts near level 0.29 at 12.6 V, the left near 0.22), and a left breakaway of
+    # 0.26 N m that holds a left pivot at 0.35 and lets it go at 0.45 (anything in 0.22 to 0.30 does). The delay is
+    # carpet-2026-12-07's. Every figure of sim/floor_figures.py within its tolerance (sim/tests/test_floor_figures.py).
+    "carpet-2026-12-06": Wheels(Side(0.1800, 1.523), Side(0.1456, 1.644), 0.889, 0.0084, 0.033, 0.2584),
 }
 
 # The same recordings fitted on this module's own Plant (sim/fit_wheels.py --fit), which the explorer's host test mirrors in C++
@@ -93,7 +116,7 @@ class Plant:
         fl = K_N_PER_MS * (w.left.gain * volts(pwm_l, self.pack_v) - ul) - w.left.friction_n * sat(ul / SMOOTH_MS)
         fr = K_N_PER_MS * (w.right.gain * volts(pwm_r, self.pack_v) - ur) - w.right.friction_n * sat(ur / SMOOTH_MS)
         a = (fl + fr - w.drag_n * sat(self.v / SMOOTH_MS)) / MASS_KG
-        al = (0.5 * b * (fr - fl) - w.scrub_nm * sat(self.om / (SMOOTH_MS / b))) / INERTIA_KGM2
+        al = (0.5 * b * (fr - fl) - w.scrub_nm * sat(self.om / (SMOOTH_MS / b)) - w.left_breakaway(self.v, self.om)) / INERTIA_KGM2
         self.v += a * dt
         self.om += al * dt
         self.x += self.v * math.cos(self.th) * dt

@@ -214,6 +214,7 @@ class Drive:
         self.left_gain, self.right_gain = 1.0, 1.0 - mismatch
         self.drag_n = self.scrub_nm = 0.0
         ws = wheel_model.WHEELS[wheels] if isinstance(wheels, str) else wheels  # a setting's name, or a wheel_model.Wheels (the fit's)
+        self.wheels = ws
         self.delay_steps = int(round(ws.delay_s / STEP_S))
         self.pending = []  # (left, right) PWMs of the last delay_s, oldest first
         self.dofs = {n: model.joint(n).dofadr[0] for n in ("root", "wheel_l", "wheel_r")}
@@ -240,7 +241,7 @@ class Drive:
                 v = math.copysign(abs(pwm) / 255.0 * v_motor * gain, pwm)
                 tau = MOTOR_STALL_NM_PER_V * (v - data.qvel[self.dofs[dof]] / MOTOR_RAD_S_PER_V)
             data.ctrl[act] = tau
-        if self.drag_n or self.scrub_nm:
+        if self.drag_n or self.scrub_nm or self.wheels.breakaway_left_nm:
             q = self.qpos_root + 3
             w, qx, qy, qz = data.qpos[q:q + 4]
             yaw = math.atan2(2 * (w * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
@@ -250,7 +251,8 @@ class Drive:
             data.xfrc_applied[self.body, 0] = f * math.cos(yaw)
             data.xfrc_applied[self.body, 1] = f * math.sin(yaw)
             data.xfrc_applied[self.body, 5] = -self.scrub_nm * max(
-                -1.0, min(1.0, data.qvel[d + 5] / (wheel_model.SMOOTH_MS / wheel_model.TRACK_M)))
+                -1.0, min(1.0, data.qvel[d + 5] / (wheel_model.SMOOTH_MS / wheel_model.TRACK_M))) - self.wheels.left_breakaway(
+                fwd, data.qvel[d + 5])
 
 
 def load_core(path):
@@ -464,7 +466,9 @@ def main():
     ap.add_argument("--wheels", default="equal", choices=sorted(wheel_model.WHEELS),
                     help="the drive's motors, a setting of sim/wheel_model.py: equal (default: matched wheels, the twin's nominal motors) or "
                          "carpet-2026-12-07, fitted to the real rover (a weak right wheel with more friction, a drag the carpet adds, "
-                         "a delay of the drive; docs/2026-12-07-unequal-wheels.md). Not with --wheel-mismatch")
+                         "a delay of the drive; docs/2026-12-07-unequal-wheels.md), or carpet-2026-12-06, fitted to that day's straight "
+                         "speeds, curves and pivot rates and to the day after's (with a breakaway that holds a left pivot at 0.35; "
+                         "docs/2026-12-09-twin-fit.md). Not with --wheel-mismatch")
     ap.add_argument("--sim-sensors", metavar="PATH",
                     help="write the simulated gyro and the true pose to PATH for `roverslam --sim-sensors PATH` "
                          "(SimSensors: noise, bias and timing from the real recordings)")

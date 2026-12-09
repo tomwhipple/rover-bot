@@ -11,8 +11,9 @@ the twin only moves bytes and applies the outputs.
 - **Physics** (`rover.xml`): differential drive, two driven wheels and a rear skid caster; a DC motor
   model per wheel (PWM to `(pack_v - 2.6 V) * |pwm|/255`, no-load speed proportional to voltage,
   torque linear in speed), the wheels matched unless `--wheel-mismatch M` makes the right wheel's gain
-  `(1 - M)` of the left's (default 0; the real rover curves right, rover-bot#29); pan servo joint,
-  90 degrees = straight ahead, above 90 = left.
+  `(1 - M)` of the left's (default 0; the real rover curves right, rover-bot#29), or `--wheels NAME` sets each
+  wheel's gain and friction, the carpet's drag and the turn's scrub from a fit to the real rover
+  (`sim/wheel_model.py`; see Nominal, fitted and measured); pan servo joint, 90 degrees = straight ahead, above 90 = left.
 - **Range**: a fan of rays from the `range` site on the pan head, across the sensor's axis out to
   `--beam-half-angle` each side (default 30 degrees, measured 2026-12-04) in 1 degree steps, the nearest
   hit wins, in cm, 999 beyond 4 m, refreshed every 60 ms; `--beam-half-angle 0` is one ray along the
@@ -35,7 +36,7 @@ the twin only moves bytes and applies the outputs.
 
     rover_twin.py [--pty-link PATH] [--http-port N] [--pack-mv 11800] [--no-render]
                   [--start X Y YAW_DEG] [--dump-pose-file PATH] [--pose-period S] [--lib PATH] [--model XML]
-                  [--beam-half-angle DEG] [--beam-axis-offset DEG] [--wheel-mismatch M]
+                  [--beam-half-angle DEG] [--beam-axis-offset DEG] [--wheel-mismatch M | --wheels NAME]
                   [--world NAME] [--range-model nearest|echo] [--echo-noise S] [--bus-pose ROBOT_ID]
                   [--pan-noise DEG] [--frame-jitter-ms MS] [--seed N]
 
@@ -94,7 +95,7 @@ Sensors in a world, and what each is tied to:
   outside the worlds.
 - **Patches, board, cable, paper, footstool, furniture, partition**: guesses, except the 3 cm board edge
   (the floor run of 2026-12-03 and #35). The speed of the unpatched floor is the nominal motor model's,
-  which matches the one floor run (see Nominal numbers).
+  which matches the one floor run (see Nominal, fitted and measured numbers).
 - **True pose on the bus**: `--bus-pose ROBOT_ID` publishes a `LabPose` (robo-control `schemas/robo_v1.proto`)
   on `<ROBO_NS>/lab/pose/<ROBOT_ID>` every `--pose-period` over Zenoh (`ROBO_ZENOH_LISTEN` / `_CONNECT` /
   `_SCOUTING`, `ROBO_ZENOH_MODE`, as roverd): the twin's world frame, x forward / y left / z up, no tags, no
@@ -132,10 +133,11 @@ away on the sensor's axis, chosen near the 181-183 and 245-247 cm of the 2026-12
 model reads 179 cm, the echo model flips between 179 and 243
 (`tests/test_worlds.py::test_two_objects_flip_the_reading`).
 
-## Nominal numbers (not measured)
+## Nominal, fitted and measured numbers
 
-Wheel radius 0.033 m, track 0.18 m, body radius 0.10 m, mass 1.2 kg, motor 3.5 rad/s per volt and
-0.025 N m per volt stall, mast camera 0.08 m ahead of the centre at 0.28 m, range sensor on the pan head, 0.135 m ahead
+**Nominal (not measured)**: wheel radius 0.033 m, track 0.18 m, body radius 0.10 m, mass 1.2 kg (`robo/robot.json`
+`measured: false` until the owner's ruler and scale, robo-control#10), the motor's 3.5 rad/s per volt and
+0.025 N m per volt stall, the 2.6 V drop of the driver, the caster 0.08 m behind the axle, mast camera 0.08 m ahead of the centre at 0.28 m, range sensor on the pan head, 0.135 m ahead
 of the centre at 0.28 m, room 5 m x 5 m.
 
 With these, a forward command at 0.4 / 0.6 / 0.8 / 1.0 of PWM_MAX drives the twin at about 0.11 / 0.21 /
@@ -148,5 +150,19 @@ With the right wheel 8 % weaker (`--wheel-mismatch 0.08`, the test's value, not 
 command at PWM 100 drifts about 31 degrees right over 2 m of path; with matched wheels it holds its
 heading (`tests/test_twin.py::test_wheel_mismatch_curves_right`).
 
-The range beam's half-angle (30 degrees) and its axis (8 degrees left of the pan) are measured, 2026-12-04, for
-one target and one range (see Range); they are not nominal.
+**Fitted** (`--wheels carpet-2026-12-06`, `sim/wheel_model.py`; `sim/floor_figures.py`, docs/2026-12-09-twin-fit.md):
+on top of the nominal motor, each wheel's gain (left 0.180, right 0.146 m/s per volt: the right 19 % weaker) and gearbox
+friction (left 1.52 N, right 1.64 N at the ground: the carpet's stall, deadbands 1.29 and 1.72 V, so the right wheel
+starts near level 0.29 and the left near 0.22 at 12.6 V), the carpet's drag on the body (0.89 N), a small turn scrub
+(0.008 N m) and a breakaway of 0.26 N m against starting a left pivot (it holds the left pivot at 0.35). They are fitted
+to the real rover's straight speeds and curves and pivot rates on the carpet of 2026-12-06 and the pulses and taped legs
+of 2026-12-07; they stand for the nominal wheel radius, track and mass, so they change when those are measured. With
+them the twin's straight speed, its curve forward and in reverse and its pivot rates both ways at 0.35, 0.45, 0.55 and
+0.70 are each within the tolerance of the recorded figure (`sim/tests/test_floor_figures.py`): at 0.45 0.10 m/s
+(recorded 0.12 +- 0.045), pivots -62 / +61 deg/s (-68.5 +- 10 / 48 +- 20); at 0.55 0.20 m/s (0.17 +- 0.05),
+pivots -122 / +120 (-122 +- 20 / 125 +- 20). `carpet-2026-12-07` and `-pivot` are the earlier fits, kept for the runs
+that use them; `equal` (the default) is the nominal motor alone.
+
+**Measured**: the speeds and turn rates the fit is held to (the recordings, by gyro and camera; not a constant of the
+twin), and the range beam's half-angle (30 degrees) and its axis (8 degrees left of the pan), 2026-12-04, for one
+target and one range (see Range).
