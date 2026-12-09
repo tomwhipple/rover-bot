@@ -66,7 +66,7 @@ if [ "$ROVER_DIRTY" = 1 ] || [ "$RC_DIRTY" = 1 ]; then
   [ "${ALLOW_DIRTY:-0}" = 1 ] || die "the programs were built from a dirty tree (rover dirty=$ROVER_DIRTY, robo-control dirty=$RC_DIRTY): commit first, or make deploy ALLOW_DIRTY=1"
 fi
 
-progs="rover rovercam imu_dump roverd roverslam"
+progs="rover rovercam imu_dump tof_dump roverd roverslam"
 # want PROGRAM: its sha256 in the manifest (empty if it is not there).
 want() { sed -n "s/^file=$1 sha256=\([0-9a-f]\{64\}\) size=.*/\1/p" "$man" | head -n 1; }
 for p in $progs; do
@@ -108,6 +108,7 @@ units_changed=0
 any_changed=0
 put_prog rover && any_changed=1 || true
 put_prog imu_dump && any_changed=1 || true   # a tool, not a service: nothing to restart
+put_prog tof_dump && any_changed=1 || true   # the same: the time-of-flight sensor's tool (#143)
 if put_prog rovercam; then rovercam_changed=1; any_changed=1; fi
 if put_prog roverd; then roverd_changed=1; any_changed=1; fi
 if put_prog roverslam; then roverslam_changed=1; any_changed=1; fi
@@ -194,6 +195,10 @@ sh "$src/board-clock.sh" || echo "deploy: the board's clock is not right yet (ab
 # answers; it never stops a deploy. It runs before the services restart, so roverslam finds the bus.
 sh "$src/board-imu.sh" || echo "deploy: the IMU is not reachable yet (above); the deploy goes on" >&2
 
+# The time-of-flight sensor (a VL53L8CX at 0x29 on the IMU's bus 3, #143; pi/board-tof.sh says how). It changes
+# no bus: it only looks for the sensor and says whether it is fitted; no sensor is not an error. It never stops a deploy.
+sh "$src/board-tof.sh" || echo "deploy: the time-of-flight sensor is not right yet (above); the deploy goes on" >&2
+
 # The journal kept on the SD card across power cycles (pi/board-journal.sh says how): the Pi's journal
 # is in memory only, so every power cycle erases it; this never stops a deploy.
 sh "$src/board-journal.sh" || echo "deploy: the journal is not kept across power cycles yet (above); the deploy goes on" >&2
@@ -229,6 +234,7 @@ if [ "$roverd_changed" = 1 ] || [ "$rovercam_changed" = 1 ] || [ "$any_changed" 
   "rovercam_sha256": "$(sha256sum "$PREFIX/bin/rovercam" | cut -d' ' -f1)",
   "rover_sha256": "$(sha256sum "$PREFIX/bin/rover" | cut -d' ' -f1)",
   "imu_dump_sha256": "$(sha256sum "$PREFIX/bin/imu_dump" | cut -d' ' -f1)",
+  "tof_dump_sha256": "$(sha256sum "$PREFIX/bin/tof_dump" | cut -d' ' -f1)",
   "roverslam_sha256": "$(sha256sum "$PREFIX/bin/roverslam" | cut -d' ' -f1)",
   "deployed_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }

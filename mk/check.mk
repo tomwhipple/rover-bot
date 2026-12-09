@@ -6,6 +6,12 @@ CLANG_TIDY ?= clang-tidy
 TIDY_STD   := -std=c++17 -Wall -Wextra
 
 CPP_DIRS      := firmware pi
+# ST's vendored driver (pi/tof/vendor) and the C file that includes it (pi/tof/uld.c) are third-party code
+# (pi/tof/vendor/README.md): not checked by cppcheck, and its headers are -isystem for clang-tidy.
+CPPCHECK_SKIP := -i pi/tof/vendor -i pi/tof/uld.c
+# .clang-tidy's checks, less one for pi/tof: the shared frame header pi/slam/tof_frame.hpp (its text is fixed
+# by the issue) sizes its arrays with kMaxSide * kMaxSide, an int product widened to size_t, which that check flags.
+TOF_TIDY_CHECKS := -*,bugprone-*,-bugprone-easily-swappable-parameters,-bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions,clang-analyzer-*,-bugprone-implicit-widening-of-multiplication-result
 CPP_TIDY_PLAIN:= firmware/rover/rover_core.cpp firmware/host/test_rover_core.cpp pi/rover.cpp pi/rovercam.cpp \
                  pi/test_capture_stamps.cpp
 CPP_TIDY_ROVERD := pi/roverd/src/clock_map.cpp pi/roverd/src/main.cpp pi/roverd/src/protocol.cpp \
@@ -39,7 +45,7 @@ sketch-compile: ## compile the Arduino sketch here (needs arduino-cli and the AV
 cppcheck: ## whole-program cppcheck over firmware/ and pi/; warnings and portability findings fail
 	@mkdir -p build/cppcheck
 	$(CPPCHECK) --enable=warning,portability --error-exitcode=1 --inline-suppr -q --std=c++17 \
-	  --cppcheck-build-dir=build/cppcheck $(CPP_DIRS)
+	  --cppcheck-build-dir=build/cppcheck $(CPPCHECK_SKIP) $(CPP_DIRS)
 
 # clang-tidy with the checks in .clang-tidy; roverd with the flags CMake compiled it with.
 tidy: _roverd_units $(ROVERSLAM_BIN) ## clang-tidy (.clang-tidy) over the firmware core, pi/, roverd and roverslam (not pi/slam/tj_decoder.cpp: the lab server has no turbojpeg.h; the cross-build compiles it with -Wall -Wextra -Wshadow -Wconversion -Werror)
@@ -48,6 +54,7 @@ tidy: _roverd_units $(ROVERSLAM_BIN) ## clang-tidy (.clang-tidy) over the firmwa
 	$(CLANG_TIDY) -quiet pi/rovercam.cpp -- $(TIDY_STD) -pthread
 	$(CLANG_TIDY) -quiet pi/test_capture_stamps.cpp -- $(TIDY_STD)
 	$(CLANG_TIDY) -quiet pi/imu/imu_dump.cpp pi/imu/test_bno08x.cpp -- $(TIDY_STD)
+	$(CLANG_TIDY) -quiet pi/tof/tof_dump.cpp pi/tof/vl53l8cx_port.cpp pi/tof/test_vl53l8cx.cpp -checks='$(TOF_TIDY_CHECKS)' -- $(TIDY_STD) -isystem pi/tof/vendor
 	$(CLANG_TIDY) -quiet pi/slam/slam_info.cpp pi/slam/test_spsc_ring.cpp pi/slam/test_frame_source.cpp pi/slam/test_recorder.cpp pi/slam/test_geometry.cpp pi/slam/test_inputs.cpp pi/slam/test_odometry.cpp pi/slam/test_imu_witness.cpp pi/slam/test_pose_encode.cpp pi/slam/test_single_owner.cpp pi/slam/test_station.cpp pi/slam/test_keyframe.cpp pi/slam/test_map_dir.cpp pi/slam/test_station_publish.cpp pi/slam/test_keyframe_http.cpp -- $(TIDY_STD) -pthread
 	$(CLANG_TIDY) -quiet -p $(ROVERSLAM_BUILD) pi/slam/main.cpp
 	@if [ -n "$(_slam_cv)" ]; then $(CLANG_TIDY) -quiet -p $(ROVERSLAM_BUILD) pi/slam/slam_replay.cpp pi/slam/slam_cut.cpp pi/slam/tracker_factory.cpp pi/slam/orb_describer.cpp pi/slam/test_front_end.cpp pi/slam/test_replay.cpp; fi

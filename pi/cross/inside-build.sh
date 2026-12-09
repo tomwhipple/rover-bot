@@ -69,6 +69,11 @@ say "rover, rovercam"
 say "imu_dump"
 # shellcheck disable=SC2086
 "$cxx" $cxxflags -o "$b/imu_dump" "$src/pi/imu/imu_dump.cpp"
+say "tof_dump (ST's VL53L8CX driver compiled as C, -fno-strict-aliasing, review conditions in pi/tof/vendor/README.md)"
+# shellcheck disable=SC2086
+"$cxx" -x c -std=gnu11 -O2 -w -fno-strict-aliasing $cpu $maps -c -o "$work/tmp/uld.o" "$src/pi/tof/uld.c"
+# shellcheck disable=SC2086
+"$cxx" $cxxflags -Wextra -I "$src/pi/tof/vendor" -o "$b/tof_dump" "$src/pi/tof/tof_dump.cpp" "$src/pi/tof/vl53l8cx_port.cpp" "$work/tmp/uld.o"
 
 # --- the header-only host tests (make pi-test builds them with ASan/UBSan, which the image has no arm64
 # runtime for): built here plain, for running on the Pi or under qemu ---
@@ -96,7 +101,7 @@ if [ "$vision" = 1 ]; then
   [ -f "$ocv/lib/cmake/opencv5/OpenCVConfig.cmake" ] || \
     die "no cross-built OpenCV at $ocv: run make cross-opencv first (or CROSS_VISION=0)"
 fi
-files="rover rovercam imu_dump test_capture_stamps test_mjpeg_reader test_grid test_recording test_bno08x test_spsc_ring test_frame_source test_recorder roverd roverd_units roverslam test_tj_decoder"
+files="rover rovercam imu_dump tof_dump test_capture_stamps test_mjpeg_reader test_grid test_recording test_bno08x test_spsc_ring test_frame_source test_recorder roverd roverd_units roverslam test_tj_decoder"
 say "roverslam (CMake, Release, -j$jobs)"
 if [ "$vision" = 1 ]; then
   # With OpenCV roverslam has its camera front end, and slam-replay, slam-cut and the front end's tests
