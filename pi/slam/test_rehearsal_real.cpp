@@ -403,9 +403,11 @@ struct OpenResult {
   std::uint64_t uncertain_frames;
   bool ended;
 };
-OpenResult run_open(double seconds, Camera cam, bool gyro_first = true, double gap_s = 0, double gap_period_s = 0, bool turn_diff_only = true) {
+OpenResult run_open(double seconds, Camera cam, bool gyro_first = true, double gap_s = 0, double gap_period_s = 0, bool turn_diff_only = true, bool gap_witness = true) {
   CoreConfig core = real_core();
   core.odom.gyro_first = gyro_first;
+  core.odom.gap_witness = gap_witness;
+  core.odom.gap_far_scale = 1.0;  // the simulated camera's turns are exact; the real one's read 6 % over the gyro's (docs/2026-12-09-heading-across-gyro-gaps.md)
   core.odom.gain_turn_diff_only = turn_diff_only;
   Run r(kCarpetPivot, core);
   r.gyro_gap_s = gap_s;
@@ -510,11 +512,15 @@ int main(int argc, char** argv) {
     // heading is no worse than it was before the rule, and (the gyro delivering the rest) within the bound the old filter kept.
     const OpenResult gaps = run_open(150.0, Camera::kPlainCarpet, true, 1.5, 8.0);
     const OpenResult gaps_before = run_open(150.0, Camera::kPlainCarpet, false, 1.5, 8.0);
-    std::printf("open room, poor floor, the gyro away 1.5 s of every 8: heading error mean %.1f worst %.1f deg (before the rule: mean %.1f worst %.1f)\n", gaps.mean_head,
-                gaps.worst_head, gaps_before.mean_head, gaps_before.worst_head);
+    const OpenResult gaps_off = run_open(150.0, Camera::kPlainCarpet, true, 1.5, 8.0, true, false);
+    std::printf("open room, poor floor, the gyro away 1.5 s of every 8: heading error mean %.1f worst %.1f deg (before the rule: mean %.1f worst %.1f; gap witness off: mean %.1f worst %.1f)\n",
+                gaps.mean_head, gaps.worst_head, gaps_before.mean_head, gaps_before.worst_head, gaps_off.mean_head, gaps_off.worst_head);
     check(gaps.worst_head < 25.0, "poor floor, gyro gaps: the heading stays within 25 deg of the true one", gaps.worst_head, 25.0);
     // (in this plant the model is the better carrier of the gaps and the filter before the rule kept the camera's turns in its turning rate: 5.9 against 7.6 deg
     // mean error; fusing the camera's turns into the rate on gyro frames, not into the heading, gives 5.6. The bound allows that difference.)
+    // (and, with the camera as the witness for the first 0.5 s of a gap, within 2 degrees of the filter without it: on this plant the model is exact, so the
+    // camera's noise is all it can add; on the real rover's 17 gaps the model's carry was the one off by 2 to 20 degrees a gap.)
+    check(gaps.mean_head <= gaps_off.mean_head + 2.0, "poor floor, gyro gaps: no more than 2 deg worse (mean) than the filter without the gap witness", gaps.mean_head, gaps_off.mean_head);
     check(gaps.mean_head <= gaps_before.mean_head + 2.5, "poor floor, gyro gaps: the heading is within 2.5 deg of what it was before the rule (mean error)", gaps.mean_head, gaps_before.mean_head);
   }
   // Finding 3 of docs/2026-12-07-lab-rehearsal.md (docs/2026-12-08-pose-lost-poor-floor.md): on a floor whose fit is never good enough to be used

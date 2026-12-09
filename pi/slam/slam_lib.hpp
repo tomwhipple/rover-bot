@@ -164,6 +164,7 @@ struct FrontEndStats {
   std::uint64_t odom_meas_used[8] = {0, 0, 0, 0, 0, 0, 0, 0};   // per measurement (OdomMeasurement bit order)
   std::uint64_t odom_meas_gated[8] = {0, 0, 0, 0, 0, 0, 0, 0};
   std::uint64_t odom_stuck_events = 0, odom_slip_events = 0, odom_vision_lost_events = 0;
+  std::uint64_t odom_gap_frames[3] = {0, 0, 0};  // gyro-gap frames with the body moving, by the heading's witness: camera far field, gyro's last rate, motor model
   std::uint64_t odom_stuck_frames = 0, odom_slip_frames = 0;
   std::uint64_t odom_resets = 0;
 };
@@ -470,6 +471,7 @@ class Core {
     if (r.odom.events & kEventStuckBegin) ++fe.odom_stuck_events;
     if (r.odom.events & kEventSlipBegin) ++fe.odom_slip_events;
     if (r.odom.events & kEventVisionLost) ++fe.odom_vision_lost_events;
+    if (r.odom.gap_source >= 1 && r.odom.gap_source <= 3) ++fe.odom_gap_frames[r.odom.gap_source - 1];
     if (r.odom.flags & kFlagStuck) ++fe.odom_stuck_frames;
     if (r.odom.flags & kFlagSlip) ++fe.odom_slip_frames;
     fe.odom_resets = odom_.resets();

@@ -150,6 +150,11 @@ Quickest set, 30 minutes on the carpet, tape on the floor and the rover's record
 Each leg a separate recording (`slam-replay` of the whole recording, `tools/board_truth.py` for the board), so that the scale, gains and start-up are
 fitted from one leg each rather than from the five 2 s legs of 2026-12-07 (a single 4 s leg set the scale).
 
+Added 2026-12-09 ([heading-across-gyro-gaps.md](2026-12-09-heading-across-gyro-gaps.md), section 5): four camera-only Explores replayed end 2.66 m from
+their start for a rough tape truth of about 2.1 (27 % over, with the heading 19 degrees off, so the forward over-read cannot be separated from it), and the
+left gain ends at 0.145 to 0.167 (ceiling 0.167) in all four. That is not clear enough to move the scale; the session above stays as proposed, and the creep
+leg (3) and the hand-pushed leg (2) are the ones that separate the left gain from the scale.
+
 ## What is not established
 
 * The twin's like-for-like error comparison is 4 seeds of real-time runs; the plant (exact truth) and the 5 tape legs carry the claim.

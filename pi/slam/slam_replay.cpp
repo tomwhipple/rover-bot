@@ -52,7 +52,7 @@ const char* const kUsage =
     "                  floor_turn_rel, gyro_sigma, gyro_scale_sigma, bias_sigma0, q_bias, q_w, w_step_rel, floor_left_sigma, track_m, gain_sigma_max, uncertain_pos_sigma_m,\n"
     "                  lost_pos_sigma_m, the floor's forward measurement floor_fwd_sigma, floor_rel_sigma, floor_rel_sigma_uncalibrated,\n"
     "                  fwd_min_quality, fwd_max_rms_px, fwd_max_turn_rad, fwd_min_inliers, fwd_strong_inliers, stuck_min_inliers, the prior gain0,\n"
-    "                  and the switches gyro_first, gyro_first_fuse, gain_turn_diff_only as 0 or 1); may repeat\n"
+    "                  and the switches gyro_first, gyro_first_fuse, gain_turn_diff_only, gap_witness as 0 or 1); may repeat\n"
     "  --decoder NAME  tj (libturbojpeg) or libjpeg, whichever this build has (default: tj, else libjpeg)\n"
     "  --map OUT       make the sonar map (pi/slam/mapper.hpp) at the filter's pose and write it to the directory OUT:\n"
     "                  tiles/ (one file per tile, see map_files.hpp), map.txt, map.png and path.png (one pixel a cell),\n"
@@ -104,6 +104,9 @@ bool set_odom_param(rover::slam::OdomConfig* c, const std::string& kv) {
       {"floor_turn_sigma", &c->floor_turn_sigma},
       {"floor_turn_rel", &c->floor_turn_rel},
       {"gyro_sigma", &c->gyro_sigma},
+      {"gap_max_s", &c->gap_max_s},
+      {"gap_far_scale", &c->gap_far_scale},
+      {"gap_rate_hold_s", &c->gap_rate_hold_s},
       {"gyro_scale_sigma", &c->gyro_scale_sigma},
       {"bias_sigma0", &c->bias_sigma0},
       {"q_bias", &c->q_bias},
@@ -127,8 +130,8 @@ bool set_odom_param(rover::slam::OdomConfig* c, const std::string& kv) {
     (k == "fwd_min_inliers" ? c->fwd_min_inliers : k == "fwd_strong_inliers" ? c->fwd_strong_inliers : c->stuck_min_inliers) = static_cast<int>(d);
     return true;
   }
-  if (k == "gyro_first" || k == "gyro_first_fuse" || k == "gain_turn_diff_only") {
-    (k == "gyro_first" ? c->gyro_first : k == "gyro_first_fuse" ? c->gyro_first_fuse : c->gain_turn_diff_only) = d != 0.0;
+  if (k == "gyro_first" || k == "gyro_first_fuse" || k == "gain_turn_diff_only" || k == "gap_witness") {
+    (k == "gyro_first" ? c->gyro_first : k == "gyro_first_fuse" ? c->gyro_first_fuse : k == "gap_witness" ? c->gap_witness : c->gain_turn_diff_only) = d != 0.0;
     return true;
   }
   for (const Entry& e : table)

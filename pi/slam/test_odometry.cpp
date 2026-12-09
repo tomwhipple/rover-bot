@@ -379,6 +379,50 @@ void test_a_pivot_from_rest_is_not_ahead_of_the_gyro() {
   }
 }
 
+// The hub's restarts take the gyro away for 0.3 s, often inside a pivot: the heading then takes the camera's far-field turn, else the gyro's last rate
+// held, else the motor model (docs/2026-12-09-heading-across-gyro-gaps.md). The model here is over-predicting the pivot (gains 0.18 against the plant's 0.03).
+void test_a_gyro_gap_in_a_pivot_takes_the_best_witness() {
+  double err[3][2];  // [witness: camera, rate, model][gap_witness off, on]
+  int src[3] = {0, 0, 0};
+  for (int mode = 0; mode < 3; ++mode)
+    for (int on = 0; on < 2; ++on) {
+      OdomConfig c = OdomConfig::twin();
+      c.gain0 = 0.18;
+      c.gain_sigma0 = 0.005;
+      c.deadband_sigma0 = 0.01;
+      c.gyro_first = true;
+      c.gap_witness = on != 0;
+      c.gap_far_scale = 1.0;
+      if (mode == 1) c.gap_rate_hold_s = 0.6;  // (off by default: on the twin's plant it was worse than the model, docs/2026-12-09-heading-across-gyro-gaps.md)
+      if (mode == 2) c.gap_max_s = 0.0;        // no witness window: the model
+      Rig r(c);
+      r.p.gl = r.p.gr = 0.03;
+      r.use_gyro = true;
+      r.use_camera = mode == 0;
+      r.frame(0, 0);
+      r.drive(2.0, 0, 0);
+      const double h0 = r.out.heading, p0 = r.p.th;
+      for (int i = 0; i < 30; ++i) {  // a 2 s pivot, the gyro away for frames 10..14 (0.33 s)
+        r.use_gyro = i < 10 || i >= 15;
+        r.frame(-67, 67);
+        if (i == 12 && on) src[mode] = r.out.gap_source;
+        if (i == 12) check(r.out.gyro_heading == false, "in a gap the gyro does not carry the heading");
+      }
+      r.use_gyro = true;
+      r.drive(0.5, 0, 0);
+      err[mode][on] = std::fabs(wrap((r.out.heading - h0) - (r.p.th - p0)));
+      check(cov_ok(r.f), "gap: covariance fine");
+    }
+  check(src[0] == 1, "a gap with the camera tracking: the far field's turn carries the heading", src[0], 1);
+  check(src[1] == 2, "a gap without the camera: the gyro's last rate carries it", src[1], 2);
+  check(src[2] == 3 || src[2] == 0, "a gap beyond the window: the motor model (reported as such)", src[2], 3);
+  check(err[0][1] < 0.02, "the camera's witness: the heading ends within 1.2 degrees of the body's", err[0][1], 0.02);
+  check(err[0][1] < 0.5 * err[0][0], "and well inside what the model alone gives", err[0][1], 0.5 * err[0][0]);
+  check(err[1][1] < 0.02, "the gyro's rate held: within 1.2 degrees", err[1][1], 0.02);
+  check(err[1][1] < 0.5 * err[1][0], "and well inside what the model alone gives", err[1][1], 0.5 * err[1][0]);
+  check(std::fabs(err[2][1] - err[2][0]) < 1e-9, "with no window the filter is the one without the rule", err[2][1], err[2][0]);
+}
+
 void test_learns_wrong_gains() {
   // The prior says 0.07 and 0.8; the plant has 0.11 and 0.5 at one PWM: the speed is right within a second or two.
   Rig r;
@@ -1423,6 +1467,7 @@ void test_pose_fix_costs_nothing_to_allocate() {
 }
 
 int main() {
+  test_a_gyro_gap_in_a_pivot_takes_the_best_witness();
   test_a_turn_does_not_teach_the_speed_scale();
   test_the_gains_sd_is_capped();
   test_uncertain_comes_before_lost();

@@ -245,10 +245,12 @@ inline void print_odom_summary(std::FILE* f, const FrontEndStats& fe, bool timin
     std::fprintf(f, " %s %llu/%llu", kNames[k], static_cast<unsigned long long>(fe.odom_meas_used[k]),
                  static_cast<unsigned long long>(fe.odom_meas_gated[k]));
   std::fprintf(f, "; %llu let in with raised noise\n", static_cast<unsigned long long>(fe.odom_meas_used[7]));
-  std::fprintf(f, "odometry flags   STUCK %llu events (%llu frames), SLIP %llu (%llu frames), VISION_LOST %llu, filter resets %llu\n",
+  std::fprintf(f, "odometry flags   STUCK %llu events (%llu frames), SLIP %llu (%llu frames), VISION_LOST %llu, filter resets %llu; gyro-gap frames moving: heading by camera %llu, by the gyro's last rate %llu, by the model %llu\n",
                static_cast<unsigned long long>(fe.odom_stuck_events), static_cast<unsigned long long>(fe.odom_stuck_frames),
                static_cast<unsigned long long>(fe.odom_slip_events), static_cast<unsigned long long>(fe.odom_slip_frames),
-               static_cast<unsigned long long>(fe.odom_vision_lost_events), static_cast<unsigned long long>(fe.odom_resets));
+               static_cast<unsigned long long>(fe.odom_vision_lost_events), static_cast<unsigned long long>(fe.odom_resets),
+               static_cast<unsigned long long>(fe.odom_gap_frames[0]), static_cast<unsigned long long>(fe.odom_gap_frames[1]),
+               static_cast<unsigned long long>(fe.odom_gap_frames[2]));
   if (timing) {
     std::fprintf(f, "odometry cost    %.2f us a frame (mean), %.2f us (max)\n",
                  static_cast<double>(fe.ns_odom_sum) / static_cast<double>(fe.odom_steps) / 1e3,
