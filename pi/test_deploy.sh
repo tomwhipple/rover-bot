@@ -419,7 +419,7 @@ has "settings: slam_imu_hz = 120 (shipped default: 100)" "settings: a key the sh
 has "settings: slam_stream_url = http://127.0.0.1:8080/mast.mjpg?x=1;y=2 (shipped default: http://127.0.0.1:8080/mast.mjpg)" "settings: a value containing = and ;"
 has "settings: typo_key is not a setting the shipped file knows (a typo, or one that was removed): the programs ignore it" "settings: a key the shipped file knows nowhere"
 has "settings: snap_width is not in the installed file: the program's default applies (shipped: 1296)" "settings: a key the installed file lacks"
-has "settings: 4 differ from the shipped file, 1 unknown, 9 not in the installed file" "settings: the summary's three counts"
+has "settings: 4 differ from the shipped file, 1 unknown, 10 not in the installed file" "settings: the summary's three counts"
 lacks "drive_trim" "settings: a key commented in both files is not reported"
 lacks "slam_off_limits" "settings: a key active against an equal commented default is not reported"
 # the matching case: the repo's own file, as the first deploy left it
