@@ -36,6 +36,7 @@
 
 #include "boot_clock.hpp"
 #include "explore_wire.hpp"
+#include "explore_box.hpp"
 #include "explorer.hpp"
 #include "frame_origin.hpp"
 #include "map_command_wire.hpp"
@@ -217,6 +218,7 @@ class ExploreService : private ExploreSink {
   bool step(std::int64_t now, const TileGrid& grid) {
     bool any = false;
     last_now_ = now;
+    last_grid_ = &grid;  // (a start with no box reads the map's extent from it; the grid outlives the service's use of it)
     while (BusMsg* m = bus_.front()) {
       any = true;
       switch (m->kind) {
@@ -533,14 +535,23 @@ class ExploreService : private ExploreSink {
       cfg.mode = ExploreMode::kHome;
       cfg.return_home = false;
     }
-    if (c.limits.has_box && !home) {
+    if (c.limits.has_box && !home) {  // a box that was asked for is kept as asked; the robot must be in it
       cfg.box_x0 = c.limits.box_min_x;
       cfg.box_y0 = c.limits.box_min_y;
       cfg.box_x1 = c.limits.box_max_x;
       cfg.box_y1 = c.limits.box_max_y;
+      const BoxRect asked{cfg.box_x0, cfg.box_y0, cfg.box_x1, cfg.box_y1};
+      if (!asked.contains(pose_in_map_.x, pose_in_map_.y)) {
+        box_refusal_text(b, sizeof b, pose_in_map_.x, pose_in_map_.y, asked);
+        return refuse_start(c, map_wire::kRefBadLimits, b);
+      }
+    } else {  // none asked (rover-bot#148): the default, widened to hold the robot and the map (explore_box.hpp)
+      const BoxRect w = default_explore_box({cfg.box_x0, cfg.box_y0, cfg.box_x1, cfg.box_y1}, pose_in_map_.x, pose_in_map_.y, cfg.box_margin_m, last_grid_);
+      cfg.box_x0 = w.x0;
+      cfg.box_y0 = w.y0;
+      cfg.box_x1 = w.x1;
+      cfg.box_y1 = w.y1;
     }
-    if (pose_in_map_.x < cfg.box_x0 || pose_in_map_.x > cfg.box_x1 || pose_in_map_.y < cfg.box_y0 || pose_in_map_.y > cfg.box_y1)
-      return refuse_start(c, map_wire::kRefBadLimits, "the robot is outside the box");
     // Who chooses the next frontier: the command's say (on-board, external); unspecified is the service's setting (rover-bot#148).
     if (home || c.limits.director == kDirectorOnboard) cfg.director = kDirectorOnboard;
     else if (c.limits.director == kDirectorExternal) cfg.director = kDirectorExternal;
@@ -955,6 +966,7 @@ class ExploreService : private ExploreSink {
   ExploreMode run_mode_ = ExploreMode::kExplore;
   void (*stuck_mark_)(void*, double, double, double) = nullptr;
   void* stuck_ctx_ = nullptr;
+  const TileGrid* last_grid_ = nullptr;
   const TileGrid* surface_ = nullptr;
   const TileGrid* stuck_layer_ = nullptr;
   bool have_floors_ = false;
