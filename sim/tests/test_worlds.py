@@ -123,7 +123,7 @@ def test_the_home_triangle_is_on_the_lab_floor_at_the_start():
         c, rot = d.geom_xpos[g.id], d.geom_xmat[g.id].reshape(3, 3)
         ends.append((c - rot[:, 0] * g.size[0])[:2])
         ends.append((c + rot[:, 0] * g.size[0])[:2])
-    verts = []
+    verts: list = []
     for e in ends:  # the corners: the ends that meet
         if not any(np.linalg.norm(e - v) < 0.002 for v in verts):
             verts.append(e)
