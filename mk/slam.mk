@@ -1,5 +1,5 @@
 ##@ roverslam (docs/slam.md): the recorder runs on the Pi, slam-info on recordings here; slam-record, slam-fetch and slam-list act on PI_HOST over ssh
-.PHONY: roverslam roverslam-test slam-cv-test slam-twin-data slam-rehearse slam-replay range-study slam-info slam-record slam-fetch slam-list _roverslam_force
+.PHONY: roverslam roverslam-test slam-cv-test slam-twin-data slam-rehearse slam-replay slam-home-marker range-study slam-info slam-record slam-fetch slam-list _roverslam_force
 
 # roverslam is built like roverd: CMake, against robo-control's core/ (the bus session) and zenoh-cpp.
 # Here, where there is no turbojpeg.h, it builds without the JPEG decode; the cross-build (make
@@ -242,7 +242,7 @@ build/test/test_map_publish: pi/slam/test_map_publish.cpp pi/slam/test_map_decod
 
 # The tests and tools that need OpenCV (the front end, the replay tool): CMake, in roverslam's build
 # directory, run here. Skipped with a message until `make opencv` has built the prefix.
-SLAM_CV_TESTS := test_front_end test_front_end_alloc test_replay test_odometry_twin test_odometry_real test_moving_rule test_mapper_twin test_map_live test_floor_follower test_camera_range
+SLAM_CV_TESTS := test_front_end test_front_end_alloc test_replay test_odometry_twin test_odometry_real test_moving_rule test_mapper_twin test_map_live test_floor_follower test_camera_range test_home_marker
 slam-cv-test: $(ROVERSLAM_BIN) ## the front end on synthetic image pairs, its allocation count, a replay of 3 s of a real recording (twice, byte-identical), and the odometry filter on short twin drives and a real stuck clip against truth; skipped with a message until `make opencv`
 	@if [ -z "$(_slam_cv)" ]; then \
 	  echo "slam-cv-test: SKIPPED: OpenCV 5.1.0 is not built at $(OPENCV_PREFIX) (make opencv builds it)"; \
@@ -280,6 +280,14 @@ slam-replay: $(ROVERSLAM_BIN) ## replay a recording (DIR=path or REC=name under 
 	@d='$(if $(DIR),$(DIR),$(if $(REC),$(SLAM_LOCAL)/$(REC)))'; \
 	  [ -n "$$d" ] || { echo "slam-replay: DIR=recording-directory (or REC=name in $(SLAM_LOCAL))"; exit 2; }; \
 	  cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-replay >/dev/null && $(ROVERSLAM_BUILD)/slam-replay "$$d" $(ARGS)
+
+# slam-home-marker: the home triangle detector (docs/2026-12-09-home-marker.md) over a recording, with a table and overlay JPEGs:
+# make slam-home-marker REC=name ARGS="--table out.csv --overlay outdir".
+slam-home-marker: $(ROVERSLAM_BIN) ## run the home-triangle detector over a recording (DIR=path or REC=name): ARGS="--table out.csv --overlay outdir"; needs `make opencv`
+	@test -n "$(_slam_cv)" || { echo "slam-home-marker: needs OpenCV 5.1.0 (make opencv)"; exit 1; }
+	@d='$(if $(DIR),$(DIR),$(if $(REC),$(SLAM_LOCAL)/$(REC)))'; \
+	  [ -n "$$d" ] || { echo "slam-home-marker: DIR=recording-directory (or REC=name in $(SLAM_LOCAL))"; exit 2; }; \
+	  cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-home-marker >/dev/null && $(ROVERSLAM_BUILD)/slam-home-marker "$$d" $(ARGS)
 
 # slam-info, the tool that says what a recording holds (it only reads).
 build/slam-info: pi/slam/slam_info.cpp $(SLAM_HEADERS)
