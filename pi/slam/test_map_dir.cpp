@@ -467,6 +467,25 @@ void floors_and_layers() {
     std::vector<unsigned char> eb(et.begin(), et.end());
     RevisionInfo ep;
     check(parse_manifest(eb, &ep, &why) && ep.has_off_limits && ep.off_limits_text == "offlimits 1\n", "an empty off-limits list is kept as one");
+    {  // the home-marker line: it comes back, and a manifest without it means a map with no home
+      RevisionInfo h = info;
+      h.has_home = true;
+      h.home_marker = true;
+      const std::string ht = MapDir::manifest_text(h);
+      std::vector<unsigned char> hb(ht.begin(), ht.end());
+      RevisionInfo hp;
+      check(parse_manifest(hb, &hp, &why) && hp.has_home && hp.home_marker, "a map whose origin is the home marker says so");
+      h.home_marker = false;
+      const std::string nt = MapDir::manifest_text(h);
+      std::vector<unsigned char> nb(nt.begin(), nt.end());
+      check(parse_manifest(nb, &hp, &why) && hp.has_home && !hp.home_marker, "a map that is not at home says so");
+      RevisionInfo old = info;
+      old.has_home = false;
+      const std::string ot2 = MapDir::manifest_text(old);
+      std::vector<unsigned char> ob2(ot2.begin(), ot2.end());
+      RevisionInfo op;
+      check(parse_manifest(ob2, &op, &why) && !op.home_marker, "a manifest without the line is a map with no home");
+    }
     const std::string orphan = "rovermap 1\nmap_id m\nseq 1\noffrect 1 0.0000 0.0000 1.0000 1.0000\nend\n";
     char crc[32];
     std::snprintf(crc, sizeof crc, "crc32 %08x\n", static_cast<unsigned>(crc32(orphan.data(), orphan.size())));

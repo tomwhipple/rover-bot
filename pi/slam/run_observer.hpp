@@ -5,6 +5,8 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace rover {
 namespace slam {
@@ -28,6 +30,16 @@ struct RunEnd {
   std::uint64_t legs = 0, legs_done = 0, stations = 0, stucks = 0, range_stops = 0, plans = 0;
   std::uint64_t range_stops_camera = 0, camera_blind_legs = 0, camera_nofloor_stops = 0;  // (range_stops is the total)
   const char* range_sensor = "sonar";
+};
+
+// What else keeps files in a run's directory and counters for its run.txt (the home marker: home_service.hpp), on the map thread like the run itself.
+class RunExtras {
+ public:
+  virtual ~RunExtras() = default;
+  // The run's directory (made; "" when the run is not recorded). Returns lines for run.txt (key, value) that say how the extra is set.
+  virtual std::vector<std::pair<std::string, std::string>> extras_begin(const std::string& dir) = 0;
+  // The run is over: the counters for run.txt, the files closed.
+  virtual std::vector<std::pair<std::string, std::string>> extras_end() = 0;
 };
 
 class RunObserver {

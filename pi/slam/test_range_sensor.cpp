@@ -55,6 +55,19 @@ int main() {
   rover_conf::range_sensor_is_none("sonar", "none", false, false, &why);
   check(why == "--range-sensor", "a flag says so");
 
+  // Which maps have a home (rover-bot#149): the real rover's by default, never the twin's; an explicit key or flag wins.
+  {
+    std::string hw;
+    check(d.at("slam_home_marker") == "auto", "slam_home_marker is auto by default");
+    check(rover_conf::home_marker_mode("auto", "", false, false, &hw) == "fix", "real rover, auto: fix");
+    check(rover_conf::home_marker_mode("auto", "", true, false, &hw) == "off", "twin profile, auto: off");
+    check(rover_conf::home_marker_mode("auto", "", false, true, &hw) == "off", "simulated sensors, auto: off");
+    check(rover_conf::home_marker_mode("watch", "", false, false, &hw) == "watch" && hw == "slam_home_marker", "an explicit watch");
+    check(rover_conf::home_marker_mode("fix", "", true, false, &hw) == "fix", "an explicit fix wins on the twin");
+    check(rover_conf::home_marker_mode("fix", "watch", false, false, &hw) == "watch" && hw == "--home-marker", "the flag wins over the key");
+    check(rover_conf::home_marker_mode("off", "", false, false, &hw) == "off", "off is off");
+  }
+
   if (failures != 0) {
     std::fprintf(stderr, "test_range_sensor: %d failures\n", failures);
     return 1;

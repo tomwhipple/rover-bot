@@ -367,7 +367,8 @@ constexpr const char* kMarker = ".rover-run";
 
 // The files a run's directory holds. Only these (and the marker) are removed with it; anything else makes the removal stop.
 inline bool known_file(const char* n) {
-  for (const char* k : {".rover-run", "frames.bin", "frames.idx", "events.bin", "meta.txt", "odom.csv", "run.txt", "run.txt.tmp", "explore-trace.csv"})
+  for (const char* k : {".rover-run", "frames.bin", "frames.idx", "events.bin", "meta.txt", "odom.csv", "run.txt", "run.txt.tmp", "explore-trace.csv",
+                         "home.csv", "home-fixes.csv"})
     if (std::strcmp(n, k) == 0) return true;
   return false;
 }
@@ -584,6 +585,8 @@ class RunRecorder : public RunObserver {
  public:
   RunRecorder(RunWriter& writer, const RunRecorderConfig& cfg) : w_(writer), cfg_(cfg) {}
   ~RunRecorder() override { finish(); }
+  // Another keeper of files and counters for each run (the home marker), told when a run's recording begins and ends. Before the first run.
+  void set_extras(RunExtras* x) { extras_ = x; }
 
   std::string run_begin(const RunBegin& b, std::string* note) override {
     begin_ = b;
@@ -626,6 +629,8 @@ class RunRecorder : public RunObserver {
     put("started_boot_ns", std::to_string(b.boot_ns));
     put("started_wall_ns", std::to_string(wall_ns()));
     put("state", "running");
+    if (extras_ != nullptr)
+      for (const auto& kv : extras_->extras_begin(dir)) lines_.emplace_back(kv.first, kv.second);
     run_dirs::write_run_file(dir, lines_);
     RunMeta meta = cfg_.base_meta;
     for (const auto& kv : lines_) meta.emplace_back("run_" + kv.first, kv.second);
@@ -670,6 +675,8 @@ class RunRecorder : public RunObserver {
     put("camera_blind_legs", std::to_string(e.camera_blind_legs));
     put("camera_nofloor_stops", std::to_string(e.camera_nofloor_stops));
     put("stopped_boot_ns", std::to_string(e.boot_ns));
+    if (extras_ != nullptr)
+      for (const auto& kv : extras_->extras_end()) put(kv.first.c_str(), kv.second);
     put("state", "ended");
     run_dirs::write_run_file(run_dir_, lines_);
     RunMeta meta;
@@ -720,6 +727,7 @@ class RunRecorder : public RunObserver {
  private:
   RunWriter& w_;
   RunRecorderConfig cfg_;
+  RunExtras* extras_ = nullptr;
   RunBegin begin_;
   std::string run_dir_;
   RunMeta lines_;

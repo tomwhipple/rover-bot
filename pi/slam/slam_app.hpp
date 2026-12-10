@@ -36,6 +36,7 @@
 #include "explore_service.hpp"
 #include "floor_feed.hpp"
 #include "frame_source.hpp"
+#include "home_service.hpp"
 #include "live_correction.hpp"
 #include "messages.hpp"
 #include "map_publisher.hpp"
@@ -243,9 +244,16 @@ struct KeepParts {
   LiveCorrectionConfig live;            // the corrector at each station (live_correction.hpp); needs keyframes and a maps directory
 };
 
+// The home marker (home_service.hpp): the detector and the fix, for a map whose origin is the home marker. Needs the map and the camera's floor decoder.
+struct HomeParts {
+  bool enabled = false;
+  HomeServiceConfig cfg;
+};
+
 struct Parts {
   MapParts map;
   KeepParts keep;
+  HomeParts home;
   StreamUrl url;
   FrameSourceOptions source;
   GreyDecoder* decoder = nullptr;   // null: frames are recorded but not decoded
@@ -283,9 +291,16 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       MapConfig mc = parts.map.config;
       if (parts.map.floor_decoder == nullptr || parts.decoder == nullptr) mc.floor.enabled = false;
       map_.reset(new MapWorker(mc, parts.cap.map_events, parts.map.publish_period_ns));
-      if (mc.floor.enabled) {
+      floor_on_ = mc.floor.enabled;
+      const bool home_on = parts.home.enabled && parts.home.cfg.fix.enabled && parts.map.floor_decoder != nullptr && parts.decoder != nullptr;
+      if (mc.floor.enabled || home_on) {  // (the home marker's frames travel in the floor's ring and are decoded once with it)
         floor_ring_.reset(new SpscRing<FloorJpegSlot>(parts.map.floor_ring));
         floor_feed_.reset(new FloorFeed(map_->mapper_for_feed(), parts.map.floor_decoder, mc.floor.period_s));
+      }
+      if (home_on) {
+        home_.reset(new HomeService(parts.home.cfg, &fix_slot_));
+        floor_feed_->set_home(home_.get());
+        map_->set_observer(home_.get());
       }
     }
     if (map_ && parts.keep.enabled) {
@@ -297,6 +312,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (parts.keep.live.enabled && parts.keep.describer != nullptr && parts.keep.decoder != nullptr && !parts.keep.keeper.root.empty())
         keeper_->set_live(std::unique_ptr<LiveCorrector>(new LiveCorrector(parts.keep.live, parts.map.config)));
       keeper_->set_fix_slot(&fix_slot_);
+      keeper_->set_frame_shift(map_->frame_shift());
     }
   }
 
@@ -448,6 +464,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // The mapper, to read once stop() has returned (its thread has ended).
   const MapWorker* map_worker() const { return map_.get(); }
   const FloorFeed* floor_feed() const { return floor_feed_.get(); }  // after stop()
+  HomeService* home() { return home_.get(); }                        // the home marker's detector and fix, or null
   std::uint64_t floor_frames_dropped() const { return floor_ring_ ? floor_ring_->dropped() : 0; }
   // The explorer, or null when it is off. Its out() queue is the bus thread's to take; it is read once stop() has returned.
   ExploreService* explore() { return explore_.get(); }
@@ -606,11 +623,16 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
             }
             // The camera's floor: one frame in a quarter second, the JPEG copied into a slot made at construction (nothing allocated,
             // no lock, a full ring drops and counts); rs-map decodes and follows it.
-            if (floor_ring_ && floor_feed_->due(t)) {
+            // The home marker's detector shares the ring (one decode), at its own rate, and never on a frame the pipeline is late on: the core has
+            // another frame waiting besides this one, or rs-map has not taken the last two.
+            const bool want_floor = floor_ring_ && floor_on_ && floor_feed_->due(t);
+            const bool want_home = home_ && home_->due(t, core_frames_.size() >= 2 || floor_ring_->size() >= 2);
+            if (want_floor || want_home) {
               if (f.size > kMaxKeyJpeg) {
                 floor_ring_->count_drop();
               } else if (FloorJpegSlot* fs = floor_ring_->claim()) {
                 fs->t_ns = t;
+                fs->flags = static_cast<std::uint8_t>((want_floor ? kFrameForFloor : 0) | (want_home ? kFrameForHome : 0));
                 fs->size = static_cast<std::uint32_t>(f.size);
                 std::memcpy(fs->data, f.jpeg, f.size);
                 floor_ring_->publish();
@@ -801,7 +823,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     Core core(parts_.core, parts_.tracker, &results);
     core.set_clock(&boot_ns);  // the filter's cost per frame
     if (map_) core.set_state_tap(&map_tap);
-    if (keeper_) core.set_fix_slot(&fix_slot_);
+    if (keeper_ || home_) core.set_fix_slot(&fix_slot_);  // (the station corrector's fixes, and the home marker's)
     for (;;) {
       const bool done = producers_done_.load(std::memory_order_acquire);
       bool any = false;
@@ -869,6 +891,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const bool publish = parts_.map.publish;
     if (explore_) explore_->set_clock(&boot_ns);  // the cost of a plan
     if (floor_feed_) floor_feed_->set_clock(&boot_ns);
+    if (home_) home_->set_clock(&boot_ns);
     if (explore_) explore_->set_frame(map_->total_frame(), false);
     for (;;) {
       const bool done = core_done_.load(std::memory_order_acquire);
@@ -937,6 +960,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::unique_ptr<MapWorker> map_;
   std::unique_ptr<SpscRing<FloorJpegSlot>> floor_ring_;  // frame thread -> rs-map (null: no camera floor)
   std::unique_ptr<FloorFeed> floor_feed_;                // due() on the frame thread, the rest on rs-map
+  bool floor_on_ = false;                                // the camera's floor is on (the ring may also carry the home marker's frames alone)
+  std::unique_ptr<HomeService> home_;                    // due() on the frame thread, the rest on rs-map (null: no home marker)
   std::uint64_t cam_range_seq_ = 0;                      // the last camera range given to the explorer (rs-map's)
   std::unique_ptr<SpscRing<KeyFrameSlot>> keep_frames_;
   std::unique_ptr<SpscRing<KeepMsg>> keep_msgs_;

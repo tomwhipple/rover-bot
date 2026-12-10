@@ -265,6 +265,9 @@ class Keeper : public StationHandler {
                        p.fix_why[0] != '\0' ? p.fix_why : "other");
       }
     }
+    // The home marker's shifts of the map frame (map_service.hpp MapObserver): a station made after a fix is where the grid, drawn in the shifted
+    // frame, has it. (The stations before a fix keep the pose they were saved at, like the cells drawn then.)
+    if (frame_shift_ != nullptr && frame_shift_->on) frame_shift_->apply(&row.x, &row.y, &row.heading, row.cov);
     bool durable = true;
     if (open_) {
       durable = md_.write_station(st, row.stamp_wall_ns);
@@ -359,6 +362,15 @@ class Keeper : public StationHandler {
   void set_live(std::unique_ptr<LiveCorrector> l) { live_ = std::move(l); }
   // Where the corrector's pose fixes go for the filter (fix_slot.hpp; not owned; null: none are sent).
   void set_fix_slot(FixSlot* s) { fix_slot_ = s; }
+  // The map frame's home-marker shift (MapWorker::frame_shift(); read on rs-map, where the worker changes it): put on the rows of the stations saved.
+  void set_frame_shift(const FrameOrigin* s) { frame_shift_ = s; }
+  // The map's home metadata (map_dir.hpp RevisionInfo::has_home): set on a NEW map; a saved map's own stays.
+  void set_home_marker(bool home) {
+    if (!info_.has_home) {
+      info_.has_home = true;
+      info_.home_marker = home;
+    }
+  }
   const LiveCorrector* live() const { return live_.get(); }
 
   // StationHandler: the correction when it changed (read once by the map worker after on_station).
@@ -568,6 +580,7 @@ class Keeper : public StationHandler {
   RevisionInfo info_;
   std::unique_ptr<LiveCorrector> live_;
   FixSlot* fix_slot_ = nullptr;
+  const FrameOrigin* frame_shift_ = nullptr;
   double pend_c_[3] = {0, 0, 0};
   bool pend_ = false, pend_redrawn_ = false;
   bool open_ = false, saved_once_ = false;
