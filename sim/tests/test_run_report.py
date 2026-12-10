@@ -231,6 +231,36 @@ def test_report_says_who_chose_and_why(tmp_path, capsys):
     assert "stood waiting 10.8 s in all (mean 5.38 s, longest 8.00 s)" in where
 
 
+def test_report_has_a_go_home_section(tmp_path, capsys):
+    """rover-bot#149: the trace's `home` column gives the phases, run.txt's home_run_* the park estimate."""
+    run = tmp_path / "run"
+    run.mkdir()
+    trace = build_trace()
+    for i, row in enumerate(trace):  # the trace's `home` column, the last column: approach, then search, then final, then parked
+        row.append("approach" if i < 70 else "search" if i < 85 else "final" if i < 100 else "parked")
+    header = HEADER + ["home"]
+    with open(run / "explore-trace.csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(header)
+        w.writerows(trace)
+    (run / "run.txt").write_text("started_by=map_command\nend_reason=done\nend_text=home: parked on the marker, error 0.08 m\nhome_run_mode=home\n"
+                                 "home_run_went_home=1\nhome_run_parked=1\nhome_run_marker_seen=1\nhome_run_park_error_m=0.080\n"
+                                 "home_run_approach_s=12.5\nhome_run_search_s=6.0\nhome_run_final_s=9.0\nhome_run_final_legs=1\n")
+    rc = run_report.main([str(run), "--no-frames"])
+    text = capsys.readouterr().out
+    assert rc == 0
+    sec = text[text.index("GO HOME"):text.index("PIVOTS")] if "PIVOTS" in text[text.index("GO HOME"):] else text[text.index("GO HOME"):]
+    assert "mode home, went home yes, parked yes, marker SEEN, park error estimated 0.080 m" in sec
+    assert "seconds: approach 12.5, search 6.0, final 9.0" in sec
+    for ph in ("approach", "search", "final", "parked"):
+        assert ph in sec
+    # a run that did not go home has no such section
+    (tmp_path / "plain").mkdir()
+    write_recording(tmp_path / "plain", build_trace())
+    run_report.main([str(tmp_path / "plain"), "--no-frames"])
+    assert "GO HOME" not in capsys.readouterr().out
+
+
 def test_report_needs_a_trace(tmp_path, capsys):
     (tmp_path / "empty").mkdir()
     assert run_report.main([str(tmp_path / "empty")]) == 2

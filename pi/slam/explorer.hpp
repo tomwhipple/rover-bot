@@ -369,8 +369,8 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   double home_blind_m = 0.60;          // the last stretch of the final leg is on odometry alone: the camera cannot see the floor nearer than 0.55 to 0.6 m
   double home_heading_tol_deg = 4;     // the park pivot turns the rover to the point's direction when it is off by more than this
   // A camera foot on the final leg that is the triangle's tape, not an obstacle (home maps, final leg only, never a blanket exemption): one whose place
-  // is within this of the triangle's centroid (the tape reaches 0.17 m from it; the rest is the foot's and the sighting's error); and, in the last
-  // home_blind_m of the leg, where the tape is nearer than the camera's 0.55 m and every foot is "at the picture's bottom", any foot there. 0: off.
+  // is within this of the triangle's centroid (the tape reaches 0.17 m from it; the rest is the foot's and the sighting's error); and a foot on the
+  // picture's bottom row only when the tape could be that close to the lens (see foot_is_marker). 0: off.
   double home_foot_exempt_m = 0.25;
   int home_final_tries = 2;            // final legs that may end short of the marker before the run says it cannot get onto it
   double home_odo_err = 0.04;          // the odometry's error as a share of the distance driven blind (the recordings drifted 0.13 to 1.6 m in 50 m: 0.3 to 3 %)

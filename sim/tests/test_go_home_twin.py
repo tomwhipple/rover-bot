@@ -1,0 +1,146 @@
+"""Go home on the simulated twin (rover-bot#149, docs/2026-12-10-go-home.md): the lab world with the home triangle on its floor at the start
+(sim/worlds/lab_2026_12_07_home.xml), roverslam started the way the Pi's unit starts it with the home marker on (`slam_home_marker = fix`: the twin's
+default for a world with no triangle is off), a console's side (robo-control's MapControl, no window) that
+
+  1. starts exploring for a short time (100 simulated seconds, speed cap 0.2 m/s), which ends on its time limit;
+  2. sends GO_HOME: the answer says "going home", the status goes through the phases the explorer names (approach, then search or final), and ends
+     END_DONE with home_phase "parked";
+  3. and the twin's TRUTH says where the body is: within a loose bound of the start pose (the triangle's centroid, heading along its point).
+
+The bound is loose on purpose (0.60 m and 30 degrees): this is the gate's check that the whole chain runs (command, planning over the map the run
+made, the legs under the camera's stop rules, the search, the park), not a measurement of the accuracy: sim/home_runs.py is that (seeds, minutes of exploring first;
+run by hand). What the park reported (seen or not, the error it estimated) is in the failure messages and printed with -s.
+
+Real time on the CPU, colour frames: about three minutes. Skipped, saying why, when roverslam is built without OpenCV or robo-control has no GO_HOME.
+"""
+import math
+import os
+import pathlib
+import subprocess
+import sys
+
+import pytest
+
+HERE = pathlib.Path(__file__).resolve().parent
+SIM = HERE.parent
+REPO = SIM.parent
+sys.path.insert(0, str(SIM))
+
+if sys.platform != "linux":
+    pytest.skip("roverslam is a Linux program: its tests run on Linux", allow_module_level=True)
+
+pytestmark = pytest.mark.xdist_group("slam_live")
+
+ROVERD = pathlib.Path(os.environ.get("ROVERD_BIN", REPO / "build/roverd/roverd"))
+ROVERSLAM = pathlib.Path(os.environ.get("ROVERSLAM_BIN", REPO / "build/roverslam/roverslam"))
+CORE_LIB = pathlib.Path(os.environ.get("ROVER_CORE_LIB", REPO / "build/librover_core.so"))
+
+POSITION_BOUND_M = 0.60
+HEADING_BOUND_DEG = 30.0
+
+
+@pytest.fixture(scope="module")
+def result(tmp_path_factory):
+    for p in (ROVERD, ROVERSLAM, CORE_LIB):
+        if not p.exists():
+            pytest.fail("%s is not built (make sim-test builds roverd, roverslam and the firmware library)" % p)
+    version = subprocess.run([str(ROVERSLAM), "--version"], check=True, capture_output=True, text=True).stdout
+    if "opencv yes" not in version:
+        pytest.skip("roverslam is built without OpenCV, so it has no camera front end: make opencv, then make roverslam")
+    if "bus yes" not in version:
+        pytest.fail("roverslam is built without the bus: %s" % version)
+    pytest.importorskip("robo.bus", reason="robo-control's Python on PYTHONPATH (make sim-test sets it)")
+    pytest.importorskip("mujoco")
+    pytest.importorskip("PIL")
+    import robo_v1_pb2 as pb
+    if not hasattr(pb, "MAP_COMMAND_GO_HOME"):
+        pytest.skip("robo-control without MAP_COMMAND_GO_HOME (robo-control#131): ROBO_CONTROL_DIR must have it")
+    pytest.importorskip("robo.mapcontrol", reason="robo-control's MapControl")
+    import console_run
+    import explore_run
+
+    root = tmp_path_factory.mktemp("go_home")
+    start = explore_run.LAB_START
+    ch = console_run.Chain(root / "chain", world="lab_2026_12_07_home", start=start, roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB),
+                           jpeg=(80, False), conf_extra={"slam_home_marker": "fix", "slam_explore_return_home": "0"})
+    res = {}
+    try:
+        c = ch.client
+        ch.wait(lambda: c.control.present() and c.holder() is not None and c.last_pose() is not None and ch.sim_t() > 0.5, 120,
+                "the mapper's status, the control state and a pose")
+        # 1. explore for a short time
+        lim = console_run.limits_for(pb, start, time_limit_s=100.0, speed_cap=0.2)
+        cmd = c.control.explore(lim)
+        ch.wait(lambda: c.reply(cmd) is not None, 30, "the answer to the start")
+        res["explore_answer"] = c.reply(cmd)
+        ch.wait(lambda: c.status.explore_state == pb.EXPLORE_EXPLORING, 60, "exploring")
+        ch.wait(lambda: c.status.explore_state == pb.EXPLORE_ENDED, 400, "the exploring run's end on its time limit")
+        res["explore_end"] = (c.status.end_reason, c.status.end_text)
+        ch.wait(lambda: c.holder() is not None and not c.holder()[1], 30, "control released")
+        pose = explore_run.read_pose(ch.pose_file)
+        res["after_explore"] = (pose["x"], pose["y"], pose["yaw_deg"])
+        # 2. go home
+        n0 = len(c.statuses)
+        gh = c.control.go_home(pb.ExploreLimits(time_limit_s=240.0, speed_cap_mps=0.2))
+        ch.wait(lambda: c.reply(gh) is not None, 30, "the answer to GO_HOME")
+        res["answer"] = c.reply(gh)
+        ch.wait(lambda: c.status.explore_state == pb.EXPLORE_EXPLORING, 60, "going home")
+        ch.wait(lambda: c.status.explore_state == pb.EXPLORE_ENDED, 600, "the end of going home")
+        ch.wait(lambda: c.holder() is not None and not c.holder()[1], 30, "control released after going home")
+        with c.lock:
+            seen = list(c.statuses[n0:])
+        res["phases"] = []
+        for _, m in seen:
+            if m.home_phase and (not res["phases"] or res["phases"][-1] != m.home_phase):
+                res["phases"].append(m.home_phase)
+        st = c.status
+        res["end"] = (st.end_reason, st.end_text, st.home_phase, st.home_seen, st.home_park_error_m)
+        pose = explore_run.read_pose(ch.pose_file)
+        res["final"] = (pose["x"], pose["y"], pose["yaw_deg"])
+        res["start"] = start
+        res["slam_alive"] = ch.slam.poll() is None
+        res["pb"] = pb
+    finally:
+        ch.close()
+    return res
+
+
+def test_the_exploring_run_ended_on_its_limit(result):
+    pb = result["pb"]
+    assert result["explore_answer"][0] is True, result["explore_answer"]
+    assert result["explore_end"][0] == pb.END_TIME_LIMIT, result["explore_end"]
+
+
+def test_go_home_is_accepted_and_goes_through_its_phases(result):
+    assert result["answer"][0] is True and result["answer"][2].startswith("going home"), result["answer"]
+    assert result["phases"][0] == "approach", result["phases"]
+    if result["end"][0] == result["pb"].END_DONE:
+        assert result["phases"][-1] == "parked", result["phases"]
+    assert all(p in ("approach", "search", "final", "parked") for p in result["phases"]), result["phases"]
+
+
+def test_it_ends_done_and_parked(result):
+    pb = result["pb"]
+    reason, text, phase, seen, err = result["end"]
+    print("go home ended: %s %r phase %r, marker seen %s, park error estimated %.3f m; the phases %s" % (reason, text, phase, seen, err, result["phases"]))
+    # An orderly end of its own (parked; or no way, said in words), or the run's time limit: the twin's lab floor loses the camera often (explore itself
+    # has VISION_LOST stops here), each costing a sweep, so a short run may be out of time on the way: the batch (sim/home_runs.py) measures that.
+    assert reason in (pb.END_DONE, pb.END_BLOCKED, pb.END_TIME_LIMIT), result["end"]
+    if reason == pb.END_DONE:
+        assert phase == "parked" and "parked" in text, result["end"]
+        assert err > 0.0, result["end"]
+    assert result["slam_alive"]
+
+
+def test_the_truth_says_it_came_home(result):
+    x, y, yaw = result["final"]
+    sx, sy, sh = result["start"]
+    dist = math.hypot(x - sx, y - sy)
+    dh = abs((yaw - sh + 180.0) % 360.0 - 180.0)
+    d0 = math.hypot(result["after_explore"][0] - sx, result["after_explore"][1] - sy)
+    print("ended %.3f m from the start pose, %.1f degrees off its heading (the exploring run ended %.2f m from it); %s" % (dist, dh, d0, result["end"]))
+    if result["end"][0] == result["pb"].END_DONE:
+        assert dist <= POSITION_BOUND_M, "parked %.2f m from home (truth); %s; phases %s" % (dist, result["end"], result["phases"])
+        assert dh <= HEADING_BOUND_DEG, "parked %.0f degrees off home's heading (truth); %s" % (dh, result["end"])
+    else:
+        assert dist <= max(POSITION_BOUND_M + 0.4, d0 * 0.9), "went from %.2f m to %.2f m from home (truth); %s; phases %s" % (d0, dist, result["end"], result["phases"])

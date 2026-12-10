@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Go home on the simulated twin, in numbers (rover-bot#149, docs/2026-12-10-go-home.md): for each seed, the lab world with the home triangle on its floor
+(sim/worlds/lab_2026_12_07_home.xml), exploring for a number of minutes, then GO_HOME; a table of the TRUE park error (the twin's ground truth against the
+start pose, the triangle's centroid and the point's heading), whether the marker was seen, the error the rover itself reported, and the time it took.
+
+    python sim/home_runs.py OUTDIR [--seeds 1,2,3] [--explore-min 4] [--time-limit 300] [--speed 0.2] [--return-home]
+
+NOT part of any gate: each run is real time on the CPU (the exploring minutes, plus a minute or three of going home, a few minutes of start-up), and the twin renders
+colour frames. It is for the GPU-free hours (the night rule: none from 21:45 to 07:00). One run at a time.
+
+    PYTHONPATH=<robo-control>/build/gen/py:<robo-control> ROVERD_BIN=build/roverd/roverd ROVERSLAM_BIN=build/roverslam/roverslam \
+        <python with mujoco, zenoh, PIL> sim/home_runs.py build/home-runs --seeds 1,2,3,4 --explore-min 5
+
+--return-home: the exploring run itself goes home when it ends on its time limit (slam_explore_return_home = 1) instead of a separate GO_HOME command: the
+table then measures a run's own drift as the real rover will report it.
+Writes OUTDIR/table.txt and OUTDIR/table.json, and prints the table.
+"""
+import argparse
+import json
+import math
+import os
+import pathlib
+import sys
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+REPO = HERE.parent
+sys.path.insert(0, str(HERE))
+
+import console_run  # noqa: E402
+import explore_run  # noqa: E402
+
+
+def one_seed(seed, out, args):
+    """One seed: returns a dict of the table's columns."""
+    import robo_v1_pb2 as pb
+    start = explore_run.LAB_START
+    roverd = os.environ.get("ROVERD_BIN", str(REPO / "build/roverd/roverd"))
+    roverslam = os.environ.get("ROVERSLAM_BIN", str(REPO / "build/roverslam/roverslam"))
+    lib = os.environ.get("ROVER_CORE_LIB", str(REPO / "build/librover_core.so"))
+    conf = {"slam_home_marker": "fix", "slam_explore_return_home": "1" if args.return_home else "0"}
+    ch = console_run.Chain(out, world="lab_2026_12_07_home", start=start, roverd=roverd, roverslam=roverslam, lib=lib, jpeg=(80, False),
+                           conf_extra=conf, twin_extra=("--seed", str(seed)))
+    row = dict(seed=seed, ok=False)
+    try:
+        c = ch.client
+        ch.wait(lambda: c.control.present() and c.holder() is not None and c.last_pose() is not None and ch.sim_t() > 0.5, 180, "the mapper's status and a pose")
+        lim = console_run.limits_for(pb, start, time_limit_s=args.explore_min * 60.0, speed_cap=args.speed)
+        cmd = c.control.explore(lim)
+        ch.wait(lambda: c.reply(cmd) is not None, 30, "the answer to the start")
+        ch.wait(lambda: c.status.explore_state == pb.EXPLORE_EXPLORING, 60, "exploring")
+        ch.wait(lambda: c.status.explore_state == pb.EXPLORE_ENDED, args.explore_min * 60.0 * 6 + 600, "the exploring run's end")
+        row["explore_end"] = pb.ExploreEnd.Name(c.status.end_reason)
+        if not args.return_home:
+            ch.wait(lambda: c.holder() is not None and not c.holder()[1], 30, "control released")
+            t0 = ch.sim_t()
+            gh = c.control.go_home(pb.ExploreLimits(time_limit_s=args.time_limit, speed_cap_mps=args.speed))
+            ch.wait(lambda: c.reply(gh) is not None, 30, "the answer to GO_HOME")
+            ch.wait(lambda: c.status.explore_state == pb.EXPLORE_EXPLORING, 60, "going home")
+            ch.wait(lambda: c.status.explore_state == pb.EXPLORE_ENDED, args.time_limit * 6 + 300, "the end of going home")
+            row["home_s"] = round(ch.sim_t() - t0, 1)
+        else:
+            row["home_s"] = None
+        ch.wait(lambda: c.holder() is not None and not c.holder()[1], 30, "control released")
+        st = c.status
+        pose = explore_run.read_pose(ch.pose_file)
+        sx, sy, sh = start
+        row.update(ok=True, end=pb.ExploreEnd.Name(st.end_reason), text=st.end_text, phase=st.home_phase, seen=bool(st.home_seen),
+                   reported_err_m=round(st.home_park_error_m, 3),
+                   true_err_m=round(math.hypot(pose["x"] - sx, pose["y"] - sy), 3),
+                   true_heading_err_deg=round(abs((pose["yaw_deg"] - sh + 180.0) % 360.0 - 180.0), 1))
+    except BaseException as e:  # a failed seed is a row, not the end of the batch
+        row["error"] = str(e)[:300]
+    finally:
+        ch.close()
+    return row
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("outdir")
+    ap.add_argument("--seeds", default="1,2,3")
+    ap.add_argument("--explore-min", type=float, default=4.0, help="minutes of exploring (the twin's seconds) before going home")
+    ap.add_argument("--time-limit", type=float, default=300.0, help="GO_HOME's time limit, s")
+    ap.add_argument("--speed", type=float, default=0.2, help="speed cap, m/s")
+    ap.add_argument("--return-home", action="store_true", help="the exploring run goes home itself (slam_explore_return_home = 1)")
+    args = ap.parse_args()
+    out = pathlib.Path(args.outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for s in [int(x) for x in args.seeds.split(",") if x]:
+        t0 = time.monotonic()
+        row = one_seed(s, out / ("seed%d" % s), args)
+        row["wall_s"] = round(time.monotonic() - t0)
+        rows.append(row)
+        print(json.dumps(row), flush=True)
+    lines = ["seed  true_err_m  heading_err_deg  marker_seen  reported_err_m  home_s  end"]
+    for r in rows:
+        if r.get("ok"):
+            lines.append("%4d  %10.3f  %15.1f  %11s  %14.3f  %6s  %s" % (r["seed"], r["true_err_m"], r["true_heading_err_deg"], "yes" if r["seen"] else "no",
+                                                                        r["reported_err_m"], "" if r["home_s"] is None else r["home_s"], r["end"]))
+        else:
+            lines.append("%4d  FAILED: %s" % (r["seed"], r.get("error", "")))
+    table = "\n".join(lines) + "\n"
+    (out / "table.txt").write_text(table)
+    (out / "table.json").write_text(json.dumps(rows, indent=1))
+    print(table)
+    return 0 if all(r.get("ok") for r in rows) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

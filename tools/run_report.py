@@ -107,6 +107,7 @@ class Row:
     stop_frame_ms: float = NAN
     cam_foot_cm: float = NAN
     cam_vouch: int = -1
+    home: str = ""  # going home (rover-bot#149): "approach", "search", "final" or "parked"; empty when the run was not going home
 
 
 def load_trace(path: str) -> list[Row]:
@@ -118,7 +119,7 @@ def load_trace(path: str) -> list[Row]:
                         int(num(r, "gyro")) if not math.isnan(num(r, "gyro")) else 1, num(r, "want"), num(r, "leg_m"),
                         inum(r, "stop_n") if "stop_n" in r else -1, r.get("stop_by", "") if r.get("stop_by", "") != "none" else "",
                         num(r, "stop_range_cm"), num(r, "stop_bearing"), num(r, "stop_need_cm"), num(r, "stop_along_m"), num(r, "stop_frame_ms"),
-                        num(r, "cam_foot_cm"), inum(r, "cam_vouch") if "cam_vouch" in r else -1))
+                        num(r, "cam_foot_cm"), inum(r, "cam_vouch") if "cam_vouch" in r else -1, r.get("home", "") or ""))
     return rows
 
 
@@ -236,6 +237,37 @@ class Report:
             if gy:
                 extra += "  (gyro away in %d of %d rows)" % (gy, len(s.rows))
             self.p("  %6.1f s  %5.1f s  %-8s at (%.2f, %.2f) %+.0f deg%s" % (self.rel(s.t0), s.t1 - s.t0 + 0.1, s.phase, a.x, a.y, deg(a.h), extra))
+        self.p()
+
+    def go_home(self) -> None:
+        """GO HOME (rover-bot#149, docs/2026-12-10-go-home.md): the phases of the trace's `home` column, and run.txt's home_run_* counters (the park error
+        the run estimated: the owner tapes the real place after a run and compares, so every run measures its own drift)."""
+        hk = {k[len("home_run_"):]: v for k, v in self.run.items() if k.startswith("home_run_")}
+        phased = [r for r in self.trace if r.home]
+        if not hk and not phased:
+            return
+        self.p("GO HOME")
+        if hk:
+            self.p("  mode %s, went home %s, parked %s, marker %s, park error estimated %s m" %
+                   (hk.get("mode", "?"), "yes" if hk.get("went_home") == "1" else "no", "yes" if hk.get("parked") == "1" else "NO",
+                    "SEEN" if hk.get("marker_seen") == "1" else "not seen", hk.get("park_error_m", "?")))
+            self.p("  seconds: approach %s, search %s, final %s" % (hk.get("approach_s", "?"), hk.get("search_s", "?"), hk.get("final_s", "?")))
+            self.p("  goto plans %s (legs %s, no way %s); approach legs %s, near looks %s, staging fallbacks %s (bearing %s deg)" %
+                   (hk.get("goto_plans", "?"), hk.get("goto_legs", "?"), hk.get("goto_no_way", "?"), hk.get("approach_legs", "?"),
+                    hk.get("near_looks", "?"), hk.get("stage_fallbacks", "?"), hk.get("stage_bearing_deg", "?")))
+            self.p("  sightings %s (dropped by a frame change %s, replans after a fix %s); search pivots %s; final legs %s, tape feet exempted %s; "
+                   "not seen %s, park pivots %s" %
+                   (hk.get("sightings", "?"), hk.get("sightings_dropped", "?"), hk.get("replans_after_fix", "?"), hk.get("search_pivots", "?"),
+                    hk.get("final_legs", "?"), hk.get("feet_exempt", "?"), hk.get("not_seen", "?"), hk.get("park_pivots", "?")))
+        if self.run.get("end_text"):
+            self.p("  ended: %s" % self.run["end_text"])
+        start = 0
+        for i in range(1, len(phased) + 1):
+            if i == len(phased) or phased[i].home != phased[start].home:
+                a, b = phased[start], phased[i - 1]
+                self.p("  %6.1f s  %5.1f s  %-8s from (%.2f, %.2f) %+.0f deg to (%.2f, %.2f) %+.0f deg, %.2f m" %
+                       (self.rel(a.t), b.t - a.t + 0.1, a.home, a.x, a.y, deg(a.h), b.x, b.y, deg(b.h), math.hypot(b.x - a.x, b.y - a.y)))
+                start = i
         self.p()
 
     def _ranges(self, rows: list[Row]) -> str:
@@ -785,6 +817,7 @@ def main(argv: list[str] | None = None) -> int:
     rep.header()
     rep.timeline()
     rep.legs()
+    rep.go_home()
     rep.decisions_section()
     rep.pivots()
     rep.stops()
