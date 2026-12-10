@@ -58,6 +58,7 @@ bool g_level = false;    // the clips again with the level camera at its own fac
 bool g_legacy = false;   // the filter as it was before docs/2026-12-07-false-stuck.md: the gains learn anywhere, the noisy fit is believed, STUCK on a single frame
 bool g_blind = false;    // a camera with nothing to say for STUCK: no fit is good enough to be evidence (stuck_min_inliers 1000), the real frames otherwise
 bool g_imu_off = false;  // the IMU's rest witness off (slam_imu_rest_mrads = 0)
+bool g_no_veto = false;  // the filter as it was before docs/2026-12-09-false-stuck.md: the fit's "about zero" is rest whatever the gyro band, no loose-fit release
 
 bool run_clip(GreyDecoder* dec, const char* name, std::vector<FrameResult>* res) {
   ReplayOptions opt;
@@ -84,6 +85,10 @@ bool run_clip(GreyDecoder* dec, const char* name, std::vector<FrameResult>* res)
   }
   if (g_blind) opt.core.odom.stuck_min_inliers = 1000;
   if (g_imu_off) opt.core.odom.imu_rest_rms = 0;
+  if (g_no_veto) {
+    opt.core.odom.stuck_imu_veto_rms = 0;
+    opt.core.odom.stuck_loose_inliers = 0;
+  }
   VectorSink keep;
   const ReplayResult r = replay_recording(data_dir() + "/" + name, opt, &keep);
   if (!r.ok) {
@@ -345,6 +350,61 @@ void run_imu_witness(GreyDecoder& dec) {
   }
 }
 
+// The false STUCK of the explorer's real run of 2026-12-09 (recording 20261210-001129, 31.0 to 37.5 s; docs/2026-12-09-false-stuck.md). The rover slowed
+// from a cruise to a creep of 0.05 m/s for 0.85 s (the floor fit's good fits read about half of it, 1.5 mm a frame, their mean under the 0.02 m/s of the
+// STUCK rule) and then accelerated to 0.2 m/s; the filter called it STUCK, held its speed at zero and lost about 0.2 m. The lab's overhead camera
+// (frames every quarter second, the rover tracked by its dark body, ~0.87 mm a pixel at the mean width of the body in the picture, fitted to the
+// cruise before it, 15 % uncertain) puts the distance from the creep's start (31.4 s into the run, 2846.55 s on the boot clock) to 33.24 s
+// (2848.55 s) at 254 mm. What is asserted: no STUCK on the clip; the estimate's distance over that stretch between 150 and 330 mm (it read
+// 37 mm before the change, 180 after); and the speed over the last 0.7 s of the acceleration, when the camera's fits were poor and refused, at least
+// 0.08 m/s on average (the model's, which the filter then coasts on). The same clip with the rules off is STUCK for 20 frames.
+void run_false_stuck(GreyDecoder& dec) {
+  struct Out {
+    int stuck = 0;
+    double dist = -1, speed = 0;
+    bool ok = false;
+  };
+  const auto run = [&dec](bool no_veto) {
+    g_no_veto = no_veto;
+    Out o;
+    std::vector<FrameResult> res;
+    if (run_clip(&dec, "real-creep-accel", &res)) {
+      const auto at = [&res](double t_s) {
+        std::size_t best = 0;
+        double bd = 1e9;
+        for (std::size_t i = 0; i < res.size(); ++i) {
+          const double d = std::fabs(static_cast<double>(res[i].t_ns) / 1e9 - t_s);
+          if (d < bd) bd = d, best = i;
+        }
+        return best;
+      };
+      for (const FrameResult& f : res)
+        if (f.odom.flags & kFlagStuck) ++o.stuck;
+      const FrameResult& a = res[at(2846.55)];
+      const FrameResult& b = res[at(2848.55)];
+      o.dist = 1000 * std::hypot(b.odom.x - a.odom.x, b.odom.y - a.odom.y);
+      double sum = 0;
+      int n = 0;
+      for (const FrameResult& f : res) {
+        const double t = static_cast<double>(f.t_ns) / 1e9;
+        if (t >= 2847.85 && t <= 2848.55) sum += f.odom.v, ++n;
+      }
+      o.speed = n > 0 ? sum / n : 0.0;
+      o.ok = res.size() > 80;
+    }
+    g_no_veto = false;
+    return o;
+  };
+  const Out now = run(false), old = run(true);
+  std::printf("real-creep-accel shipped: STUCK %d frames, %.0f mm over the lab's 254, mean speed %.3f m/s over the acceleration; rules off: STUCK %d frames, %.0f mm, %.3f m/s\n",
+              now.stuck, now.dist, now.speed, old.stuck, old.dist, old.speed);
+  check(now.ok && now.stuck == 0, "creep and acceleration: no STUCK", now.stuck, 0);
+  check(now.dist > 150 && now.dist < 330, "creep and acceleration: the estimate moves about what the lab camera shows (254 mm +- 30 %)", now.dist, 254);
+  check(now.speed > 0.08, "creep and acceleration: the speed is not held at zero", now.speed, 0.08);
+  check(old.stuck >= 10, "(with the rules off the clip is STUCK: the fault)", old.stuck, 10);
+  check(old.dist < 100, "(and the distance is lost: under 100 mm)", old.dist, 100);
+}
+
 void run_clips(GreyDecoder& dec) {
   std::vector<FrameResult> res;
 
@@ -578,6 +638,7 @@ int main() {
   run_spike(&dec);
   run_x_a(dec);
   run_imu_witness(dec);
+  run_false_stuck(dec);
   std::puts("the shipped defaults (slam_cam_mount = pan, the camera on its tilted pan axis):");
   run_clips(dec);
   std::puts("the level camera (slam_cam_mount = level, floor scale 2.1):");

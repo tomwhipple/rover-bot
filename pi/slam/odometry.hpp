@@ -295,6 +295,23 @@ struct OdomConfig {
   double stuck_sonar_still_m = 0.02;
   double stuck_sonar_other_m = 0.08;     // a jump over this is another object, not a change the stuck rover would see
   double stuck_release_off_s = 1.0;
+  // A FIT THAT READS ABOUT ZERO IS NOT ALWAYS REST (docs/2026-12-09-false-stuck.md). On the carpet a rover creeping at 3 to 5 cm/s moves 2 to 3 mm a
+  // frame and the floor fit's noise is 2 to 3 mm a frame with a bias to zero: its good fits read 0.5 to 5 mm and their mean can sit under
+  // stuck_mean_speed on a body that is moving (real, 2026-12-09: 0.85 s of creep after a leg's slowing, a mean of 0.025 m/s, the lab camera 0.05).
+  // The fit cannot be asked for more; what can is a witness that does not share its noise. While the wheels have been driven for imu_rest_drive_s
+  // and the head has been quiet for stuck_veto_head_quiet_s (the servo and the breakaway's strain are not motion) the gyro's band over the half second
+  // reads at or over stuck_imu_veto_rms (0.016: twice the rest threshold; the creeps held out read 0.014 to 0.12 rad/s, every real stall on carpet
+  // at most 0.014 and mostly 0.002 to 0.003), the body is vibrating as a rolling one does and the fit's "about zero" is not counted as evidence of rest.
+  // The window is half a second long, so after a real collision at speed the band is loud for up to 0.5 s and the flag comes that much later.
+  // 0 = off (the twin: no vibration).
+  double stuck_imu_veto_rms = 0.016;
+  double stuck_veto_head_quiet_s = 0.5;
+  // A STUCK that the camera raised ends when the camera then reads the body moving, even from fits too poor to count as evidence of rest: the
+  // last six frames, every one with a fit of stuck_loose_inliers or more (whatever the residual and quality), every one reading forward by over
+  // stuck_floor_speed (the fit's own "not moving"), with a MEDIAN speed over stuck_loose_speed (2026-12-09: 14 poor fits in a row reading 3 to
+  // 34 mm while the rover accelerated to 0.2 m/s, none of them good enough for the flag's "moving" count, which wants a clean residual). A stall's
+  // noise (floor-03: bursts of 10 to 20 mm among fits of 0 to 3 mm) fails the minimum, and a wild fit moves a mean but not a median.
+  double stuck_loose_speed = 0.08;
   // THE IMU'S REST WITNESS (docs/2026-12-07-imu-motion-witness.md, pi/slam/imu_witness.hpp): one more piece of positive evidence for STUCK, one that
   // does not depend on what the camera sees. The input is the gyro's 1.5 to 6 Hz band rms over the last 0.5 s (OdomIn::imu_rms). On the carpet a
   // rover that rolls rocks in that band: creep at 3 to 5 cm/s 0.014 to 0.12 rad/s (floor-02/03/05, x-a), cruise 0.06 to 0.25, pivots 0.015 to 0.25, and
@@ -322,6 +339,7 @@ struct OdomConfig {
   int fwd_strong_inliers = 35;       // a fit this good is believed whatever its sign
   int stuck_min_inliers = 25;        // STUCK's good still fit (0 = the old single-frame test)
   int stuck_mean_frames = 3;         // good frames in the mean, at least; they must be less than stuck_mean_gap_s apart
+  int stuck_loose_inliers = 8;       // the loosest fit that may end a camera-raised STUCK (see stuck_loose_speed; 0 = that rule is off)
   int slip_min_inliers = 20;         // and the fit good by its own numbers (0 = any fit that passed the filter's own gate)
   bool gyro_first = true;            // the gyro carries the heading (see "THE GYRO FIRST" above)
   bool gyro_first_fuse = true;       // and the camera's turns still go into w (above)
@@ -362,6 +380,7 @@ struct OdomConfig {
     c.fwd_min_inliers = 0;
     c.slip_min_inliers = 0;
     c.imu_rest_rms = 0.0;  // the twin's gyro has no vibration: a moving twin would read quiet
+    c.stuck_imu_veto_rms = 0.0;
     return c;
   }
 };
@@ -469,6 +488,10 @@ class OdometryFilter {
     pivoting_ = learn_ok_ = false;
     n_good_ = good_head_ = 0;
     good_age_s_ = 0;
+    for (int i = 0; i < kLoose; ++i) loose_fwd_[i] = loose_dt_[i] = 0, loose_ok_[i] = false;
+    loose_head_ = n_loose_ = 0;
+    pan_quiet_s_ = 0;
+    imu_moving_ = loose_motion_ = false;
     dt_ = 0;
   }
 
@@ -536,6 +559,36 @@ class OdometryFilter {
                             std::fabs(in.floor_turn_rad) < cfg_.stuck_floor_turn * dt);
     nearly_still_ = fit_still_;
     strong_motion_ = false;
+    // The gyro band's say on the fit's "about zero" (OdomConfig::stuck_imu_veto_rms), and the loose fits' (stuck_loose_speed).
+    pan_quiet_s_ = pan_moving ? 0.0 : pan_quiet_s_ + dt;
+    imu_moving_ = cfg_.stuck_imu_veto_rms > 0 && in.imu_valid && in.imu_rms >= cfg_.stuck_imu_veto_rms && drive_s_ >= cfg_.imu_rest_drive_s &&
+                  pan_quiet_s_ >= cfg_.stuck_veto_head_quiet_s;
+    loose_fwd_[loose_head_] = in.floor_fwd_m;
+    loose_dt_[loose_head_] = dt;
+    loose_ok_[loose_head_] = cfg_.stuck_loose_inliers > 0 && in.have_prev && in.floor_valid && in.floor_inliers >= cfg_.stuck_loose_inliers && !turning_gyro;
+    loose_head_ = (loose_head_ + 1) % kLoose;
+    if (n_loose_ < kLoose) ++n_loose_;
+    loose_motion_ = false;
+    if (n_loose_ >= kLoose) {
+      // The MEDIAN speed of the usable frames (one wild fit, which a stall's noise has, moves a mean but not a median).
+      int ok = 0, fwd = 0;
+      double sp[kLoose], sp_min = 1e9;
+      for (int i = 0; i < kLoose; ++i) {
+        if (!loose_ok_[i]) continue;
+        if (loose_fwd_[i] > 0) ++fwd;
+        sp[ok++] = loose_fwd_[i] / loose_dt_[i];
+        sp_min = std::fmin(sp_min, sp[ok - 1]);
+      }
+      if (ok == kLoose && fwd == ok && sp_min > cfg_.stuck_floor_speed) {
+        for (int a = 1; a < ok; ++a) {  // insertion sort of at most six
+          const double s = sp[a];
+          int b = a;
+          for (; b > 0 && sp[b - 1] > s; --b) sp[b] = sp[b - 1];
+          sp[b] = s;
+        }
+        loose_motion_ = sp[ok / 2] > cfg_.stuck_loose_speed;
+      }
+    }
     if (cfg_.stuck_min_inliers > 0) {
       // Positive evidence only: the front end's "nothing moved", or good fits (with the head quiet) whose mean motion is nil.
       good_age_s_ += dt;
@@ -556,7 +609,8 @@ class OdometryFilter {
           mean_still = st > 0 && std::fabs(sf / st) < cfg_.stuck_mean_speed;
         }
       }
-      nearly_still_ = still_ || (fit_still_ && mean_still);
+      // (the fit's "about zero" does not count while the gyro band says the body is rolling: stuck_imu_veto_rms)
+      nearly_still_ = still_ || (fit_still_ && mean_still && !imu_moving_);
     }
     // Wheels driven and nothing moving: the gains must not learn zero grip from it (a consider update). While STUCK
     // holds, that is every frame, panning or not.
@@ -1327,7 +1381,7 @@ class OdometryFilter {
       loud_frames_ = (imu_on && in.imu_valid && in.imu_rms >= cfg_.imu_rest_release_rms) ? loud_frames_ + 1 : 0;
       off_s_ = driven_ ? 0.0 : off_s_ + dt;
       // What the IMU raised only the IMU or a good fit can end: the camera's scattered frames (the noise that this witness is for) cannot.
-      const bool camera_ends = imu_stuck_ ? strong_frames_ >= 2 : moving_frames_ >= 2;
+      const bool camera_ends = imu_stuck_ ? strong_frames_ >= 2 : (moving_frames_ >= 2 || loose_motion_);
       if (camera_ends || (imu_stuck_ && loud_frames_ >= 2) || off_s_ >= cfg_.stuck_release_off_s) {
         flags_ &= ~kFlagStuck;
         stuck_s_ = 0;
@@ -1436,6 +1490,14 @@ class OdometryFilter {
   double good_fwd_[kGoodMax] = {0, 0, 0, 0, 0, 0, 0, 0}, good_dt_[kGoodMax] = {0, 0, 0, 0, 0, 0, 0, 0};  // the last good still-head fits (ring)
   int n_good_ = 0, good_head_ = 0;
   double good_age_s_ = 0;              // since the last one went in
+  // The gyro band's veto of the fit's "about zero", and the loose fits that end a camera-raised STUCK (OdomConfig::stuck_imu_veto_rms, stuck_loose_speed).
+  static constexpr int kLoose = 6;
+  double loose_fwd_[kLoose] = {0, 0, 0, 0, 0, 0}, loose_dt_[kLoose] = {0, 0, 0, 0, 0, 0};  // the last kLoose frames' fits (ring)
+  bool loose_ok_[kLoose] = {false, false, false, false, false, false};
+  int loose_head_ = 0, n_loose_ = 0;
+  double pan_quiet_s_ = 0;             // how long the head has been still
+  bool imu_moving_ = false;            // the gyro band says the body is rolling (this frame)
+  bool loose_motion_ = false;          // the last kLoose fits, poor as some are, read the body moving
 };
 
 }  // namespace slam

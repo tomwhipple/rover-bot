@@ -1117,6 +1117,174 @@ void test_imu_rest_ends_and_is_outvoted() {
   check(!any, "a good fit reading motion outvotes a quiet band", 0, 0);
 }
 
+// ---- a fit that reads about zero is not always rest (docs/2026-12-09-false-stuck.md) ----
+
+// The wheels driven at 90/90 (after a second undriven, and `pre_s` seconds of a drive on the plant that moves), then for `seconds` the camera giving the
+// stated fit every frame (head still, gyro quiet) and the IMU's band reading rms_of(t) (t since the fit began; negative: the window was not whole).
+// Returns when STUCK was raised, -1 if never.
+template <class FitFwd, class Band>
+double zero_fit_run(const OdomConfig& c, double seconds, int inliers, double quality, double rms, FitFwd fwd_of, Band rms_of, double pre_s = 0.0) {
+  Rig r(c);
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  if (pre_s > 0) r.drive(pre_s, 90, 90);
+  double raised = -1;
+  for (int i = 0; i < static_cast<int>(seconds / r.dt); ++i) {
+    const double t = (i + 1) * r.dt;
+    OdomIn in = r.input(90, 90);
+    in.have_prev = true;
+    in.floor_valid = true;
+    in.floor_fwd_m = fwd_of(t);
+    in.floor_inliers = inliers;
+    in.floor_quality = quality;
+    in.floor_rms_px = rms;
+    in.floor_calibrated = true;
+    in.gyro_valid = true;
+    in.gyro_turn_rad = 0.0;
+    const double band = rms_of(t);
+    in.imu_valid = band >= 0;
+    in.imu_rms = band >= 0 ? band : 0.0;
+    r.f.step(in, &r.out);
+    r.t += static_cast<std::int64_t>(r.dt * 1e9);
+    if ((r.out.flags & kFlagStuck) && raised < 0) raised = t;
+  }
+  return raised;
+}
+
+void test_a_fit_near_zero_needs_the_gyro_band_to_agree() {
+  const OdomConfig c = rover_rules();
+  Rng g;
+  // The real creep of 2026-12-09: good fits (45 inliers, quality 1, 0.2 px) reading 1.5 mm a frame with 1.5 mm of noise (0.022 m/s) on a body
+  // that moves at 0.05 m/s, the gyro band 0.03 on every window, after 3 s of a drive that moved.
+  const auto creep_fit = [&g](double) { return 0.0015 + 0.0015 * g.gauss(); };
+  const double t_loud = zero_fit_run(c, 8.0, 45, 1.0, 0.2, creep_fit, [](double) { return 0.03; }, 3.0);
+  check(t_loud < 0, "good fits near zero and a band of 0.03 after 1.5 s of drive: the body is rolling, not STUCK", t_loud, -1);
+  OdomConfig off = c;
+  off.stuck_imu_veto_rms = 0;
+  Rng g2;
+  const auto creep_fit2 = [&g2](double) { return 0.0015 + 0.0015 * g2.gauss(); };
+  const double t_old = zero_fit_run(off, 8.0, 45, 1.0, 0.2, creep_fit2, [](double) { return 0.03; }, 3.0);
+  check(t_old > 0, "(without the veto the same fits and band raise it: the 2026-12-09 fault)", t_old, 1.0);
+  check(OdomConfig::twin().stuck_imu_veto_rms == 0, "the twin profile has the veto off (its gyro has no vibration)", OdomConfig::twin().stuck_imu_veto_rms, 0);
+  // The same fits with a band of a real stall (0.0025): STUCK, as before.
+  Rng g3;
+  const auto stall_fit = [&g3](double) { return 0.0003 * g3.gauss(); };
+  const double t_stall = zero_fit_run(c, 6.0, 45, 1.0, 0.2, stall_fit, [](double) { return 0.0025; });
+  check(t_stall > 0.5 && t_stall < 1.6, "the same still fits and a quiet band: STUCK within a second or so", t_stall, 1.0);
+  // The first second of a carpet start strains the chassis (a loud band) with the body held: the veto waits for 1.5 s of drive, the flag comes.
+  Rng g4;
+  const auto stall_fit4 = [&g4](double) { return 0.0003 * g4.gauss(); };
+  const double t_strain = zero_fit_run(c, 6.0, 45, 1.0, 0.2, stall_fit4, [](double t) { return t < 1.2 ? 0.03 : 0.0025; });
+  check(t_strain > 0.5 && t_strain < 1.6, "a loud band in the first second of the drive does not hold a stall's STUCK back", t_strain, 1.0);
+  // A window that is not whole says nothing: the veto does not apply (the stall's first frames after the hub's reset).
+  Rng g5;
+  const auto stall_fit5 = [&g5](double) { return 0.0003 * g5.gauss(); };
+  const double t_gap = zero_fit_run(c, 6.0, 45, 1.0, 0.2, stall_fit5, [](double) { return -1.0; });
+  check(t_gap > 0.5 && t_gap < 1.6, "no whole IMU window: the camera's evidence stands", t_gap, 1.0);
+  // A band just under the threshold (the weakest creep read 0.014) does not veto: the line is 0.016.
+  Rng g6;
+  const auto stall_fit6 = [&g6](double) { return 0.0003 * g6.gauss(); };
+  const double t_edge = zero_fit_run(c, 6.0, 45, 1.0, 0.2, stall_fit6, [](double) { return 0.014; });
+  check(t_edge > 0.5 && t_edge < 1.6, "a band of 0.014, under the veto's 0.016, leaves the camera's evidence standing", t_edge, 1.0);
+}
+
+void test_poor_fits_reading_motion_end_a_camera_stuck() {
+  const OdomConfig c = rover_rules();
+  // A stall for 2 s (good still fits, a quiet band), then the body breaks free: fits too poor for the flag's own release (14 inliers, quality 0.3,
+  // 0.5 px) reading 6 to 20 mm a frame, the band loud. STUCK ends within 0.6 s of the first of them.
+  // The run in two parts: the front end says "nothing moved" for 2 s (that raises it), then poor fits read the motion.
+  Rng g;
+  Rig r(c);
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  double ended = -1, raised = -1;
+  for (int i = 0; i < static_cast<int>(6.0 / r.dt); ++i) {
+    const double t = (i + 1) * r.dt;
+    const bool moving = t >= 2.0;
+    OdomIn in = r.input(90, 90);
+    in.have_prev = true;
+    in.no_motion = !moving;
+    in.floor_valid = moving;
+    in.floor_fwd_m = moving ? 0.006 + 0.007 * std::fabs(g.gauss()) : 0.0;
+    in.floor_inliers = 14;
+    in.floor_quality = 0.3;
+    in.floor_rms_px = 0.5;
+    in.floor_calibrated = true;
+    in.gyro_valid = true;
+    in.gyro_turn_rad = 0.0;
+    in.imu_valid = true;
+    in.imu_rms = moving ? 0.05 : 0.0025;
+    r.f.step(in, &r.out);
+    r.t += static_cast<std::int64_t>(r.dt * 1e9);
+    if ((r.out.flags & kFlagStuck) && raised < 0) raised = t;
+    if (raised >= 0 && ended < 0 && !(r.out.flags & kFlagStuck)) ended = t;
+  }
+  check(raised > 0 && raised < 2.0, "the stall is STUCK first", raised, 1.0);
+  check(ended >= 2.0 && ended <= 2.7, "poor fits all reading forward at 0.09 m/s and more end it within about 0.6 s", ended, 2.4);
+  // The same with the rule off: nothing but the clean-residual rule could end it, and those fits are not clean.
+  OdomConfig no_loose = c;
+  no_loose.stuck_loose_inliers = 0;
+  Rig q(no_loose);
+  q.use_gyro = true;
+  q.frame(0, 0);
+  q.drive(1.0, 0, 0);
+  double ended_off = -1;
+  bool raised_off = false;
+  Rng g2;
+  for (int i = 0; i < static_cast<int>(6.0 / q.dt); ++i) {
+    const double t = (i + 1) * q.dt;
+    const bool moving = t >= 2.0;
+    OdomIn in = q.input(90, 90);
+    in.have_prev = true;
+    in.no_motion = !moving;
+    in.floor_valid = moving;
+    in.floor_fwd_m = moving ? 0.006 + 0.007 * std::fabs(g2.gauss()) : 0.0;
+    in.floor_inliers = 14;
+    in.floor_quality = 0.3;
+    in.floor_rms_px = 0.5;
+    in.floor_calibrated = true;
+    in.gyro_valid = true;
+    in.gyro_turn_rad = 0.0;
+    in.imu_valid = true;
+    in.imu_rms = moving ? 0.05 : 0.0025;
+    q.f.step(in, &q.out);
+    q.t += static_cast<std::int64_t>(q.dt * 1e9);
+    if (q.out.flags & kFlagStuck) raised_off = true;
+    else if (raised_off && ended_off < 0) ended_off = t;
+  }
+  check(raised_off && (ended_off < 0 || ended_off > 4.0), "(without the rule those poor fits do not end it: the latch of 2026-12-09)", ended_off, -1);
+  // A stall's noise does not end it: poor fits reading 0 +- 2 mm with a burst of 10 to 15 mm now and then, as floor-03's do.
+  Rig s(c);
+  s.use_gyro = true;
+  s.frame(0, 0);
+  s.drive(1.0, 0, 0);
+  bool ended_noise = false, was_raised = false;
+  Rng g3;
+  for (int i = 0; i < static_cast<int>(8.0 / s.dt); ++i) {
+    OdomIn in = s.input(90, 90);
+    in.have_prev = true;
+    in.floor_valid = true;
+    const bool burst = (i % 9) >= 7;  // two frames of every nine
+    in.floor_fwd_m = burst ? 0.010 + 0.010 * std::fabs(g3.gauss()) * 0.5 : 0.002 * g3.gauss();
+    in.floor_inliers = 14;
+    in.floor_quality = 0.3;
+    in.floor_rms_px = 0.5;
+    in.floor_calibrated = true;
+    in.gyro_valid = true;
+    in.gyro_turn_rad = 0.0;
+    in.imu_valid = true;
+    in.imu_rms = 0.0025;
+    in.no_motion = i < 30;  // the front end calls the first 2 s still, which raises it
+    s.f.step(in, &s.out);
+    s.t += static_cast<std::int64_t>(s.dt * 1e9);
+    if (s.out.flags & kFlagStuck) was_raised = true;
+    else if (was_raised) ended_noise = true;
+  }
+  check(was_raised && !ended_noise, "a stall's noisy fits with bursts of 10 to 20 mm do not end STUCK", ended_noise ? 1 : 0, 0);
+}
+
 void test_numerics() {
   // A long noisy drive with turns, gaps and outliers: no NaN, the covariance stays a covariance.
   Rig r;
@@ -1547,6 +1715,8 @@ int main() {
   test_stuck_needs_positive_evidence();
   test_imu_rest_witness();
   test_imu_rest_ends_and_is_outvoted();
+  test_a_fit_near_zero_needs_the_gyro_band_to_agree();
+  test_poor_fits_reading_motion_end_a_camera_stuck();
   test_numerics();
   test_no_allocation();
   test_cost();
