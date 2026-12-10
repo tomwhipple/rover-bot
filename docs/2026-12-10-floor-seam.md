@@ -124,6 +124,11 @@ the rover creep over a classified seam slowly so that driven-over learning gets 
 
 ## What it cannot do
 
+**It flickers and is not a usable trigger.** In the doorway run it fires in 5 of 166 followed frames; after main's floor-model change
+(chroma limit 20 to 32, `0b78021`) it fires in none of the committed doorway clip's frames. `test_floor_seam` therefore logs that clip's
+result and asserts only the negative clips and what is deterministic (observe never changes the explorer's input; cross says seam only where
+the classifier found one).
+
 - It does not separate a seam from a smooth wall-like board with a straight foot; it cannot be a gate in `cross` mode yet on this evidence.
 - Its recall at the doorway is low (it flickers), so `cross` mode's effect holds for a frame or two; a seam memory (as `ApproachMemory` does for
   feet) is needed before the explorer can lean on it, and PR B's crossing leg is the physical check (a creep with the IMU watched) that single
