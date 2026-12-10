@@ -324,7 +324,8 @@ struct NoDescriber : KeyframeDescriber {
 int rm_cb(const char* p, const struct stat*, int, struct FTW*) { return ::remove(p); }
 
 void the_keeper() {
-  std::string t = std::string(std::getenv("TMPDIR") != nullptr ? std::getenv("TMPDIR") : "/tmp") + "/rover-view-XXXXXX";
+  const char* tmp = std::getenv("TMPDIR");
+  const std::string t = std::string(tmp != nullptr ? tmp : "/tmp") + "/rover-view-XXXXXX";
   std::vector<char> b(t.begin(), t.end());
   b.push_back('\0');
   if (mkdtemp(b.data()) == nullptr) {

@@ -199,7 +199,7 @@ def run_tour(scenario, tmp_path, port, extra=(), during=None, record=True):
     drive: Any = None
     try:
         drive = slam_drive.run_scenario(scenario, str(tmp_path), roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB), jpeg_gray=True,
-                                        jpeg_quality=10, service=not record, on_bus_ready=tap.start, bus_listen=True, quiet=True, slam_conf=slam_drive.TWIN_CAMERA,
+                                        jpeg_quality=10, service=not record, on_bus_ready=tap.start, bus_listen=True, quiet=True, slam_conf=dict(slam_drive.TWIN_CAMERA, slam_view_keyframes="0"),
                                         slam_args=("--maps-dir", str(maps), "--http-port", str(port), "--keyframe-host", "127.0.0.1", *extra), during=during)
         time.sleep(0.8)
     finally:
@@ -370,7 +370,7 @@ def test_kill_restart_new_map(tools, tmp_path):
     drive: Any = None
     try:
         drive = slam_drive.run_scenario("tour_a", str(tmp_path), roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB), jpeg_gray=True, jpeg_quality=10,
-                                        service=True, on_bus_ready=start_with_tap, quiet=True, slam_conf=slam_drive.TWIN_CAMERA,
+                                        service=True, on_bus_ready=start_with_tap, quiet=True, slam_conf=dict(slam_drive.TWIN_CAMERA, slam_view_keyframes="0"),
                                         slam_args=slam_args, during=during)
         time.sleep(0.8)
     finally:
@@ -445,7 +445,7 @@ def test_kill_restart_new_map(tools, tmp_path):
     tap2 = Tap()
     try:
         drive2 = slam_drive.run_scenario("tour_b", str(again), roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB), jpeg_gray=True, jpeg_quality=10,
-                                         service=True, on_bus_ready=tap2.start, quiet=True, slam_conf=slam_drive.TWIN_CAMERA,
+                                         service=True, on_bus_ready=tap2.start, quiet=True, slam_conf=dict(slam_drive.TWIN_CAMERA, slam_view_keyframes="0"),
                                          slam_args=("--maps-dir", str(maps), "--http-port", str(port2), "--keyframe-host", "127.0.0.1", "--new-map"))
         time.sleep(0.8)
     finally:
