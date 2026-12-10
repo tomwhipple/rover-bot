@@ -36,6 +36,7 @@
 #include "explore_service.hpp"
 #include "floor_feed.hpp"
 #include "frame_source.hpp"
+#include "hand_drive.hpp"
 #include "home_service.hpp"
 #include "live_correction.hpp"
 #include "messages.hpp"
@@ -243,6 +244,8 @@ struct KeepParts {
   FrameOrigin origin;                   // where the filter's frame is in that map
   std::size_t frame_ring = 64;          // frames waiting for rs-map
   LiveCorrectionConfig live;            // the corrector at each station (live_correction.hpp); needs keyframes and a maps directory
+  ViewConfig view;                      // single-view keyframes while no run is on (view_keyframe.hpp): off unless view.enabled
+  HandDriveConfig hand;                 // a hand drive as a recorded, announced episode (hand_drive.hpp)
 };
 
 // The home marker (home_service.hpp): the detector and the fix, for a map whose origin is the home marker. Needs the map and the camera's floor decoder.
@@ -319,8 +322,24 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         keeper_->set_live(std::unique_ptr<LiveCorrector>(new LiveCorrector(parts.keep.live, parts.map.config)));
       keeper_->set_fix_slot(&fix_slot_);
       keeper_->set_frame_shift(map_->frame_shift());
+      if (parts.keep.view.enabled) {  // views while a person drives: no run, no sweep (view_keyframe.hpp, hand_drive.hpp)
+        ViewConfig vc = parts.keep.view;
+        vc.pan_sign = parts.map.config.pan_sign;
+        vc.pan_lag_ns = parts.map.config.pan_lag_ns;
+        map_->enable_views(vc);
+        hand_.reset(new HandDrive(parts.keep.hand));
+        if (explore_) explore_->set_run_observer(hand_.get());  // (a run's begin ends an episode first; the recorder is set_run_recorder's)
+      }
     }
   }
+
+  // The recorder of each run's directory (run_recording.hpp RunRecorder), which a hand drive also begins and ends. Before start(). Without views
+  // it goes to the explore service as it always did.
+  void set_run_recorder(RunObserver* r) {
+    if (hand_) hand_->set_inner(r);
+    else if (explore_) explore_->set_run_observer(r);
+  }
+  const HandDrive* hand_drive() const { return hand_.get(); }
 
   // What the explore service asks of the map's keeping (explore_service.hpp MapActions), on rs-map's thread: a save goes to the keeper
   // (the same commit a station's is), a new map is a marker file in the maps' directory that the next start reads (main.cpp) and a
@@ -536,6 +555,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     producers_done_.store(true, std::memory_order_release);
     if (core_thread_.joinable()) core_thread_.join();
     if (map_thread_.joinable()) map_thread_.join();
+    if (hand_) hand_->finish(boot_ns());  // (a hand drive under way ends its recording while the recorder still runs)
     if (recorder_thread_.joinable()) recorder_thread_.join();
   }
 
@@ -957,6 +977,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (explore_) explore_->set_frame(map_->total_frame(), false);
     for (;;) {
       const bool done = core_done_.load(std::memory_order_acquire);
+      map_->set_free_driving(!explore_ || explore_->quiescent());  // no run on: a person (or anything) that moves the rover is mapped by hand
       if (keeper_) {
         keeper_->drain_frames();
         keeper_->drain_imu();
@@ -996,6 +1017,20 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (explore_ && keeper_) {  // the floors it has learned go into the next saved revision
         float f[4];
         if (explore_->floors(f)) keeper_->set_floors(f);
+      }
+      if (hand_ && keeper_ && map_->views() != nullptr && !done) {  // a hand drive: its episode, its words for the status, its recording
+        const ViewKeyframer* vk = map_->views();
+        HandDriveIn in;
+        in.now_ns = boot_ns();
+        in.free = !explore_ || explore_->quiescent();
+        in.last_motion_ns = vk->last_motion_ns();
+        in.views = vk->stats().requests;
+        in.kept = keeper_->stats().views;
+        in.tiles = map_->mapper().grid().tiles();
+        in.path_m = vk->path_m();
+        in.stations = vk->stations_seen();
+        hand_->step(in);
+        if (explore_) explore_->set_note(hand_->note());
       }
       if (done && !any) break;
       if (!any) sleep_for_ns(5000000);
@@ -1051,6 +1086,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   FixSlot fix_slot_;                    // the corrector's pose fixes for the filter (rs-map to rs-core)
   std::unique_ptr<SpscRing<ImuMsg>> keep_imu_;  // declared before keeper_: the keeper holds a pointer to it
   std::unique_ptr<Keeper> keeper_;
+  std::unique_ptr<HandDrive> hand_;  // before actions_; null: no views (the explore service's observer is then the recorder itself)
   std::unique_ptr<Actions> actions_;  // after map_ and keeper_ (it points at both)
   FrameSource source_;
   RecorderStats rec_stats_;

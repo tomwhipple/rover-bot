@@ -237,6 +237,25 @@ with 30 sonar readings, no repeat within 15 cm and 30 degrees); on floor-02, -03
 stations, one for each place scanned. Rule and counts in
 [2026-12-06-stations-keyframes-saving.md](2026-12-06-stations-keyframes-saving.md).*
 
+### With a run and without one (rover-bot#46)
+
+The mapper's per-frame and per-pose work is not gated on a run: the pose, the floor model and its certification by being driven over, the
+occupancy cells and the obstacles are drawn whenever the rover moves, whoever moves it. Only the station rule needs a stop and a head
+sweep, and only the explorer sweeps. So with a person driving, floor and obstacles were always drawn, but no keyframe was made and nothing
+was labelled. Now (`pi/slam/view_keyframe.hpp`, `hand_drive.hpp`, `Keeper::on_view`):
+
+- No run and the rover moves: an **episode** begins, "mapping (driven by hand): N keyframes, N tiles, N m" shows in MapStatus's `end_text`
+  and the log, and the on-rover recorder records it like a run (`started_by` "hand drive (no run)"). It ends after `idle 20 s`.
+- A **view keyframe** is the current frame at the current pan, taken only when sharp (speed at most 0.10 m/s, turn at most 20 degrees a
+  second, head at most 20 degrees a second): at a stop of a second where the view is new (0.15 m or 30 degrees from the last keyframe or station),
+  and on the move every `slam_view_d_mm` (500) or `slam_view_deg` (30), never two within `slam_view_gap_ms` (2000). It is announced as a
+  station's keyframes are, with the station id 0xFFFFFFFF, so the labeller and the keyframe mirror take it. No stop rule acts on a person's driving.
+- A view is **not a station**: it has no descriptors (so no landmark matching) and no node in the pose graph. A single view cannot give the
+  wide baseline matching needs, and a node made from one would pull the graph. A stop with a wide head sweep, by the person or not, makes a
+  normal station as ever. Follow-up: a lighter "view" node, matched but with a weak weight.
+- Settings: `slam_view_keyframes` (0 turns it off), `slam_view_d_mm`, `slam_view_deg`, `slam_view_gap_ms`. Cost: 37 ns per State and pose on mira
+  (`test_view_keyframe --bench`); a view's JPEG write and a commit at most every 10 s run on the map thread, no per-frame allocation.
+
 ## Staying right: correction
 
 Odometry drifts. A pose graph over the stations is corrected by:

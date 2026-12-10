@@ -39,6 +39,8 @@ namespace slam {
 
 constexpr std::size_t kHistory = 224;  // frames kept: 15 s at the camera's 15 a second
 constexpr std::size_t kMaxFullGrey = static_cast<std::size_t>(1280) * 960;
+constexpr std::int64_t kViewFrameWindowNs = 80000000;   // a view keyframe's frame is the one in the history within this of the pose's (it is the same frame's time)
+constexpr std::int64_t kViewCommitNs = 10000000000LL;   // view keyframes commit the map at most this often (the pause commits the rest)
 
 struct KeeperConfig {
   std::string root;                  // the maps' directory; empty: nothing is saved and no keyframe is kept
@@ -59,6 +61,7 @@ struct KeeperStats {
   std::uint64_t features_sum = 0, jpeg_bytes_sum = 0, save_bytes_last = 0;
   std::int64_t last_save_ns = 0;
   std::uint64_t corrections = 0, matches = 0, redraw_failures = 0, announce_dropped = 0;  // the corrector's (live_correction.hpp)
+  std::uint64_t views = 0, views_no_frame = 0, views_off = 0, view_commits = 0;  // view keyframes (view_keyframe.hpp): kept, no frame in the history, keyframes off
 };
 
 class Keeper : public StationHandler {
@@ -317,11 +320,84 @@ class Keeper : public StationHandler {
     stats_.station_ns_max = std::max(stats_.station_ns_max, dt);
   }
 
+  // StationHandler: a view keyframe (view_keyframe.hpp, rs-map): the camera's frame at v.t_ns, as the camera sent it, kept and announced exactly as a
+  // station's keyframe is (the same files, the same message), with the station id kViewStation: it is no station and is not in the pose graph (its
+  // pose is a moving body's, with no sweep behind it to match against). No corner features are found for it (the file has none: n_features 0),
+  // so it costs a file write and no decode. The map is committed at most every kViewCommitS, and at the pause (on_view_idle).
+  void on_view(const ViewRequest& v, Mapper& mapper, const PoseIn& last_pose, bool have_last) override {
+    drain_frames();
+    drain_imu();
+    if (!open_ || decoder_ == nullptr || describer_ == nullptr) {  // keyframes are off in this run (no maps' directory, HTTP or OpenCV)
+      ++stats_.views_off;
+      return;
+    }
+    const KeyFrameSlot* best = nullptr;
+    std::int64_t best_d = kViewFrameWindowNs + 1;
+    for (std::size_t i = 0; i < count_; ++i) {
+      const KeyFrameSlot& f = hist_[(head_ + i) % kHistory];
+      const std::int64_t d = f.sensor_boot_ns > v.t_ns ? f.sensor_boot_ns - v.t_ns : v.t_ns - f.sensor_boot_ns;
+      if (d < best_d) {
+        best_d = d;
+        best = &f;
+      }
+    }
+    if (best == nullptr) {
+      ++stats_.views_no_frame;
+      return;
+    }
+    const std::int64_t wall = wall_ns(), boot = boot_ns();
+    KeyframeRow k;
+    k.id = next_kf_;
+    k.station_id = kViewStation;
+    k.pan_deg = v.pan_deg;
+    k.x = v.x;
+    k.y = v.y;
+    k.heading = v.heading;
+    k.capture_wall_ns = wall - (boot - best->sensor_boot_ns);
+    if (imu_ != nullptr) {
+      const Attitude at = att_.at(best->sensor_boot_ns);
+      k.att_valid = at.valid;
+      k.att_pitch_rad = at.pitch_down_rad;
+      k.att_roll_rad = at.roll_right_rad;
+    }
+    const FeatureSet none;
+    if (!md_.write_keyframe(&k, best->sensor_boot_ns, best->data, best->size, none)) {
+      ++stats_.save_failures;
+      last_error_ = md_.error();
+      return;
+    }
+    ++next_kf_;
+    ++stats_.views;
+    stats_.jpeg_bytes_sum += best->size;
+    info_.keyframes.push_back(k);
+    views_dirty_ = true;
+    KeepMsg* m = out_->claim();
+    if (m != nullptr) {
+      m->kind = KeepMsg::kKeyframe;
+      m->map_revision = mapper.grid().revision();
+      m->kf_id = k.id;
+      m->kf_station = k.station_id;
+      m->x = static_cast<float>(k.x);
+      m->y = static_cast<float>(k.y);
+      m->yaw = static_cast<float>(k.heading);
+      m->pan_rad = static_cast<float>(k.pan_deg * 3.14159265358979323846 / 180.0);
+      m->capture_wall_ns = static_cast<std::uint64_t>(k.capture_wall_ns);
+      out_->publish();
+    } else {
+      ++stats_.announce_dropped;
+    }
+    if (boot - last_view_commit_ns_ >= kViewCommitNs) commit_views(mapper, last_pose, have_last);
+  }
+
+  void on_view_idle(const Mapper& mapper, const PoseIn& last_pose, bool have_last) override {
+    if (open_ && views_dirty_) commit_views(mapper, last_pose, have_last);
+  }
+
   // StationHandler: the run is ending cleanly (rs-map, after the last event).
   void on_finish(const Mapper& mapper, const PoseIn& last_pose, bool have_last) override {
     if (!open_) return;
     drain_frames();
-    if (saved_once_ && mapper.grid().revision() == saved_revision_ && mapper.map_revision() == saved_map_revision_ && info_.clean) return;
+    if (saved_once_ && !views_dirty_ && mapper.grid().revision() == saved_revision_ && mapper.map_revision() == saved_map_revision_ && info_.clean) return;
     if (!saved_once_ && mapper.grid().tiles() == 0 && info_.stations.empty()) return;  // nothing to keep
     commit(mapper, last_pose, have_last, true);
   }
@@ -481,6 +557,13 @@ class Keeper : public StationHandler {
     out_->publish();
   }
 
+  void commit_views(const Mapper& mapper, const PoseIn& last_pose, bool have_last) {
+    commit(mapper, last_pose, have_last, false);
+    ++stats_.view_commits;
+    views_dirty_ = false;
+    last_view_commit_ns_ = boot_ns();
+  }
+
   void commit(const Mapper& mapper, const PoseIn& last_pose, bool have_last, bool clean) {
     const std::int64_t t0 = boot_ns();
     std::vector<MapStore::TileRef> refs;
@@ -591,6 +674,8 @@ class Keeper : public StationHandler {
   std::string last_error_;
   std::string name_;
   KeeperStats stats_;
+  bool views_dirty_ = false;             // view keyframes are on disk that no committed revision lists yet
+  std::int64_t last_view_commit_ns_ = 0;
 };
 
 }  // namespace slam

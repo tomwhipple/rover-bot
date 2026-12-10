@@ -47,6 +47,7 @@
 #include "slam_lib.hpp"
 #include "spsc_ring.hpp"
 #include "station.hpp"
+#include "view_keyframe.hpp"
 
 namespace rover {
 namespace slam {
@@ -154,6 +155,20 @@ class StationHandler {
     *why = "this run keeps no saved map";
     return false;
   }
+  // A view keyframe is asked for (view_keyframe.hpp: no run is on and the camera has a new, sharp view): keep and announce the frame at v.t_ns. Not a
+  // station: nothing of the pose graph is touched. Default: nothing is kept.
+  virtual void on_view(const ViewRequest& v, Mapper& m, const PoseIn& last_pose, bool have_last) {
+    (void)v;
+    (void)m;
+    (void)last_pose;
+    (void)have_last;
+  }
+  // The hand drive paused (view_keyframe.hpp take_idle): what it kept may be committed to the saved map.
+  virtual void on_view_idle(const Mapper& m, const PoseIn& last_pose, bool have_last) {
+    (void)m;
+    (void)last_pose;
+    (void)have_last;
+  }
   // After on_station: the correction (map frame = c o odometry frame) when it changed, and whether the grid was redrawn. Once per change.
   virtual bool take_correction(double* cx, double* cy, double* ch, bool* redrawn) {
     (void)cx;
@@ -202,6 +217,14 @@ class MapWorker : private MapSink {
   }
   const StationDetector* stations() const { return det_.get(); }
 
+  // The view keyframes (view_keyframe.hpp): the rule that asks the handler for a single-view keyframe while no run is on. Before the thread starts;
+  // set_free() on rs-map's thread before each step (the explore service says whether a run is on).
+  void enable_views(const ViewConfig& cfg) { view_.reset(new ViewKeyframer(cfg)); }
+  void set_free_driving(bool free) {
+    if (view_) view_->set_free(free);
+  }
+  const ViewKeyframer* views() const { return view_.get(); }
+
   // One pass: the events that are waiting go to the mapper, and a batch goes to the bus thread when one is due
   // (publish_on and a second since the last, and the map changed). `now_ns` is the caller's clock. True when it
   // did something.
@@ -242,15 +265,24 @@ class MapWorker : private MapSink {
         const bool asked = observer_ != nullptr && p.valid && observer_->on_pose(p, &ask);
         mapper_.on_pose(p);
         if (p.valid) last_pose_ = p;
+        if (view_ && p.valid) view_->on_pose(p);
         if (det_) det_->on_pose(q);
         if (asked) apply_shift(ask);
       } else {
         if (observer_ != nullptr) observer_->on_state(e->t_ns, e->have_pan, static_cast<double>(e->pan_deg));
         mapper_.on_state(e->t_ns, e->have_pan, static_cast<double>(e->pan_deg), e->have_range, static_cast<double>(e->range_cm));
         if (det_) det_->on_state(e->t_ns, e->have_pan, static_cast<double>(e->pan_deg), e->have_range, static_cast<double>(e->range_cm));
+        if (view_) view_->on_state(e->t_ns, e->have_pan, static_cast<double>(e->pan_deg));
       }
       if (mapper_.map_revision() != used) newest_change_ns_ = e->t_ns;  // the map's revision (the grids' own): what a tile saw
       events_.pop();
+      if (view_) {
+        if (const ViewRequest* v = view_->pending()) {
+          if (handler_ != nullptr) handler_->on_view(*v, mapper_, last_pose_, have_last_);
+          view_->clear_pending();
+        }
+        if (view_->take_idle() && handler_ != nullptr) handler_->on_view_idle(mapper_, last_pose_, have_last_);
+      }
       if (det_ && det_->pending() != nullptr) {
         station_done(*det_->pending());
         det_->clear_pending();
@@ -319,6 +351,7 @@ class MapWorker : private MapSink {
   // A station is complete: the handler's work (which may correct the stations, redraw the grid and change the frame).
   void station_done(const Station& s) {
     if (handler_ == nullptr) return;
+    if (view_ && have_last_) view_->note_station(last_pose_);  // (its keyframes are the reference for the next view)
     handler_->on_station(s, mapper_, last_pose_, have_last_);
     double cx = 0, cy = 0, ch = 0;
     bool redrawn = false;
@@ -445,6 +478,7 @@ class MapWorker : private MapSink {
   void* store_ctx_ = nullptr;
   PoseIn last_odo_;
   std::unique_ptr<StationDetector> det_;
+  std::unique_ptr<ViewKeyframer> view_;
   StationHandler* handler_ = nullptr;
   PoseIn last_pose_;
   bool have_last_ = false;
