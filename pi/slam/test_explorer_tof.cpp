@@ -250,8 +250,9 @@ struct Run {
     cs.holder_role = holder.empty() ? 0 : 2;
     ex->on_control_state(now, cs);
   }
+  bool feed_camera = true;    // the camera's frames come (false: it certifies nothing)
   void feed_cam() {
-    if (now < cam_next) return;
+    if (!feed_camera || now < cam_next) return;
     cam_next = cam_next == 0 ? now + 66666667 : cam_next + 66666667;
     CameraRangeIn in;
     in.seq = ++cam_seq;
@@ -347,9 +348,17 @@ struct Result {
   bool touched = false;
 };
 
-Result drive_wall(bool tof, bool cable, bool tof_on_feed = true) {
+// near: the close approach (the rover's default since rover-bot#123: the rest gap from what the camera remembered); the sensor's stop is then
+// made from the same rest gap and run-on, as main.cpp ties them. Far: the camera's stop at 0.62 m plus the run-on.
+Result drive_wall(bool tof, bool cable, bool tof_on_feed = true, bool near = false) {
   Run r(tof);
   r.feed_tof = tof_on_feed;
+  r.cfg.camera.near_approach = near;
+  if (near) {
+    r.cfg.tof.rest_gap_m = r.cfg.camera.rest_gap_m;
+    r.cfg.tof.body_front_m = r.cfg.camera.body_front_m;
+    r.cfg.tof.lead_s = r.cfg.camera.runon_s;
+  }
   r.cfg.first_leg_m = 1.0;
   r.cfg.first_leg_heading_rad = 0;
   if (cable) r.plant.cables.push_back(Seg{1.6, 0.3, 1.6, 2.7});
@@ -402,6 +411,47 @@ int main() {
   const Result silent = drive_wall(true, false, false);
   check(silent.cam_stops >= 1 && silent.tof_stops == 0 && !silent.touched && silent.min_lens_gap >= 0.45, "no frames: the camera's rules alone", silent.min_lens_gap,
         0.45);
+
+  // the close approach: the camera alone already comes to the rest gap from a foot it certified; the sensor's stop is at the same rest gap
+  // (measured from the sensor: the rest gap + 0.035 m lead), the foot it sees is its own, and a cable is still the camera's.
+  const Result cam_n = drive_wall(false, false, true, true);
+  const Result tof_n = drive_wall(true, false, true, true);
+  std::printf("  near: camera alone to %.3f m of the lens (%llu camera stops); with the sensor %.3f m of the sensor (%llu sensor stops, %llu foots taken over)\n",
+              cam_n.min_lens_gap, static_cast<unsigned long long>(cam_n.cam_stops), tof_n.min_sensor_gap, static_cast<unsigned long long>(tof_n.tof_stops),
+              static_cast<unsigned long long>(tof_n.corroborated));
+  check(cam_n.cam_stops >= 1 && !cam_n.touched, "near, camera alone: its own stop, no contact");
+  check(tof_n.tof_stops >= 1 && !tof_n.touched, "near, with the sensor: a stop is the sensor's, no contact", static_cast<double>(tof_n.tof_stops), 1);
+  check(tof_n.min_sensor_gap >= 0.10 && tof_n.min_sensor_gap <= 0.25, "near, with the sensor: the front comes to the rest gap (0.08 m + 0.035 m + run-on)",
+        tof_n.min_sensor_gap, 0.115);
+  const Result cable_n = drive_wall(true, true, true, true);
+  check(cable_n.cam_stops >= 1 && cable_n.tof_stops == 0 && !cable_n.touched, "near, a cable: the camera's stop, the sensor's not", static_cast<double>(cable_n.cam_stops), 1);
+
+  // Never onto floor nothing certified (the close approach's rule): with the camera giving no frames, the sensor's clear ranges certify the leg;
+  // with neither, the leg is abandoned as blind.
+  {
+    auto blind_run = [](bool tof) {
+      Run r(tof);
+      r.feed_camera = false;
+      r.cfg.first_leg_m = 1.0;
+      r.cfg.first_leg_heading_rad = 0;
+      r.cfg.camera.near_approach = true;
+      r.cfg.tof.rest_gap_m = r.cfg.camera.rest_gap_m;
+      r.cfg.tof.lead_s = r.cfg.camera.runon_s;
+      r.start();
+      double travelled = 0;
+      for (int i = 0; i < 6000 && !r.ex->ended(); ++i) {
+        r.tick();
+        travelled = std::max(travelled, r.plant.x);
+      }
+      return std::make_pair(travelled, r.ex->stats().camera_blind_legs);
+    };
+    const auto with_tof = blind_run(true);
+    const auto without = blind_run(false);
+    std::printf("  no camera frames: with the sensor the rover went %.2f m (%llu blind legs); without it %.2f m (%llu blind legs)\n", with_tof.first,
+                static_cast<unsigned long long>(with_tof.second), without.first, static_cast<unsigned long long>(without.second));
+    check(without.first < 0.6 && without.second >= 1, "no camera frames, no sensor: nothing certified, the rover does not leave its start (0.5 m)", without.first, 0.6);
+    check(with_tof.first > 0.5, "no camera frames, the sensor certifies the leg", with_tof.first, 0.5);
+  }
 
   // tof_range off: frames fed are ignored
   Run off(false);

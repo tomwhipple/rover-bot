@@ -792,6 +792,17 @@ int main(int argc, char** argv) {
                    "roverslam: camera stop: %s; rest gap %d mm, body half-width %d mm + margin %d mm (planner clearance and stop corridor %d mm), "
                    "front %d mm ahead of the axle\n",
                    o.near_stop ? "near" : "far", o.rest_gap_mm, o.body_half_mm, o.body_margin_mm, o.body_half_mm + o.body_margin_mm, o.body_front_mm);
+      if (o.tof) {  // the sensor's stop is made from the same body: the rest gap, the front, the run-on, the corridor (docs/2026-12-09-tof-slam-side.md)
+        TofStopConfig& ts = parts.explore.config.tof;
+        ts.rest_gap_m = cs.rest_gap_m;
+        ts.body_front_m = cs.body_front_m;
+        ts.lead_s = cs.runon_s;
+        if (o.near_stop) {
+          const double half = (o.body_half_mm + o.body_margin_mm) / 1000.0;
+          parts.map.config.tof.corridor_half_m = half;
+          parts.map.config.tof.corridor_centre_deg = std::atan(half) * 180.0 / 3.14159265358979323846 + 2.8125;
+        }
+      }
     }
     // The revisit rule needs the pose fixes to be applied: a trip back to look at known keyframes is made only when a match can correct the pose.
     if (o.pose_fix == "on" && o.corrections && parts.explore.config.revisit_tries == 0) parts.explore.config.revisit_tries = 2;
