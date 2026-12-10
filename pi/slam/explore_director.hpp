@@ -51,6 +51,7 @@ struct OfferCandidate {
 
 struct ExploreOffer {
   std::uint64_t decision_id = 0;  // rising from 1 within the run
+  bool for_information = false;   // ExploreCandidates.for_information (field 10): an on-board run's offer, wait_s 0, no choice wanted
   float wait_s = 0;
   float x_m = 0, y_m = 0, yaw_rad = 0;  // the rover, map frame
   float explore_time_s = 0, path_m = 0;

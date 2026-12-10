@@ -105,12 +105,14 @@ struct OfferCase {
   ew::LimitsOut limits;
   std::size_t n;
   int variant;  // how the candidates are filled
+  bool info = false;  // for_information
 };
 
 ExploreOffer make_offer(const OfferCase& k) {
   ExploreOffer o;
   o.decision_id = k.decision;
   o.wait_s = k.wait_s;
+  o.for_information = k.info;
   o.x_m = k.x;
   o.y_m = k.y;
   o.yaw_rad = k.yaw;
@@ -152,6 +154,7 @@ void emit_director() {
       {"m", 130, 8.0f, -2.0f, 2.0f, 3.1415927f, 419.9f, 12.5f, onb, 12, 2},
       {"", 128, 12.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, none, 24, 1},
       {"map-20261209-200000", 7, 8.0f, 1.0f, 1.0f, 0.5f, 60.0f, 2.0f, ext, 5, 3},
+      {"map-20261209-200000", 9, 0.0f, 0.75f, 0.25f, 0.25f, 45.0f, 3.0f, onb, 7, 1, true},   // for information (an on-board run's offer)
   };
   unsigned char buf[ew::kMaxCandidatesBytes];
   std::uint64_t seq = 1;
@@ -163,12 +166,12 @@ void emit_director() {
     st.seq = seq * 211;
     ++seq;
     const std::size_t n = ew::encode_candidates(k.map_id, o, k.limits, st, buf, sizeof buf);
-    std::printf("cand %s %llu %a %a %a %a %a %a %d %a %a %a %a %a %a %u %llu %llu %d %zu %d %s\n", dash(k.map_id), static_cast<unsigned long long>(k.decision),
+    std::printf("cand %s %llu %a %a %a %a %a %a %d %a %a %a %a %a %a %u %llu %llu %d %zu %d %d %s\n", dash(k.map_id), static_cast<unsigned long long>(k.decision),
                 static_cast<double>(k.wait_s), static_cast<double>(k.x), static_cast<double>(k.y), static_cast<double>(k.yaw), static_cast<double>(k.t),
                 static_cast<double>(k.path), k.limits.has_box ? 1 : 0, static_cast<double>(k.limits.box_min_x), static_cast<double>(k.limits.box_min_y),
                 static_cast<double>(k.limits.box_max_x), static_cast<double>(k.limits.box_max_y), static_cast<double>(k.limits.time_limit_s),
                 static_cast<double>(k.limits.speed_cap_mps), k.limits.director, static_cast<unsigned long long>(st.seq),
-                static_cast<unsigned long long>(st.source_time_ns), st.synced ? 1 : 0, k.n, k.variant, hex(buf, n).c_str());
+                static_cast<unsigned long long>(st.source_time_ns), st.synced ? 1 : 0, k.n, k.variant, k.info ? 1 : 0, hex(buf, n).c_str());
     for (std::size_t i = 0; i < k.n; ++i) {
       const OfferCandidate& c = o.c[i];
       std::printf("cc %u %a %a %a %a %d %u %u %d %a\n", c.id, static_cast<double>(c.x_m), static_cast<double>(c.y_m), static_cast<double>(c.size_m),
