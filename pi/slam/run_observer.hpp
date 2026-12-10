@@ -14,6 +14,7 @@ namespace slam {
 struct RunBegin {
   std::int64_t boot_ns = 0;
   bool by_command = false;  // a MapCommand (else roverslam's --explore)
+  bool hand = false;        // not a run: a hand drive (hand_drive.hpp), the mapper working while a person drives
   std::uint64_t request_id = 0;
   std::string requester;
   bool has_box_asked = false;  // what the command asked for (0 = the default of each)

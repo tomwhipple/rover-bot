@@ -111,6 +111,9 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   // triangle, and whether its fixes are applied), and the fix's numbers (slam_home_*). home_fix is the mode this run resolved to.
   std::string home_setting = "auto", home_flag, home_fix = "off";
   int home_rate_dhz = 30, home_finds = 4, home_window_ms = 1500, home_point_finds = 3, home_cap_mm = 2000, home_speed_mmps = 100, home_turn_dps = 20;
+  // Mapping while a person drives (docs/2026-12-10-mapping-while-driven.md): slam_view_keyframes, slam_view_d_mm, slam_view_deg, slam_view_gap_ms.
+  bool view_keyframes = true;
+  int view_d_mm = 500, view_deg = 30, view_gap_ms = 2000;
   std::string map_id;       // the map's id on the bus (default map-YYYYMMDD-HHMMSS, UTC, at start)
   double map_full_s = 60;   // a full map on the bus this often
   std::string map_dump;     // at the end, write the map's tiles to this directory (slam-replay --map's files)
@@ -337,6 +340,10 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->home_cap_mm = std::stoi(conf.at("slam_home_gate_cap_mm"));
   o->home_speed_mmps = std::stoi(conf.at("slam_home_max_speed_mmps"));
   o->home_turn_dps = std::stoi(conf.at("slam_home_max_turn_dps"));
+  o->view_keyframes = conf.at("slam_view_keyframes") != "0";
+  o->view_d_mm = std::stoi(conf.at("slam_view_d_mm"));
+  o->view_deg = std::stoi(conf.at("slam_view_deg"));
+  o->view_gap_ms = std::stoi(conf.at("slam_view_gap_ms"));
   if (!read_off_limits(conf.at("slam_off_limits").c_str(), "slam_off_limits", o)) return false;
   // Where next, and who says (rover-bot#148): the settings; --explore-director and --explore-rank override
   o->explore_cfg.director = conf.at("slam_explore_director") == "external" ? kDirectorExternal : kDirectorOnboard;
@@ -1041,6 +1048,12 @@ int main(int argc, char** argv) {
     }
     parts.keep.keeper.boot_id = bid;
   }
+  parts.keep.view.enabled = o.view_keyframes;  // (single-view keyframes while no run is on: the same sharp-frame limits as the home marker's finds)
+  parts.keep.view.d_m = o.view_d_mm / 1000.0;
+  parts.keep.view.a_rad = static_cast<double>(o.view_deg) * kPi / 180.0;
+  parts.keep.view.gap_s = o.view_gap_ms / 1000.0;
+  parts.keep.view.max_speed_mps = o.home_speed_mmps / 1000.0;
+  parts.keep.view.max_turn_rad_s = static_cast<double>(o.home_turn_dps) * kPi / 180.0;
   parts.keep.station.pan_sign = parts.core.pan_sign;
   parts.keep.station.lost_ok = o.pose_fix == "on" && o.corrections;  // a LOST pose still makes a station, which a match can find again
   parts.keep.station.no_range = o.range_none; // no sonar readings to count: the pan's sweep is the station's (station.hpp)
@@ -1219,7 +1232,7 @@ int main(int argc, char** argv) {
     rc.map_dir = keep_on && !o.maps_dir.empty() ? o.maps_dir + "/" + o.map_id : std::string();
     rc.base_meta = base_meta;
     run_recorder.reset(new RunRecorder(writer, rc));
-    slam.explore()->set_run_observer(run_recorder.get());
+    slam.set_run_recorder(run_recorder.get());  // (the explore service's observer; a hand drive's episode begins and ends the same recording)
     if (slam.home() != nullptr) run_recorder->set_extras(slam.home());  // home.csv, home-fixes.csv and the home_* counters of each run
   }
 
@@ -1603,6 +1616,8 @@ int main(int argc, char** argv) {
       kv.emplace_back("station_stops_without_sweep", num(ss.rests_no_sweep));
     }
     kv.emplace_back("keyframes", num(k.keyframes));
+    kv.emplace_back("view_keyframes", num(k.views));  // single views kept while no run was on (view_keyframe.hpp)
+    kv.emplace_back("view_keyframes_no_frame", num(k.views_no_frame));
     kv.emplace_back("keyframe_features_mean", k.keyframes != 0 ? num(k.features_sum / k.keyframes) : "0");
     kv.emplace_back("keyframe_jpeg_bytes_mean", k.keyframes != 0 ? num(k.jpeg_bytes_sum / k.keyframes) : "0");
     kv.emplace_back("keyframe_decode_ms_max", ms(k.decode_ns_max));

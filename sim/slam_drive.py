@@ -103,6 +103,11 @@ SCENARIOS: "dict[str, dict[str, typing.Any]]" = {
                            ("fwd_to", L, "y", 0.0), ("wait", 0.8), ("turn_to", 0.0), ("wait", 0.5), ("sweep", 70.0, 55.0),
                            ("fwd_to", L, "x", -0.7), ("wait", 0.8), ("sweep", 70.0, 55.0),
                            ("turn_to", 90.0), ("fwd_to", L, "y", 1.1), ("wait", 0.8), ("sweep", 70.0, 55.0)]),
+    # A person at the console drives (rover-bot#46, docs/2026-12-10-mapping-while-driven.md): no run, a slow drive, a stop with the head panned 40
+    # degrees, a turn, another leg, and at the end a stop with a wide sweep of the head. Level 0.3 is slow enough for sharp frames.
+    "hand_drive": dict(world="doorway_lived", start=(-2.5, 0.0, 0.0), human=True,
+                       script=[("wait", 1.5), ("fwd", 0.3, 7.0), ("wait", 1.5), ("pan", 40.0), ("wait", 2.0), ("pan", 0.0), ("wait", 0.5),
+                               ("turn_to", 90.0), ("wait", 0.5), ("fwd", 0.3, 4.0), ("wait", 1.5), ("sweep", 70.0, 55.0), ("wait", 1.0)]),
     # into a 3 cm kerb across the path, driven for 4 s after the body stops against it
     "kerb": dict(world="kerb", start=(-2.5, 0.0, 0.0),
                  script=[("wait", 1.5), ("fwd", L, 8.0), ("wait", 1.5)]),
@@ -140,7 +145,7 @@ def read_pose(path):
 class Controller:
     """The controller on the bus: takes control of roverd and sends Intents at 20 Hz."""
 
-    def __init__(self, endpoint, ns, pose_file):
+    def __init__(self, endpoint, ns, pose_file, human=False):
         import zenoh
         import robo_v1_pb2 as pb
         self.pb = pb
@@ -153,7 +158,8 @@ class Controller:
         self.prefix = "%s/robot/rover/" % ns
         self.seq = {}
         self.pose_file = pose_file
-        self.cid = "slam_drive"
+        self.human = human  # a person at a console (ROLE_HUMAN, its own id and label): what a hand drive is (rover-bot#46)
+        self.cid = "console-person" if human else "slam_drive"
         self.log = []
         self.pan = None  # the head's last commanded angle, degrees (None: never asked)
         self._sim_t = 0.0
@@ -165,8 +171,8 @@ class Controller:
     def take(self):
         pb = self.pb
         self.session.put(self.prefix + "control/request", pb.ControlRequest(
-            header=self._header("control/request"), controller_id=self.cid, role=pb.ROLE_AGENT,
-            action=pb.ControlRequest.ACTION_TAKE, label="slam_drive").SerializeToString())
+            header=self._header("control/request"), controller_id=self.cid, role=pb.ROLE_HUMAN if self.human else pb.ROLE_AGENT,
+            action=pb.ControlRequest.ACTION_TAKE, label="console person" if self.human else "slam_drive").SerializeToString())
         time.sleep(0.5)
 
     def intent(self, linear=0.0, angular=0.0, pan=None):
@@ -322,7 +328,7 @@ class SlamRig:
 
 def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, jpeg_gray=False,
                  wheel_mismatch=None, pan_noise=0.0, service=False, on_bus_ready=None, quiet=False, slam_conf=None,
-                 slam_args=(), during=None, sensors=False, twin_extra=(), bus_listen=False):
+                 slam_args=(), during=None, sensors=False, twin_extra=(), bus_listen=False, run_recordings=False):
     """Runs one scenario in real time and returns {"out": its directory, "ns": the bus namespace, "end": the
     twin's end pose}. `service` runs roverslam as the unit on the Pi does (no recording, the bus required);
     otherwise it records to OUTDIR/SCENARIO/rec. `on_bus_ready(ns, endpoints)` is called once roverd's session
@@ -381,7 +387,7 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
                 break
             except OSError:
                 time.sleep(0.1)
-        ctl = Controller("tcp/127.0.0.1:%d" % zport, ns, pose_file)
+        ctl = Controller("tcp/127.0.0.1:%d" % zport, ns, pose_file, human=bool(sc.get("human")))
         ctl.take()
         # roverslam connects to roverd's session and listens on a loopback port of its own (the same port is
         # roverd's): peers reach each other directly, so a subscriber that is not roverd (a test's client) needs
@@ -412,6 +418,8 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
         # The unit's arguments on the Pi are `--no-record --require-bus --status 60` (pi/roverslam.service); the
         # twin has no IMU, so --no-imu. Otherwise it records, as it always did here.
         mode = ["--no-record", "--require-bus"] if service or during is not None else ["--record", str(out / "rec")]
+        if run_recordings:  # the unit as deployed: slam_record_dir (in slam_conf) records each run, and a hand drive (rover-bot#46)
+            mode = ["--require-bus"]
         # A run saves nothing unless it is given a maps directory: the tests must not write to the machine's /var/lib/rover.
         save_args = [] if any(a == "--maps-dir" for a in slam_args) else ["--no-save"]
         rig = SlamRig(roverslam, [*mode, "--url", "http://127.0.0.1:%d/mast.mjpg" % http, "--no-imu", "--bus-connect",

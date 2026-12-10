@@ -142,6 +142,8 @@ class ExploreService : private ExploreSink {
   // Told when a run begins and ends (run_observer.hpp): the run's recording. Before the thread starts. A run that began with a command
   // asking for "exploring" says in the answer when the observer could not record it.
   void set_run_observer(RunObserver* o) { observer_ = o; }
+  // Words for the status while no run is on ("" = none): "mapping (driven by hand): ..." (hand_drive.hpp). rs-map's thread, as step().
+  void set_note(const char* text) { map_wire::set_text(note_, map_wire::kMaxText, text); }
   // The map's layers (read by the planner as a soft cost) and where a STUCK or blocked leg is marked (the mapper's stuck layer). Before
   // the thread starts; all of it is rs-map's. Each run's Explorer is given them as it is made.
   void set_layers(const TileGrid* surface, const TileGrid* stuck) {
@@ -801,6 +803,14 @@ class ExploreService : private ExploreSink {
       status_.activity = activity_of(ex_->phase());
       fill_progress(now);
       fill_home();
+      note_shown_ = false;  // (begin_run cleared the end text)
+    } else if (note_[0] != '\0') {  // no run, and the mapper is working while a person drives (hand_drive.hpp): say so where a console reads text
+      if (!note_shown_) std::memcpy(saved_end_text_, status_.end_text, sizeof saved_end_text_);
+      note_shown_ = true;
+      map_wire::set_text(status_.end_text, map_wire::kMaxText, note_);
+    } else if (note_shown_) {
+      note_shown_ = false;
+      std::memcpy(status_.end_text, saved_end_text_, sizeof status_.end_text);
     }
     if (actions_ != nullptr) {
       status_.saved_revision = actions_->saved_revision();
@@ -964,6 +974,9 @@ class ExploreService : private ExploreSink {
   std::FILE* run_trace_ = nullptr;  // the run's own, in its recording's directory
   RunObserver* observer_ = nullptr;
   std::int64_t last_trace_ = 0;
+  char note_[map_wire::kMaxText + 1] = {0};          // set_note(): what the mapper is doing with no run (hand_drive.hpp), shown in end_text
+  char saved_end_text_[map_wire::kMaxText + 1] = {0};  // the end text the note replaced
+  bool note_shown_ = false;
 };
 
 }  // namespace slam

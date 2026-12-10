@@ -118,6 +118,13 @@ inline Conf defaults() {
           {"slam_home_gate_cap_mm", "2000"},    // no fix moves the pose by more than this, whatever the filter's uncertainty (the lab is small)
           {"slam_home_max_speed_mmps", "100"},  // a frame is sharp enough for a find under this speed ...
           {"slam_home_max_turn_dps", "20"},     // ... and this turn rate
+          // Mapping while a person drives (rover-bot#46, docs/2026-12-10-mapping-while-driven.md): with no run on, a single-view keyframe is kept and
+          // announced at each stop of about a second where the view is new, and on the move every slam_view_d_mm of travel, or slam_view_deg of
+          // turn or head pan, never two within slam_view_gap_ms, only from a sharp frame (the home marker's speed and turn limits). Needs keyframes.
+          {"slam_view_keyframes", "1"},         // 0 = off: keyframes only at stations
+          {"slam_view_d_mm", "500"},
+          {"slam_view_deg", "30"},
+          {"slam_view_gap_ms", "2000"},
           // Where next, and who says (rover-bot#148, docs/2026-12-09-explore-director-rover.md). slam_explore_director: "onboard" (the rover's own rule) or
           // "external" (a run started from this setting, with --explore, offers its frontiers to robo-control's explore director and stands up to
           // slam_director_wait_ms, the first decision of a run slam_director_first_wait_ms, for its choice; a run started by a console's
@@ -282,6 +289,10 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_home_gate_cap_mm") ok = std::stoi(val) >= 100 && std::stoi(val) <= 5000;
     if (ok && key == "slam_home_max_speed_mmps") ok = std::stoi(val) >= 5 && std::stoi(val) <= 300;
     if (ok && key == "slam_home_max_turn_dps") ok = std::stoi(val) >= 1 && std::stoi(val) <= 90;
+    if (ok && key == "slam_view_keyframes") ok = val == "0" || val == "1";
+    if (ok && key == "slam_view_d_mm") ok = std::stoi(val) >= 100 && std::stoi(val) <= 5000;
+    if (ok && key == "slam_view_deg") ok = std::stoi(val) >= 5 && std::stoi(val) <= 180;
+    if (ok && key == "slam_view_gap_ms") ok = std::stoi(val) >= 500 && std::stoi(val) <= 60000;  // (five digits: 60000 is the longest)
     if (ok && key == "slam_explore_director") ok = val == "onboard" || val == "external";
     if (ok && key == "slam_explore_rank") ok = val == "nearest" || val == "gain";
     if (ok && key == "slam_explore_return_home") ok = val == "0" || val == "1";

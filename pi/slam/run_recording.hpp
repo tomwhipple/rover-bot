@@ -609,7 +609,7 @@ class RunRecorder : public RunObserver {
       return std::string(t);
     };
     put("recording", dir.substr(dir.rfind('/') + 1));
-    put("started_by", b.by_command ? "MapCommand" : "roverslam --explore");
+    put("started_by", b.hand ? "hand drive (no run)" : b.by_command ? "MapCommand" : "roverslam --explore");
     if (b.by_command) {
       put("request_id", std::to_string(b.request_id));
       put("requester", b.requester);
