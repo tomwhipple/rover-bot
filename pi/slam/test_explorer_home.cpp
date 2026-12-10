@@ -431,6 +431,8 @@ void home_off_test() {
   check(r.dist_to(r.cfg.home_x, r.cfg.home_y) > 0.9, "off: far from the map's place", r.dist_to(r.cfg.home_x, r.cfg.home_y), 0.9);
   check(r.heading_err_deg(0) <= 8, "off: heading along the point", r.heading_err_deg(0), 8);
   check(r.ex->stats().home_search_pivots >= 1, "off: it pivoted to find it", static_cast<double>(r.ex->stats().home_search_pivots), 1);
+  check(r.sink.logged("first to the staging pose") || r.ex->stats().home_final_legs == 1, "off: a sighting beyond 1.05 m goes to the staging pose first (or the final leg was short)");
+  check(r.ex->stats().home_final_legs == 1, "off: one final leg", static_cast<double>(r.ex->stats().home_final_legs), 1);
 }
 
 // The marker 1.5 m from the map's place, in the way of a leg (seen from 1.8 m by single finds, and agreed on only when the rover stands): the glimpse
@@ -503,6 +505,7 @@ void home_foot_test() {
   r.mk_x = 1.9;  // as in home_off_test: the marker is found from the staging pose after a pivot, 1.2 m away, and the final leg is 1.2 m
   r.mk_y = 2.3;
   r.cfg.home_y = 1.2;
+  r.cfg.home_final_max_m = 2.0;  // the final leg is 1.2 m from where the marker is found: no first stop at the staging pose, as the pole below expects
   // a pole across the final leg 0.45 m short of the marker: in the camera's view from the start of the leg, and not the tape (0.25 m from it)
   r.plant.poles.push_back(Seg{1.521, 1.989, 1.879, 1.811});
   r.start();

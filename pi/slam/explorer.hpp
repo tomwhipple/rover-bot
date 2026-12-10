@@ -376,7 +376,9 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // is within this of the triangle's centroid (the tape reaches 0.17 m from it; the rest is the foot's and the sighting's error); and a foot on the
   // picture's bottom row only when the tape could be that close to the lens (see foot_is_marker). 0: off.
   double home_foot_exempt_m = 0.25;
-  int home_final_tries = 2;            // final legs that may end short of the marker before the run says it cannot get onto it
+  double home_final_max_m = 1.05;      // a sighting farther than this from the rover (a glimpse at 1.4 m): once, to the staging pose first, so that the final leg's
+                                       // odometry (10 to 40 % short on the twin's flat floor) is over 0.85 m and not 1.4
+  int home_final_tries = 2;           // final legs that may end short of the marker before the run says it cannot get onto it
   double home_odo_err = 0.04;          // the odometry's error as a share of the distance driven blind (the recordings drifted 0.13 to 1.6 m in 50 m: 0.3 to 3 %)
   // slam_explore_return_home: an exploring run that ends in order (time limit, explored, give-up: never a stuck or lost end, a Stop or a lost control)
   // goes home before it reports its end, in up to return_home_s more seconds (and return_home_path_m more of path).
@@ -1546,6 +1548,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     stage_stops_seen_ = stats_.range_stops;
     search_step_ = 0;
     final_tries_ = 0;
+    final_demoted_ = false;
     park_pivoted_ = false;
     home_not_seen_ = false;
     final_leg_ = false;
@@ -1777,6 +1780,12 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       return;
     }
     if (d <= 0.04) return finish_park(now);
+    if (d > cfg_.home_final_max_m && !final_demoted_ && stats_.home_final_legs == 0) {
+      final_demoted_ = true;
+      note("explore: home: the marker is %.2f m away: first to the staging pose, so that the last leg is short", d);
+      set_hp(now, HomePhase::kApproach);
+      return;
+    }
     if (final_tries_ >= cfg_.home_final_tries) {
       return begin_finish(now, "no way onto the home marker: the last leg to it could not be driven");
     }
@@ -1825,15 +1834,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // On the marker (by the odometry over its last metres) or at the origin: the point's direction, when it was read, else the map's +x.
   void finish_park(std::int64_t now) {
     set_cmd(0, 0, 0);
-    double target = pose_.heading;
-    bool want = false;
-    if (home_not_seen_) {
-      target = cfg_.home_heading;
-      want = true;
-    } else if (have_sight_ && sight_.point_known) {
-      target = sight_.point_dir;
-      want = true;
-    }
+    // Not seen, or seen with the point not read: the triangle lies along the map's x axis by the owner's setting of it, so the map's heading is home's.
+    const bool point_read = !home_not_seen_ && have_sight_ && sight_.point_known;
+    const bool want = home_not_seen_ || have_sight_;
+    const double target = point_read ? sight_.point_dir : cfg_.home_heading;
     if (want && !park_pivoted_ && std::fabs(wrap(target - pose_.heading)) * 180.0 / kPi > cfg_.home_heading_tol_deg) {
       park_pivoted_ = true;
       ++stats_.home_park_pivots;
@@ -3135,6 +3139,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::int64_t glimpse_rx_ = 0, glimpse_acted_t_ = 0;
   std::int64_t sight_rx_ = 0, sight_seen_t_ = 0, hp_t_ = 0, home_t0_ = 0, search_t0_ = 0;
   int search_step_ = 0, final_tries_ = 0;
+  bool final_demoted_ = false;
   std::uint64_t final_stops_ = 0;  // the range stops there were when the last final leg began
   double limit_s_ = 600, path_limit_m_ = 40, goal_x_ = 0, goal_y_ = 0, final_blind_m_ = 0;
   char explore_reason_[160] = "";

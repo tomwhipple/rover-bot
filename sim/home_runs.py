@@ -28,6 +28,7 @@ REPO = HERE.parent
 sys.path.insert(0, str(HERE))
 
 import console_run  # noqa: E402
+import slam_drive  # noqa: E402
 import explore_run  # noqa: E402
 
 
@@ -43,11 +44,21 @@ def one_seed(seed, out, args):
     roverslam = os.environ.get("ROVERSLAM_BIN", str(REPO / "build/roverslam/roverslam"))
     lib = os.environ.get("ROVER_CORE_LIB", str(REPO / "build/librover_core.so"))
     conf = dict(console_run.HOME_TWIN_CONF, slam_explore_return_home="1" if args.return_home else "0")
+    twin_extra = ["--seed", str(seed)]
+    if args.camera == "real":  # the real rover's mount: 0.165 m up, 4.7 degrees up (slam_drive.REAL_MOUNT_*)
+        twin_extra += list(slam_drive.REAL_MOUNT_TWIN)
+        conf.update(slam_drive.REAL_MOUNT_SLAM)
+    if args.floor_preset:
+        twin_extra += ["--floor-preset", args.floor_preset]
+    if args.twin_floor_scale:
+        conf["slam_twin_floor_scale_permille"] = str(args.twin_floor_scale)
+    if args.stage_mm:
+        conf["slam_home_stage_mm"] = str(args.stage_mm)
     rec = pathlib.Path(out).parent / ("rec-seed%d" % seed)
     if args.record:
         rec.mkdir(parents=True, exist_ok=True)
     ch = console_run.Chain(out, world=args.world, start=start, roverd=roverd, roverslam=roverslam, lib=lib, jpeg=(80, False),
-                           conf_extra=conf, twin_extra=("--seed", str(seed)), record_dir=rec if args.record else None)
+                           conf_extra=conf, twin_extra=tuple(twin_extra), record_dir=rec if args.record else None)
     row = dict(seed=seed, ok=False)
     try:
         c = ch.client
@@ -93,6 +104,11 @@ def main():
     ap.add_argument("--record", action="store_true", help="record each run (OUTDIR/rec-seedN: slam-replay, slam-home-marker and tools/run_report.py read it)")
     ap.add_argument("--world", default="lab_2026_12_07_home", help="the twin's world (lab_2026_12_07: the same lab without the triangle)")
     ap.add_argument("--explore-min", type=float, default=4.0, help="minutes of exploring (the twin's seconds) before going home")
+    ap.add_argument("--camera", choices=("real", "model"), default="real",
+                    help="the twin's camera: the real rover's mount (0.165 m up, 4.7 degrees up) or the model's own (0.267 m, level)")
+    ap.add_argument("--floor-preset", default="", help="rover_twin.py --floor-preset (plain-carpet-2026-12-07: a floor the camera can track, about as badly as the lab's)")
+    ap.add_argument("--twin-floor-scale", type=int, default=0, help="slam_twin_floor_scale_permille (the twin's floor fit factor; 0: the default, 1000)")
+    ap.add_argument("--stage-mm", type=int, default=0, help="slam_home_stage_mm (0: the shipped default)")
     ap.add_argument("--time-limit", type=float, default=300.0, help="GO_HOME's time limit, s")
     ap.add_argument("--speed", type=float, default=0.2, help="speed cap, m/s")
     ap.add_argument("--return-home", action="store_true", help="the exploring run goes home itself (slam_explore_return_home = 1)")

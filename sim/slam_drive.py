@@ -131,6 +131,17 @@ SCENARIOS["lab_line"] = dict(world="lab_2026_12_07", start=(-2.6, 0.0, 0.0), pan
 # With the twin's head made fast (--pan-kp) its pan follows the command: no lag to model (the default head's servo is tau 0.19 s).
 FAST_HEAD = {"slam_pan_lag_ms": "0", "slam_pan_tau_ms": "0"}
 
+# The real rover's camera mount on the twin (rover_twin.py --cam-height-m 0.165 --cam-tilt-up-deg 4.7) and the settings that say so to roverslam:
+# the lens 165 mm up and 4.7 degrees up from level at pan 0 (docs/2026-12-06-board-ground-truth.md), so the floor starts about 0.55 m ahead where
+# the model's own 0.280 m level camera (declared as 267 mm below) sees none nearer than 0.73 m. The twin's head has no tilted pan axis, so a level mount with a tilt that is
+# negative (down) is exactly this camera; the real rover's shipped slam_cam_mount = pan describes the same camera (up 4.7, rolled 2.1) with the pan's
+# tilted axis, which the twin does not have.
+REAL_MOUNT_TWIN = ("--cam-height-m", "0.165", "--cam-tilt-up-deg", "4.7")
+# slam_twin_floor_scale_permille: the front end reads this twin's floor (and the filter its legs) 1.4 to 1.6 times too SHORT at the real mount (truth path over
+# the pose's, measured over the legs of 16 go-home runs); 1650 puts the legs of a go-home run within about 10 % of the truth. A calibration of the twin's camera like
+# TWIN_CAMERA's 267 mm, not the real rover's factor (slam_floor_scale_permille, 1150).
+REAL_MOUNT_SLAM = {"slam_cam_height_mm": "165", "slam_cam_tilt_decideg": "-47", "slam_twin_floor_scale_permille": "1650"}
+
 TWIN_CAMERA = {"slam_cam_height_mm": "267", "slam_cam_mount": "level", "slam_cam_calibrated": "1", "slam_pan_lag_ms": "10", "slam_pan_tau_ms": "190", "slam_odom_profile": "twin"}
 
 

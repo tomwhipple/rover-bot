@@ -7,7 +7,7 @@
 <mujoco model="rover-lab-2026-12-07-home">
   <include file="lab_2026_12_07.xml"/>
   <asset>
-    <material name="home_tape" rgba="0.96 0.80 0.04 1"/>
+    <material name="home_tape" rgba="0.84 0.76 0.30 1"/>
   </asset>
   <worldbody>
     <!-- the two sides that meet at the point (0.30 m long; 150 and -150 degrees from the point) -->

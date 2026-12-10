@@ -1,15 +1,16 @@
 """Go home on the simulated twin (rover-bot#149, docs/2026-12-10-go-home.md): the lab world with the home triangle on its floor at the start
-(sim/worlds/lab_2026_12_07_home.xml), roverslam started the way the Pi's unit starts it with the home marker on (`slam_home_marker = fix`: the twin's
+(sim/worlds/lab_2026_12_07_home_mid.xml, with room behind it for the staging pose) seen by the real rover's camera mount (0.165 m up, 4.7 degrees up:
+slam_drive.REAL_MOUNT_TWIN), roverslam started the way the Pi's unit starts it with the home marker on (`slam_home_marker = fix`: the twin's
 default for a world with no triangle is off), a console's side (robo-control's MapControl, no window) that
 
   1. starts exploring for a short time (100 simulated seconds, speed cap 0.2 m/s), which ends on its time limit;
   2. sends GO_HOME: the answer says "going home", the status goes through the phases the explorer names (approach, then search or final), and ends
      END_DONE with home_phase "parked";
-  3. and the twin's TRUTH says where the body is: within a loose bound of the start pose (the triangle's centroid, heading along its point).
+  3. and the twin's TRUTH says where the body is: within 0.40 m and 20 degrees of the start pose (the triangle's centroid, heading along its point).
 
-The bound is loose on purpose (0.60 m and 30 degrees): this is the gate's check that the whole chain runs (command, planning over the map the run
-made, the legs under the camera's stop rules, the search, the park), not a measurement of the accuracy: sim/home_runs.py is that (seeds, minutes of exploring first;
-run by hand). What the park reported (seen or not, the error it estimated) is in the failure messages and printed with -s.
+It must end DONE and parked with the marker SEEN: a run that parks on the pose estimate alone (the marker not seen) fails. The bounds are not the accuracy
+(sim/home_runs.py measures that: seeds, minutes of exploring first, run by hand; docs/2026-12-10-go-home.md has its table). What the park reported
+(seen or not, the error it estimated) is in the failure messages and printed with -s.
 
 Real time on the CPU, colour frames: about three minutes. Skipped, saying why, when roverslam is built without OpenCV or robo-control has no GO_HOME.
 """
@@ -35,8 +36,9 @@ ROVERD = pathlib.Path(os.environ.get("ROVERD_BIN", REPO / "build/roverd/roverd")
 ROVERSLAM = pathlib.Path(os.environ.get("ROVERSLAM_BIN", REPO / "build/roverslam/roverslam"))
 CORE_LIB = pathlib.Path(os.environ.get("ROVER_CORE_LIB", REPO / "build/librover_core.so"))
 
-POSITION_BOUND_M = 0.60
-HEADING_BOUND_DEG = 30.0
+WORLD = "lab_2026_12_07_home_mid"
+POSITION_BOUND_M = 0.40
+HEADING_BOUND_DEG = 20.0
 
 
 @pytest.fixture(scope="module")
@@ -59,10 +61,13 @@ def result(tmp_path_factory):
     import console_run
     import explore_run
 
+    import slam_drive
+
     root = tmp_path_factory.mktemp("go_home")
-    start = explore_run.LAB_START
-    ch = console_run.Chain(root / "chain", world="lab_2026_12_07_home", start=start, roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB),
-                           jpeg=(80, False), conf_extra=dict(console_run.HOME_TWIN_CONF, slam_explore_return_home="0"))
+    start = (-1.1, 0.0, 0.0)    # the triangle's centroid in lab_2026_12_07_home_mid, the rover on it, facing the point
+    ch = console_run.Chain(root / "chain", world=WORLD, start=start, roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB),
+                           jpeg=(80, False), twin_extra=slam_drive.REAL_MOUNT_TWIN,
+                           conf_extra=dict(console_run.HOME_TWIN_CONF, slam_explore_return_home="0", **slam_drive.REAL_MOUNT_SLAM))
     res = {}
     try:
         c = ch.client
@@ -114,8 +119,8 @@ def test_the_exploring_run_ended_on_its_limit(result):
 def test_go_home_is_accepted_and_goes_through_its_phases(result):
     assert result["answer"][0] is True and result["answer"][2].startswith("going home"), result["answer"]
     assert result["phases"][0] == "approach", result["phases"]
-    if result["end"][0] == result["pb"].END_DONE:
-        assert result["phases"][-1] == "parked", result["phases"]
+    assert result["phases"][-1] == "parked", result["phases"]
+    assert "final" in result["phases"], result["phases"]
     assert all(p in ("approach", "search", "final", "parked") for p in result["phases"]), result["phases"]
 
 
@@ -123,12 +128,10 @@ def test_it_ends_done_and_parked(result):
     pb = result["pb"]
     reason, text, phase, seen, err = result["end"]
     print("go home ended: %s %r phase %r, marker seen %s, park error estimated %.3f m; the phases %s" % (reason, text, phase, seen, err, result["phases"]))
-    # An orderly end of its own (parked; or no way, said in words), or the run's time limit: the twin's lab floor loses the camera often (explore itself
-    # has VISION_LOST stops here), each costing a sweep, so a short run may be out of time on the way: the batch (sim/home_runs.py) measures that.
-    assert reason in (pb.END_DONE, pb.END_BLOCKED, pb.END_TIME_LIMIT), result["end"]
-    if reason == pb.END_DONE:
-        assert phase == "parked" and "parked" in text, result["end"]
-        assert err > 0.0, result["end"]
+    assert reason == pb.END_DONE, result["end"]
+    assert phase == "parked" and "parked" in text, result["end"]
+    assert seen, "the marker was not seen: %s; phases %s" % (result["end"], result["phases"])
+    assert 0.0 < err < 0.5, result["end"]
     assert result["slam_alive"]
 
 
@@ -139,8 +142,5 @@ def test_the_truth_says_it_came_home(result):
     dh = abs((yaw - sh + 180.0) % 360.0 - 180.0)
     d0 = math.hypot(result["after_explore"][0] - sx, result["after_explore"][1] - sy)
     print("ended %.3f m from the start pose, %.1f degrees off its heading (the exploring run ended %.2f m from it); %s" % (dist, dh, d0, result["end"]))
-    if result["end"][0] == result["pb"].END_DONE:
-        assert dist <= POSITION_BOUND_M, "parked %.2f m from home (truth); %s; phases %s" % (dist, result["end"], result["phases"])
-        assert dh <= HEADING_BOUND_DEG, "parked %.0f degrees off home's heading (truth); %s" % (dh, result["end"])
-    else:
-        assert dist <= max(POSITION_BOUND_M + 0.4, d0 * 0.9), "went from %.2f m to %.2f m from home (truth); %s; phases %s" % (d0, dist, result["end"], result["phases"])
+    assert dist <= POSITION_BOUND_M, "parked %.2f m from home (truth); %s; phases %s" % (dist, result["end"], result["phases"])
+    assert dh <= HEADING_BOUND_DEG, "parked %.0f degrees off home's heading (truth); %s" % (dh, result["end"])

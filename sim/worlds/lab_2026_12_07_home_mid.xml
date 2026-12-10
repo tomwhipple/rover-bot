@@ -6,7 +6,7 @@
 <mujoco model="rover-lab-2026-12-07-home-mid">
   <include file="lab_2026_12_07.xml"/>
   <asset>
-    <material name="home_tape" rgba="0.96 0.80 0.04 1"/>
+    <material name="home_tape" rgba="0.84 0.76 0.30 1"/>
   </asset>
   <worldbody>
     <geom name="home_tape_side_l" type="box" pos="-1.0567 0.075 0.0006" size="0.15 0.01 0.0004" euler="0 0 150" material="home_tape" contype="0" conaffinity="0"/>
