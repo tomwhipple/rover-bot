@@ -217,7 +217,8 @@ a run that ends with open floor it could not certify says so ("open floor the ca
 reports a source; the real rover's default stays the camera until the part is fitted and proven) adds a VL53L8CX (8 x 8 zones over 45 degrees, to 4 m) on the pan head at 0.165 m, level.
 `tof_geometry.hpp` says what each zone's return means (floor where it should be, nearer than it, a drop, overhead, nothing); `tof_map.hpp` folds the 8 columns into rays that free
 floor to what they certified (the lower rows to 0.46, 0.66 and 1.12 m, a level wall to 4 m) and mark the end of an obstacle with the cone's width, in the sonar's grid so that the camera's fusion applies unchanged
-(floor rows paint no wall; a zone with no target frees 0.30 m at most; a frame with nearly no target frees only that); `tof_stop.hpp` stops the rover at 0.215 m from what the sensor sees in the body's corridor (0.08 m rest gap, 0.035 m sensor lead, 0.5 s of its 0.2 m/s),
+(floor rows paint no wall; a zone with no target frees 0.30 m at most; a frame with nearly no target frees only that); `tof_stop.hpp` stops the rover at 0.18 m from what the sensor sees in the body's corridor (main's rest gap 0.08 m, the sensor's 0.035 m lead, the close approach's 0.33 s run-on at 0.2 m/s; its clearance and corridor are main's too),
+and the sensor's clear ranges certify the leg's floor in the close approach's memory,
 and a camera foot the sensor corroborates is not stopped at the camera's 0.62 m; what only the camera sees (a cable, a flat dark patch) is still the camera's stop, at the camera's distance. Frames are recorded (`kEvTof`) and replayed
 (`slam-replay --map-param tof=1`); the twin models the sensor from the datasheet (`sim/tof_model.py`, `--range-model tof --sim-tof`, 8x8 at 15 Hz, 8x8 at 5 Hz, 4x4 at 10 Hz).
 On the real floor: about 85 % of columns right by eye, 13 % stopped early, 1.7 % run on (pale objects on pale carpet).

@@ -33,7 +33,7 @@ namespace slam {
 struct TofStopConfig {
   // The stop is built from the body, not a stand-off of its own (the owner's rule of 2026-12-09: the rest gap is at most 0.10 m): the rover
   // is to come to rest rest_gap_m from the obstacle's face, so the trigger is rest_gap_m + the sensor's lead over the bumper + the run-on.
-  // To be tied to the shared rest gap and half-width setting when feat/123-close-approach is on main.
+  // main.cpp ties rest_gap_m, body_front_m and lead_s to the close approach's slam_rest_gap_mm, slam_body_front_mm and runon_s.
   double rest_gap_m = 0.08;       // where the bumper is to rest from the obstacle (refused above 0.10 m: tof_stop_m clamps it)
   double body_front_m = 0.10;     // the bumper ahead of the axle
   double drop_stop_m = 0.45;      // a drop in the corridor: stop when nearer than this plus the run-on (the lowest row first sees the floor at 0.46 m)
