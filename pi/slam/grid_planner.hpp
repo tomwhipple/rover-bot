@@ -277,7 +277,8 @@ class GridPlanner {
     goal_cost_ = cost_[best_cell];
     goal_total_ = best_total;
     *end_x = (rect.min_cx + best_cell % w_ + 0.5) * cell_m_;
-    *end_y = (rect.min_cy + best_cell / w_ + 0.5) * cell_m_;
+    const int end_row = rect.min_cy + best_cell / w_;
+    *end_y = (end_row + 0.5) * cell_m_;
     return build_path(best_cell) ? kOk : kTooLarge;
   }
 

@@ -512,9 +512,8 @@ class ExploreService : private ExploreSink {
     if (pose_in_map_.x < cfg.box_x0 || pose_in_map_.x > cfg.box_x1 || pose_in_map_.y < cfg.box_y0 || pose_in_map_.y > cfg.box_y1)
       return refuse_start(c, map_wire::kRefBadLimits, "the robot is outside the box");
     // Who chooses the next frontier: the command's say (on-board, external); unspecified is the service's setting (rover-bot#148).
-    if (home) cfg.director = kDirectorOnboard;
+    if (home || c.limits.director == kDirectorOnboard) cfg.director = kDirectorOnboard;
     else if (c.limits.director == kDirectorExternal) cfg.director = kDirectorExternal;
-    else if (c.limits.director == kDirectorOnboard) cfg.director = kDirectorOnboard;
     if (c.limits.time_limit_s > 0) cfg.max_run_s = static_cast<double>(c.limits.time_limit_s);
     if (c.limits.speed_cap_mps > 0) {
       cfg.cruise_mps = std::min(cfg.cruise_mps, static_cast<double>(c.limits.speed_cap_mps));
@@ -644,14 +643,12 @@ class ExploreService : private ExploreSink {
     const auto starts = [r](const char* p) { return std::strncmp(r, p, std::strlen(p)) == 0; };
     std::uint32_t end = map_wire::kEndOther, refusal = map_wire::kRefNone;
     if (shutdown_) end = map_wire::kEndShutdown;
-    else if (ex_->explored()) end = map_wire::kEndDone;
+    else if (ex_->explored() || ex_->arrived() || (run_mode_ == ExploreMode::kHome && ex_->home_parked())) end = map_wire::kEndDone;  // explored; got there; parked
     else if (stopping_) end = map_wire::kEndStoppedByRequest;
-    else if (ex_->arrived() || (run_mode_ == ExploreMode::kHome && ex_->home_parked())) end = map_wire::kEndDone;  // got there, or parked (go home)
-    else if (starts("no known way") || starts("no way onto the home marker")) end = map_wire::kEndBlocked;
     else if (starts("stopped:") || starts("control lost")) end = map_wire::kEndStoppedByPerson;
     else if (starts("time limit")) end = map_wire::kEndTimeLimit;
     else if (starts("distance limit")) end = map_wire::kEndDistanceLimit;
-    else if (starts("stuck too often") || starts("no leg could be driven")) end = map_wire::kEndBlocked;
+    else if (starts("stuck too often") || starts("no leg could be driven") || starts("no known way") || starts("no way onto the home marker")) end = map_wire::kEndBlocked;
     else if (starts("the pose is lost") || (granted_ && starts("no pose"))) end = map_wire::kEndPoseLost;
     else if (!granted_ && (starts("control is held by") || starts("a Stop is latched") || starts("control not granted") ||
                            starts("no ControlState") || starts("no State") || starts("the robot is not fit") || starts("no pose"))) {
