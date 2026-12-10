@@ -25,10 +25,11 @@ case "$1" in
   get)
     s=$(cat "$PIN_STATE")
     case "$s" in
-      "op dh") echo "18: op dh pd | hi // GPIO18 = output" ;;
-      "op dl") echo "18: op dl pd | lo // GPIO18 = output" ;;
+      # The strings of a Pi 4's pinctrl: no "dh" in the output, the level is after the bar.
+      "op dh") echo "18: op -- pu | hi // GPIO18 = output" ;;
+      "op dl") echo "18: op -- pu | lo // GPIO18 = output" ;;
       "ip pu") echo "18: ip    pu | hi // GPIO18 = input" ;;
-      *) echo "18: ip    pd | lo // GPIO18 = input" ;;
+      *) echo "18: ip    pd | hi // GPIO18 = input" ;;
     esac ;;
 esac
 EOS
