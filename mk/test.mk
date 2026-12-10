@@ -185,6 +185,7 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	@build/test/test_corrector_anchor
 	@build/test/test_live_shadow
 	@build/test/test_landmark_eval
+	@build/test/test_map_anchor
 	@build/test/test_places_accept
 	@./pi/rover >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: no args should exit 2"; exit 1; }
 	@./pi/rover bogus >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: unknown command should exit 2"; exit 1; }
