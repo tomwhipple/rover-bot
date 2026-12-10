@@ -63,6 +63,16 @@ class Writer {
     tag(field, 0);
     varint(static_cast<std::uint32_t>((static_cast<std::uint32_t>(v) << 1) ^ (v < 0 ? 0xFFFFFFFFu : 0u)));  // zigzag: the sign fills the word
   }
+  // A packed repeated sint32: one length-delimited field of the zigzag varints (n = 0 writes nothing). Every value is written, zeros too.
+  void packed_sint32(std::uint32_t field, const std::int32_t* v, std::size_t n) {
+    if (n == 0) return;
+    std::size_t body = 0;
+    for (std::size_t i = 0; i < n; ++i) body += varint_size(zigzag(v[i]));
+    tag(field, 2);
+    varint(body);
+    for (std::size_t i = 0; i < n; ++i) varint(zigzag(v[i]));
+  }
+  static std::uint32_t zigzag(std::int32_t v) { return (static_cast<std::uint32_t>(v) << 1) ^ (v < 0 ? 0xFFFFFFFFu : 0u); }
   // A bytes field: its length and the bytes (nothing when n = 0, the proto3 default).
   void bytes_field(std::uint32_t field, const unsigned char* data, std::size_t n) {
     if (n == 0) return;

@@ -105,6 +105,10 @@ inline Conf defaults() {
           {"slam_body_half_mm", "83"},
           {"slam_body_margin_mm", "17"},
           {"slam_body_front_mm", "100"},
+          // What the camera believes it sees, for the console's overlay (rover-bot#123, robo-control#125, docs/slam.md "Camera"): robo-control's CameraView on
+          // robot/<id>/map/camera_view, about slam_camera_view_hz (1 to 10) a second and at every stop decision, about 650 bytes; "off" publishes none.
+          {"slam_camera_view", "on"},
+          {"slam_camera_view_hz", "4"},
           // The home marker (docs/2026-12-09-home-fix.md): the yellow triangle at the origin of a map begun at home. Three values: "off" (no
           // detector; a NEW map has no home), "watch" (a NEW map is a home map; the detector runs, finds agree and are gated, every find and every
           // fix that WOULD be applied is recorded, nothing is applied) and "fix" (as watch, and the fix is applied when the rover stands). "auto" (the
@@ -220,7 +224,7 @@ inline bool is_signed_key(const std::string& key) {
 inline bool is_text_key(const std::string& key) {
   return key == "slam_stream_url" || key == "slam_imu_dev" || key == "slam_record_dir" || key == "slam_odom_profile" || key == "slam_maps_dir" ||
          key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount" || key == "slam_off_limits" ||
-         key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_home_marker" || key == "slam_explore_director" ||
+         key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_camera_view" || key == "slam_home_marker" || key == "slam_explore_director" ||
          key == "slam_explore_rank";
 }
 
@@ -281,6 +285,8 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_body_half_mm") ok = std::stoi(val) >= 30 && std::stoi(val) <= 300;
     if (ok && key == "slam_body_margin_mm") ok = std::stoi(val) <= 150;
     if (ok && key == "slam_body_front_mm") ok = std::stoi(val) >= 30 && std::stoi(val) <= 300;
+    if (ok && key == "slam_camera_view") ok = val == "on" || val == "off";
+    if (ok && key == "slam_camera_view_hz") ok = std::stoi(val) >= 1 && std::stoi(val) <= 10;
     if (ok && key == "slam_home_marker") ok = val == "off" || val == "watch" || val == "fix" || val == "auto";
     if (ok && key == "slam_home_rate_decihz") ok = std::stoi(val) >= 1 && std::stoi(val) <= 100;
     if (ok && key == "slam_home_finds") ok = std::stoi(val) >= 2 && std::stoi(val) <= 40;

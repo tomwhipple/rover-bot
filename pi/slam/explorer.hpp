@@ -759,6 +759,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double stop_need_cm() const { return 100.0 * stop_need_m_; }  // the stop distance it was under
   double stop_along_m() const { return stop_along_m_; }         // how far into the leg it was
   std::int64_t stop_frame_ns() const { return stop_frame_ns_; } // the camera frame (its sensor time, boot clock) that made it; 0 for the sonar
+  const CameraStopNote& camera_note() const { return camera_note_; }  // what the rule is acting on, for the console's overlay (camera_view.hpp)
   // The heading it wants (rad, the map's frame): the pivot's target while it turns, else the leg's line; and the leg's length (m). For the trace.
   double wanted_heading() const { return phase_ == Phase::kTurn ? turn_target_ : leg_hdg_; }
   double leg_length_m() const { return leg_len_; }
@@ -2385,6 +2386,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       } else {
         cam_stop = stop_count_ >= 2;
       }
+      camera_note_.update(now, cfg_.camera, mem_, front_s, v_eff, near ? mem_.streak : stop_count_);
       if (cam_stop) {
         ++stats_.range_stops;
         ++stats_.range_stops_camera;
@@ -2414,6 +2416,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
                         stop_rng * 100.0, stop_bearing_deg_, stop_need_m_ * 100.0, stop_count_, static_cast<double>(cam_.t_ns) / 1e9, along, pose_.v,
                         start_stop ? ": it had not moved, no back-off, no sweep" : ": backing off and marking it");
           sink_->log(lb);
+          // cppcheck-suppress wrongPrintfScanfArgNum
+          std::snprintf(lb, sizeof lb, "camera stop: nearest floor end %.0f cm at bearing %+.0f deg, stop distance %.0f cm", stop_rng * 100.0,
+                        stop_bearing_deg_, stop_need_m_ * 100.0);
+          camera_note_.say(now, lb);  // the same words, shorter, for the console's overlay
         }
         mark_range(stop_rng);
         set_cmd(0, 0, 0);
@@ -2902,6 +2908,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::int64_t stop_frame_ns_ = 0;
   int stop_frames_ = 0;
   std::uint64_t stop_n_ = 0;
+  CameraStopNote camera_note_;     // for the camera view (camera_view.hpp): the rule's numbers and the words of its last stop
   int looks_in_row_ = 0;  // camera mode: "looking at the frontier from here" since a leg was last planned
 
   // turning

@@ -172,8 +172,10 @@ class FloorLayer {
   bool process(const FloorFeatures& f_in, const FloorContext& ctx, TileGrid* sonar, TileGrid* fused, Note&& note, std::int64_t (*now)() = nullptr) {
     const std::int64_t t0 = now != nullptr ? now() : 0;
     const FloorFeatures* fp = &f_in;
+    last_gain256_ = 256;
     if (cfg_.follower.expose_pct > 0 && !model_.empty()) {  // the camera's exposure moved: the frame at the gain the model's floor is (off by default)
       const int g = floor_exposure_gain(f_in, model_, cfg_.follower);
+      last_gain256_ = g;
       if (g != 256) {
         comp_ = f_in;
         floor_apply_gain(&comp_, g);
@@ -260,6 +262,8 @@ class FloorLayer {
 
   // What became of the last frame given to process(): "used" or the reason it was not, and whether last_columns() are this frame's.
   const char* last_status() const { return last_status_; }
+  // The exposure gain (x256, 256 = none) the last frame was brought to the model's brightness by (the camera view says it).
+  int last_gain256() const { return last_gain256_; }
   bool last_has_columns() const { return has_columns_; }
   TileGrid* camera_grid_mut() { return &cam_; }
   void count_dropped() { ++stats_.dropped_pending; }
@@ -491,6 +495,7 @@ class FloorLayer {
   TileGrid cam_;
   FloorStats stats_;
   const char* last_status_ = "";
+  int last_gain256_ = 256;
   bool has_columns_ = false;
   int start_used_ = 0;
   bool have_strip_ = false;  // declare_strip: where the first followed frame was taken

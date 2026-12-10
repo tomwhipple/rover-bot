@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 #include "camera_range.hpp"
 
@@ -201,6 +202,39 @@ struct ApproachMemory {
 
 // The run-on and the rest gap: the remembered foot stops the rover when the gap to it is no more than this.
 inline double near_trigger_m(const CameraStopConfig& c, double v) { return c.rest_gap_m + c.runon_s * std::max(v, 0.0); }
+
+// What the explorer tells the camera view (camera_view.hpp, the console's overlay): the numbers the stop rule is acting on that the frame's own
+// range (CameraRangeIn) does not carry, and the words of its last stop decision. Fixed storage; the explorer fills it on rs-map, the view reads it there.
+struct CameraStopNote {
+  static constexpr std::size_t kVerdictBytes = 200;
+  std::int64_t t_ns = 0;         // boot clock: when update() last ran (0: never; the view ignores a note older than a second)
+  bool near_rule = true;
+  double v_eff = 0;              // the speed the stop distance is for (effective_speed)
+  int streak = 0;                // frames in a row with a trusted foot (the rule needs two)
+  bool mem_foot = false;         // the near rule remembers a foot ...
+  double mem_foot_m = 0;         // ... this far from the lens now, along the heading
+  char verdict[kVerdictBytes] = {};
+  std::int64_t verdict_t_ns = 0;  // when the last stop decision was made
+  std::uint64_t verdict_n = 0;    // how many have been made (a change is a new decision)
+
+  // front_s: the body's front along the leg now; the lens is lens_ahead_m - body_front_m ahead of it.
+  void update(std::int64_t now, const CameraStopConfig& c, const ApproachMemory& mem, double front_s, double v, int streak_now) {
+    t_ns = now;
+    near_rule = c.near_approach;
+    v_eff = v;
+    streak = streak_now;
+    mem_foot = c.near_approach && mem.foot;
+    mem_foot_m = mem.foot ? mem.foot_gap(front_s) - (c.lens_ahead_m - c.body_front_m) : 0.0;
+  }
+  void say(std::int64_t now, const char* text) {
+    std::size_t n = std::strlen(text);
+    if (n > kVerdictBytes - 1) n = kVerdictBytes - 1;
+    std::memcpy(verdict, text, n);
+    verdict[n] = '\0';
+    verdict_t_ns = now;
+    ++verdict_n;
+  }
+};
 
 // The rover's progress along the leg over the last second or so, to put a frame (made a few tenths of a second ago, its pose known only by
 // the frame's time) where the body was when it was taken.
