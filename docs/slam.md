@@ -432,10 +432,14 @@ the run "no known way home" (it never explores to find one). Go home is that mod
 `home` column:
 
 - **approach**: to a staging pose 0.85 m (`slam_home_stage_mm`) from the origin on the side opposite the triangle's point (negative map x), facing +x,
-  or the reachable pose nearest that bearing; one look from a station as soon as within 2 m (`slam_home_near_mm`) of the origin.
-- **search**: stand (the head sweeps, then the body pivots in 60 degree steps, `slam_home_search_pivots` of them, `slam_home_search_s` at most) until the
-  home service has agreeing finds. A home fix moves the pose, so the staging pose is planned again after it. Not found: park at the origin by the pose
-  estimate and say so (`home_seen` false), the filter's own sd as the error.
+  or the reachable pose nearest that bearing (a staging pose whose legs are stopped twice is given up for the next candidate); within 2 m
+  (`slam_home_near_mm`) of the origin the rover first stands and looks all round (8 looks of 2.5 s, 45 degrees apart) before any leg, then goes on to the
+  staging pose if that saw nothing. A single find while driving (a glimpse: the four sharp finds the fix needs cannot come at speed) stops the rover and
+  turns it to face the triangle.
+- **search**: stand (the head still, 2.5 s a look: a sweep passes the triangle too fast for the agreement rule; then the body pivots in 45 degree steps,
+  `slam_home_search_pivots` of them, `slam_home_search_s` at most) until the home service has agreeing finds. A home fix moves the pose, so the staging
+  pose is planned again after it. Not found: park at the origin by the pose estimate and say so (`home_seen` false), the filter's own sd as the error.
+  A goto leg stopped by VISION_LOST three times at one place goes on at the creep on the wheels.
 - **final**: one straight leg to the triangle's centroid (the last 0.6 m on odometry alone, the camera being blind nearer), then a pivot to the point's
   direction if the heading is off by more than 4 degrees; the park error is the finds' sigma and spread plus the odometry over the blind part.
 

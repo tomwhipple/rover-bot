@@ -1061,9 +1061,11 @@ void test_go_home() {
     r.run(0.1);
     check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefAlreadyExploring, "go home while a run is on is refused");
     r.grant();
-    r.run(40.0);
+    r.run(110.0);  // the look all round: 8 stares of 2.5 s and the pivots between
+    // The rover stands on the origin of an empty map: it looks all round (the rig's pivots are blocked: nothing to turn over), no staging pose is
+    // reachable and no leg can be driven: BLOCKED, in words, with no park ("no known way home" for a rover farther off: test_explorer_home).
     check(r.st().state == mw::kStateEnded && r.st().end_reason == mw::kEndBlocked, "go home on an empty map: ended BLOCKED");
-    check(std::strstr(r.st().end_text, "no known way home") != nullptr, "go home: 'no known way home'");
+    check(std::strstr(r.st().end_text, "no leg could be driven") != nullptr || std::strstr(r.st().end_text, "no known way home") != nullptr, "go home: says why");
     check(r.st().home_phase[0] == '\0' && !r.st().home_seen && r.st().home_park_error_m == 0, "go home: no phase and no park at the end");
     check(r.n.release == 1 && r.svc->quiescent(), "go home: control released");
   }

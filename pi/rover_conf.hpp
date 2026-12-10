@@ -44,6 +44,7 @@ inline Conf defaults() {
           {"slam_cam_roll_decideg", "0"},    // its roll about the optical axis, tenths of a degree, positive: image's right side down
                                              // (station matching's estimate, docs/2026-12-06-station-matching.md; not used by the floor fit)
           {"slam_cam_calibrated", "0"},      // 1 when the two above are measured
+          {"slam_twin_floor_scale_permille", "1000"},  // the twin's profile only (slam_odom_profile = twin; the rover never sets it): the factor on its floor fit
           {"slam_floor_scale_permille", "1150"},  // an overall factor on the floor fit's metres, in thousandths (1000 = none): the real rover's
                                                   // with the measured camera (slam_cam_mount = pan), fitted to the taped drives of 2026-12-07,
                                                   // +-100 (docs/2026-12-09-measured-camera-adopted.md; the front end alone reads the tape at 0.98,
@@ -314,6 +315,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_cam_tilt_decideg") ok = std::abs(std::stoi(val)) <= 600;
     if (ok && key == "slam_cam_roll_decideg") ok = std::abs(std::stoi(val)) <= 300;
     if (ok && key == "slam_floor_scale_permille") ok = std::stoi(val) >= 300 && std::stoi(val) <= 3000;
+    if (ok && key == "slam_twin_floor_scale_permille") ok = std::stoi(val) >= 300 && std::stoi(val) <= 3000;
     if (ok && key == "slam_cam_calibrated") ok = val == "0" || val == "1";
     if (ok && key == "slam_cam_mount") ok = val == "level" || val == "pan";
     if (ok && key == "slam_range_sensor") ok = val == "sonar" || val == "none" || val == "tof" || val == "auto";
@@ -343,7 +345,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_explore_return_home") ok = val == "0" || val == "1";
     if (ok && key == "slam_explore_box_margin_mm") ok = std::stoi(val) >= 500 && std::stoi(val) <= 10000;
     if (ok && key == "slam_home_return_s") ok = std::stoi(val) >= 30 && std::stoi(val) <= 1800;
-    if (ok && key == "slam_home_stage_mm") ok = std::stoi(val) >= 750 && std::stoi(val) <= 1600;  // (the twin's camera, 0.267 m up and level, finds the triangle best from 1.3 to 1.5 m: 1400 there)
+    if (ok && key == "slam_home_stage_mm") ok = std::stoi(val) >= 750 && std::stoi(val) <= 900;
     if (ok && key == "slam_home_near_mm") ok = std::stoi(val) >= 1000 && std::stoi(val) <= 4000;
     if (ok && key == "slam_home_search_pivots") ok = std::stoi(val) >= 0 && std::stoi(val) <= 12;
     if (ok && key == "slam_home_search_s") ok = std::stoi(val) >= 10 && std::stoi(val) <= 600;

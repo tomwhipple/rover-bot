@@ -382,6 +382,26 @@ class Encoder(threading.Thread):
             self.streams[name].publish(buf.getvalue(), ts, boot)
 
 
+MODEL_CAM_HEIGHT_M = 0.280  # the model's mast camera above the floor, level: the body rests 0.043 m up, the pan axis 0.237 m above that
+                            # (TWIN_CAMERA says 267 mm: the front end reads the twin's floor 4.5 % long at 0.28, docs/2026-12-06-slam-odometry-twin.md)
+
+
+def set_mast_camera(model, height_m, tilt_up_deg):
+    """The mast camera at `height_m` (None: the model's) and pitched `tilt_up_deg` up from level (None: level), at pan 0. The camera
+    rides on the pan body, whose axis is vertical, so its height is a shift of its local z and the tilt a turn about its own x axis.
+    The model's camera looks along the body's +x with image up = +z (xyaxes 0 -1 0 0 0 1)."""
+    cid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, "mast")
+    if height_m is not None:
+        model.cam_pos[cid][2] += height_m - MODEL_CAM_HEIGHT_M
+    if tilt_up_deg is not None:
+        t = math.radians(tilt_up_deg)
+        xaxis, yaxis = np.array([0.0, -1.0, 0.0]), np.array([-math.sin(t), 0.0, math.cos(t)])
+        mat = np.column_stack([xaxis, yaxis, np.cross(xaxis, yaxis)])
+        quat = np.zeros(4)
+        mujoco.mju_mat2Quat(quat, mat.reshape(9))
+        model.cam_quat[cid] = quat
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--pty-link", help="symlink to create/replace, pointing at the pty slave")
@@ -392,6 +412,11 @@ def main():
                          "the firmware raises RAIL when it stays outside 4750..5250). Below 4750 or above 5250 "
                          "simulates a sagging or surging rail; 0 = not measured (default: %(default)s)")
     ap.add_argument("--no-render", action="store_true")
+    ap.add_argument("--cam-height-m", type=float, default=None, metavar="M",
+                    help="the mast camera's lens height above the floor (the model's is %.3f m, level; the real rover's is 0.165, "
+                         "0.165 with --cam-tilt-up-deg 4.7 is the real mount: slam_drive.REAL_MOUNT_SLAM is the matching roverslam settings)" % MODEL_CAM_HEIGHT_M)
+    ap.add_argument("--cam-tilt-up-deg", type=float, default=None, metavar="DEG",
+                    help="the mast camera's pitch up from level, at pan 0 (the real rover's is 4.7, docs/2026-12-06-board-ground-truth.md)")
     ap.add_argument("--start", nargs=3, type=float, metavar=("X", "Y", "YAW_DEG"), default=None,
                     help="start pose; default: the world's own (twin_start in its model), else 0 0 0")
     ap.add_argument("--dump-pose-file", help="JSON state file, rewritten every --pose-period of sim time")
@@ -548,6 +573,8 @@ def main():
     rc = core.rc_host_new_calibrated(1)  # the twin's rail is exact: its hello says rail_cal=1
 
     model = mujoco.MjModel.from_xml_path(args.model)
+    if args.cam_height_m is not None or args.cam_tilt_up_deg is not None:
+        set_mast_camera(model, args.cam_height_m, args.cam_tilt_up_deg)
     if args.pan_kp is not None:
         act = model.actuator("act_pan").id
         model.actuator_gainprm[act, 0] = args.pan_kp

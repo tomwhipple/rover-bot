@@ -44,7 +44,10 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
   c.camera.roll_deg = std::stod(conf.at("slam_cam_roll_decideg")) / 10.0;
   c.camera.calibrated = conf.at("slam_cam_calibrated") == "1";
   // The factor is the real rover's (fitted to its taped drives); the twin's camera is true by construction and keeps 1.
+  // The twin's own camera (0.28 m up, level) keeps 1; a twin with the real rover's low, tilted mount (rover_twin.py --cam-height-m 0.165 --cam-tilt-up-deg 4.7,
+  // sim/slam_drive.py REAL_MOUNT_SLAM) reads its floor short and says by how much in slam_twin_floor_scale_permille (docs/2026-12-10-go-home.md).
   if (conf.at("slam_odom_profile") != "twin") c.camera.floor_scale = std::stod(conf.at("slam_floor_scale_permille")) / 1000.0;
+  else c.camera.floor_scale = std::stod(conf.at("slam_twin_floor_scale_permille")) / 1000.0;
   c.odom.stuck_floor_speed *= c.camera.floor_scale;  // tuned in the level model's metres, with scale 1
   c.odom.stuck_mean_speed *= c.camera.floor_scale;
   c.gyro_sign = std::stod(conf.at("slam_gyro_sign"));
