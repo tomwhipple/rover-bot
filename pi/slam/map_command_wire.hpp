@@ -25,7 +25,8 @@ namespace map_wire {
 
 // MapCommandKind
 constexpr std::uint32_t kCmdExplore = 1, kCmdStopExploring = 2, kCmdNewMap = 3, kCmdSaveMap = 4, kCmdSetOffLimits = 5, kCmdLoadMap = 6,
-                        kCmdGoHome = 7;  // go home (rover-bot#149): the limits' time limit and speed cap apply, the box does not
+                        kCmdGoHome = 7,  // go home (rover-bot#149): the limits' time limit and speed cap apply, the box does not
+                        kCmdConfirmPose = 8;  // the operator says the rover is where the map says (rover-bot#46): ends a continued map's "unverified"
 // ExploreState
 constexpr std::uint32_t kStateIdle = 1, kStateExploring = 2, kStateEnded = 3;
 // ExploreActivity

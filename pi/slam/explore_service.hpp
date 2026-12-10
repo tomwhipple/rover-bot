@@ -102,7 +102,7 @@ class MapActions {
 class ExploreService : private ExploreSink {
  public:
   explicit ExploreService(const ExploreParts& parts, std::size_t bus_cap = 256, std::size_t pose_cap = 64, std::size_t out_cap = 256)
-      : parts_(parts), start_pending_(parts.start_now), bus_(bus_cap), pose_(pose_cap), out_(out_cap), gyro_seen_(parts.config.gyro_window_s) {
+      : parts_(parts), unverified_flag_(parts.map_unverified), map_unverified_(parts.map_unverified), start_pending_(parts.start_now), bus_(bus_cap), pose_(pose_cap), out_(out_cap), gyro_seen_(parts.config.gyro_window_s) {
     have_floors_ = parts.have_floors;
     for (int k = 0; k < 4; ++k) floors_[k] = parts.floors[k];
     std::snprintf(id_, sizeof id_, "%s", parts.config.controller_id);
@@ -175,6 +175,18 @@ class ExploreService : private ExploreSink {
   bool holding() const { return holding_flag_.load(std::memory_order_acquire); }
   // Whether a new map was asked for: roverslam ends (exit code 75) for the service manager to start it again (any thread).
   bool restart_requested() const { return restart_flag_.load(std::memory_order_acquire); }
+
+  // Whether a start from the console is still refused because the continued map's pose was never checked (rs-map's thread, or the tests).
+  bool map_unverified() const { return map_unverified_; }
+  // The same from any thread (the bus thread's pose flag).
+  bool map_unverified_any() const { return unverified_flag_.load(std::memory_order_acquire); }
+  // The pose is now measured, not assumed (the home marker's fix was applied on this map; rs-map's thread): the refusal ends. Logged once.
+  void on_pose_measured(const char* how) {
+    if (!map_unverified_) return;
+    map_unverified_ = false;
+    unverified_flag_.store(false, std::memory_order_release);
+    std::fprintf(stderr, "roverslam: the continued map's pose is now verified: %s\n", how);
+  }
 
   // The last run's Explorer (null when there was none), once the map thread has ended.
   const Explorer* explorer() const { return ex_.get(); }
@@ -333,6 +345,7 @@ class ExploreService : private ExploreSink {
       case map_wire::kCmdSaveMap: return save_request(c);
       case map_wire::kCmdSetOffLimits: return off_limits_request(now, c);
       case map_wire::kCmdLoadMap: return load_request(c);
+      case map_wire::kCmdConfirmPose: return confirm_pose_request(c);
       default: return answer(c, false, map_wire::kRefNotSupported, "unknown command");
     }
   }
@@ -428,6 +441,19 @@ class ExploreService : private ExploreSink {
     answer(c, true, map_wire::kRefNone, b);
   }
 
+  // CONFIRM_POSE: the operator says the rover is where the map says (a continued map's pose was not checked). The pose the filter has now is
+  // the one vouched for: a person may have driven the rover by hand since the map was continued (the filter tracks the pose through that), and
+  // the operator's word covers it. Refused while a run is on. Logged with who sent it.
+  void confirm_pose_request(const map_wire::CommandIn& c) {
+    if (running_) return answer(c, false, map_wire::kRefBusy, "stop exploring first");
+    if (!map_unverified_) return answer(c, true, map_wire::kRefNone, "the pose is already verified: nothing changed");
+    map_unverified_ = false;
+    unverified_flag_.store(false, std::memory_order_release);
+    std::fprintf(stderr, "roverslam: the continued map's pose is now verified: %s says the rover is where the map says (request %llu)\n",
+                 c.requester[0] != '\0' ? c.requester : "(unnamed requester)", static_cast<unsigned long long>(c.request_id));
+    answer(c, true, map_wire::kRefNone, "pose confirmed by the operator: exploring may start");
+  }
+
   // MapStatus.saved_maps from the maps' directory: at the start and after each save (allocates and reads files: never in the tick).
   void describe_saved_maps() {
     status_.n_saved = 0;
@@ -496,8 +522,8 @@ class ExploreService : private ExploreSink {
                     100 * gyro_seen_.away_share(), parts_.config.gyro_window_s, 100 * parts_.config.gyro_max_away);
       return refuse_start(c, map_wire::kRefRobotUnfit, b);
     }
-    if (parts_.map_unverified)
-      return refuse_start(c, map_wire::kRefMapUnverified, "the map was continued without a check of where the robot is");
+    if (map_unverified_)
+      return refuse_start(c, map_wire::kRefMapUnverified, "the map was continued without a check of where the robot is (confirm the pose, or let the home marker's fix measure it)");
     ExploreConfig cfg = parts_.config;
     if (home) {
       cfg.mode = ExploreMode::kHome;
@@ -922,6 +948,8 @@ class ExploreService : private ExploreSink {
   bool have_floors_ = false;
   float floors_[4] = {0, 0, 0, 0};
   ExploreParts parts_;
+  std::atomic<bool> unverified_flag_{false};  // map_unverified_ for the bus thread
+  bool map_unverified_ = false;  // rs-map's thread only (the start's refusal; ended by the operator's CONFIRM_POSE or a home fix)
   std::unique_ptr<Explorer> ex_;
   const char* range_sensor_ = "sonar";  // the run's (static text): in the run's recording and its summary
   bool running_ = false, stopping_ = false, shutdown_ = false, granted_ = false;

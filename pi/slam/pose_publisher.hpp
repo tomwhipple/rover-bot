@@ -111,6 +111,8 @@ class PosePublisher {
     origin_ = o;
     unverified_ = unverified;
   }
+  // The flag ends when the pose was measured or vouched for (explore_service.hpp map_unverified_any()).
+  void set_unverified(bool unverified) { unverified_ = unverified; }
   // The frame as corrections change it (live_correction.hpp): read for every pose; replaces set_origin's.
   void set_shared_frame(const SharedFrame* f) { shared_ = f; }
   static constexpr std::int64_t kCorrectedFlagNs = 3000000000LL;

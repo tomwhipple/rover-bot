@@ -421,6 +421,13 @@ ID` does (its poses say `MAP_UNVERIFIED`, a start from the console is refused un
 load can use are those of `<map>/name` (a save's), newest saved first; a map never named is not listed, and of two maps with one name
 the newer is the one loaded.
 
+*Ending "unverified" (rover-bot#46).* A continued map refuses Explore and Go home until its pose is measured or vouched for. Two things end
+it, and the poses then lose `MAP_UNVERIFIED`: the home marker's fix applied on that map (the map's origin is the marker, and N agreeing
+sightings measured the pose against it: `HomeService::set_applied_sink`, nothing is told in watch mode), and the operator's word,
+`MAP_COMMAND_CONFIRM_POSE` (`maprun confirm-pose`), which says the rover is where the map says. The word is the filter's pose at that moment:
+a person may drive the rover by hand after the map was continued (the filter tracks the pose through that) and then confirm. It is refused while a run is on, logged
+with who sent it, and changes nothing on a map that is already verified.
+
 ## On the bus
 
 Additive messages in robo-control's schema, none of them specific to this rover:

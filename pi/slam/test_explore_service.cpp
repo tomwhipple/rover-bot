@@ -315,6 +315,38 @@ void test_refusals() {
     r.command(mw::kCmdExplore);
     r.run(0.1);
     check(r.st().reply_refusal == mw::kRefMapUnverified, "an unverified map: refused");
+    r.run(0.2);
+    check(r.svc->map_unverified() && r.svc->map_unverified_any(), "still unverified: nothing else clears it");
+    // the operator's word (CONFIRM_POSE), e.g. after a person drove the rover by hand: the filter's pose now is the one vouched for
+    r.command(mw::kCmdConfirmPose);
+    r.run(0.1);
+    check(r.st().reply_accepted && r.st().reply_kind == mw::kCmdConfirmPose, "confirm pose: accepted");
+    check(!r.svc->map_unverified() && !r.svc->map_unverified_any(), "confirm pose: the map is verified");
+    r.command(mw::kCmdExplore);
+    r.run(0.1);
+    check(r.st().reply_accepted, "after the operator's word: Explore starts");
+  }
+  {  // a home fix applied on the continued map: the pose is measured
+    Rig r(false, true);
+    ready(r);
+    r.svc->on_pose_measured("the home marker's fix was applied");
+    check(!r.svc->map_unverified() && !r.svc->map_unverified_any(), "a home fix: the map is verified");
+    r.command(mw::kCmdExplore);
+    r.run(0.1);
+    check(r.st().reply_accepted, "after a home fix: Explore starts");
+    Rig q(false, false);
+    ready(q);
+    q.command(mw::kCmdConfirmPose);
+    q.run(0.1);
+    check(q.st().reply_accepted && std::strstr(q.st().reply_text, "already verified") != nullptr, "confirm pose on a verified map: nothing to do");
+  }
+  {  // not while a run is on
+    Rig r(true, true);
+    ready(r);
+    r.run(0.5);
+    r.command(mw::kCmdConfirmPose);
+    r.run(0.1);
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefBusy && r.svc->map_unverified(), "confirm pose while a run is on: refused, still unverified");
   }
   {
     Rig r;

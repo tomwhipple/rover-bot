@@ -1323,6 +1323,7 @@ int main(int argc, char** argv) {
           }
           pose.set_map_revision(map_pub->revision());
         }
+        if (have_loaded && slam.explore() != nullptr) pose.set_unverified(slam.explore()->map_unverified_any());  // ends with a home fix or the operator's word
         if (stn_pub) {
           stn_pub->poll(*slam.keep_msgs(), [&](const unsigned char* d, std::size_t n) { return bus.put_stations(d, n); },
                         [&](const unsigned char* d, std::size_t n) { return bus.put_keyframe(d, n); }, synced, now, wall_ns());
