@@ -165,7 +165,12 @@ seconds of driving.
   there. Driving back onto a mapped surface starts from its remembered gain.
 - **Stuck:** wheels driven, the camera sees no motion, the range does not change (and the IMU is
   still). `roverslam` raises a `STUCK` event, marks an obstacle in the map at the front of the
-  body (something the sonar cannot see), and the explorer backs away.
+  body (something the sonar cannot see), and the explorer backs away. The camera's evidence is
+  positive only: a floor fit near zero is rest only when the gyro's band, after 1.5 s of drive with
+  the head still, does not say the body is rolling (at or over 0.016 rad/s), and a STUCK the
+  camera raised ends when six poor fits in a row all read forward (median over 0.08 m/s), so a
+  creep the fit under-reads (2 to 3 mm a frame against its own 2 to 3 mm of noise) is not stuck and
+  an acceleration out of it is not held at zero (`docs/2026-12-09-false-stuck.md`).
 - **Slip:** the wheels are driven harder than the motion seen explains, short of stuck. The
   uncertainty is raised and the surface cell is marked.
 
