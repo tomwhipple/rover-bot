@@ -187,6 +187,10 @@ elif put "$src/timesyncd-lab.conf" "$tsdir/50-lab.conf" 644; then
   $sudo systemctl restart systemd-timesyncd
 fi
 
+# The ATmega's reset line (GPIO18, header pin 12) held high, now and at every boot (#46; pi/board-reset.sh
+# says why). It runs first: nothing below should find the line floating. It never stops a deploy.
+sh "$src/board-reset.sh" || echo "deploy: the reset line is not held high yet (above); the deploy goes on" >&2
+
 # The aLaMode's battery-backed clock as the Pi's boot clock (#40; pi/board-clock.sh says how). It
 # reports what is wrong with the clock and never stops a deploy.
 sh "$src/board-clock.sh" || echo "deploy: the board's clock is not right yet (above); the deploy goes on" >&2

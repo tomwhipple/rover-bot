@@ -1,5 +1,5 @@
 ##@ On the Pi: these act on PI_HOST over ssh; the sources are copied to ~/PI_DIR first
-.PHONY: sync deploy deploy-dry-run deployed pull-maps pi-remove-build-tools board-clock board-imu board-tof board-journal imu-dump tof-dump hw-check drive-check firmware firmware-deps fw-send upload
+.PHONY: sync deploy deploy-dry-run deployed pull-maps pi-remove-build-tools board-reset board-clock board-imu board-tof board-journal imu-dump tof-dump hw-check drive-check firmware firmware-deps fw-send upload
 
 # By checksum, without the times: a file whose content changed lands newer than the last build on
 # the Pi, whatever its time here, and an unchanged one keeps its time, so nothing rebuilds.
@@ -41,6 +41,7 @@ deployed: ## what PI_HOST runs: each program's commit and whether the installed 
 	  done; \
 	  echo "roverslam: restarted $$(systemctl show -P NRestarts roverslam) time(s) since it started; last words: $$(journalctl -u roverslam --no-pager -o cat -n 2 | tr "\n" " ")"; \
 	  echo "clock: synchronised $$(timedatectl show -P NTPSynchronized), server $$(timedatectl show-timesync -P ServerName 2>/dev/null)"'
+	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-reset.sh || true
 	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-clock.sh || true
 	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-imu.sh || true
 	@ssh $(PI_HOST) 'sh -s -- --check' < pi/board-tof.sh || true
@@ -49,6 +50,9 @@ deployed: ## what PI_HOST runs: each program's commit and whether the installed 
 
 pi-remove-build-tools: ## on PI_HOST, a DRY RUN that prints what removing this project's build dependencies (cmake, protobuf-compiler, the -dev packages, Debian's OpenCV 4.10) would do; the OS image's own toolchain stays (ARGS=--apply does it: marks what the programs need manual, simulates, refuses on anything off its allow-list or of the OS image, removes, re-checks; the Pi-built /opt/rover/opencv-5.1.0 is removed by make deploy, not here)
 	ssh $(PI_HOST) 'sh -s -- $(ARGS)' < pi/remove-build-tools.sh
+
+board-reset: ## the ATmega's reset line (GPIO18, header pin 12) on PI_HOST: hold it output high for every boot and now, and report (ARGS=--check: report only)
+	ssh $(PI_HOST) sh -s -- $(ARGS) < pi/board-reset.sh
 
 board-clock: ## the aLaMode's battery-backed clock on PI_HOST: set it up and report (ARGS=--check: report only)
 	ssh $(PI_HOST) sh -s -- $(ARGS) < pi/board-clock.sh

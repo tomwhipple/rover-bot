@@ -2,6 +2,7 @@
 // Glue around rover_core; the protocol and limits live there.
 // Protocol: docs/serial-protocol.md.
 #include <AFMotor.h>
+#include <avr/wdt.h>
 
 #include "rover_core.h"
 
@@ -40,10 +41,32 @@ const unsigned long PING_MIN_ECHO_US = 100;     // real echoes start at 115 us (
 const unsigned long PING_US_PER_CM = 58;        // round trip at 345 m/s
 const unsigned long PACK_PERIOD_MS = 20;
 
+// Why the chip restarted (docs/2026-12-10-firmware-restarts.md). Two copies, both taken before main():
+//  - MCUSR itself, read in .init3 and cleared there (a reset flag stays set until cleared, and the
+//    next reset would add to it). Whatever the bootloader left in it: Optiboot 4.x, the Arduino
+//    core's, clears it first and leaves 0.
+//  - r2, in .init0 (the very first instruction): Optiboot 5 and later saves MCUSR there before it
+//    clears it. On a bootloader that does not, r2 holds whatever the bootloader used it for, which
+//    rover::reset_flags() ignores unless it is only flag bits.
+// .noinit: the C runtime does not zero them after we have written them. The watchdog is switched off
+// as well, in case a watchdog reset left it running (it would reset the chip every 16 ms); this
+// firmware never uses the watchdog.
+rover::ResetInfo savedReset __attribute__((section(".noinit")));
+
+void captureR2() __attribute__((naked, used, section(".init0")));
+void captureR2() { __asm__ __volatile__("sts %0, r2\n" : "=m"(savedReset.r2) :); }
+
+void captureMcusr() __attribute__((naked, used, section(".init3")));
+void captureMcusr() {
+  savedReset.mcusr = MCUSR;
+  MCUSR = 0;
+  wdt_disable();
+}
+
 AF_DCMotor leftMotor(3), rightMotor(4);  // M3/M4: PWM on D5/D6, keeps D11 free
-// The core is built with the calibration flag: the hello (queued by this constructor, before setup())
-// carries it, so it cannot be set later.
-rover::Core core(BANDGAP_CALIBRATED);
+// The core is built with the calibration flag and the saved reset cause: the hello (queued by this
+// constructor, before setup()) carries them, so they cannot be set later.
+rover::Core core(BANDGAP_CALIBRATED, &savedReset);
 
 // The 5 V rail. The pack is read on A0 against AVcc, the rail itself, so a sagging rail reads as a
 // high pack (docs/2026-12-07-rail-telemetry.md). The chip can measure its own supply: the rail stays

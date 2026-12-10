@@ -54,7 +54,7 @@ struct Rig {
 
   // calibrated picks the hello's rail_cal digit (the Core's construction argument); it is separate
   // from trusted, which is what each tick judges the rail on.
-  Rig(bool calibrated = false) : c(calibrated) { g_last = this; drain(); }
+  Rig(bool calibrated = false, const ResetInfo *reset = nullptr) : c(calibrated, reset) { g_last = this; drain(); }
 
   void send(const std::string &payload) { raw(wrap(payload)); }
   void raw(const std::string &s) { for (char ch : s) c.rx((uint8_t)ch); }
@@ -78,9 +78,9 @@ struct Rig {
     char hh[8];
     std::snprintf(hh, sizeof hh, "%02X", x);
     CHECK(l.substr(l.size() - 2) == hh);
-    // The hello is the longest line, 133 bytes with the rail limits and rail_cal; every other line is
-    // under 100.
-    CHECK(l.size() < (l[1] == 'H' ? 160u : 100u));
+    // The hello is the longest line, 133 bytes with the rail limits and rail_cal, 171 with every
+    // reset field at its longest; every other line is under 100.
+    CHECK(l.size() < (l[1] == 'H' ? 180u : 100u));
     Line ln;
     ln.payload = l.substr(1, l.size() - 4);
     ln.f = split(ln.payload);
@@ -131,11 +131,11 @@ static void test_hello_and_state_line() {
   Rig r;
   auto h = r.take('H');
   EXPECT(h.size() == 1);
-  EXPECT(h[0].payload == "H rover 2.2.0 pwm_max=150 slow_cm=80 creep_cm=10 creep_pwm=60 min_mv=10500 timeout_ms=300 rail_min=4750 rail_max=5250 rail_cal=0");
+  EXPECT(h[0].payload == "H rover 2.3.0 pwm_max=150 slow_cm=80 creep_cm=10 creep_pwm=60 min_mv=10500 timeout_ms=300 rail_min=4750 rail_max=5250 rail_cal=0");
   r.send("?");
   r.drain();
   h = r.take('H');
-  EXPECT(h.size() == 1 && h[0].payload.find("H rover 2.2.0") == 0);
+  EXPECT(h.size() == 1 && h[0].payload.find("H rover 2.3.0") == 0);
 
   r.mv = 11800;
   r.cm = 123;
@@ -789,12 +789,78 @@ static void test_rail_cal_hello() {
   Rig r(true);
   auto h = r.take('H');
   EXPECT(h.size() == 1);
-  EXPECT(h[0].payload == "H rover 2.2.0 pwm_max=150 slow_cm=80 creep_cm=10 creep_pwm=60 min_mv=10500 timeout_ms=300 rail_min=4750 rail_max=5250 rail_cal=1");
+  EXPECT(h[0].payload == "H rover 2.3.0 pwm_max=150 slow_cm=80 creep_cm=10 creep_pwm=60 min_mv=10500 timeout_ms=300 rail_min=4750 rail_max=5250 rail_cal=1");
   EXPECT(h[0].f.size() == 12 && h[0].f[11] == "rail_cal=1");
+}
+
+static std::string hello_of(const ResetInfo &ri) {
+  Rig r(true, &ri);
+  auto h = r.take('H');
+  CHECK(h.size() == 1);
+  return h[0].payload;
+}
+
+static void test_reset_cause() {
+  const std::string head = "H rover 2.3.0 pwm_max=150 slow_cm=80 creep_cm=10 creep_pwm=60 min_mv=10500 timeout_ms=300 rail_min=4750 rail_max=5250 rail_cal=1";
+  // Each source, from MCUSR itself.
+  EXPECT(hello_of({RST_PORF, 0}) == head + " reset=PWR mcusr=01 r2=00");
+  EXPECT(hello_of({RST_EXTRF, 0}) == head + " reset=EXT mcusr=02 r2=00");
+  EXPECT(hello_of({RST_BORF, 0}) == head + " reset=BOR mcusr=04 r2=00");
+  EXPECT(hello_of({RST_WDRF, 0}) == head + " reset=WDT mcusr=08 r2=00");
+  // Optiboot 5 and later: MCUSR was cleared, r2 carries it.
+  EXPECT(hello_of({0, RST_EXTRF}) == head + " reset=EXT mcusr=00 r2=02");
+  EXPECT(hello_of({0, RST_BORF}) == head + " reset=BOR mcusr=00 r2=04");
+  // Optiboot 4.x: nothing to read. r2 is not a flag byte either: it is not believed.
+  EXPECT(hello_of({0, 0}) == head + " reset=none mcusr=00 r2=00");
+  EXPECT(hello_of({0, 0xA5}) == head + " reset=none mcusr=00 r2=A5");
+  EXPECT(hello_of({0, 0x12}) == head + " reset=none mcusr=00 r2=12");
+  // Several flags at once keep every name; MCUSR wins over r2; stray high bits in MCUSR are ignored.
+  EXPECT(hello_of({RST_PORF | RST_EXTRF, 0}) == head + " reset=PWR+EXT mcusr=03 r2=00");
+  EXPECT(hello_of({0x0F, 0}) == head + " reset=PWR+EXT+BOR+WDT mcusr=0F r2=00");
+  EXPECT(hello_of({RST_BORF, RST_EXTRF}) == head + " reset=BOR mcusr=04 r2=02");
+  EXPECT(hello_of({0xF2, 0}) == head + " reset=EXT mcusr=F2 r2=00");
+  EXPECT(reset_flags({0, 0}) == 0 && reset_flags({RST_WDRF, 0}) == RST_WDRF);
+  // The longest hello fits the line buffer with the version string's room to spare.
+  EXPECT(hello_of({0x0F, 0x0F}).size() + 5 <= 180);
+
+  // No ResetInfo (the host default, the twin): no reset fields, no F_BOOT.
+  Rig plain(true);
+  EXPECT(plain.take('H')[0].payload == head);
+  plain.run(100);
+  EXPECT(!(num(plain.lastT(), 7) & F_BOOT));
+
+  // With one: F_BOOT is on the T lines for BOOT_FLAG_MS from the first tick, then off, and a
+  // clock that starts partway through the 32-bit range does not matter.
+  for (uint32_t start : {1000u, 0xFFFFFE00u}) {
+    Rig r(true, &(const ResetInfo &)ResetInfo{RST_EXTRF, 0});
+    r.take('H');
+    r.now = start;
+    r.run(BOOT_FLAG_MS + 200);
+    auto t = r.take('T');
+    EXPECT(!t.empty());
+    long on = 0, off = 0;
+    for (const Line &l : t) {
+      const uint32_t age = (uint32_t)(strtoul(l.f[1].c_str(), nullptr, 10) - (start + 1));
+      const bool booting = (num(l, 7) & F_BOOT) != 0;
+      EXPECT(booting == (age < (uint32_t)BOOT_FLAG_MS));
+      (booting ? on : off)++;
+    }
+    EXPECT(on >= BOOT_FLAG_MS / T_PERIOD_MS - 1 && off >= 3);
+  }
+  EXPECT(F_BOOT == 2 * F_RAIL && F_BOOT == 128);
+  // A hello asked for later still says how this boot began.
+  Rig q(true, &(const ResetInfo &)ResetInfo{RST_WDRF, 0});
+  q.take('H');
+  q.run(5000);
+  q.send("?");
+  q.drain();
+  auto h = q.take('H');
+  EXPECT(h.size() == 1 && h[0].f.size() == 15 && h[0].f[12] == "reset=WDT");
 }
 
 int main() {
   test_hello_and_state_line();
+  test_reset_cause();
   test_cadence();
   test_checksum();
   test_clamp_and_directions();
@@ -815,6 +881,6 @@ int main() {
   test_rail_untrusted();
   test_rail_flag_clears_when_untrusted();
   test_rail_cal_hello();
-  std::printf("rover_core: 21 tests, %d checks passed\n", g_checks);
+  std::printf("rover_core: 22 tests, %d checks passed\n", g_checks);
   return 0;
 }

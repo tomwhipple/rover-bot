@@ -53,6 +53,7 @@ std::string flag_name(uint32_t bit) {
         case FLAG_BAD_LINE: return "BAD_LINE";
         case FLAG_SLOWED: return "SLOWED";
         case FLAG_RAIL: return "RAIL";
+        case FLAG_BOOT: return "BOOT";
         default: return "FLAG_" + std::to_string(bit);
     }
 }
@@ -108,7 +109,33 @@ std::optional<Hello> parse_hello(std::string_view payload) {
         if (auto v = to_int(it->second); v && *v > 0 && *v <= 60000) h.timeout_ms = static_cast<int>(*v);
     }
     if (auto it = h.limits.find("rail_cal"); it != h.limits.end()) h.rail_calibrated = it->second != "0";
+    for (auto [key, field] : {std::pair<const char*, std::string*>{"reset", &h.reset},
+                              {"mcusr", &h.mcusr},
+                              {"r2", &h.r2}}) {
+        if (auto it = h.limits.find(key); it != h.limits.end()) {
+            *field = it->second;
+            h.limits.erase(it);
+        }
+    }
     return h;
+}
+
+std::string describe_reset(const Hello& h) {
+    if (h.reset.empty()) return "unknown (this firmware does not say)";
+    if (h.reset == "none") return "unknown (the bootloader cleared MCUSR: mcusr " + h.mcusr + ", r2 " + h.r2 + ")";
+    std::string out;
+    size_t i = 0;
+    while (i <= h.reset.size()) {
+        size_t j = h.reset.find('+', i);
+        if (j == std::string::npos) j = h.reset.size();
+        const std::string name = h.reset.substr(i, j - i);
+        std::string word = name == "PWR" ? "power-on" : name == "EXT" ? "external reset"
+                         : name == "BOR" ? "brown-out" : name == "WDT" ? "watchdog" : name;
+        if (!out.empty()) out += " + ";
+        out += word;
+        i = j + 1;
+    }
+    return out;
 }
 
 std::optional<Telemetry> parse_telemetry(std::string_view payload) {

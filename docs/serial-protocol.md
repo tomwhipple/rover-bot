@@ -29,7 +29,7 @@ malformed.
 
 | Payload | Meaning |
 |---|---|
-| `H rover 2.2.0 pwm_max=150 slow_cm=80 creep_cm=10 creep_pwm=60 min_mv=10500 timeout_ms=300 rail_min=4750 rail_max=5250 rail_cal=0` | Hello, at boot and on `?`. `rail_cal` is 1 on a board whose rail constant is set. |
+| `H rover 2.3.0 pwm_max=150 slow_cm=80 creep_cm=10 creep_pwm=60 min_mv=10500 timeout_ms=300 rail_min=4750 rail_max=5250 rail_cal=0 reset=EXT mcusr=00 r2=02` | Hello, at boot and on `?`. `rail_cal` is 1 on a board whose rail constant is set. `reset`, `mcusr` and `r2` (firmware 2.3.0, the sketch only) say why the chip started: see "Restart cause" below. |
 | `T <ms> <mv> <cm> <left> <right> <pan> <flags> <loop_us> <seq> <rail_mv>` | State, every 50 ms. |
 | `E <code> <text>` | A command was malformed or refused. |
 
@@ -52,6 +52,26 @@ Flags (bit mask):
 | 16 | `BAD_LINE` | a line was rejected since the previous `T` |
 | 32 | `SLOWED` | the range cap is scaling the applied PWM below the command |
 | 64 | `RAIL` | a calibrated board's 5 V rail has read outside 4750 to 5250 mV for 200 ms (a report only: nothing stops) |
+| 128 | `BOOT` | the controller started less than 2 s ago (firmware 2.3.0, the sketch only; see below) |
+
+## Restart cause
+
+The ATmega can restart under the rover (docs/2026-12-10-firmware-restarts.md). Firmware 2.3.0 says why,
+twice, so a Pi that missed or did not ask for one still learns of it:
+
+- the hello, queued at boot before anything else, ends `reset=<names> mcusr=<hex> r2=<hex>`. `reset` is
+  the reset flags of the chip's MCUSR register, each set one named and joined by `+`: `PWR` power-on,
+  `EXT` external reset (the reset pin: flashing, or noise on it), `BOR` brown-out, `WDT` watchdog; or
+  `none` when there is nothing to read. `mcusr` and `r2` are the two raw bytes the sketch saved before
+  `main()`: MCUSR as the bootloader left it, and register r2, in which Optiboot 5 and later hands over
+  what it read from MCUSR before clearing it. Optiboot 4.x, the version the Arduino AVR core ships, clears
+  MCUSR and passes nothing, so on a board with it every reset reads `none` (mcusr=00 r2=<junk>): the
+  cause is then not known from the chip, and the `reset` field says so rather than guess. `r2` counts
+  only when it holds nothing but flag bits (0x01 to 0x0F). A `?` after boot repeats the same fields.
+- the `BOOT` flag (bit 128) is set in `T` for 2 s from the core's first loop pass.
+
+A host sees a restart as: the hello with `reset=`, `T`'s `ms` starting over, and `BOOT` rising. A hello
+and a `T` from a firmware without these (2.2.0 and before) carry none of them.
 
 Error codes: 1 unknown command, 2 bad arguments, 3 unused, 4 refused for low pack.
 Code 4 is sent once when a refusal begins, not on every `V`.

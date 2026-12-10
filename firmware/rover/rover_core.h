@@ -36,7 +36,26 @@ constexpr int PAN_EDGE_LEFT = 75;
 constexpr int PAN_EDGE_RIGHT = -75;
 constexpr int PAN_DEFAULT = 0;
 constexpr int PAN_MS_PER_DEG = 16;  // the pan moves to a commanded angle at 62.5 deg/s
-#define ROVER_VERSION "2.2.0"
+#define ROVER_VERSION "2.3.0"
+
+// Why the chip last restarted: the bits of the AVR's MCUSR (datasheet "Reset flags"). A bootloader
+// that clears MCUSR before the application runs (Optiboot 4.x does) leaves nothing to read there;
+// later Optiboot versions pass the value in r2 instead. The sketch saves both raw (rover.ino).
+constexpr uint8_t RST_PORF = 1;   // power-on
+constexpr uint8_t RST_EXTRF = 2;  // external reset (the reset pin: the bootloader's entry, flashing)
+constexpr uint8_t RST_BORF = 4;   // brown-out
+constexpr uint8_t RST_WDRF = 8;   // watchdog
+// F_BOOT stays up in T for this long after the core starts: a host that missed the hello still sees
+// that the controller has just restarted.
+constexpr int BOOT_FLAG_MS = 2000;
+
+struct ResetInfo {
+  uint8_t mcusr;  // MCUSR as the application found it (0 when the bootloader cleared it)
+  uint8_t r2;     // r2 at the application's first instruction (Optiboot 5+ passes MCUSR there)
+};
+// The reset flags to believe: mcusr when it has any, else r2 when it holds only flag bits (a
+// bootloader that does not pass MCUSR leaves whatever it used r2 for), else 0.
+uint8_t reset_flags(const ResetInfo &r);
 
 enum Flag : uint8_t {
   F_MOVING = 1,
@@ -49,6 +68,9 @@ enum Flag : uint8_t {
   // stops no motor and changes no output. The pack's low-voltage rule stays the only one that
   // refuses to drive.
   F_RAIL = 64,
+  // The controller restarted less than BOOT_FLAG_MS ago. Only a core given a ResetInfo (the sketch)
+  // sets it. The hello that goes out at boot says why (reset=, mcusr=, r2=).
+  F_BOOT = 128,
 };
 
 enum ErrCode : uint8_t {
@@ -80,13 +102,15 @@ struct Outputs {
 class Core {
  public:
   static constexpr uint8_t RX_MAX = 40;    // payload + "*HH"
-  static constexpr uint8_t TX_SIZE = 160;
+  static constexpr uint8_t TX_SIZE = 224;
 
   // rail_calibrated is the sketch's BANDGAP_CALIBRATED, and it must arrive here: the hello is queued
   // by this constructor, at global construction, before setup() runs, so a setter called later would
   // be too late for the hello that is already in the queue. It only picks the hello's rail_cal digit;
   // what the rail is trusted for on each tick is Inputs::rail_trusted.
-  explicit Core(bool rail_calibrated = false);
+  // reset is what the sketch saved at start-up (null on the host: no reset fields in the hello, no F_BOOT).
+  // It is an argument for the same reason: the hello is queued here.
+  explicit Core(bool rail_calibrated = false, const ResetInfo *reset = nullptr);
   void rx(uint8_t byte);
   Outputs tick(const Inputs &in);
 
@@ -118,6 +142,10 @@ class Core {
   uint32_t seq_, last_v_ms_, next_t_ms_, loop_max_us_;
   bool have_cmd_, v_pending_, timed_out_, bad_seen_, t_started_;
   bool rail_calibrated_;  // the sketch's BANDGAP_CALIBRATED, for the hello's rail_cal digit
+  bool reset_known_;      // the sketch gave a ResetInfo
+  ResetInfo reset_;
+  bool boot_started_;
+  uint32_t boot_ms_;      // now_ms of the first tick: F_BOOT runs BOOT_FLAG_MS from it
   int8_t pan_, pan_target_;
   uint8_t refusing_;
   bool pan_moving_;

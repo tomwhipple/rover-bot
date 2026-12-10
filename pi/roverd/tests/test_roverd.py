@@ -84,7 +84,7 @@ def test_info(rig_factory):
     assert info.simulated is True
     assert dict(info.cameras) == {"mast": "http://127.0.0.1:8081/stream", "overview": "http://127.0.0.1:8082/x"}
     assert dict(info.limits) == {"pwm_max": "120", "slow_cm": "80", "creep_cm": "10", "creep_pwm": "60", "min_mv": "10500",
-                                 "timeout_ms": "250", "drive_trim": "0"}
+                                 "timeout_ms": "250", "drive_trim": "0", "firmware_restarts": "0"}
     assert info.header.seq >= 1 and info.header.source_time_ns > 0
     # Every 2 s.
     time.sleep(4.3)
@@ -844,6 +844,83 @@ def test_source_time(rig_factory):
         assert all(b < a + 1 for (_, a), (ms, b) in zip(e, e[1:]) if ms - first < 9000), (boot, e)
         assert e[-1][1] < 150, f"boot {boot}: {e[-1][1]:.1f} ms after the line was stamped"
     assert rx[-1].msg.header.synced is _host_clock_synced(), "Header.synced is this host's clock state"
+
+
+def _restart_events(bus, since: float) -> list:
+    return bus.events("FIRMWARE_RESTART", since)
+
+
+def test_firmware_restart_is_announced(rig_factory):
+    """The firmware's clock starting over is a restart of the controller: counted, announced once as
+    FIRMWARE_RESTART with the cause its hello gave, shown in Info, and the pan it lost is sent again."""
+    rig = rig_factory(fake={"version": "2.3.0-fake", "reset": "PWR", "mcusr": "01", "r2": "00",
+                            "millis_start": 600_000})
+    bus, fake = rig.bus, rig.fake
+    info = bus.wait("info", lambda m: m.firmware_version == "2.3.0-fake")
+    # The first boot is not a restart under roverd; its cause is in Info, and reset/mcusr/r2 are not "limits".
+    assert info.limits["firmware_restarts"] == "0"
+    assert info.limits["last_reset"] == "power-on"
+    assert not {"reset", "mcusr", "r2"} & set(info.limits)
+    time.sleep(0.3)
+    assert not bus.events("FIRMWARE_RESTART")
+    bus.take_and_wait("console")
+    bus.intent("console", linear=0.0, angular=0.0, pan=30)
+    fake.wait_received("P", count=1)
+    t = time.monotonic()
+    fake.reboot(reset="EXT", mcusr="00", r2="02")
+    ev = bus.wait_event("FIRMWARE_RESTART", since=t)
+    assert ev.severity == pb.SEVERITY_WARNING
+    assert "external reset" in ev.text and "restart 1" in ev.text, ev.text
+    # The pan the firmware forgot goes out again without waiting for an Intent; the hello was not asked for.
+    assert fake.wait_received("P", count=1, since=t)[-1] == "P 30"
+    assert not fake.received("?", since=t), "the boot hello came unasked"
+    info = bus.wait("info", lambda m: m.limits.get("firmware_restarts") == "1", since=t)
+    assert info.limits["last_reset"] == "external reset"
+    # The 2 s of BOOT in T are no second event, and BOOT is not an event of its own.
+    time.sleep(2.6)
+    assert len(_restart_events(bus, t)) == 1
+    assert not bus.events("BOOT", t) and not bus.events("FLAG_128", t)
+    # A second restart counts a second time, with a different cause.
+    t2 = time.monotonic()
+    fake.reboot(reset="BOR", mcusr="04")
+    ev = bus.wait_event("FIRMWARE_RESTART", since=t2)
+    assert "brown-out" in ev.text and "restart 2" in ev.text, ev.text
+
+
+def test_firmware_restart_without_hello_asks_for_it(rig_factory):
+    """A restart whose hello was lost is still seen (the clock), roverd asks for the hello, and the
+    event carries the cause once it comes. When it never comes the event says the cause is unknown."""
+    rig = rig_factory(fake={"version": "2.3.0-fake", "reset": "PWR", "millis_start": 600_000})
+    bus, fake = rig.bus, rig.fake
+    bus.wait("info", lambda m: m.firmware_version == "2.3.0-fake")
+    time.sleep(2.2)  # past the first boot's BOOT
+    t = time.monotonic()
+    fake.reboot(reset="WDT", mcusr="08", hello=False)
+    ev = bus.wait_event("FIRMWARE_RESTART", since=t)
+    assert fake.received("?", since=t), "roverd asked for the hello"
+    assert "watchdog" in ev.text and "restart 1" in ev.text, ev.text
+    # Never answered: the cause is unknown after the wait, not an empty or a stale one.
+    fake.answer_hello = False
+    time.sleep(2.2)
+    t2 = time.monotonic()
+    fake.reboot(reset="EXT", mcusr="02", hello=False)
+    ev = bus.wait_event("FIRMWARE_RESTART", since=t2, timeout=4)
+    assert "unknown" in ev.text and "restart 2" in ev.text, ev.text
+    assert len(_restart_events(bus, t2)) == 1
+
+
+def test_firmware_restart_old_firmware_by_clock(rig_factory):
+    """Firmware 2.2.0 has no reset fields and no BOOT flag: the clock alone finds the restart, and the
+    cause is said to be unknown."""
+    rig = rig_factory(fake={"version": "2.2.0-fake", "rail": 4900, "rail_cal": 1, "millis_start": 600_000})
+    bus, fake = rig.bus, rig.fake
+    info = bus.wait("info", lambda m: m.firmware_version == "2.2.0-fake")
+    assert "last_reset" not in info.limits and info.limits["firmware_restarts"] == "0"
+    t = time.monotonic()
+    fake.reboot()
+    ev = bus.wait_event("FIRMWARE_RESTART", since=t)
+    assert "unknown" in ev.text and "restart 1" in ev.text, ev.text
+    assert len(_restart_events(bus, t)) == 1
 
 
 def test_serial_reopen(rig):

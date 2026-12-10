@@ -9,7 +9,8 @@ import time
 import tty
 from pathlib import Path
 
-MOVING, LOW_PACK, CMD_TIMEOUT, BAD_LINE, SLOWED, RAIL = 1, 4, 8, 16, 32, 64
+MOVING, LOW_PACK, CMD_TIMEOUT, BAD_LINE, SLOWED, RAIL, BOOT = 1, 4, 8, 16, 32, 64, 128
+BOOT_FLAG_S = 2.0  # firmware 2.3.0: BOOT stays in T this long after a boot
 RAIL_MIN_MV, RAIL_MAX_MV = 4750, 5250  # firmware 2.2.0's limits, in its hello
 
 
@@ -51,7 +52,8 @@ class FakeFirmware:
 
     def __init__(self, link: Path, *, version: str = "2.0.0-fake", pwm_max: int = 150,
                  slow_cm: int = 80, creep_cm: int = 10, creep_pwm: int = 60, min_mv: int = 10500, timeout_ms: int = 300,
-                 millis_start: int = 0, rail: int | None = None, rail_cal: int | None = None) -> None:
+                 millis_start: int = 0, rail: int | None = None, rail_cal: int | None = None,
+                 reset: str | None = None, mcusr: str = "00", r2: str = "00") -> None:
         self.link = Path(link)
         self.version = version
         self.pwm_max = pwm_max
@@ -65,6 +67,11 @@ class FakeFirmware:
         self.rail = rail
         # The hello's rail_cal (0 or 1) when the rail is reported; None leaves the key out of the hello.
         self.rail_cal = rail_cal
+        # Firmware 2.3.0: with a reset (the hello's names: "EXT", "PWR+EXT", "none", ...) the hello says why
+        # the chip started and T carries BOOT for two seconds after each boot; None is firmware 2.2.0.
+        self.reset = reset
+        self.mcusr = mcusr
+        self.r2 = r2
         self.lock = threading.RLock()
         self.rx: list[tuple[float, str]] = []
         self.rx_bad: list[bytes] = []
@@ -134,16 +141,26 @@ class FakeFirmware:
         """millis() at host monotonic time mono_ns, before the 32-bit wrap."""
         return self._millis_start + (mono_ns - self._boot_ns) // 1_000_000
 
-    def reboot(self, millis_start: int = 0) -> None:
+    def reboot(self, millis_start: int = 0, *, reset: str | None = None, mcusr: str | None = None,
+               r2: str | None = None, hello: bool = True) -> None:
+        """The chip restarts: clock, command, pan and seq start over. reset/mcusr/r2 set what the new boot's
+        hello says; hello=False loses it, as a line cut by noise would be."""
         with self.lock:
             self.boots += 1
+            if reset is not None:
+                self.reset = reset
+            if mcusr is not None:
+                self.mcusr = mcusr
+            if r2 is not None:
+                self.r2 = r2
             self._boot_ns = time.monotonic_ns()
             self._millis_start = millis_start
             self._cmd = (0, 0)
             self._seq = 0
             self._pan = 0
             self._last_v = None
-            self._send_hello()
+            if hello:
+                self._send_hello()
 
     def send_raw(self, data: bytes) -> None:
         with self.lock:
@@ -185,6 +202,8 @@ class FakeFirmware:
             hello += f" rail_min={RAIL_MIN_MV} rail_max={RAIL_MAX_MV}"
             if self.rail_cal is not None:
                 hello += f" rail_cal={self.rail_cal}"
+        if self.reset is not None:
+            hello += f" reset={self.reset} mcusr={self.mcusr} r2={self.r2}"
         self._send(hello)
 
     def _error(self, code: int, text: str) -> None:
@@ -251,6 +270,8 @@ class FakeFirmware:
             flags |= BAD_LINE
             self._bad_since_t = False
         flags |= self.extra_flags
+        if self.reset is not None and (time.monotonic_ns() - self._boot_ns) < BOOT_FLAG_S * 1e9:
+            flags |= BOOT
         # One clock reading stamps the line and records when: a thread switch between two
         # readings would make the record disagree with the stamp.
         mono_ns = time.monotonic_ns()

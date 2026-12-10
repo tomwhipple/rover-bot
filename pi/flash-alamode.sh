@@ -13,8 +13,17 @@ port=${SERIAL:-/dev/serial0}
 command -v avrdude >/dev/null || { echo "flash-alamode: avrdude not found (sudo apt install avrdude)" >&2; exit 1; }
 command -v pinctrl >/dev/null || { echo "flash-alamode: pinctrl not found (ships with Raspberry Pi OS Bookworm and later)" >&2; exit 1; }
 
+# Whatever happens, GPIO18 ends as pi/board-reset.sh holds it for the run: output, driven high (a floating
+# or pulled pin lets noise reach the ATmega's reset through the coupling capacitor). The pulse below ends
+# there already; the trap also covers avrdude failing or being interrupted.
+restore() { pinctrl set 18 op dh || true; }
+trap restore EXIT
+trap 'exit 130' INT TERM
+
 pinctrl set 18 op dl
 sleep 0.05
 pinctrl set 18 op dh
 sleep 0.05
-exec avrdude -p atmega328p -c arduino -P "$port" -b 115200 -D -U "flash:w:$hex:i"
+rc=0
+avrdude -p atmega328p -c arduino -P "$port" -b 115200 -D -U "flash:w:$hex:i" || rc=$?
+exit $rc

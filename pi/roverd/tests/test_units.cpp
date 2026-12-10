@@ -78,6 +78,18 @@ static void test_parse_hello() {
     CHECK(c1 && c1->rail_calibrated && c1->limits.at("rail_cal") == "1");
     CHECK(!parse_hello("H rover"));
     CHECK(!parse_hello("T rover 1"));
+    // Firmware 2.3.0: why the chip started. Not part of the limits.
+    CHECK(h->reset.empty() && describe_reset(*h) == "unknown (this firmware does not say)");
+    auto r = parse_hello("H rover 2.3.0 pwm_max=150 rail_cal=1 reset=EXT mcusr=00 r2=02");
+    CHECK(r && r->reset == "EXT" && r->mcusr == "00" && r->r2 == "02");
+    CHECK(r && r->limits.count("reset") == 0 && r->limits.count("mcusr") == 0 && r->limits.count("r2") == 0);
+    CHECK(r && r->limits.size() == 2 && describe_reset(*r) == "external reset");
+    auto both = parse_hello("H rover 2.3.0 reset=PWR+EXT mcusr=03 r2=00");
+    CHECK(both && describe_reset(*both) == "power-on + external reset");
+    auto all = parse_hello("H rover 2.3.0 reset=PWR+EXT+BOR+WDT mcusr=0F r2=00");
+    CHECK(all && describe_reset(*all) == "power-on + external reset + brown-out + watchdog");
+    auto none = parse_hello("H rover 2.3.0 reset=none mcusr=00 r2=A5");
+    CHECK(none && describe_reset(*none).find("unknown") == 0 && describe_reset(*none).find("A5") != std::string::npos);
 }
 
 static void test_parse_telemetry() {
@@ -243,7 +255,8 @@ static void test_flag_names() {
     CHECK(flag_name(FLAG_SLOWED) == "SLOWED");
     CHECK(flag_name(FLAG_RAIL) == "RAIL");
     CHECK(flag_name(2) == "FLAG_2");
-    CHECK(flag_name(128) == "FLAG_128");
+    CHECK(flag_name(FLAG_BOOT) == "BOOT" && FLAG_BOOT == 128);
+    CHECK(flag_name(256) == "FLAG_256");
 }
 
 static constexpr int64_t MS = 1'000'000;
