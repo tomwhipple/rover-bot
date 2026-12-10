@@ -35,19 +35,24 @@ constexpr std::int64_t kTick = 5000000;  // 5 ms
 
 void stop_rule_tests() {
   const TofStopConfig c;
-  check(std::fabs(tof_stop_range_m(c, 0.0) - 0.25) < 1e-12, "stop range at rest");
-  check(std::fabs(tof_stop_range_m(c, 0.20) - 0.35) < 1e-12, "stop range at 0.20 m/s: 0.5 s of run-on", tof_stop_range_m(c, 0.20), 0.35);
+  check(std::fabs(tof_stop_range_m(c, 0.0) - 0.115) < 1e-12, "stop range at rest: the rest gap 0.08 m and the sensor's 0.035 m lead over the bumper", tof_stop_range_m(c, 0.0), 0.115);
+  check(std::fabs(tof_stop_range_m(c, 0.20) - 0.215) < 1e-12, "stop range at 0.20 m/s: 0.5 s of run-on", tof_stop_range_m(c, 0.20), 0.215);
+  TofStopConfig wide = c;
+  wide.rest_gap_m = 0.30;
+  check(std::fabs(tof_stop_range_m(wide, 0.0) - 0.135) < 1e-12, "a rest gap over 0.10 m is refused (clamped)", tof_stop_range_m(wide, 0.0), 0.135);
   check(tof_drop_range_m(c, 0.20) > tof_stop_range_m(c, 0.20), "a drop is stopped for earlier than a thing");
   TofRangeIn in;
   in.answered = true;
   in.obstacle = true;
+  in.range_m = 0.20;
+  check(tof_says_stop(c, in, 0.20), "an obstacle at 0.20 m stops at 0.20 m/s");
   in.range_m = 0.30;
-  check(tof_says_stop(c, in, 0.20), "an obstacle at 0.30 m stops at 0.20 m/s");
-  in.range_m = 0.40;
-  check(!tof_says_stop(c, in, 0.20), "... not at 0.40 m");
+  check(!tof_says_stop(c, in, 0.20), "... not at 0.30 m");
+  in.range_m = 0.28;
+  check(!tof_says_stop(c, in, 0.20) && tof_says_stop(c, in, 0.20, 0.2), "a 5 Hz sensor (200 ms frames) stops 0.065 m earlier: 0.28 m stops it, not 15 Hz");
   in.drop = true;
-  in.range_m = 0.55;
-  check(tof_says_stop(c, in, 0.20), "a drop at 0.55 m stops");
+  in.range_m = 0.50;
+  check(tof_says_stop(c, in, 0.20), "a drop at 0.50 m stops");
   in.answered = false;
   check(!tof_says_stop(c, in, 0.20), "a frame the mapper did not place says nothing");
   in.answered = true;
@@ -383,7 +388,7 @@ int main() {
   check(!tof.touched, "with the sensor: no contact");
   check(tof.min_sensor_gap < cam.min_lens_gap - 0.10, "with the sensor the rover goes nearer to the wall than the camera alone allows", tof.min_sensor_gap,
         cam.min_lens_gap);
-  check(tof.min_sensor_gap >= 0.20, "... and never nearer than 0.20 m to it", tof.min_sensor_gap, 0.20);
+  check(tof.min_sensor_gap >= 0.10, "... and never nearer than 0.10 m of the sensor (the bumper 0.065 m from the wall: not touching)", tof.min_sensor_gap, 0.10);
   check(tof.corroborated >= 1, "the sensor took the camera's foot over", static_cast<double>(tof.corroborated), 1);
 
   // a cable only the camera sees: the camera stops it, the sensor sees nothing

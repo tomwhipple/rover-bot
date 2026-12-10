@@ -41,7 +41,8 @@ struct TofMapConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): grou
   double reach_m = 4.0;               // free evidence stops here (the sensor's rated reach)
   double free_margin_m = 0.03;        // free stops this far short of an obstacle's mark (more for a noisy range: 2 sigma)
   double no_target_clear_m = 0.30;    // what a zone that reports nothing clears
-  double cone_extra_cells = 0.6;      // the cone is this many cells wider than the zone's angle at every range
+  double free_cone_scale = 0.7;       // free evidence is written in this share of the cone's half width (the marks use all of it)
+  double cone_extra_cells = 0.6;     // the cone is this many cells wider than the zone's angle at every range
   double drop_weight = 0.6;           // a drop's mark counts this much of an obstacle's
   double blind_share = 0.9;           // this share of the zones with no usable return: the sensor is blinded (sun, a mirror): only the near clear
   double hit_rate_max_dps = 60.0;     // the beam turns this fast at most for a mark (a frame is 67 ms: 4 degrees of smear at 60 degrees a second)
@@ -186,7 +187,7 @@ inline TofRangeIn tof_corridor(const TofFrameRead& r, const TofGeometry& g, cons
 }
 
 // The cells of the wedge whose apex is (sx, sy), axis (c0, s0), from along-distance d0 to d1 (the cell's centre, along the axis), half width
-// tan_half * along + min_half: fn(cx, cy, along) once for each. The wedge is cut into segments of 0.5 m along the axis, each with a box of its
+// tan_half * along + min_half: fn(cx, cy, along, lateral) once for each. The wedge is cut into segments of 0.5 m along the axis, each with a box of its
 // own, so a long ray at a diagonal visits about the wedge's own area in cells, not the area of its bounding box.
 template <class Fn>
 inline void tof_wedge(double sx, double sy, double c0, double s0, double d0, double d1, double tan_half, double min_half, double cell, Fn&& fn) {
@@ -209,8 +210,9 @@ inline void tof_wedge(double sx, double sy, double c0, double s0, double d0, dou
         const double dx = (cx + 0.5) * cell - sx;
         const double along = dx * c0 + dy * s0;
         if (along < a || along >= b) continue;
-        if (std::fabs(dx * s0 - dy * c0) > along * tan_half + min_half) continue;
-        fn(cx, cy, along);
+        const double lat = std::fabs(dx * s0 - dy * c0);
+        if (lat > along * tan_half + min_half) continue;
+        fn(cx, cy, along, lat);
       }
     }
   }
@@ -328,9 +330,10 @@ class TofLayer {
       if (rd.blind) hd = 0;
       const double end = std::max(free_end, hd != 0 ? hit_d + band : 0.0);
       if (!(end > cfg_.min_range_m)) continue;
-      tof_wedge(sx, sy, c0, s0, cfg_.min_range_m, std::min(end, cfg_.reach_m + 0.5), tan_half, min_half, cell_, [&](int cx, int cy, double along) {
+      tof_wedge(sx, sy, c0, s0, cfg_.min_range_m, std::min(end, cfg_.reach_m + 0.5), tan_half, min_half, cell_, [&](int cx, int cy, double along, double lat) {
         int delta = 0;
-        if (along < free_end) delta = -fd;
+        // free evidence only in the cone's core (a zone's edge is a mix of what is in it: a wall's corner, a leg beside the way)
+        if (along < free_end) delta = lat <= along * tan_half * cfg_.free_cone_scale + 0.5 * min_half ? -fd : 0;
         else if (hd != 0 && along >= hit_d - band && along <= hit_d + band) delta = hd;
         if (delta != 0) {
           put(cx, cy, delta);
