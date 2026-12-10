@@ -528,6 +528,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // `in.seq` changed). Only looked at with cfg.tof_range.
   void on_tof_range(std::int64_t now, const TofRangeIn& in) {
     if (!cfg_.tof_range) return;
+    if (have_tof_ && in.seq > tof_.seq && in.t_ns > tof_.t_ns) {  // the frames' period, smoothed (the stop's run-on follows it: tof_stop.hpp)
+      const double p = static_cast<double>(in.t_ns - tof_.t_ns) * 1e-9 / static_cast<double>(in.seq - tof_.seq);
+      if (p > 0.01 && p < 1.0) tof_period_s_ += 0.1 * (p - tof_period_s_);
+    }
     tof_ = in;
     tof_.status = "";  // (the pointer is not kept)
     tof_rx_ = now;
@@ -1693,7 +1697,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (cfg_.tof_range && have_tof_) {
       if (tof_.seq != tof_judged_seq_) {  // each frame is counted once
         tof_judged_seq_ = tof_.seq;
-        if (since(now, tof_rx_) <= cfg_.tof.fresh_s && tof_says_stop(cfg_.tof, tof_, effective_speed(cfg_.camera, pose_.v))) ++tof_count_;
+        if (since(now, tof_rx_) <= cfg_.tof.fresh_s && tof_says_stop(cfg_.tof, tof_, effective_speed(cfg_.camera, pose_.v), tof_period_s_)) ++tof_count_;
         else tof_count_ = 0;
       }
       if (tof_count_ >= cfg_.tof.stop_frames) {
@@ -2105,6 +2109,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // the time-of-flight sensor (cfg_.tof_range)
   TofRangeIn tof_;
   bool have_tof_ = false, range_from_tof_ = false;
+  double tof_period_s_ = 0.067;  // the frames' period as seen (starts at 15 Hz)
   std::int64_t tof_rx_ = 0;
   std::uint64_t tof_judged_seq_ = 0;
   int tof_count_ = 0;

@@ -6,8 +6,8 @@
 // 0.55 m) but the body's own geometry. The sensor is 0.135 m ahead of the axle (the head 0.08, the sensor 0.055 on it) and the body's front is
 // about 0.10 m ahead of the axle, so the sensor is 0.035 m ahead of the body: a return at r is an obstacle r - 0.035 m from the bumper. The run-on
 // is the camera's (0.5 s of the speed the rover really drives: frames at 15 a second, two in a row, the Intent period and the wheels' coast), 0.10 m
-// at 0.20 m/s. The stop is at 0.25 m plus that: the rover ends 0.15 to 0.2 m from the bumper's obstacle (the planner keeps 0.2 m of clearance
-// from the map's walls on its own). The range's error near is +-11 mm and 5 % beyond (+-2.5 cm at 0.5 m): inside the 0.05 m of margin 0.25 holds.
+// at 0.20 m/s. The stop is commanded at rest gap 0.08 m + 0.035 m + the run-on (0.215 m at 0.20 m/s) from the sensor: the rover comes to rest
+// about 0.08 m from the obstacle's face (the owner's rule: not over 0.10 m). The range's error near is +-11 mm and 5 % beyond (+-2.5 cm at 0.5 m).
 // A DROP (the floor is farther than it should be: a step down) is seen first by the lowest row, which looks at the floor 0.46 m out, so the
 // earliest a drop can be known is 0.43 m from the sensor: the rule stops at 0.50 m plus the run-on, and the stop is at 0.3 to 0.4 m from the edge.
 //
@@ -31,9 +31,12 @@ namespace rover {
 namespace slam {
 
 struct TofStopConfig {
-  double stop_m = 0.25;           // stop when the nearest obstacle in the corridor (along the heading, from the sensor) is nearer than this plus the run-on
-  double slow_m = 0.55;           // creep when nearer than this plus the run-on
-  double drop_stop_m = 0.50;      // a drop in the corridor: stop when nearer than this plus the run-on
+  // The stop is built from the body, not a stand-off of its own (the owner's rule of 2026-12-09: the rest gap is at most 0.10 m): the rover
+  // is to come to rest rest_gap_m from the obstacle's face, so the trigger is rest_gap_m + the sensor's lead over the bumper + the run-on.
+  // To be tied to the shared rest gap and half-width setting when feat/123-close-approach is on main.
+  double rest_gap_m = 0.08;       // where the bumper is to rest from the obstacle (refused above 0.10 m: tof_stop_m clamps it)
+  double body_front_m = 0.10;     // the bumper ahead of the axle
+  double drop_stop_m = 0.45;      // a drop in the corridor: stop when nearer than this plus the run-on (the lowest row first sees the floor at 0.46 m)
   double lead_s = 0.5;            // the run-on, in seconds of travel at the speed it really drives (camera_stop.hpp's)
   double sensor_ahead_m = 0.135;  // the sensor ahead of the axle (the head 0.08 m, the sensor 0.055 m on it)
   double fresh_s = 0.5;           // a frame older than this says nothing (frames come every 67 ms at 15 Hz, 100 ms at 10, 200 ms at 5)
@@ -42,17 +45,28 @@ struct TofStopConfig {
   int stop_frames = 2;            // frames in a row that must say stop
 };
 
-inline double tof_stop_range_m(const TofStopConfig& c, double v) { return c.stop_m + c.lead_s * (v > 0 ? v : 0); }
-inline double tof_slow_range_m(const TofStopConfig& c, double v) { return c.slow_m + c.lead_s * (v > 0 ? v : 0); }
+// The range (from the sensor) at which the stop is commanded at the speed v: the bumper's rest gap, the sensor's lead over the bumper, the run-on.
+inline double tof_stop_range_m(const TofStopConfig& c, double v) {
+  const double gap = c.rest_gap_m > 0.10 ? 0.10 : c.rest_gap_m;
+  return gap + (c.sensor_ahead_m - c.body_front_m) + c.lead_s * (v > 0 ? v : 0);
+}
 inline double tof_drop_range_m(const TofStopConfig& c, double v) { return c.drop_stop_m + c.lead_s * (v > 0 ? v : 0); }
 
 // A frame the explorer may act on: placed by the mapper, and not old.
 inline bool tof_usable(const TofStopConfig& c, const TofRangeIn& in, double age_s) { return in.answered && age_s <= c.fresh_s; }
 
 // The frame says stop: an obstacle nearer than the stop distance, or a drop nearer than the drop's.
-inline bool tof_says_stop(const TofStopConfig& c, const TofRangeIn& in, double v) {
+// `period_s` is the frames' period as the explorer measures it: the numbers above are for 15 frames a second (67 ms); a slower sensor (8 x 8 at 5 Hz, 4 x 4 at
+// 10 Hz: the shared bus's modes) adds to the run-on the extra period of each of the stop_frames frames and one more for the frame that was already old when it
+// was read (it is stamped at the end of its integration), at the speed v.
+inline double tof_slow_sensor_extra_m(const TofStopConfig& c, double v, double period_s) {
+  const double extra = period_s - 0.067;
+  return extra > 0 ? (c.stop_frames + 1) * extra * (v > 0 ? v : 0) : 0.0;
+}
+inline bool tof_says_stop(const TofStopConfig& c, const TofRangeIn& in, double v, double period_s = 0.067) {
   if (!in.answered || !in.obstacle) return false;
-  return in.drop ? in.range_m < tof_drop_range_m(c, v) : in.range_m < tof_stop_range_m(c, v);
+  const double more = tof_slow_sensor_extra_m(c, v, period_s);
+  return in.drop ? in.range_m < tof_drop_range_m(c, v) + more : in.range_m < tof_stop_range_m(c, v) + more;
 }
 
 // The sensor sees the camera's foot (`foot_range_m`, from the lens, along the heading) as an obstacle of its own.
