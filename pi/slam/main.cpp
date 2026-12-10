@@ -191,6 +191,9 @@ const char* const kUsage =
     "                      the camera is it (camera_stop.hpp: stop at 0.62 m, 0.10 m/s at most, a leg ends when the camera has not\n"
     "                      vouched for the way for 0.30 m). It turns the camera's floor on (whatever --floor says), needs the map and a\n"
     "                      JPEG decoder (else roverslam refuses to start), and uses the measured camera (slam_cam_mount = pan)\n"
+    "  --explore-director onboard|external   who chooses the frontier to go to next (default slam_explore_director): external offers the\n"
+    "                      frontiers to robo-control's explore director and stands up to slam_director_wait_ms for its choice\n"
+    "  --explore-rank nearest|gain   the own rule's ranking (default slam_explore_rank): the cheapest way, or the cost less the unseen floor a look shows\n"
     "  --map-id ID         the map's id on the bus (default map-<UTC date>-<time> at start); with --continue-map, the saved map to go on with\n"
     "  --new-map           start a new map (the default, slam_map_start = new); the saved maps stay as they are on disk\n"
     "  --continue-map      go on with the newest saved map (same id, revisions continue, the old map is published at once). It takes the\n"
@@ -335,6 +338,14 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->home_speed_mmps = std::stoi(conf.at("slam_home_max_speed_mmps"));
   o->home_turn_dps = std::stoi(conf.at("slam_home_max_turn_dps"));
   if (!read_off_limits(conf.at("slam_off_limits").c_str(), "slam_off_limits", o)) return false;
+  // Where next, and who says (rover-bot#148): the settings; --explore-director and --explore-rank override
+  o->explore_cfg.director = conf.at("slam_explore_director") == "external" ? kDirectorExternal : kDirectorOnboard;
+  o->explore_cfg.rank_gain = conf.at("slam_explore_rank") == "gain";
+  o->explore_cfg.director_wait_s = std::stod(conf.at("slam_director_wait_ms")) / 1000.0;
+  o->explore_cfg.director_first_wait_s = std::stod(conf.at("slam_director_first_wait_ms")) / 1000.0;
+  o->explore_cfg.offer_max = std::stoi(conf.at("slam_offer_max"));
+  o->explore_cfg.gain_range_m = std::stod(conf.at("slam_gain_range_mm")) / 1000.0;
+  o->explore_cfg.rank_gain_weight = std::stod(conf.at("slam_gain_weight_permille")) / 1000.0;
   std::uint32_t all_us = 0;
   to_us(conf.at("slam_imu_hz").c_str(), &all_us);
   o->grv_us = o->gyro_us = o->accel_us = all_us;
@@ -367,6 +378,14 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       const char* v = val();
       if (v == nullptr || (std::string_view(v) != "sonar" && std::string_view(v) != "none" && std::string_view(v) != "tof")) return false;
       o->range_flag = v;
+    } else if (a == "--explore-director") {
+      const char* v = val();
+      if (v == nullptr || (std::string_view(v) != "onboard" && std::string_view(v) != "external")) return false;
+      o->explore_cfg.director = std::string_view(v) == "external" ? kDirectorExternal : kDirectorOnboard;
+    } else if (a == "--explore-rank") {
+      const char* v = val();
+      if (v == nullptr || (std::string_view(v) != "nearest" && std::string_view(v) != "gain")) return false;
+      o->explore_cfg.rank_gain = std::string_view(v) == "gain";
     } else if (a == "--camera-stop") {
       const char* v = val();
       if (v == nullptr || (std::string_view(v) != "near" && std::string_view(v) != "far")) return false;
@@ -1280,6 +1299,7 @@ int main(int argc, char** argv) {
           SpscRing<ExploreOut>& q = slam.explore()->out();
           while (ExploreOut* m = q.front()) {
             if (m->kind == kOutStatus) bus.put_status(m->data, m->len);
+            else if (m->kind == kOutCandidates) bus.put_candidates(m->data, m->len);
             else bus.put_control(m->kind == kOutIntent ? 3 : m->kind == kOutHome ? 4 : 1, m->data, m->len);
             q.pop();
           }

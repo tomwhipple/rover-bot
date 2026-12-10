@@ -366,6 +366,36 @@ class Monitor:
         self.bus.close()
 
 
+class DirectorTap:
+    """The explore director of a run (rover-bot#148): robo-control's `python -m robo.director` on the run's private namespace and
+    session, so that it hears this run's offers and no other robot's. A `tap` (start(ns, endpoints) once roverd is up and before
+    roverslam starts; close() at the end, which stops the process by its PID). Its log goes to OUTDIR/director.log; `args` are the
+    director's own (--host, --model, --allow-end, ...)."""
+
+    def __init__(self, log_path, args=()):
+        self.log_path, self.args = log_path, list(args)
+        self.proc = None
+        self.fh = None
+
+    def start(self, ns, endpoints):
+        env = dict(os.environ, ROBO_NS=ns, ROBO_ZENOH_MODE="peer", ROBO_ZENOH_SCOUTING="0", ROBO_ZENOH_CONNECT=",".join(endpoints))
+        env.pop("ROBO_ZENOH_LISTEN", None)
+        self.fh = open(self.log_path, "wb")
+        self.proc = subprocess.Popen([sys.executable, "-m", "robo.director", *self.args], env=env, stdout=self.fh, stderr=self.fh)
+        self.pid = self.proc.pid
+
+    def close(self):
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()  # SIGTERM to this PID: the director stops itself
+            try:
+                self.proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=15)
+        if self.fh is not None:
+            self.fh.close()
+
+
 def read_pose(path):
     try:
         with open(path) as f:
@@ -451,6 +481,8 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
             sport = s2.getsockname()[1]
         mon = Monitor(ns, ["tcp/127.0.0.1:%d" % zport])
         if tap is not None:
+            if isinstance(tap, DirectorTap):
+                tap.log_path = str(out / "director.log")
             tap.start(ns, ["tcp/127.0.0.1:%d" % zport])
         slam_env = dict(env, ROBO_ZENOH_LISTEN="tcp/127.0.0.1:%d" % sport)
         conf_path = out / "slam.conf"
@@ -758,6 +790,10 @@ def main():
                     help="a setting of the run's slam.conf (repeatable); for a rehearsal slam_floor_scale_permille=N becomes "
                          "--rehearse-floor-scale-permille N (default 1000, the twin floor's: docs/2026-12-08-pose-corrections.md)")
     ap.add_argument("--maps-dir", default=None, help="the run saves its map here (roverslam --maps-dir): stations get keyframes, which --corrections needs")
+    ap.add_argument("--director-arg", action="append", default=None, metavar="ARG",
+                    help="start robo-control's explore director for this run (python -m robo.director) on the run's own namespace, with this "
+                         "argument (repeatable: --director-arg=--host --director-arg=http://... ); give an empty-argument list with --director-arg=--margin "
+                         "--director-arg=0.6. It is stopped by its PID when the run ends. The run asks for it with --conf-set slam_explore_director=external")
     ap.add_argument("slam_extra", nargs="*")
     args = ap.parse_args()
     runs = named_runs()
@@ -791,6 +827,8 @@ def main():
         spec["conf_set"] = tuple(args.conf_set)
     if args.maps_dir:
         spec["maps_dir"] = pathlib.Path(args.maps_dir)
+    if args.director_arg is not None:
+        spec["tap"] = DirectorTap(os.devnull, args.director_arg)
     run_explore(args.name, args.outdir, roverd=args.roverd, roverslam=args.roverslam, lib=args.lib, speed=args.speed, leg=args.leg,
                 slam_extra=tuple(args.slam_extra) + (("--explore-blind", str(args.blind)) if args.blind is not None else ()),
                 **spec)

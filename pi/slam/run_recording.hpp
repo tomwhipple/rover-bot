@@ -368,7 +368,7 @@ constexpr const char* kMarker = ".rover-run";
 // The files a run's directory holds. Only these (and the marker) are removed with it; anything else makes the removal stop.
 inline bool known_file(const char* n) {
   for (const char* k : {".rover-run", "frames.bin", "frames.idx", "events.bin", "meta.txt", "odom.csv", "run.txt", "run.txt.tmp", "explore-trace.csv",
-                         "home.csv", "home-fixes.csv"})
+                         "explore-decisions.csv", "home.csv", "home-fixes.csv"})
     if (std::strcmp(n, k) == 0) return true;
   return false;
 }
@@ -674,6 +674,20 @@ class RunRecorder : public RunObserver {
     put("range_stops_camera", std::to_string(e.range_stops_camera));
     put("camera_blind_legs", std::to_string(e.camera_blind_legs));
     put("camera_nofloor_stops", std::to_string(e.camera_nofloor_stops));
+    // where next, and who said (rover-bot#148)
+    put("director", e.director);
+    put("rank", e.rank);
+    put("decisions", std::to_string(e.decisions));
+    put("decisions_asked", std::to_string(e.decisions_asked));
+    put("choices_onboard", std::to_string(e.choice_by[1]));
+    put("choices_director", std::to_string(e.choice_by[2]));
+    put("choices_late", std::to_string(e.choice_by[3]));
+    put("choices_invalid", std::to_string(e.choice_by[4]));
+    put("choices_none_heard", std::to_string(e.choice_by[5]));
+    put("director_differed", std::to_string(e.director_differed));
+    put("wait_total_s", num(e.wait_sum_s));
+    put("wait_mean_s", num(e.decisions_asked > 0 ? e.wait_sum_s / static_cast<double>(e.decisions_asked) : 0.0));
+    put("wait_max_s", num(e.wait_max_s));
     put("stopped_boot_ns", std::to_string(e.boot_ns));
     if (extras_ != nullptr)
       for (const auto& kv : extras_->extras_end()) put(kv.first.c_str(), kv.second);

@@ -176,3 +176,36 @@ def test_cpp_reads_rectangles_the_library_writes():
         assert r[15] == ("1" if len(sent) > 64 else "0")
         assert rects(r[16]) == sent[:64]                          # floats both ways: exact
         assert (b"" if r[11] == "-" else bytes.fromhex(r[11])) == c.name.encode()
+
+
+HAS_DIRECTOR = hasattr(pb, "DIRECTOR_EXTERNAL")
+needs_director = pytest.mark.skipif(not HAS_DIRECTOR, reason="robo-control without the explore director (robo-control#122)")
+
+
+@needs_director
+def test_the_commands_director_is_read():
+    """ExploreLimits.director (8) of a MapCommand: 0 unspecified, 1 on-board, 2 external."""
+    cmds = [pb.MapCommand(requester="c", request_id=i + 1, kind=pb.MAP_COMMAND_EXPLORE,
+                          limits=pb.ExploreLimits(has_box=True, time_limit_s=60, director=d))
+            for i, d in enumerate([pb.DIRECTOR_UNSPECIFIED, pb.DIRECTOR_ONBOARD, pb.DIRECTOR_EXTERNAL])]
+    inp = "".join(c.SerializeToString().hex() + "\n" for c in cmds)
+    out = subprocess.run([str(BIN), "--decode-director"], input=inp, check=True, capture_output=True, text=True, timeout=60).stdout
+    assert [line.split() for line in out.splitlines()] == [["dir", "1", str(c.limits.director)] for c in cmds]
+
+
+@needs_director
+def test_the_status_carries_the_directors_fields():
+    """MapStatus.limits.director and fields 22 to 26: the C++ bytes are the library's, a fallback's words included."""
+    out = subprocess.run([str(BIN), "--emit-director"], check=True, capture_output=True, text=True, timeout=60).stdout
+    rows = [line.split() for line in out.splitlines() if line.startswith("sd ")]
+    assert len(rows) == 6
+    for r in rows:
+        _, map_id, director, source, reason, dec, cand, hexb = r
+        got = pb.MapStatus()
+        got.ParseFromString(bytes.fromhex(hexb))
+        assert got.director == int(director) and got.last_choice_source == int(source)
+        assert got.last_choice_reason == ("" if reason == "-" else bytes.fromhex(reason).decode())
+        assert got.last_choice_decision_id == int(dec) and got.last_choice_candidate_id == int(cand)
+        assert got.map_id == bytes.fromhex(map_id).decode()
+        # the library re-serialises to the same bytes (a decoded message with these fields set)
+        assert bytes.fromhex(hexb) == got.SerializeToString(deterministic=True)

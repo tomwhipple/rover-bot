@@ -345,6 +345,38 @@ whose rest comes within the body's radius of a rectangle is abandoned there (sto
 plant (`test_explorer`), a rectangle set 0.15 m ahead of a driven leg: the leg abandoned at once, the track never inside it (closest
 0.14 m), the room explored.
 
+### Where next: the director (rover-bot#148, robo-control#122)
+
+Which frontier to go for next may be said from off the rover. A run started with `ExploreLimits.director = EXTERNAL` (the console's command; for
+`--explore` the `slam_explore_director` setting or `--explore-director external`) offers its choice: at each plan with two or more reachable
+frontiers `roverslam` publishes `ExploreCandidates` on `<ns>/robot/<id>/map/candidates` (the decision, the pose, the run's time and path, the
+limits, and up to `slam_offer_max` = 12 frontiers, the nearest by way and the largest: a stable id, x and y, size, the way's length, reachable,
+tries, stops, the rover's own pick, and `unknown_m2`: the unseen floor a look from the standing place would show) and STANDS, in the phase
+`choose`, wheels at zero and the Intent heartbeat going, for at most `slam_director_wait_ms` (8 s; the run's first decision 12 s, the model may
+be cold) for an `ExploreChoice` on `map/choice` with the same `decision_id` and map. Then:
+
+| what came | the rover | `last_choice_source` |
+|---|---|---|
+| a candidate id that was offered and is reachable | drives to THAT frontier (the planner builds the way from the data it already has; every stop, clearance and give-up rule applies as ever) | `DIRECTOR` |
+| `end = true` | the run ends, orderly (explored, "the director ended the run") | `DIRECTOR` |
+| after `wait_s`, or the right answer to another decision or map | its own pick | `ONBOARD_LATE` (some answer was heard in the run) or `ONBOARD_NONE_HEARD` |
+| 0 (no opinion) | its own pick, after the wait | as above |
+| an id that was not offered or is not reachable | its own pick, at once | `ONBOARD_INVALID` |
+| (on-board director, or one reachable frontier: not asked) | its own pick | `ONBOARD` |
+
+The director only selects among frontiers the planner already accepted. A frontier keeps its id for the run (a table by place, matched within
+`match_r_m` 0.5 m), its `tries` and `stops` are counted by the explorer's per-frontier bookkeeping, and a chosen frontier is not changed by a rolled
+leg. `MapStatus` carries `director`, `last_choice_source`, `last_choice_reason` (the director's sentence, or the words of the fallback),
+`last_choice_decision_id` and `last_choice_candidate_id`. Every decision is a row of `explore-decisions.csv` in the run's directory
+(`<trace>.decisions.csv` beside an `--explore-trace`): who chose, the frontier, how long the rover stood, the words; `explore-trace.csv` has the newest
+decision's number, source, frontier and wait on each row; `run.txt` has the totals (decisions, by source, how often the director chose other than the
+rover's own, the wait's sum, mean and longest) and `tools/run_report.py` puts the chooser and the words under each leg and the totals at the end.
+
+`slam_explore_rank = nearest | gain` is the own rule's ranking (default `nearest`, unchanged): `gain` takes the frontier with the least cost less
+`slam_gain_weight_permille / 1000` m per m2 of unseen floor (`ViewGainEstimator`, `view_gain.hpp`: from the cell the rover would stand at, looking at the
+frontier, within `slam_gain_range_mm` = 750, the camera's certifying range). Details, the twin comparison and what it does and does not show are in
+`docs/2026-12-09-explore-director-rover.md`.
+
 ## Keeping the map
 
 The map (station graph, tiles, layers, keyframes, labels) is saved on the Pi at each station and

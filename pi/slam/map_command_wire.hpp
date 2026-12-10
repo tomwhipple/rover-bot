@@ -46,7 +46,7 @@ constexpr std::size_t kMaxRequester = 48;
 constexpr std::size_t kMaxRects = 64;      // off-limits rectangles in a command and in the status (OffLimits::kMax)
 constexpr std::size_t kMaxSavedMaps = 16;  // names in MapStatus.saved_maps
 // The largest MapStatus (every string at its limit, 64 rectangles, 16 names of 256 bytes): test_map_command_wire checks it fits.
-constexpr std::size_t kMaxStatusBytes = 6400;
+constexpr std::size_t kMaxStatusBytes = 6800;  // (the director's five fields, rover-bot#148, are up to 230 bytes of it)
 
 // MapRect: a rectangle in the map frame, metres (the schema says min <= max; the service checks it).
 struct RectIn {
@@ -58,6 +58,7 @@ struct LimitsIn {
   float box_min_x = 0, box_min_y = 0, box_max_x = 0, box_max_y = 0;
   float time_limit_s = 0;   // 0: the robot's default
   float speed_cap_mps = 0;  // 0: no cap
+  std::uint32_t director = 0;  // ExploreDirector: 0 unspecified (the service's setting), 1 on-board, 2 external (rover-bot#148)
 };
 
 struct CommandIn {
@@ -105,6 +106,10 @@ inline bool decode_limits(const unsigned char* data, std::size_t len, LimitsIn* 
       std::uint64_t v = 0;
       if (!r.varint(&v)) return false;
       l.has_box = v != 0;
+    } else if (f == 8 && w == 0) {
+      std::uint64_t v = 0;
+      if (!r.varint(&v)) return false;
+      l.director = static_cast<std::uint32_t>(v);
     } else if (f >= 2 && f <= 7 && w == 5) {
       float v = 0;
       if (!r.fixed32(&v)) return false;
@@ -156,7 +161,7 @@ inline bool decode_map_command(const unsigned char* data, std::size_t len, Comma
 }
 
 // What the mapper says (the service's current status), for the writer below.
-struct StatusOut {
+struct StatusOut {  // NOLINT(clang-analyzer-optin.performance.Padding): one per service, written field by field; its order follows the schema's
   char map_id[kMaxMapId + 1] = {0};
   char map_name[kMaxName + 1] = {0};
   std::uint64_t saved_revision = 0;
@@ -177,6 +182,13 @@ struct StatusOut {
   std::size_t n_off = 0;
   char saved_maps[kMaxSavedMaps][kMaxName + 1] = {};  // names a LOAD_MAP can use, newest saved first (MapActions::saved_map_names)
   std::size_t n_saved = 0;
+  // The explore director (rover-bot#148): who chooses in the run on (ExploreDirector, written in the limits and as field 22: never 0 once a run
+  // has been described), and the newest choice of the run (ChoiceSource, the words, the decision it was for, the candidate taken).
+  std::uint32_t director = 0;
+  std::uint32_t last_choice_source = 0;
+  char last_choice_reason[kMaxChoiceReason + 1] = {0};
+  std::uint64_t last_choice_decision_id = 0;
+  std::uint32_t last_choice_candidate_id = 0;
 };
 
 inline void set_text(char* dst, std::size_t cap_without_nul, const char* src) {
@@ -211,6 +223,7 @@ inline std::size_t encode_map_status(const StatusOut& s, const explore_wire::Sta
   w.float_field(5, s.box_max_y);
   w.float_field(6, s.time_limit_s);
   w.float_field(7, s.speed_cap_mps);
+  w.varint_field(8, s.director);
   w.end(m);
   w.varint_field(15, s.reply_to);
   w.varint_field(16, s.reply_kind);
@@ -227,6 +240,11 @@ inline std::size_t encode_map_status(const StatusOut& s, const explore_wire::Sta
   }
   for (std::size_t i = 0; i < s.n_saved && i < kMaxSavedMaps; ++i)
     w.string_always(21, s.saved_maps[i], explore_wire::clip(s.saved_maps[i], kMaxName));
+  w.varint_field(22, s.director);
+  w.varint_field(23, s.last_choice_source);
+  w.string_field(24, s.last_choice_reason, explore_wire::clip(s.last_choice_reason, kMaxChoiceReason));
+  w.varint_field(25, s.last_choice_decision_id);
+  w.varint_field(26, s.last_choice_candidate_id);
   return w.size();
 }
 

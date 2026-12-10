@@ -30,6 +30,12 @@ struct RunEnd {
   std::uint64_t legs = 0, legs_done = 0, stations = 0, stucks = 0, range_stops = 0, plans = 0;
   std::uint64_t range_stops_camera = 0, camera_blind_legs = 0, camera_nofloor_stops = 0;  // (range_stops is the total)
   const char* range_sensor = "sonar";
+  // Where next, and who said (rover-bot#148): the run's director and rank, the decisions made, by ChoiceSource (index 1 on-board, 2 director,
+  // 3 late, 4 invalid, 5 none heard), those the director answered differently from the rule's own pick, and the seconds the rover stood waiting.
+  const char* director = "onboard";
+  const char* rank = "nearest";
+  std::uint64_t decisions = 0, decisions_asked = 0, choice_by[6] = {0, 0, 0, 0, 0, 0}, director_differed = 0;
+  double wait_sum_s = 0, wait_max_s = 0;
 };
 
 // What else keeps files in a run's directory and counters for its run.txt (the home marker: home_service.hpp), on the map thread like the run itself.

@@ -318,11 +318,81 @@ void checks() {
   check(mw::decode_map_command(many.data(), many.size(), &c) && c.n_rects == 64 && c.rects_over, "a 65th flagged");
 }
 
+// The explore director's part of the command and the status (rover-bot#148): reads one hex MapCommand per line, prints its limits' director.
+void decode_director() {
+  static char h[32768];
+  while (std::scanf("%32767s", h) == 1) {
+    static unsigned char b[16384];
+    std::size_t n = 0;
+    unhex(h, b, &n);
+    mw::CommandIn c;
+    const bool ok = mw::decode_map_command(b, n, &c);
+    std::printf("dir %d %u\n", ok ? 1 : 0, c.limits.director);
+  }
+}
+
+// One line per status: sd <map id hex> <director> <source> <reason hex> <decision> <candidate> <limits.director written> <hex of the message>
+void emit_director() {
+  struct K {
+    std::uint32_t director, source;
+    const char* reason;
+    std::uint64_t decision;
+    std::uint32_t cand;
+  };
+  const K ks[] = {{0, 0, "", 0, 0},
+                  {1, 1, "no director: the rule's own pick", 0, 4},
+                  {2, 2, "the doorway on the left is unseen floor, and near", 7, 3},
+                  {2, 3, "no choice came within 8 s", 130, 12},
+                  {2, 4, "the director named #99, which was not offered and reachable", 300, 99},
+                  {2, 5, "no director heard: no choice came within 12 s", 1, 1}};
+  unsigned char buf[mw::kMaxStatusBytes];
+  std::uint64_t seq = 1;
+  for (const K& k : ks) {
+    mw::StatusOut s;
+    mw::set_text(s.map_id, mw::kMaxMapId, "map-20261209-200000");
+    s.director = k.director;
+    s.last_choice_source = k.source;
+    mw::set_text(s.last_choice_reason, kMaxChoiceReason, k.reason);
+    s.last_choice_decision_id = k.decision;
+    s.last_choice_candidate_id = k.cand;
+    ew::Stamp st;
+    st.seq = seq++;
+    st.source_time_ns = 1765000000123456789ULL;
+    st.synced = true;
+    const std::size_t n = mw::encode_map_status(s, st, buf, sizeof buf);
+    std::printf("sd %s %u %u %s %llu %u %s\n", dash(s.map_id).c_str(), k.director, k.source, dash(s.last_choice_reason).c_str(),
+                static_cast<unsigned long long>(k.decision), k.cand, hex(buf, n).c_str());
+  }
+  // the longest reason (200 characters) with the rest of a status at its largest still fits
+  mw::StatusOut s;
+  std::string big(kMaxChoiceReason + 40, 'r');
+  mw::set_text(s.last_choice_reason, kMaxChoiceReason, big.c_str());
+  for (std::size_t i = 0; i < mw::kMaxRects; ++i) s.off_limits[i] = {-999.9f, -999.5f, 999.25f, 998.0f};
+  s.n_off = mw::kMaxRects;
+  for (std::size_t i = 0; i < mw::kMaxSavedMaps; ++i) {
+    const std::string nm(mw::kMaxName, 'n');
+    mw::set_text(s.saved_maps[i], mw::kMaxName, nm.c_str());
+  }
+  s.n_saved = mw::kMaxSavedMaps;
+  ew::Stamp st;
+  st.seq = 300000;
+  const std::size_t n = mw::encode_map_status(s, st, buf, sizeof buf);
+  check(n > 0 && n <= mw::kMaxStatusBytes, "the largest status, with the director's fields, fits", static_cast<double>(n), mw::kMaxStatusBytes);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc > 1 && !std::strcmp(argv[1], "--emit")) {
     emit();
+    return 0;
+  }
+  if (argc > 1 && !std::strcmp(argv[1], "--emit-director")) {
+    emit_director();
+    return failures == 0 ? 0 : 1;
+  }
+  if (argc > 1 && !std::strcmp(argv[1], "--decode-director")) {
+    decode_director();
     return 0;
   }
   if (argc > 1 && !std::strcmp(argv[1], "--decode")) {

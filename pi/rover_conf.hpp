@@ -117,7 +117,20 @@ inline Conf defaults() {
           {"slam_home_point_finds", "3"},       // K: finds that read the point direction, agreeing, for the fix to carry a heading
           {"slam_home_gate_cap_mm", "2000"},    // no fix moves the pose by more than this, whatever the filter's uncertainty (the lab is small)
           {"slam_home_max_speed_mmps", "100"},  // a frame is sharp enough for a find under this speed ...
-          {"slam_home_max_turn_dps", "20"}};    // ... and this turn rate
+          {"slam_home_max_turn_dps", "20"},     // ... and this turn rate
+          // Where next, and who says (rover-bot#148, docs/2026-12-09-explore-director-rover.md). slam_explore_director: "onboard" (the rover's own rule) or
+          // "external" (a run started from this setting, with --explore, offers its frontiers to robo-control's explore director and stands up to
+          // slam_director_wait_ms, the first decision of a run slam_director_first_wait_ms, for its choice; a run started by a console's
+          // MapCommand takes the command's own choice of director). slam_explore_rank: "nearest" (the own rule: the cheapest way) or "gain"
+          // (the cost less slam_gain_weight_permille/1000 m per m2 of the unseen floor a look from the frontier's place would show, within
+          // slam_gain_range_mm: the camera's certifying range). slam_offer_max: the most candidates in an offer (the nearest by way and the largest).
+          {"slam_explore_director", "onboard"},
+          {"slam_explore_rank", "nearest"},
+          {"slam_director_wait_ms", "8000"},
+          {"slam_director_first_wait_ms", "12000"},
+          {"slam_offer_max", "12"},
+          {"slam_gain_range_mm", "750"},
+          {"slam_gain_weight_permille", "1500"}};
 }
 
 // The home marker's mode for a NEW map, and why (the start-up line says it): "off", "watch" or "fix". `setting` is slam_home_marker ("auto", "off",
@@ -189,7 +202,8 @@ inline bool is_signed_key(const std::string& key) {
 inline bool is_text_key(const std::string& key) {
   return key == "slam_stream_url" || key == "slam_imu_dev" || key == "slam_record_dir" || key == "slam_odom_profile" || key == "slam_maps_dir" ||
          key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount" || key == "slam_off_limits" ||
-         key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_home_marker";
+         key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_home_marker" || key == "slam_explore_director" ||
+         key == "slam_explore_rank";
 }
 
 inline std::string trim(const std::string& s) {
@@ -257,6 +271,12 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_home_gate_cap_mm") ok = std::stoi(val) >= 100 && std::stoi(val) <= 5000;
     if (ok && key == "slam_home_max_speed_mmps") ok = std::stoi(val) >= 5 && std::stoi(val) <= 300;
     if (ok && key == "slam_home_max_turn_dps") ok = std::stoi(val) >= 1 && std::stoi(val) <= 90;
+    if (ok && key == "slam_explore_director") ok = val == "onboard" || val == "external";
+    if (ok && key == "slam_explore_rank") ok = val == "nearest" || val == "gain";
+    if (ok && (key == "slam_director_wait_ms" || key == "slam_director_first_wait_ms")) ok = std::stoi(val) >= 1000 && std::stoi(val) <= 60000;
+    if (ok && key == "slam_offer_max") ok = std::stoi(val) >= 1 && std::stoi(val) <= 24;
+    if (ok && key == "slam_gain_range_mm") ok = std::stoi(val) >= 100 && std::stoi(val) <= 1500;
+    if (ok && key == "slam_gain_weight_permille") ok = std::stoi(val) <= 20000;
     if (ok && (key == "slam_mount_axis_pitch_decideg" || key == "slam_mount_axis_roll_decideg" || key == "slam_mount_pitch_decideg" ||
                key == "slam_mount_roll_decideg"))
       ok = std::abs(std::stoi(val)) <= 300;

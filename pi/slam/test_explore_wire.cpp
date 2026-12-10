@@ -95,6 +95,88 @@ void emit() {
   }
 }
 
+// ---- the explore director's messages (rover-bot#148) ----
+
+struct OfferCase {
+  const char* map_id;
+  std::uint64_t decision;
+  float wait_s;
+  float x, y, yaw, t, path;
+  ew::LimitsOut limits;
+  std::size_t n;
+  int variant;  // how the candidates are filled
+};
+
+ExploreOffer make_offer(const OfferCase& k) {
+  ExploreOffer o;
+  o.decision_id = k.decision;
+  o.wait_s = k.wait_s;
+  o.x_m = k.x;
+  o.y_m = k.y;
+  o.yaw_rad = k.yaw;
+  o.explore_time_s = k.t;
+  o.path_m = k.path;
+  o.n = k.n;
+  for (std::size_t i = 0; i < k.n && i < kMaxOfferCandidates; ++i) {
+    OfferCandidate& c = o.c[i];
+    c.id = k.variant == 2 ? static_cast<std::uint32_t>(300 * (i + 1) + 7) : static_cast<std::uint32_t>(i + 1);
+    c.x_m = 0.25f * static_cast<float>(i) - 1.5f;
+    c.y_m = k.variant == 0 ? 0.0f : 0.5f * static_cast<float>(i) + 0.125f;
+    c.size_m = 0.15f * static_cast<float>(i + 1);
+    c.path_m = (i % 5 == 4) ? 0.0f : 0.3f + 0.7f * static_cast<float>(i);
+    c.reachable = (i % 5 != 4);
+    c.tries = k.variant == 0 ? 0 : static_cast<std::uint32_t>(i % 4);
+    c.stops = k.variant == 0 ? 0 : static_cast<std::uint32_t>(i % 3);
+    c.own_choice = i == 1 % (k.n ? k.n : 1);
+    c.unknown_m2 = k.variant == 3 ? 0.25f * static_cast<float>(i) + 0.05f : 0.0f;
+  }
+  return o;
+}
+
+void emit_director() {
+  ew::LimitsOut none;
+  ew::LimitsOut ext;
+  ext.has_box = true;
+  ext.box_min_x = -0.2f;
+  ext.box_min_y = -0.2f;
+  ext.box_max_x = 3.2f;
+  ext.box_max_y = 3.2f;
+  ext.time_limit_s = 420.0f;
+  ext.speed_cap_mps = 0.15f;
+  ext.director = 2;
+  ew::LimitsOut onb = ext;
+  onb.director = 1;
+  const OfferCase cases[] = {
+      {"map-20261209-200000", 1, 12.0f, 0.5f, 1.5f, 0.0f, 0.0f, 0.0f, ext, 0, 0},
+      {"map-20261209-200000", 2, 8.0f, 1.25f, -0.75f, -1.5707964f, 33.5f, 4.25f, ext, 3, 1},
+      {"m", 130, 8.0f, -2.0f, 2.0f, 3.1415927f, 419.9f, 12.5f, onb, 12, 2},
+      {"", 128, 12.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, none, 24, 1},
+      {"map-20261209-200000", 7, 8.0f, 1.0f, 1.0f, 0.5f, 60.0f, 2.0f, ext, 5, 3},
+  };
+  unsigned char buf[ew::kMaxCandidatesBytes];
+  std::uint64_t seq = 1;
+  for (const OfferCase& k : cases) {
+    const ExploreOffer o = make_offer(k);
+    ew::Stamp st;
+    st.source_time_ns = 1765000000123456789ULL + seq;
+    st.synced = (seq & 1) != 0;
+    st.seq = seq * 211;
+    ++seq;
+    const std::size_t n = ew::encode_candidates(k.map_id, o, k.limits, st, buf, sizeof buf);
+    std::printf("cand %s %llu %a %a %a %a %a %a %d %a %a %a %a %a %a %u %llu %llu %d %zu %d %s\n", dash(k.map_id), static_cast<unsigned long long>(k.decision),
+                static_cast<double>(k.wait_s), static_cast<double>(k.x), static_cast<double>(k.y), static_cast<double>(k.yaw), static_cast<double>(k.t),
+                static_cast<double>(k.path), k.limits.has_box ? 1 : 0, static_cast<double>(k.limits.box_min_x), static_cast<double>(k.limits.box_min_y),
+                static_cast<double>(k.limits.box_max_x), static_cast<double>(k.limits.box_max_y), static_cast<double>(k.limits.time_limit_s),
+                static_cast<double>(k.limits.speed_cap_mps), k.limits.director, static_cast<unsigned long long>(st.seq),
+                static_cast<unsigned long long>(st.source_time_ns), st.synced ? 1 : 0, k.n, k.variant, hex(buf, n).c_str());
+    for (std::size_t i = 0; i < k.n; ++i) {
+      const OfferCandidate& c = o.c[i];
+      std::printf("cc %u %a %a %a %a %d %u %u %d %a\n", c.id, static_cast<double>(c.x_m), static_cast<double>(c.y_m), static_cast<double>(c.size_m),
+                  static_cast<double>(c.path_m), c.reachable ? 1 : 0, c.tries, c.stops, c.own_choice ? 1 : 0, static_cast<double>(c.unknown_m2));
+    }
+  }
+}
+
 bool unhex(const std::string& s, unsigned char* out, std::size_t* n) {
   if (s.size() % 2) return false;
   *n = s.size() / 2;
@@ -116,6 +198,12 @@ void decode() {
       ew::EventIn e;
       const bool ok = ew::decode_event(b, n, &e);
       std::printf("ev %d %s %u\n", ok ? 1 : 0, dash(e.code), e.severity);
+    } else if (!std::strcmp(kind, "ch")) {
+      ChoiceIn c;
+      char map_id[80];
+      const bool ok = ew::decode_choice(b, n, &c, map_id, sizeof map_id);
+      std::printf("ch %d %llu %u %d %a %s %s %s\n", ok ? 1 : 0, static_cast<unsigned long long>(c.decision_id), c.candidate_id, c.end ? 1 : 0,
+                  static_cast<double>(c.took_s), dash(c.director), dash(c.reason), dash(map_id));
     } else {
       ew::StateStatusIn s;
       const bool ok = ew::decode_state_status(b, n, &s);
@@ -166,6 +254,57 @@ void checks() {
   check(ew::decode_event(nullptr, 0, &ev) && ev.code[0] == '\0', "an empty Event reads as no code");
   ew::StateStatusIn ss;
   check(!ew::decode_state_status(m, 3, &ss), "a truncated State is refused");
+
+  // the director's offer: the largest (24 candidates, every field set, a 64-character map id) fits, a too-small buffer gives 0
+  ExploreOffer big;
+  big.decision_id = 18446744073709551615ULL;
+  big.wait_s = 60.0f;
+  big.n = kMaxOfferCandidates;
+  for (std::size_t i = 0; i < big.n; ++i) {
+    OfferCandidate& c = big.c[i];
+    c.id = 4294967295u;
+    c.x_m = -123.456f;
+    c.y_m = -123.456f;
+    c.size_m = 99.9f;
+    c.path_m = 99.9f;
+    c.reachable = true;
+    c.tries = 4294967295u;
+    c.stops = 4294967295u;
+    c.own_choice = true;
+    c.unknown_m2 = 12.5f;
+  }
+  ew::LimitsOut lim;
+  lim.has_box = true;
+  lim.box_min_x = lim.box_min_y = -99.5f;
+  lim.box_max_x = lim.box_max_y = 99.5f;
+  lim.time_limit_s = 3600.0f;
+  lim.speed_cap_mps = 0.4f;
+  lim.director = 2;
+  const std::string mid(64, 'm');
+  unsigned char cb[ew::kMaxCandidatesBytes];
+  const std::size_t big_n = ew::encode_candidates(mid.c_str(), big, lim, st, cb, sizeof cb);
+  check(big_n > 0 && big_n <= ew::kMaxCandidatesBytes, "the largest offer fits", static_cast<double>(big_n), ew::kMaxCandidatesBytes);
+  for (std::size_t cap = 0; cap < big_n; cap += 37) {
+    unsigned char small[1600];
+    check(ew::encode_candidates(mid.c_str(), big, lim, st, small, cap) == 0, "a too-small buffer gives 0 (an offer)", static_cast<double>(cap), 0);
+    if (failures) break;
+  }
+
+  // ExploreChoice: fields in any order, an unknown field skipped, a truncated message refused
+  const unsigned char ch[] = {0x12, 0x02, 'q', '4',               // director
+                              0x18, 0x07,                          // decision 7
+                              0x20, 0x03,                          // candidate 3
+                              0x32, 0x03, 'o', 'k', '.',          // reason
+                              0x3d, 0x00, 0x00, 0x80, 0x3f,       // took_s 1.0
+                              0x42, 0x02, 'm', '1',               // map_id
+                              0x78, 0x05};                         // an unknown varint field 15
+  ChoiceIn ci;
+  char mp[16];
+  check(ew::decode_choice(ch, sizeof ch, &ci, mp, sizeof mp), "a choice reads");
+  check(ci.decision_id == 7 && ci.candidate_id == 3 && !ci.end && ci.took_s == 1.0f, "its numbers");
+  check(!std::strcmp(ci.director, "q4") && !std::strcmp(ci.reason, "ok.") && !std::strcmp(mp, "m1"), "its words");
+  check(!ew::decode_choice(ch, sizeof ch - 1, &ci, mp, sizeof mp), "a truncated choice is refused");
+  check(ew::decode_choice(nullptr, 0, &ci, mp, sizeof mp) && ci.decision_id == 0 && mp[0] == '\0', "an empty choice reads as no opinion");
 }
 
 }  // namespace
@@ -173,6 +312,10 @@ void checks() {
 int main(int argc, char** argv) {
   if (argc > 1 && !std::strcmp(argv[1], "--emit")) {
     emit();
+    return 0;
+  }
+  if (argc > 1 && !std::strcmp(argv[1], "--emit-director")) {
+    emit_director();
     return 0;
   }
   if (argc > 1 && !std::strcmp(argv[1], "--decode")) {

@@ -119,7 +119,7 @@ class BusIngest {
   void on_message(std::uint16_t kind, std::int64_t t_ns, const unsigned char* data, std::size_t len) {
     std::lock_guard<std::mutex> lock(mu_);
     ++received_;
-    if (kind == kEvMapCommand) {  // the console's request: the explore service's alone (not recorded, not the core's)
+    if (kind == kEvMapCommand || kind == kEvMapChoice) {  // the console's request, the director's choice: the explore service's alone (not recorded, not the core's)
       if (len > kMaxBusPayload || explore_ == nullptr) return;
       push(explore_, kind, t_ns, data, len);
       return;

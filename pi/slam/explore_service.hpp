@@ -53,7 +53,7 @@ struct ExplorePoseMsg {
   std::int64_t rx_ns = 0;
 };
 
-enum ExploreOutKind : std::uint8_t { kOutTake = 1, kOutRelease = 2, kOutIntent = 3, kOutHome = 4, kOutStatus = 5 };
+enum ExploreOutKind : std::uint8_t { kOutTake = 1, kOutRelease = 2, kOutIntent = 3, kOutHome = 4, kOutStatus = 5, kOutCandidates = 6 };
 
 struct ExploreOut {
   std::uint8_t kind = 0;
@@ -117,11 +117,15 @@ class ExploreService : private ExploreSink {
       } else {
         std::fprintf(stderr, "roverslam: cannot write the explore trace %s\n", parts.trace_path.c_str());
       }
+      // (the decisions of the runs go beside it: one row each, who chose and why; docs/2026-12-09-explore-director-rover.md)
+      decisions_ = open_decisions((parts.trace_path + ".decisions.csv").c_str());
     }
   }
   ~ExploreService() override {
     if (trace_ != nullptr) std::fclose(trace_);
     if (run_trace_ != nullptr) std::fclose(run_trace_);
+    if (decisions_ != nullptr) std::fclose(decisions_);
+    if (run_decisions_ != nullptr) std::fclose(run_decisions_);
   }
   ExploreService(const ExploreService&) = delete;
   ExploreService& operator=(const ExploreService&) = delete;
@@ -192,6 +196,7 @@ class ExploreService : private ExploreSink {
   // when it did something.
   bool step(std::int64_t now, const TileGrid& grid) {
     bool any = false;
+    last_now_ = now;
     while (BusMsg* m = bus_.front()) {
       any = true;
       switch (m->kind) {
@@ -225,6 +230,15 @@ class ExploreService : private ExploreSink {
         case kEvMapCommand: {
           map_wire::CommandIn c;
           if (map_wire::decode_map_command(m->data, m->len, &c)) handle_command(now, c);
+          break;
+        }
+        case kEvMapChoice: {  // the explore director's choice (rover-bot#148): the Explorer judges whether it counts
+          ChoiceIn ci;
+          char map_id[map_wire::kMaxMapId + 1];
+          if (explore_wire::decode_choice(m->data, m->len, &ci, map_id, sizeof map_id)) {
+            ci.map_ok = map_id[0] == '\0' || parts_.map_id == map_id;
+            if (running_) ex_->on_choice(m->t_ns, ci);
+          }
           break;
         }
         default: break;
@@ -487,6 +501,9 @@ class ExploreService : private ExploreSink {
     }
     if (pose_in_map_.x < cfg.box_x0 || pose_in_map_.x > cfg.box_x1 || pose_in_map_.y < cfg.box_y0 || pose_in_map_.y > cfg.box_y1)
       return refuse_start(c, map_wire::kRefBadLimits, "the robot is outside the box");
+    // Who chooses the next frontier: the command's say (on-board, external); unspecified is the service's setting (rover-bot#148).
+    if (c.limits.director == kDirectorExternal) cfg.director = kDirectorExternal;
+    else if (c.limits.director == kDirectorOnboard) cfg.director = kDirectorOnboard;
     if (c.limits.time_limit_s > 0) cfg.max_run_s = static_cast<double>(c.limits.time_limit_s);
     if (c.limits.speed_cap_mps > 0) {
       cfg.cruise_mps = std::min(cfg.cruise_mps, static_cast<double>(c.limits.speed_cap_mps));
@@ -504,6 +521,7 @@ class ExploreService : private ExploreSink {
     status_.box_max_y = static_cast<float>(cfg.box_y1);
     status_.time_limit_s = static_cast<float>(cfg.max_run_s);
     status_.speed_cap_mps = static_cast<float>(cfg.cruise_mps);
+    status_.director = cfg.director == kDirectorExternal ? kDirectorExternal : kDirectorOnboard;
   }
 
   void begin_run(std::int64_t now, const ExploreConfig& cfg, const map_wire::CommandIn* by) {
@@ -556,8 +574,15 @@ class ExploreService : private ExploreSink {
       range_sensor_ = rb.range_sensor;
       rb.creep_mps = cfg.creep_mps;
       const std::string dir = observer_->run_begin(rb, &note);
-      if (!dir.empty()) run_trace_ = open_trace((dir + "/explore-trace.csv").c_str());
+      if (!dir.empty()) {
+        run_trace_ = open_trace((dir + "/explore-trace.csv").c_str());
+        run_decisions_ = open_decisions((dir + "/explore-decisions.csv").c_str());
+      }
     }
+    status_.last_choice_source = kChoiceNone;
+    status_.last_choice_reason[0] = '\0';
+    status_.last_choice_decision_id = 0;
+    status_.last_choice_candidate_id = 0;
     if (by != nullptr) {
       char b[map_wire::kMaxText + 1];
       if (note.empty()) std::snprintf(b, sizeof b, "exploring");
@@ -565,6 +590,19 @@ class ExploreService : private ExploreSink {
       answer(*by, true, map_wire::kRefNone, b);
     }
     last_trace_ = 0;
+  }
+
+  // One row for each decision of a run (rover-bot#148): the explorer's choice of the frontier to go for next, whoever made it.
+  static constexpr const char* kDecisionsHeader =
+      "t_s,decision,source,asked,offered,reachable,own_id,taken_id,waited_s,took_s,director,reason\n";
+  static std::FILE* open_decisions(const char* path) {
+    std::FILE* f = std::fopen(path, "w");
+    if (f == nullptr) {
+      std::fprintf(stderr, "roverslam: cannot write the explore decisions %s\n", path);
+      return nullptr;
+    }
+    std::fputs(kDecisionsHeader, f);
+    return f;
   }
 
   static std::FILE* open_trace(const char* path) {
@@ -581,7 +619,8 @@ class ExploreService : private ExploreSink {
   // the leg's planned length; both count only in the phases turn, drive and backoff (tools/run_report.py reads them).
   static constexpr const char* kTraceHeader =
       "t_s,phase,x,y,heading,v,w,flags,range_cm,pan,cmd_lin,cmd_ang,legs,stations,stucks,holding,gyro,gyro_away,want,leg_m,"
-      "cam_foot_cm,cam_bearing,cam_vouch,cam_stop_cm,cam_n,stop_n,stop_by,stop_range_cm,stop_bearing,stop_need_cm,stop_along_m,stop_frame_ms\n";
+      "cam_foot_cm,cam_bearing,cam_vouch,cam_stop_cm,cam_n,stop_n,stop_by,stop_range_cm,stop_bearing,stop_need_cm,stop_along_m,stop_frame_ms,"
+      "choice_n,choice_src,choice_cand,choice_wait_s\n";  // (the newest decision: its number, who chose, the frontier's id, how long the rover stood waiting)
 
   // What the Explorer's reason says, as the schema's words.
   void end_run(std::int64_t now) {
@@ -631,7 +670,19 @@ class ExploreService : private ExploreSink {
       re.camera_nofloor_stops = es.camera_nofloor_stops;
       re.range_sensor = range_sensor_;
       re.plans = es.plans;
+      re.director = status_.director == kDirectorExternal ? "external" : "onboard";
+      re.rank = parts_.config.rank_gain ? "gain" : "nearest";
+      re.decisions = es.decisions;
+      re.decisions_asked = es.decisions_asked;
+      for (std::size_t s = 0; s < 6; ++s) re.choice_by[s] = es.choice_by[s];
+      re.director_differed = es.director_differed;
+      re.wait_sum_s = es.wait_sum_s;
+      re.wait_max_s = es.wait_max_s;
       observer_->run_end(re);
+    }
+    if (run_decisions_ != nullptr) {
+      std::fclose(run_decisions_);
+      run_decisions_ = nullptr;
     }
     if (run_trace_ != nullptr) {
       std::fclose(run_trace_);
@@ -666,7 +717,8 @@ class ExploreService : private ExploreSink {
       case Explorer::Phase::kSettle:
       case Explorer::Phase::kSweep:
       case Explorer::Phase::kPost: return map_wire::kActSweeping;
-      case Explorer::Phase::kPlan: return map_wire::kActPlanning;
+      case Explorer::Phase::kPlan:
+      case Explorer::Phase::kChoose: return map_wire::kActPlanning;  // (standing for the director's choice is planning, as far as the status says)
       case Explorer::Phase::kTurn: return map_wire::kActTurning;
       case Explorer::Phase::kDrive: return map_wire::kActDriving;
       case Explorer::Phase::kBackoff: return map_wire::kActBackingOff;
@@ -722,18 +774,19 @@ class ExploreService : private ExploreSink {
            a.frontiers_known != b.frontiers_known || a.frontiers_left != b.frontiers_left || a.saved_revision != b.saved_revision ||
            a.reply_to != b.reply_to || a.reply_accepted != b.reply_accepted || std::strcmp(a.map_name, b.map_name) != 0 ||
            std::strcmp(a.end_text, b.end_text) != 0 || std::strcmp(a.reply_text, b.reply_text) != 0 || a.time_limit_s != b.time_limit_s ||
-           a.speed_cap_mps != b.speed_cap_mps || a.box_min_x != b.box_min_x || a.box_max_x != b.box_max_x;
+           a.speed_cap_mps != b.speed_cap_mps || a.box_min_x != b.box_min_x || a.box_max_x != b.box_max_x || a.director != b.director ||
+           a.last_choice_decision_id != b.last_choice_decision_id || a.last_choice_source != b.last_choice_source;
   }
 
   // ---- the Explorer's wishes, encoded for the bus thread ----
-  void push(ExploreOutKind kind, std::size_t n) {
-    // (encoded into scratch_; a message that did not fit is not sent)
+  void push(ExploreOutKind kind, std::size_t n, const unsigned char* from = nullptr) {
+    // (encoded into scratch_, or `from`; a message that did not fit is not sent)
     if (n == 0) return;
     ExploreOut* o = out_.claim();
     if (o == nullptr) return;
     o->kind = kind;
     o->len = static_cast<std::uint16_t>(n);
-    std::memcpy(o->data, scratch_, n);
+    std::memcpy(o->data, from != nullptr ? from : scratch_, n);
     out_.publish();
   }
   void take() override {
@@ -748,6 +801,36 @@ class ExploreService : private ExploreSink {
                                                  static_cast<float>(pan_deg), stamp(&seq_intent_), scratch_, sizeof scratch_));
   }
   void log(const char* line) override { std::fprintf(stderr, "roverslam: %s\n", line); }
+  // The offer of a decision (ExploreCandidates): the limits in force are the status's.
+  void offer(const ExploreOffer& o) override {
+    explore_wire::LimitsOut l;
+    l.has_box = status_.has_box;
+    l.box_min_x = status_.box_min_x;
+    l.box_min_y = status_.box_min_y;
+    l.box_max_x = status_.box_max_x;
+    l.box_max_y = status_.box_max_y;
+    l.time_limit_s = status_.time_limit_s;
+    l.speed_cap_mps = status_.speed_cap_mps;
+    l.director = status_.director;
+    push(kOutCandidates, explore_wire::encode_candidates(status_.map_id, o, l, stamp(&seq_cand_), scratch_cand_, sizeof scratch_cand_), scratch_cand_);
+  }
+  // What became of a decision: the status says it, the decisions' file keeps it.
+  void decided(const ChoiceRecord& r) override {
+    status_.last_choice_source = r.source;
+    map_wire::set_text(status_.last_choice_reason, kMaxChoiceReason, r.reason);
+    status_.last_choice_decision_id = r.decision_id;
+    status_.last_choice_candidate_id = r.candidate_id;
+    for (std::FILE* f : {decisions_, run_decisions_}) {
+      if (f == nullptr) continue;
+      std::string reason(r.reason), who(r.director);  // (allocates: a decision is made a few times a minute, not in a hot loop)
+      for (char& ch : reason) ch = (ch == ',' || ch == '\n' || ch == '\r' || ch == '"') ? ';' : ch;
+      for (char& ch : who) ch = (ch == ',' || ch == '\n' || ch == '\r' || ch == '"') ? ';' : ch;
+      std::fprintf(f, "%.3f,%llu,%s,%d,%u,%u,%u,%u,%.2f,%.2f,%s,%s\n", static_cast<double>(last_now_) / 1e9, static_cast<unsigned long long>(r.decision_id),
+                   choice_source_name(r.source), r.asked ? 1 : 0, r.n_offered, r.n_reachable, r.own_id, r.candidate_id, r.waited_s,
+                   static_cast<double>(r.took_s), who.c_str(), reason.c_str());
+      std::fflush(f);
+    }
+  }
   void stuck_mark(double x, double y, double heading, bool /*pivot*/) override {
     if (stuck_mark_ != nullptr) stuck_mark_(stuck_ctx_, x, y, heading);
   }
@@ -762,7 +845,7 @@ class ExploreService : private ExploreSink {
       if (f == nullptr) continue;
       // (the camera's reading and the last stop's: range_cm is the sonar's and is 0 with no sonar; docs/2026-12-09-camera-stops-real.md)
       std::fprintf(f,
-                   "%.3f,%s,%.4f,%.4f,%.4f,%.3f,%.3f,%u,%.0f,%.1f,%.3f,%.3f,%llu,%llu,%llu,%d,%d,%.2f,%.4f,%.3f,%.0f,%.1f,%d,%.0f,%d,%llu,%s,%.0f,%.1f,%.0f,%.3f,%.0f\n",
+                   "%.3f,%s,%.4f,%.4f,%.4f,%.3f,%.3f,%u,%.0f,%.1f,%.3f,%.3f,%llu,%llu,%llu,%d,%d,%.2f,%.4f,%.3f,%.0f,%.1f,%d,%.0f,%d,%llu,%s,%.0f,%.1f,%.0f,%.3f,%.0f,%llu,%s,%u,%.2f\n",
                    static_cast<double>(now) / 1e9,
                    Explorer::phase_name(ex_->phase()), p.x, p.y, p.heading, p.v, p.w, static_cast<unsigned>(p.flags), ex_->range_cm(),
                    ex_->cmd_pan(), ex_->cmd_linear(), ex_->cmd_angular(), static_cast<unsigned long long>(st.legs),
@@ -770,7 +853,9 @@ class ExploreService : private ExploreSink {
                    p.gyro_valid ? 1 : 0, ex_->gyro_away_share(), ex_->wanted_heading(), ex_->leg_length_m(), ex_->cam_foot_cm(), ex_->cam_bearing_deg(),
                    ex_->cam_vouching() ? 1 : 0, ex_->cam_stop_cm(), ex_->cam_stop_frames(), static_cast<unsigned long long>(ex_->stop_n()),
                    ex_->stop_by()[0] != '\0' ? ex_->stop_by() : "none", ex_->stop_range_cm(), ex_->stop_bearing_deg(), ex_->stop_need_cm(),
-                   ex_->stop_along_m(), static_cast<double>(ex_->stop_frame_ns()) / 1e6);
+                   ex_->stop_along_m(), static_cast<double>(ex_->stop_frame_ns()) / 1e6,
+                   static_cast<unsigned long long>(ex_->last_choice().decision_id), choice_source_name(ex_->last_choice().source),
+                   ex_->last_choice().candidate_id, ex_->last_choice().waited_s);
       std::fflush(f);
     }
   }
@@ -814,7 +899,11 @@ class ExploreService : private ExploreSink {
   std::uint64_t seq_status_ = 0;
   char id_[explore_wire::kMaxControllerId + 1] = {0}, label_[explore_wire::kMaxLabel + 1] = {0};
   unsigned char scratch_[explore_wire::kMaxOutBytes] = {};
-  std::uint64_t seq_req_ = 0, seq_home_ = 0, seq_intent_ = 0;
+  unsigned char scratch_cand_[explore_wire::kMaxCandidatesBytes] = {};  // an offer (ExploreCandidates) is longer than the control messages
+  std::uint64_t seq_req_ = 0, seq_home_ = 0, seq_intent_ = 0, seq_cand_ = 0;
+  std::FILE* decisions_ = nullptr;      // --explore-trace's decisions (one row each), and the run's own beside its trace
+  std::FILE* run_decisions_ = nullptr;
+  std::int64_t last_now_ = 0;           // the boot clock at this pass (the decisions' time)
   std::atomic<bool> synced_{false}, end_requested_{false}, ended_flag_{false}, holding_flag_{false}, running_flag_{false}, restart_flag_{false};
   std::FILE* trace_ = nullptr;
   std::FILE* run_trace_ = nullptr;  // the run's own, in its recording's directory
