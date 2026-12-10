@@ -689,6 +689,32 @@ class RunRecorder : public RunObserver {
     put("wait_mean_s", num(e.decisions_asked > 0 ? e.wait_sum_s / static_cast<double>(e.decisions_asked) : 0.0));
     put("wait_max_s", num(e.wait_max_s));
     put("stopped_boot_ns", std::to_string(e.boot_ns));
+    if (e.went_home || e.goto_plans > 0) {  // going to a place or home (rover-bot#149): what the run did, and how far from the triangle it believes it parked
+      const auto n = [](std::uint64_t v) { return std::to_string(v); };
+      put("home_run_mode", e.mode);
+      put("home_run_went_home", e.went_home ? "1" : "0");
+      put("home_run_parked", e.home_parked ? "1" : "0");
+      put("home_run_marker_seen", e.home_seen ? "1" : "0");
+      put("home_run_park_error_m", num(e.home_park_err_m));
+      put("home_run_approach_s", num(e.home_approach_s));
+      put("home_run_search_s", num(e.home_search_s));
+      put("home_run_final_s", num(e.home_final_s));
+      put("home_run_goto_plans", n(e.goto_plans));
+      put("home_run_goto_legs", n(e.goto_legs));
+      put("home_run_goto_no_way", n(e.goto_no_way));
+      put("home_run_approach_legs", n(e.home_approach_legs));
+      put("home_run_near_looks", n(e.home_near_looks));
+      put("home_run_stage_fallbacks", n(e.home_stage_fallbacks));
+      put("home_run_stage_bearing_deg", num(e.home_stage_bearing_deg));
+      put("home_run_search_pivots", n(e.home_search_pivots));
+      put("home_run_sightings", n(e.home_sightings));
+      put("home_run_sightings_dropped", n(e.home_sightings_dropped));
+      put("home_run_replans_after_fix", n(e.home_replans_after_fix));
+      put("home_run_final_legs", n(e.home_final_legs));
+      put("home_run_feet_exempt", n(e.home_feet_exempt));
+      put("home_run_not_seen", n(e.home_not_seen));
+      put("home_run_park_pivots", n(e.home_park_pivots));
+    }
     if (extras_ != nullptr)
       for (const auto& kv : extras_->extras_end()) put(kv.first.c_str(), kv.second);
     put("state", "ended");

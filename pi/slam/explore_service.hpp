@@ -187,6 +187,10 @@ class ExploreService : private ExploreSink {
   void on_camera_range(std::int64_t now, const CameraRangeIn& in) {
     if (running_) ex_->on_camera_range(now, in);
   }
+  // What the home marker's finds agree on (home_fix.hpp, rs-map's thread, as this is stepped): to the run that is on; only a go-home run looks at it.
+  void on_home_sighting(const HomeSighting& s) {
+    if (running_) ex_->on_home_sighting(last_now_, s);
+  }
   // ... and the time-of-flight sensor's (the mapper's tof_range(); only looked at with ExploreConfig::tof_range).
   void on_tof_range(std::int64_t now, const TofRangeIn& in) {
     if (running_) ex_->on_tof_range(now, in);
@@ -309,7 +313,8 @@ class ExploreService : private ExploreSink {
       seen_[seen_next_++ % kSeen] = c.request_id;
     }
     switch (c.kind) {
-      case map_wire::kCmdExplore: return explore_request(now, c);
+      case map_wire::kCmdExplore: return explore_request(now, c, false);
+      case map_wire::kCmdGoHome: return explore_request(now, c, true);
       case map_wire::kCmdStopExploring:
         if (!running_) return answer(c, false, map_wire::kRefNone, "not exploring");
         if (!stopping_) {
@@ -463,7 +468,8 @@ class ExploreService : private ExploreSink {
     status_.path_m = 0;
   }
 
-  void explore_request(std::int64_t now, const map_wire::CommandIn& c) {
+  // EXPLORE, or (home) GO_HOME: the same refusals; going home ignores the command's box and director, and the time limit and speed cap apply.
+  void explore_request(std::int64_t now, const map_wire::CommandIn& c, bool home) {
     if (running_) return answer(c, false, map_wire::kRefAlreadyExploring, "already exploring");
     if (end_requested_.load(std::memory_order_acquire)) return refuse_start(c, map_wire::kRefBusy, "roverslam is shutting down");
     if (restart_flag_.load(std::memory_order_acquire)) return refuse_start(c, map_wire::kRefBusy, "roverslam is restarting for a new map");
@@ -493,7 +499,11 @@ class ExploreService : private ExploreSink {
     if (parts_.map_unverified)
       return refuse_start(c, map_wire::kRefMapUnverified, "the map was continued without a check of where the robot is");
     ExploreConfig cfg = parts_.config;
-    if (c.limits.has_box) {
+    if (home) {
+      cfg.mode = ExploreMode::kHome;
+      cfg.return_home = false;
+    }
+    if (c.limits.has_box && !home) {
       cfg.box_x0 = c.limits.box_min_x;
       cfg.box_y0 = c.limits.box_min_y;
       cfg.box_x1 = c.limits.box_max_x;
@@ -502,7 +512,8 @@ class ExploreService : private ExploreSink {
     if (pose_in_map_.x < cfg.box_x0 || pose_in_map_.x > cfg.box_x1 || pose_in_map_.y < cfg.box_y0 || pose_in_map_.y > cfg.box_y1)
       return refuse_start(c, map_wire::kRefBadLimits, "the robot is outside the box");
     // Who chooses the next frontier: the command's say (on-board, external); unspecified is the service's setting (rover-bot#148).
-    if (c.limits.director == kDirectorExternal) cfg.director = kDirectorExternal;
+    if (home) cfg.director = kDirectorOnboard;
+    else if (c.limits.director == kDirectorExternal) cfg.director = kDirectorExternal;
     else if (c.limits.director == kDirectorOnboard) cfg.director = kDirectorOnboard;
     if (c.limits.time_limit_s > 0) cfg.max_run_s = static_cast<double>(c.limits.time_limit_s);
     if (c.limits.speed_cap_mps > 0) {
@@ -538,6 +549,10 @@ class ExploreService : private ExploreSink {
     ended_flag_.store(false, std::memory_order_release);
     running_flag_.store(true, std::memory_order_release);
     t_run_ = now;
+    run_mode_ = cfg.mode;
+    status_.home_phase[0] = '\0';
+    status_.home_park_error_m = 0;
+    status_.home_seen = false;
     describe_limits(cfg);
     status_.state = map_wire::kStateExploring;
     status_.activity = map_wire::kActStarting;
@@ -585,8 +600,9 @@ class ExploreService : private ExploreSink {
     status_.last_choice_candidate_id = 0;
     if (by != nullptr) {
       char b[map_wire::kMaxText + 1];
-      if (note.empty()) std::snprintf(b, sizeof b, "exploring");
-      else std::snprintf(b, sizeof b, "exploring (%s)", note.c_str());
+      const char* what = cfg.mode == ExploreMode::kHome ? "going home" : "exploring";
+      if (note.empty()) std::snprintf(b, sizeof b, "%s", what);
+      else std::snprintf(b, sizeof b, "%s (%s)", what, note.c_str());
       answer(*by, true, map_wire::kRefNone, b);
     }
     last_trace_ = 0;
@@ -620,7 +636,7 @@ class ExploreService : private ExploreSink {
   static constexpr const char* kTraceHeader =
       "t_s,phase,x,y,heading,v,w,flags,range_cm,pan,cmd_lin,cmd_ang,legs,stations,stucks,holding,gyro,gyro_away,want,leg_m,"
       "cam_foot_cm,cam_bearing,cam_vouch,cam_stop_cm,cam_n,stop_n,stop_by,stop_range_cm,stop_bearing,stop_need_cm,stop_along_m,stop_frame_ms,"
-      "choice_n,choice_src,choice_cand,choice_wait_s\n";  // (the newest decision: its number, who chose, the frontier's id, how long the rover stood waiting)
+      "choice_n,choice_src,choice_cand,choice_wait_s,home\n";  // (the newest decision: its number, who chose, the frontier's id, how long the rover stood waiting; going home: the phase, else empty)
 
   // What the Explorer's reason says, as the schema's words.
   void end_run(std::int64_t now) {
@@ -630,6 +646,8 @@ class ExploreService : private ExploreSink {
     if (shutdown_) end = map_wire::kEndShutdown;
     else if (ex_->explored()) end = map_wire::kEndDone;
     else if (stopping_) end = map_wire::kEndStoppedByRequest;
+    else if (ex_->arrived() || (run_mode_ == ExploreMode::kHome && ex_->home_parked())) end = map_wire::kEndDone;  // got there, or parked (go home)
+    else if (starts("no known way") || starts("no way onto the home marker")) end = map_wire::kEndBlocked;
     else if (starts("stopped:") || starts("control lost")) end = map_wire::kEndStoppedByPerson;
     else if (starts("time limit")) end = map_wire::kEndTimeLimit;
     else if (starts("distance limit")) end = map_wire::kEndDistanceLimit;
@@ -651,8 +669,35 @@ class ExploreService : private ExploreSink {
     status_.refusal = refusal;
     map_wire::set_text(status_.end_text, map_wire::kMaxText, r);
     fill_progress(now);
+    fill_home();
     if (observer_ != nullptr) {
       RunEnd re;
+      re.mode = run_mode_ == ExploreMode::kHome ? "home" : run_mode_ == ExploreMode::kGoto ? "goto" : "explore";
+      {
+        const ExploreStats& hs = ex_->stats();
+        re.went_home = ex_->went_home();
+        re.home_seen = ex_->home_seen();
+        re.home_parked = ex_->home_parked();
+        re.goto_plans = hs.goto_plans;
+        re.goto_legs = hs.goto_legs;
+        re.goto_no_way = hs.goto_no_way;
+        re.home_approach_legs = hs.home_approach_legs;
+        re.home_near_looks = hs.home_near_looks;
+        re.home_search_pivots = hs.home_search_pivots;
+        re.home_sightings = hs.home_sightings;
+        re.home_sightings_dropped = hs.home_sightings_dropped;
+        re.home_replans_after_fix = hs.home_replans_after_fix;
+        re.home_final_legs = hs.home_final_legs;
+        re.home_feet_exempt = hs.home_feet_exempt;
+        re.home_stage_fallbacks = hs.home_stage_fallbacks;
+        re.home_not_seen = hs.home_not_seen;
+        re.home_park_pivots = hs.home_park_pivots;
+        re.home_approach_s = hs.home_approach_s;
+        re.home_search_s = hs.home_search_total_s;
+        re.home_final_s = hs.home_final_s;
+        re.home_park_err_m = hs.home_park_err_m;
+        re.home_stage_bearing_deg = hs.home_stage_bearing_deg;
+      }
       re.boot_ns = now;
       re.end = end;
       re.end_name = end_name(end);
@@ -727,6 +772,16 @@ class ExploreService : private ExploreSink {
     }
   }
 
+  // Going home: the phase it is in ("approach", "search", "final"; "parked" once parked, kept after the end; empty at the end of a run that did not
+  // park and when not going home), whether the marker was seen, and how far from the triangle's centre it believes it parked.
+  void fill_home() {
+    const char* ph = ex_->home_phase_name();
+    if (!running_ || ex_->ended()) ph = ex_->home_parked() ? "parked" : "";
+    map_wire::set_text(status_.home_phase, map_wire::kMaxHomePhase, ph);
+    status_.home_seen = ex_->home_seen();
+    status_.home_park_error_m = ex_->home_parked() ? static_cast<float>(ex_->home_park_error_m()) : 0.0f;
+  }
+
   void fill_progress(std::int64_t now) {
     status_.explore_time_s = static_cast<float>(ex_->elapsed_s(now));
     status_.path_m = static_cast<float>(ex_->stats().path_m);
@@ -748,6 +803,7 @@ class ExploreService : private ExploreSink {
     if (running_) {
       status_.activity = activity_of(ex_->phase());
       fill_progress(now);
+      fill_home();
     }
     if (actions_ != nullptr) {
       status_.saved_revision = actions_->saved_revision();
@@ -775,7 +831,8 @@ class ExploreService : private ExploreSink {
            a.reply_to != b.reply_to || a.reply_accepted != b.reply_accepted || std::strcmp(a.map_name, b.map_name) != 0 ||
            std::strcmp(a.end_text, b.end_text) != 0 || std::strcmp(a.reply_text, b.reply_text) != 0 || a.time_limit_s != b.time_limit_s ||
            a.speed_cap_mps != b.speed_cap_mps || a.box_min_x != b.box_min_x || a.box_max_x != b.box_max_x || a.director != b.director ||
-           a.last_choice_decision_id != b.last_choice_decision_id || a.last_choice_source != b.last_choice_source;
+           a.last_choice_decision_id != b.last_choice_decision_id || a.last_choice_source != b.last_choice_source ||
+           std::strcmp(a.home_phase, b.home_phase) != 0 || a.home_seen != b.home_seen || a.home_park_error_m != b.home_park_error_m;
   }
 
   // ---- the Explorer's wishes, encoded for the bus thread ----
@@ -845,7 +902,7 @@ class ExploreService : private ExploreSink {
       if (f == nullptr) continue;
       // (the camera's reading and the last stop's: range_cm is the sonar's and is 0 with no sonar; docs/2026-12-09-camera-stops-real.md)
       std::fprintf(f,
-                   "%.3f,%s,%.4f,%.4f,%.4f,%.3f,%.3f,%u,%.0f,%.1f,%.3f,%.3f,%llu,%llu,%llu,%d,%d,%.2f,%.4f,%.3f,%.0f,%.1f,%d,%.0f,%d,%llu,%s,%.0f,%.1f,%.0f,%.3f,%.0f,%llu,%s,%u,%.2f\n",
+                   "%.3f,%s,%.4f,%.4f,%.4f,%.3f,%.3f,%u,%.0f,%.1f,%.3f,%.3f,%llu,%llu,%llu,%d,%d,%.2f,%.4f,%.3f,%.0f,%.1f,%d,%.0f,%d,%llu,%s,%.0f,%.1f,%.0f,%.3f,%.0f,%llu,%s,%u,%.2f,%s\n",
                    static_cast<double>(now) / 1e9,
                    Explorer::phase_name(ex_->phase()), p.x, p.y, p.heading, p.v, p.w, static_cast<unsigned>(p.flags), ex_->range_cm(),
                    ex_->cmd_pan(), ex_->cmd_linear(), ex_->cmd_angular(), static_cast<unsigned long long>(st.legs),
@@ -855,11 +912,12 @@ class ExploreService : private ExploreSink {
                    ex_->stop_by()[0] != '\0' ? ex_->stop_by() : "none", ex_->stop_range_cm(), ex_->stop_bearing_deg(), ex_->stop_need_cm(),
                    ex_->stop_along_m(), static_cast<double>(ex_->stop_frame_ns()) / 1e6,
                    static_cast<unsigned long long>(ex_->last_choice().decision_id), choice_source_name(ex_->last_choice().source),
-                   ex_->last_choice().candidate_id, ex_->last_choice().waited_s);
+                   ex_->last_choice().candidate_id, ex_->last_choice().waited_s, ex_->home_phase_name());
       std::fflush(f);
     }
   }
 
+  ExploreMode run_mode_ = ExploreMode::kExplore;
   void (*stuck_mark_)(void*, double, double, double) = nullptr;
   void* stuck_ctx_ = nullptr;
   const TileGrid* surface_ = nullptr;

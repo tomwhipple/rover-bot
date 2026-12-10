@@ -209,3 +209,48 @@ def test_the_status_carries_the_directors_fields():
         assert got.map_id == bytes.fromhex(map_id).decode()
         # the library re-serialises to the same bytes (a decoded message with these fields set)
         assert bytes.fromhex(hexb) == got.SerializeToString(deterministic=True)
+
+
+HAS_GO_HOME = hasattr(pb, "MAP_COMMAND_GO_HOME")
+needs_go_home = pytest.mark.skipif(not HAS_GO_HOME, reason="robo-control without MAP_COMMAND_GO_HOME (robo-control#131, rover-bot#149)")
+
+
+@needs_go_home
+def test_cpp_reads_a_go_home_command():
+    """MAP_COMMAND_GO_HOME (7): the kind and the limits' time limit and speed cap are read as the library wrote them."""
+    cmds = [pb.MapCommand(requester="console", request_id=31, kind=pb.MAP_COMMAND_GO_HOME),
+            pb.MapCommand(requester="console", request_id=32, kind=pb.MAP_COMMAND_GO_HOME,
+                          limits=pb.ExploreLimits(time_limit_s=120, speed_cap_mps=0.1)),
+            pb.MapCommand(requester="console", request_id=33, kind=pb.MAP_COMMAND_GO_HOME,
+                          limits=pb.ExploreLimits(has_box=True, box_min_x_m=-1, box_max_x_m=2, box_min_y_m=-1, box_max_y_m=2, time_limit_s=60))]
+    inp = "".join(c.SerializeToString().hex() + "\n" for c in cmds)
+    out = subprocess.run([str(BIN), "--decode"], input=inp, check=True, capture_output=True, text=True, timeout=60).stdout
+    rows = [line.split() for line in out.splitlines() if line.strip()]
+    assert len(rows) == len(cmds)
+    for c, r in zip(cmds, rows):
+        assert r[0] == "cmd" and r[1] == "1", r
+        assert int(r[2]) == c.request_id and int(r[3]) == c.kind == 7
+        assert f(r[9]) == pytest.approx(c.limits.time_limit_s) and f(r[10]) == pytest.approx(c.limits.speed_cap_mps)
+
+
+@needs_go_home
+def test_the_status_carries_the_go_home_fields():
+    """MapStatus.home_phase (27), home_park_error_m (28), home_seen (29): the C++ bytes are the library's."""
+    out = subprocess.run([str(BIN), "--emit-home"], check=True, capture_output=True, text=True, timeout=60).stdout
+    rows = [line.split() for line in out.splitlines() if line.startswith("sg ")]
+    assert len(rows) == 7
+    for r in rows:
+        _, phase, err, seen, state, end, text, hexb = r
+        got = pb.MapStatus()
+        got.ParseFromString(bytes.fromhex(hexb))
+        assert got.home_phase == ("" if phase == "-" else bytes.fromhex(phase).decode())
+        assert got.home_park_error_m == pytest.approx(float.fromhex(err)) and got.home_seen == bool(int(seen))
+        assert got.explore_state == int(state) and got.end_reason == int(end)
+        assert got.end_text == ("" if text == "-" else bytes.fromhex(text).decode())
+        assert got.reply_kind == pb.MAP_COMMAND_GO_HOME
+        assert got.activity == pb.ACTIVITY_NONE
+        want = pb.MapStatus(header=got.header, map_id=got.map_id, explore_state=got.explore_state, activity=got.activity, end_reason=got.end_reason,
+                            end_text=got.end_text, home_phase=got.home_phase, home_park_error_m=got.home_park_error_m,
+                            home_seen=got.home_seen, reply_kind=got.reply_kind)
+        want.limits.SetInParent()
+        assert bytes.fromhex(hexb) == want.SerializeToString(deterministic=True)

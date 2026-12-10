@@ -712,6 +712,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
   }
   bool arrived() const { return arrived_; }  // a go-to run that got there
+  bool went_home() const { return stats_.home_runs > 0; }  // the run went home (a go-home run, or an exploring one after its orderly end)
   bool going_home() const { return home_ && hp_ != HomePhase::kParked && phase_ != Phase::kEnded; }
   bool home_parked() const { return home_ && hp_ == HomePhase::kParked; }
   bool home_seen() const { return stats_.home_seen; }              // the marker was seen and agreed on

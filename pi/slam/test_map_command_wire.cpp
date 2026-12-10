@@ -436,7 +436,7 @@ void emit_home() {
   const std::size_t n = mw::encode_map_status(s, st, buf, sizeof buf);
   check(n > 0 && n <= mw::kMaxStatusBytes, "the largest status, with the home fields, fits", static_cast<double>(n), mw::kMaxStatusBytes);
   // a GO_HOME command reads: kind 7, the time limit and the speed cap, the box ignored by the reader's user (it is read like any limits)
-  const unsigned char gh[] = {0x18, 0x0b, 0x20, 0x07, 0x2a, 0x0a, 0x25, 0x00, 0x00, 0xf0, 0x42, 0x2d, 0xcd, 0xcc, 0xcc, 0x3d};
+  const unsigned char gh[] = {0x18, 0x0b, 0x20, 0x07, 0x2a, 0x0a, 0x35, 0x00, 0x00, 0xf0, 0x42, 0x3d, 0xcd, 0xcc, 0xcc, 0x3d};
   mw::CommandIn c;
   check(mw::decode_map_command(gh, sizeof gh, &c), "a GO_HOME command reads");
   check(c.request_id == 11 && c.kind == mw::kCmdGoHome && c.limits.time_limit_s == 120.0f && c.limits.speed_cap_mps == 0.1f, "its kind and limits");

@@ -304,6 +304,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         home_.reset(new HomeService(parts.home.cfg, &fix_slot_));
         floor_feed_->set_home(home_.get());
         map_->set_observer(home_.get());
+        if (explore_) home_->set_sighting_sink([e = explore_.get()](const HomeSighting& s) { e->on_home_sighting(s); });  // (both on rs-map: go home's sightings)
       }
       if (mc.tof.enabled) tof_ring_.reset(new SpscRing<TofFrame>(64));
     }

@@ -346,6 +346,13 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->explore_cfg.offer_max = std::stoi(conf.at("slam_offer_max"));
   o->explore_cfg.gain_range_m = std::stod(conf.at("slam_gain_range_mm")) / 1000.0;
   o->explore_cfg.rank_gain_weight = std::stod(conf.at("slam_gain_weight_permille")) / 1000.0;
+  // Go home (rover-bot#149)
+  o->explore_cfg.return_home = conf.at("slam_explore_return_home") == "1";
+  o->explore_cfg.return_home_s = std::stod(conf.at("slam_home_return_s"));
+  o->explore_cfg.home_stage_m = std::stod(conf.at("slam_home_stage_mm")) / 1000.0;
+  o->explore_cfg.home_near_m = std::stod(conf.at("slam_home_near_mm")) / 1000.0;
+  o->explore_cfg.home_search_pivots = std::stoi(conf.at("slam_home_search_pivots"));
+  o->explore_cfg.home_search_s = std::stod(conf.at("slam_home_search_s"));
   std::uint32_t all_us = 0;
   to_us(conf.at("slam_imu_hz").c_str(), &all_us);
   o->grv_us = o->gyro_us = o->accel_us = all_us;
