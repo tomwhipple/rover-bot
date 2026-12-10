@@ -1652,6 +1652,20 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (near) {
         // Never onto floor no frame has certified clear: the front may go to the certified point less the rest gap and the run-on; before any
         // frame of this leg has certified anything, none: it stands still up to certify_wait_s and then ends (no grace, no creep, no wheels-alone leg).
+        // The sensor certifies too (docs/2026-12-09-tof-slam-side.md): the corridor's columns that saw the floor where it should be, or the
+        // obstacle's face, up to its range, from where the body's front was when the frame was made. It reaches beyond the camera's trust_m.
+        if (cfg_.tof_range && have_tof_ && !tof_.drop && tof_usable(cfg_.tof, tof_, since(now, tof_rx_))) {
+          const double to = tof_.obstacle ? tof_.range_m : tof_.clear_to_m;
+          if (to > 0) {
+            const std::int64_t tage = now - tof_.t_ns;
+            const double a_t = (tof_.t_ns > 0 && tage >= 0 && tage < 1000000000) ? along_hist_.at(tof_.t_ns) : along;
+            const double cs = a_t + cfg_.camera.body_front_m + (cfg_.tof.sensor_ahead_m - cfg_.tof.body_front_m) + to;
+            if (!mem_.have_clear || cs > mem_.clear_s) {
+              mem_.have_clear = true;
+              mem_.clear_s = cs;
+            }
+          }
+        }
         const double left = mem_.clear_left(front_s);
         // (a remembered foot is the stop rule's: the floor up to it was what the frames that saw it followed)
         if (!mem_.foot && !mem_.have_clear && since(now, drive_t0_) < cfg_.camera.certify_wait_s) {
@@ -1708,11 +1722,12 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         else note("explore: time-of-flight range %.0f cm: stopped, backing off and marking it", tof_.range_m * 100.0);
         range_backoff_ = true;
         range_from_tof_ = true;
-        mark_range();
+        mark_range(0.0);
         range_from_tof_ = false;
         tof_count_ = 0;
         phase_ = Phase::kBackoff;
         t_phase_ = now;
+        hold_until_ = cfg_.camera.near_approach ? now + static_cast<std::int64_t>(cfg_.camera.hold_s * 1e9) : 0;  // rest where the run-on takes it
         set_cmd(0, 0, 0);
         return;
       }
