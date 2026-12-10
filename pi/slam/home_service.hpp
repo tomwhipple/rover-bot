@@ -164,6 +164,7 @@ class HomeService : public MapObserver, public HomePicture, public RunExtras {
     }
     if (slot_ != nullptr && cfg_.fix.act) slot_->post(f);
     fixer_.on_applied();
+    if (applied_sink_ && cfg_.fix.act) applied_sink_();
     snapshot();
     std::fprintf(stderr, "roverslam: home fix: the map frame moved by (%.3f, %.3f) m, the pose %.3f m, turn %.1f deg%s (%d finds agree, sigma %.3f m, gate %.2f m); the map is not redrawn\n", dxm, dym,
                  asked_row_.err_m, asked_.turn * 180.0 / 3.14159265358979323846, asked_row_.heading ? "" : " (position only)", asked_row_.n_finds, asked_row_.sigma_m, asked_row_.gate_m);
@@ -173,6 +174,10 @@ class HomeService : public MapObserver, public HomePicture, public RunExtras {
 
   // Go home (rover-bot#149): told, on rs-map, each time the finds agree on where the triangle is (before the fix's gate).
   void set_sighting_sink(std::function<void(const HomeSighting&)> sink) { fixer_.set_sighting_sink(std::move(sink)); }
+
+  // Told, on rs-map, each time a fix was applied to the map frame (the pose is then measured against the triangle: a continued map's
+  // "unverified" ends, rover-bot#46). Not told in watch mode (nothing is applied).
+  void set_applied_sink(std::function<void()> sink) { applied_sink_ = std::move(sink); }
 
   // ---- the run's files and counters (rs-map; RunExtras) ----
   HomeKv extras_begin(const std::string& dir) override {
@@ -360,6 +365,7 @@ class HomeService : public MapObserver, public HomePicture, public RunExtras {
   HomePoseIn last_pose_;
   HomeShift asked_;
   HomeFixRow asked_row_;
+  std::function<void()> applied_sink_;
   std::FILE* finds_f_ = nullptr;
   std::FILE* fixes_f_ = nullptr;
   Totals run_start_;

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "home_fix_replay.hpp"
+#include "home_service.hpp"
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
 #include "tj_decoder.hpp"
 #endif
@@ -384,7 +385,24 @@ void real_clip(GreyDecoder* dec) {
 
 }  // namespace
 
+// The service tells the explore service when a fix was applied (a continued map's "unverified" ends then), and only when one acts.
+void applied_sink() {
+  for (const bool act : {true, false}) {
+    HomeServiceConfig cfg;
+    cfg.fix.act = act;
+    FixSlot slot;
+    HomeService svc(cfg, &slot);
+    int told = 0;
+    svc.set_applied_sink([&told]() { ++told; });
+    FrameOrigin total;
+    total.on = true;
+    svc.on_frame_shifted(total);
+    check(told == (act ? 1 : 0), act ? "an applied fix tells the sink" : "watch mode applies nothing: the sink is not told", told, act ? 1 : 0);
+  }
+}
+
 int main() {
+  applied_sink();
   gate_formula();
   accepted_and_applied();
   not_enough_or_blurred();
