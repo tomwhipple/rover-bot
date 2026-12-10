@@ -984,7 +984,36 @@ void near_rule_tests() {
     ApproachMemory b;
     b.observe(c, foot_frame(0.55, true), 0.3);
     b.observe(c, foot_frame(0.55, true), 0.3);
-    check(b.foot && std::fabs(b.foot_gap(0.3)) < 1e-9, "memory: a bottom-row foot with nothing remembered is a stop where the body stands", b.foot_gap(0.3), 0);
+    // (2026-12-10, the first real run) A bound is not a place: with no floor certified on the leg the body is not "at" it. It is no foot and
+    // certifies nothing, so the leg's own rule (no certificate: stand, then end the leg) deals with it, and no stop is made at 0.00 m.
+    check(!b.foot && !b.have_clear, "memory: a bottom-row foot with nothing certified is not a foot (a bound is no place) and certifies nothing");
+    // Held for bound_frames frames in a row (a wall or a cable in the blind strip, not the bottom row's flicker) it is the body's stop, as before.
+    ApproachMemory w;
+    for (int i = 0; i < c.bound_frames - 1; ++i) w.observe(c, foot_frame(0.55, true), 0.3);
+    check(!w.foot, "memory: a bottom-row foot with nothing certified, for fewer than bound_frames frames, is no stop");
+    w.observe(c, foot_frame(0.55, true), 0.3);
+    check(w.foot && std::fabs(w.foot_gap(0.3)) < 1e-9, "memory: held for bound_frames frames in a row it is a stop where the body stands", w.foot_gap(0.3), 0);
+    // Blocked across the corridor with floor certified out to 1.03 from the front's place: a bound inside it contradicts what was certified: stop.
+    ApproachMemory k;
+    k.observe(c, clear_frame(1.5), 0.0);  // certified to 1.03
+    k.observe(c, foot_frame(0.55, true), 0.3);
+    k.observe(c, foot_frame(0.55, true), 0.3);
+    check(k.foot && std::fabs(k.foot_gap(0.3)) < 1e-9, "memory: a bottom-row foot inside certified floor is a stop where the body stands (something new)", k.foot_gap(0.3), 0);
+    // Some clear bands beside it in the corridor: an object narrower than the corridor at the picture's bottom, not a place; the clear bands'
+    // floor is certified as far as they were followed, and the leg goes on (open carpet with a chair's caster at the picture's corner).
+    ApproachMemory p;
+    CameraRangeIn part = foot_frame(0.57, true);
+    part.bands_clear = 6;
+    part.clear_to_m = 2.2;
+    p.observe(c, part, 0.0);
+    p.observe(c, part, 0.0);
+    check(!p.foot && p.have_clear && std::fabs(p.clear_left(0.0) - 1.03) < 1e-9, "memory: a bottom-row foot with clear bands beside it is no stop and certifies the clear bands' floor", p.clear_left(0.0), 1.03);
+    // A true foot ahead of that floor still stops at the rest gap (seen at 0.9 m, the body comes to 0.08 from it), and the foot's gap counts from the front.
+    p.observe(c, foot_frame(0.90), 0.05);
+    p.observe(c, foot_frame(0.90), 0.05);
+    check(p.foot && std::fabs(p.foot_gap(0.05) - 0.93) < 1e-9, "memory: a true foot ahead is remembered at its place after such frames", p.foot_gap(0.05), 0.93);
+    check(p.foot_gap(p.foot_s - near_trigger_m(c, 0.2)) <= near_trigger_m(c, 0.2) + 1e-9 && p.foot_gap(p.foot_s - near_trigger_m(c, 0.2) - 0.02) > near_trigger_m(c, 0.2),
+          "memory: and the leg stops at the rest gap plus the run-on from it, not before");
     ApproachMemory f;
     f.observe(c, foot_frame(0.95), 0.0);
     f.observe(c, foot_frame(0.95), 0.0);  // 0.98

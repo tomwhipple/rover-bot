@@ -240,6 +240,54 @@ What it says, and what it does not:
 - False free is unchanged (6.7 to 6.9 %). It was not made worse by driving closer.
 - The twin cannot show the real objects (chair legs, boxes, a tub); that is the replay's and the floor's.
 
+## The first real run, 2026-12-10
+
+`slam_camera_stop = near` from the home marker (recording `20261210-175939`): three legs, each ended at once by a camera stop at 0.00 m ("nearest floor end
+-0.04 m", "-0.03 m": negative), then "open floor the camera could not certify: 2 frontiers looked at and given up". It never left home.
+
+**Cause** (suspect 2 of the brief; not the tape, which is not in these frames). `ApproachMemory::observe` took a foot on the picture's bottom row
+(`at_bottom`: "at or inside the blind strip", a bound and not a place) seen by two frames in a row as a foot AT THE BODY (`foot_s = front_s`) whenever nothing
+was remembered, which is every leg's start. The bottom row is not reliable at the rover's own feet: at the leg-2 start (+29.4 s, heading +37 deg) the frames
+at 201.31 to 202.0 s boot time (`camera-stop01.jpg`, open carpet and the chair's caster at the lower left) have 9 to 12 bottom-row feet at x = 0.57 to 0.59 m
+beside bands clear out to 2.2 m; the stop was born at 201.578 s with range 0.57 m, bearing +3 deg, rover at (0.00, -0.03), pan 0, and the gap to the body's front was
+0.000. At +19.2 s (heading +132 deg, `camera-stop03.jpg`) a dark cable crosses the whole bottom of the picture: 21 bands at row 0, no clear band, born at 190.913 s,
+range 0.55 m, bearing -8 deg. The stops' negative "floor end" is that placement (the foot is put at the body, the lens is 0.03 m ahead of the front).
+The chair leg stop (leg 2 in the report, `nofloor`) is right and unchanged.
+
+The same replay of yesterday's seven recordings (corridor 0.10 m, the stop judged as the explorer does) shows the pattern everywhere: stops at
+less than the body's front into a leg that had not moved (the rule `near` would have made; yesterday's runs were `far`): 24 of 34 stops.
+
+**Fix** (`camera_stop.hpp`, `ApproachMemory::observe`). A bound is a stop only where it contradicts floor a frame certified on this leg (the bound is inside the
+certified span): the body is at it there. (1) With clear bands in the same corridor it is an object narrower than the corridor beside floor that was followed:
+it is no foot, and those bands certify their floor as far as they were followed (a clear gap is taken). (2) Blocked across the whole corridor with nothing
+certified out to it, it is a stop only when it holds for `bound_frames` (3) frames in a row (a wall or cable in the blind strip marks and ends the leg as
+before); fewer is no foot and certifies nothing, and the leg's own rule applies (stand `certify_wait_s`, then end it as a blind leg: nothing is ever
+driven onto floor no frame confirmed). A foot with a place (not on the bottom row) is as before, so the rest gap holds. The foot's place is never inside the body at
+birth otherwise: a non-bottom foot is at least 0.55 m from the lens (the blind strip), so no further "inside the footprint" rule was needed.
+
+**Before and after, the stop rule over the recordings' own frames** (a scratch harness, not committed: `tools/camera_stops_run.sh` for the layer's frames, then each leg's frames from the trace's drive phases fed to `ApproachMemory`; per leg, frames from the leg's start, memory reset):
+
+| recording | stops before | after | of which "foot at the body on a leg that had not moved" before / after |
+|---|---|---|---|
+| 20261210-175939 (today) | 1 (leg 1 of 3 only reproduced; see below) | 0 | 1 / 0 |
+| 20261209-233118 | 1 | 1 | 0 / 0 |
+| 20261209-234020 | 7 | 2 | 6 / 0 |
+| 20261210-001129 | 4 | 2 | 3 / 1 (held 3 frames) |
+| 20261210-001645 | 7 | 4 | 5 / 2 (held 3 frames) |
+| 20261210-002726 | 5 | 0 | 5 / 0 |
+| 20261210-003452 | 1 | 1 | 1 / 1 (2.3 cm in, held 3 frames) |
+| 20261210-004214 | 9 | 6 | 4 / 1 (held 3 frames) |
+
+All 10 stops that came after the rover had moved are kept; one is added (`234020` leg 28, a true foot, gap 0.14 m). (With `bound_frames` 4 instead of 3 only
+2 unmoved stops remain, but the twin's home-staging test, a real wall in the blind strip, then loses its stop and ends "no leg could be driven".)
+
+**Not established.** The replay's layer statuses differ from the live ones by a frame here and there (the +19.2 s leg's second frame is "model does not describe the
+floor" in the replay and "used" live), so that stop is not reproduced by the harness; its frames (190.913 and 191.047 s) show the whole-width bottom foot above.
+Why the bottom row reads as foot across half the picture on carpet is the camera layer's and is not touched here. A whole-corridor bottom foot that
+does not hold 3 frames ends the leg as a blind leg (no cells marked); one that does still stops at the body: the cable of `camera-stop03.jpg`, if its frames
+hold (a real thing across the whole bottom of the picture), may still stop that leg, at 0.00 m. The camera cannot tell it from a flicker except by persistence.
+A gap narrower than the body between bottom-row feet is not looked for. The 3 is chosen from these recordings and the twin's wall, not measured on the floor.
+
 ## What I could not establish
 
 - The foot's real error across the blind strip (only the lens model and the flat +-0.10 m are tested): so the real rest gap, and how often it touches, is
