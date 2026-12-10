@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 
 #include "../vision/recording.hpp"
@@ -51,6 +52,7 @@ int main(int argc, char** argv) {
   bool first = true;
   std::int64_t t0 = 0;
   std::uint64_t frames = 0, events = 0;
+  std::int64_t first_frame_ns = 0, last_frame_ns = 0;
   while (rd.next(it)) {
     if (first) {
       t0 = it.boot_ns;
@@ -61,6 +63,8 @@ int main(int argc, char** argv) {
     if (it.is_frame) {
       if (t < start) continue;
       wr.frame(it.data, it.size, it.boot_ns, it.arrival_ns);
+      if (frames == 0) first_frame_ns = it.boot_ns;
+      last_frame_ns = it.boot_ns;
       ++frames;
     } else {
       if (t < start - preroll) continue;
@@ -71,6 +75,25 @@ int main(int argc, char** argv) {
   wr.meta("frames_in_cut", std::to_string(frames));
   wr.meta("events_in_cut", std::to_string(events));
   wr.close();
+  // A recording of an exploring run has the filter's pose for every frame in odom.csv (first column t_ns, the frame's boot time): the rows of the
+  // copied frames go with the cut (the home marker's tests read them: pi/slam/home_marker_replay.hpp).
+  if (frames > 0) {
+    std::ifstream in(std::string(argv[1]) + "/odom.csv");
+    if (in) {
+      std::ofstream out(std::string(argv[4]) + "/odom.csv");
+      std::string line;
+      std::uint64_t rows = 0;
+      if (std::getline(in, line)) out << line << '\n';
+      while (std::getline(in, line)) {
+        const long long t = std::strtoll(line.c_str(), nullptr, 10);
+        if (t >= first_frame_ns && t <= last_frame_ns) {
+          out << line << '\n';
+          ++rows;
+        }
+      }
+      std::printf("slam-cut: %llu odom.csv rows\n", static_cast<unsigned long long>(rows));
+    }
+  }
   std::printf("slam-cut: %llu frames, %llu events to %s\n", static_cast<unsigned long long>(frames), static_cast<unsigned long long>(events),
               argv[4]);
   return 0;
