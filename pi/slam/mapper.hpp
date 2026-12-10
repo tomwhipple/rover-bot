@@ -77,6 +77,7 @@
 #include <memory>
 
 #include "camera_range.hpp"
+#include "camera_view.hpp"
 #include "floor_layer.hpp"
 #include "off_limits.hpp"
 #include "odometry.hpp"
@@ -457,6 +458,9 @@ class Mapper {
   const FloorLayer* floor() const { return floor_.get(); }
   // What the camera said straight ahead of the body at the last frame dealt with (camera_range.hpp; seq 0 until there is one).
   const CameraRangeIn& camera_range() const { return cam_range_; }
+  // What the same frame said band by band, for the console's overlay (camera_view.hpp): kept for each frame only when asked (slam_camera_view).
+  void set_camera_view(bool on) { cam_view_on_ = on; }
+  const CameraViewBands& camera_view() const { return cam_view_; }
   // The sonar's own grid (the published one is the fusion of it with the camera's): the same grid when the camera is off.
   const TileGrid& sonar_grid() const { return sonar_ ? *sonar_ : grid_; }
   void set_floor_observer(FloorObserver* o) { floor_observer_ = o; }
@@ -1242,11 +1246,17 @@ class Mapper {
     r.t_ns = t;
     r.pan_rad = c.pan_rad;
     r.status = floor_->last_status();
-    if (floor_->last_has_columns() && std::strcmp(r.status, "used") == 0) {
-      const FloorGeometry& g = floor_->geometry();
-      BandPoint pts[kFloorBands];
-      camera_band_points(floor_->last_columns(), g, g.cam, pts);
-      const double rel = (g.cam.mounted() ? g.cam.config().mount.gain : 1.0) * c.pan_rad;
+    const bool have_cols = floor_->last_has_columns();
+    const bool used = have_cols && std::strcmp(r.status, "used") == 0;
+    const FloorGeometry& g = floor_->geometry();
+    const double rel = (g.cam.mounted() ? g.cam.config().mount.gain : 1.0) * c.pan_rad;
+    BandPoint pts[kFloorBands];
+    if (have_cols && (used || cam_view_on_)) camera_band_points(floor_->last_columns(), g, g.cam, pts);  // (the view's one use of the range layer's points)
+    if (cam_view_on_) {
+      camera_view_bands(have_cols ? &floor_->last_columns() : nullptr, pts, g, rel, c.pan_rad, cfg_.floor.corridor_half_m, used, r.status, r.seq, t,
+                        floor_->model().size(), floor_->last_gain256(), &cam_view_);
+    }
+    if (used) {
       const CorridorRange cr = corridor_range(pts, floor_->last_columns().bands, rel, 0.0, cfg_.floor.corridor_half_m);
       r.answered = cr.bands_foot + cr.bands_clear > 0;
       r.foot = cr.foot;
@@ -1336,6 +1346,8 @@ class Mapper {
   std::unique_ptr<FloorPend[]> fp_;
   FloorObserver* floor_observer_ = nullptr;
   CameraRangeIn cam_range_;
+  CameraViewBands cam_view_;   // the same frame, band by band (set_camera_view)
+  bool cam_view_on_ = false;
   std::size_t fp_head_ = 0, fp_n_ = 0;
   std::unique_ptr<TofLayer> tof_;
   std::unique_ptr<TofPend[]> tp_;

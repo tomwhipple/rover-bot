@@ -192,6 +192,8 @@ class ExploreService : private ExploreSink {
 
   // The last run's Explorer (null when there was none), once the map thread has ended.
   const Explorer* explorer() const { return ex_.get(); }
+  // What the camera stop rule of the run that is on is acting on (camera_stop.hpp), for the camera view; null with no run.
+  const CameraStopNote* camera_note() const { return running_ && ex_ ? &ex_->camera_note() : nullptr; }
   std::uint64_t out_dropped() const { return out_.dropped(); }
   // The status as it stands (the map thread, or after it has ended): for the tests.
   const map_wire::StatusOut& status() const { return status_; }

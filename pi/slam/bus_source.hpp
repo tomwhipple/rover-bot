@@ -66,6 +66,8 @@ class ZenohBus {
       }
       if (publish_map) {
         map_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, robo::bus::TOPIC_MAP_TILES));
+        // What the camera believes it sees, for the console's overlay (camera_view.hpp): reliable, dropped on congestion.
+        camera_view_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, robo::bus::TOPIC_MAP_CAMERA_VIEW));
         // The callback runs on zenoh's thread: it only keeps a handle on the query (the answer is made on the bus
         // thread, which owns the map's mirror). A query's replies are sent from any thread until its last handle is dropped.
         map_query_.emplace(session_->declare_queryable(
@@ -145,6 +147,9 @@ class ZenohBus {
     return err == 0;
   }
 
+  // One CameraView (already serialised) on robot/<id>/map/camera_view. From the bus thread only.
+  bool put_camera_view(const unsigned char* data, std::size_t len) { return put_on(camera_view_pub_, data, len); }
+
   // One MapStations on robot/<id>/map/stations, one Keyframe on robot/<id>/map/keyframe. From the bus thread only.
   bool put_stations(const unsigned char* data, std::size_t len) { return put_on(stations_pub_, data, len); }
   bool put_keyframe(const unsigned char* data, std::size_t len) { return put_on(keyframe_pub_, data, len); }
@@ -180,6 +185,7 @@ class ZenohBus {
     }
     pose_pub_.reset();
     map_pub_.reset();
+    camera_view_pub_.reset();
     ctl_pub_.reset();
     intent_pub_.reset();
     home_pub_.reset();
@@ -197,6 +203,7 @@ class ZenohBus {
     pub->put(zenoh::Bytes(std::string_view(reinterpret_cast<const char*>(data), len)), zenoh::Publisher::PutOptions::create_default(), &err);
     return err == 0;
   }
+  std::optional<zenoh::Publisher> camera_view_pub_;
   std::optional<zenoh::Publisher> stations_pub_;
   std::optional<zenoh::Publisher> keyframe_pub_;
   std::optional<zenoh::Publisher> status_pub_;

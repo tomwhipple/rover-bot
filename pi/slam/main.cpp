@@ -107,6 +107,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   // slam_body_front_mm; --camera-stop, --rest-gap, --body-half, --body-margin, --body-front override them.
   bool near_stop = true;
   int rest_gap_mm = 80, body_half_mm = 83, body_margin_mm = 17, body_front_mm = 100;
+  int camera_view_hz = 4;  // slam_camera_view (off: 0) and slam_camera_view_hz: the console's overlay (camera_view.hpp)
   // The home marker (docs/2026-12-09-home-fix.md): slam_home_marker / --home-marker (off, watch or fix: whether a NEW map's origin is the yellow
   // triangle, and whether its fixes are applied), and the fix's numbers (slam_home_*). home_fix is the mode this run resolved to.
   std::string home_setting = "auto", home_flag, home_fix = "off";
@@ -332,6 +333,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->body_half_mm = std::stoi(conf.at("slam_body_half_mm"));
   o->body_margin_mm = std::stoi(conf.at("slam_body_margin_mm"));
   o->body_front_mm = std::stoi(conf.at("slam_body_front_mm"));
+  o->camera_view_hz = conf.at("slam_camera_view") == "off" ? 0 : std::stoi(conf.at("slam_camera_view_hz"));
   o->home_setting = conf.at("slam_home_marker");
   o->home_rate_dhz = std::stoi(conf.at("slam_home_rate_decihz"));
   o->home_finds = std::stoi(conf.at("slam_home_finds"));
@@ -790,6 +792,7 @@ int main(int argc, char** argv) {
   parts.map.publish = map_on;
   parts.map.config = map_config_from(parts.core);
   parts.map.config.tof.enabled = o.tof && map_on;
+  parts.map.camera_view_hz = map_on ? o.camera_view_hz : 0;  // (the layer must be on for it to have anything to say: slam_app.hpp)
 
   // The explore service (explore_service.hpp): there whenever there is the bus (it is a controller) and the map (it plans on it), and
   // idle until the console asks for a run (MapCommand). --explore starts a run at once, as it always did.
@@ -1273,6 +1276,7 @@ int main(int argc, char** argv) {
       }
       pose.set_origin(origin, have_loaded);
       if (map_on) pose.set_shared_frame(slam.shared_frame());  // the same origin to begin with; a correction changes it
+      CameraViewPublisher cam_view_pub;  // (the rover's camera is "mast" in Info.cameras)
       std::unique_ptr<StationPublisher> stn_pub;
       if (keep_on && slam.keep_msgs() != nullptr) {
         CameraMsg cam;
@@ -1345,10 +1349,20 @@ int main(int argc, char** argv) {
           pose.drain([&](FrameResult* r) { return slam.pop_pose(r); },
                      [&](const unsigned char* d, std::size_t n) { return bus.put_pose(d, n); }, synced);
         }
+        if (slam.camera_view_ring() != nullptr) {  // what the camera believes it sees (camera_view_publisher.hpp)
+          cam_view_pub.drain(slam.camera_view_ring(), [&](const unsigned char* d, std::size_t n) { return bus.put_camera_view(d, n); }, synced);
+        }
         if (stopping) break;
         sleep_for_ns(5000000);
       }
       pose_stats = pose.stats();
+      if (cam_view_pub.stats().published > 0) {
+        const CameraViewStats& cv = cam_view_pub.stats();
+        std::fprintf(stderr, "roverslam: camera view: %llu messages, %llu bytes each on average (largest %llu), encoded in %.1f us on average, %llu skipped\n",
+                     static_cast<unsigned long long>(cv.published), static_cast<unsigned long long>(cv.bytes_sum / cv.published),
+                     static_cast<unsigned long long>(cv.bytes_max), static_cast<double>(cv.encode_ns_sum) / 1e3 / static_cast<double>(cv.published),
+                     static_cast<unsigned long long>(cv.skipped));
+      }
       if (stn_pub) {
         stn_pub_stats = stn_pub->stats();
         stn_pub_ran = true;

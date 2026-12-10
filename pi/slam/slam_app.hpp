@@ -33,6 +33,7 @@
 
 #include "../imu/bno08x.hpp"
 #include "boot_clock.hpp"
+#include "camera_view_publisher.hpp"
 #include "explore_service.hpp"
 #include "floor_feed.hpp"
 #include "frame_source.hpp"
@@ -231,6 +232,8 @@ struct MapParts {
   // shares it). Null: no camera floor, whatever config.floor says.
   GreyDecoder* floor_decoder = nullptr;
   std::size_t floor_ring = 4;  // frames waiting for rs-map
+  // The camera view (camera_view.hpp): messages a second for the console's overlay, 0 = none (slam_camera_view = off). Needs the camera's floor.
+  double camera_view_hz = 0;
 };
 
 // The stations, their keyframes and the saved map (station.hpp, station_keeper.hpp). Needs the map.
@@ -302,6 +305,11 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (mc.floor.enabled || home_on) {  // (the home marker's frames travel in the floor's ring and are decoded once with it)
         floor_ring_.reset(new SpscRing<FloorJpegSlot>(parts.map.floor_ring));
         floor_feed_.reset(new FloorFeed(map_->mapper_for_feed(), parts.map.floor_decoder, mc.floor.period_s));
+      }
+      if (mc.floor.enabled && parts.map.camera_view_hz > 0) {  // what the camera believes, for the console (camera_view.hpp): rs-map fills, the bus thread sends
+        camview_ring_.reset(new SpscRing<CameraViewMsg>(4));
+        camview_feed_.reset(new CameraViewFeed(camview_ring_.get(), parts.map.camera_view_hz));
+        map_->mapper_for_feed()->set_camera_view(true);
       }
       if (home_on) {
         home_.reset(new HomeService(parts.home.cfg, &fix_slot_));
@@ -483,6 +491,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return true;
   }
   std::uint64_t poses_dropped() const { return pose_rows_.dropped(); }
+  // The camera view's messages for the bus thread's CameraViewPublisher (one consumer: that thread), or null (slam_camera_view = off, no camera floor).
+  SpscRing<CameraViewMsg>* camera_view_ring() { return camview_ring_.get(); }
   // The map's batches of changed tiles, for the bus thread's MapPublisher (one consumer: that thread), or null
   // when the run has no map. Only batches the mapper made with Parts::map.publish.
   SpscRing<MapTileMsg>* map_tiles() { return map_ ? &map_->tiles() : nullptr; }
@@ -1014,6 +1024,11 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         }
       }
       if (explore_ && !done) any = explore_->step(boot_ns(), map_->mapper().grid()) || any;
+      if (camview_feed_ && map_->mapper().floor() != nullptr) {  // after the explorer, so a stop decision of this pass goes out with its frame
+        const Mapper& mp = map_->mapper();
+        camview_feed_->step(boot_ns(), mp.camera_view(), mp.floor()->geometry(), parts_.explore.config.camera, mp.floor()->config().corridor_half_m,
+                            &mp.camera_range(), explore_ ? explore_->camera_note() : nullptr);
+      }
       if (explore_ && keeper_) {  // the floors it has learned go into the next saved revision
         float f[4];
         if (explore_->floors(f)) keeper_->set_floors(f);
@@ -1072,6 +1087,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::atomic<bool> producers_done_{false};
   std::atomic<bool> core_done_{false};
   std::unique_ptr<MapWorker> map_;
+  std::unique_ptr<SpscRing<CameraViewMsg>> camview_ring_;  // rs-map -> the bus thread: what the camera believes (null: off)
+  std::unique_ptr<CameraViewFeed> camview_feed_;
   std::unique_ptr<SpscRing<FloorJpegSlot>> floor_ring_;  // frame thread -> rs-map (null: no camera floor)
   std::unique_ptr<FloorFeed> floor_feed_;                // due() on the frame thread, the rest on rs-map
   bool floor_on_ = false;                                // the camera's floor is on (the ring may also carry the home marker's frames alone)
