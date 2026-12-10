@@ -668,6 +668,7 @@ class RunRecorder : public RunObserver {
     put("range_sensor", e.range_sensor);
     put("range_stops_camera", std::to_string(e.range_stops_camera));
     put("camera_blind_legs", std::to_string(e.camera_blind_legs));
+    put("camera_nofloor_stops", std::to_string(e.camera_nofloor_stops));
     put("stopped_boot_ns", std::to_string(e.boot_ns));
     put("state", "ended");
     run_dirs::write_run_file(run_dir_, lines_);

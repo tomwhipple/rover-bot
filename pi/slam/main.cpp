@@ -103,6 +103,10 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   bool range_none = false;  // no range sensor, the camera is the explorer's (rover-bot#123): resolved by rover_conf::range_sensor_is_none() once the arguments are read
   std::string range_setting = "auto", range_flag;  // slam_range_sensor, and what --range-sensor said ("" = not given)
   std::string range_why;                           // which of them decided, for the start-up line
+  // The close approach and the body (docs/2026-12-09-close-approach.md): slam_camera_stop, slam_rest_gap_mm, slam_body_half_mm, slam_body_margin_mm,
+  // slam_body_front_mm; --camera-stop, --rest-gap, --body-half, --body-margin, --body-front override them.
+  bool near_stop = true;
+  int rest_gap_mm = 80, body_half_mm = 83, body_margin_mm = 17, body_front_mm = 100;
   std::string map_id;       // the map's id on the bus (default map-YYYYMMDD-HHMMSS, UTC, at start)
   double map_full_s = 60;   // a full map on the bus this often
   std::string map_dump;     // at the end, write the map's tiles to this directory (slam-replay --map's files)
@@ -221,6 +225,11 @@ const char* const kUsage =
     "  --explore-time S    the run's time limit (default 600)\n"
     "  --explore-path M    the run's distance limit, metres of path (default 40)\n"
     "  --explore-speed V   the cruise speed, m/s (default 0.15; the creep is 0.06)\n"
+    "  --camera-stop near|far  camera range only: near drives on floor certified earlier up to --rest-gap from the nearest remembered foot (default\n"
+    "                      slam_camera_stop); far is the old stop, 0.62 m from the lens plus the run-on (docs/2026-12-09-close-approach.md)\n"
+    "  --rest-gap MM       where the rover rests from the object, 0 to 100 (default slam_rest_gap_mm 80; over 100 is refused: the owner's limit)\n"
+    "  --body-half MM, --body-margin MM, --body-front MM   the body's widest half-width, the margin kept beside it, its front ahead of the axle\n"
+    "                      (defaults slam_body_half_mm 83, slam_body_margin_mm 17, slam_body_front_mm 100; the twin's chassis is 100)\n"
     "  --explore-leg M     the longest leg, metres (default 1.0)\n"
     "  --explore-fwd-look N  camera range only: up to N forward looks (no sweep of the head) in a row after a leg driven to its end\n"
     "                      with the camera vouching (default 0: always sweep; see docs/2026-12-08-camera-explore-rate.md)\n"
@@ -299,6 +308,11 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->keyframe_host = conf.at("slam_keyframe_host");
   o->continue_map = conf.at("slam_map_start") == "continue";
   o->range_setting = conf.at("slam_range_sensor");
+  o->near_stop = conf.at("slam_camera_stop") != "far";
+  o->rest_gap_mm = std::stoi(conf.at("slam_rest_gap_mm"));
+  o->body_half_mm = std::stoi(conf.at("slam_body_half_mm"));
+  o->body_margin_mm = std::stoi(conf.at("slam_body_margin_mm"));
+  o->body_front_mm = std::stoi(conf.at("slam_body_front_mm"));
   if (!read_off_limits(conf.at("slam_off_limits").c_str(), "slam_off_limits", o)) return false;
   std::uint32_t all_us = 0;
   to_us(conf.at("slam_imu_hz").c_str(), &all_us);
@@ -332,6 +346,20 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       const char* v = val();
       if (v == nullptr || (std::string_view(v) != "sonar" && std::string_view(v) != "none")) return false;
       o->range_flag = v;
+    } else if (a == "--camera-stop") {
+      const char* v = val();
+      if (v == nullptr || (std::string_view(v) != "near" && std::string_view(v) != "far")) return false;
+      o->near_stop = std::string_view(v) == "near";
+    } else if (a == "--rest-gap" || a == "--body-half" || a == "--body-margin" || a == "--body-front") {
+      const char* v = val();
+      double d;
+      if (v == nullptr || !to_double(v, &d) || d < 0 || d > 300) return false;
+      int* dst = &o->rest_gap_mm;
+      if (a == "--body-half") dst = &o->body_half_mm;
+      else if (a == "--body-margin") dst = &o->body_margin_mm;
+      else if (a == "--body-front") dst = &o->body_front_mm;
+      else if (d > rover::slam::kMaxRestGapM * 1000.0) return false;  // the owner's limit: at rest no more than 10 cm from the object
+      *dst = static_cast<int>(d);
     } else if (a == "--new-map") {
       o->continue_map = false;
     } else if (a == "--continue-map") {
@@ -707,6 +735,27 @@ int main(int argc, char** argv) {
     parts.explore.config = o.explore_cfg;
     parts.explore.config.track_m = parts.core.odom.track_m;
     parts.explore.config.camera_range = o.range_none;  // the camera is the range sensor (camera_stop.hpp)
+    if (o.range_none) {
+      // The close approach and the body (docs/2026-12-09-close-approach.md): ONE half-width and margin for the planner's clearance and the stop's
+      // corridor (the mapper's FloorConfig::corridor_half_m, set below); the sonar's explorer keeps the planner's own 0.10 + 0.08.
+      CameraStopConfig& cs = parts.explore.config.camera;
+      cs.near_approach = o.near_stop;
+      cs.rest_gap_m = o.rest_gap_mm / 1000.0;
+      cs.body_front_m = o.body_front_mm / 1000.0;
+      cs.lens_ahead_m = std::stod(conf.at("slam_cam_ahead_mm")) / 1000.0;
+      if (!rest_gap_valid(cs.rest_gap_m)) {
+        std::fprintf(stderr, "roverslam: the rest gap %d mm is over the owner's limit of 100 mm: refused\n", o.rest_gap_mm);
+        return 2;
+      }
+      PlanParams& pp = parts.explore.config.plan;
+      pp.body_radius_m = o.body_half_mm / 1000.0;
+      pp.margin_m = o.body_margin_mm / 1000.0;
+      pp.unknown_near_m = pp.body_radius_m;  // the body's footprint (was the nominal 0.10)
+      std::fprintf(stderr,
+                   "roverslam: camera stop: %s; rest gap %d mm, body half-width %d mm + margin %d mm (planner clearance and stop corridor %d mm), "
+                   "front %d mm ahead of the axle\n",
+                   o.near_stop ? "near" : "far", o.rest_gap_mm, o.body_half_mm, o.body_margin_mm, o.body_half_mm + o.body_margin_mm, o.body_front_mm);
+    }
     // The revisit rule needs the pose fixes to be applied: a trip back to look at known keyframes is made only when a match can correct the pose.
     if (o.pose_fix == "on" && o.corrections && parts.explore.config.revisit_tries == 0) parts.explore.config.revisit_tries = 2;
     // A station's sweep settles frontier cells within look_r_m of it: the sonar's sweep sees to the walls, the camera's confirms floor to 0.75 m
@@ -979,6 +1028,8 @@ int main(int argc, char** argv) {
     fc.period_s = 0.1;
     fc.far_confirm_m = 0.75;
     fc.declare_strip = true;
+    // The stop's corridor: the body's width plus the margin (the same setting as the planner's clearance); the far stop keeps its 0.16 m.
+    if (o.near_stop) fc.corridor_half_m = (o.body_half_mm + o.body_margin_mm) / 1000.0;
     parts.map.floor_ring = 8;
   }
   std::string keyframe_host = o.keyframe_host.empty() ? hostname() + ".local" : o.keyframe_host;

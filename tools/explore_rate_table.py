@@ -24,7 +24,9 @@ def rows(d):
             end = str(r["explorer"]["reason"])
         out.append(dict(seed=r.get("seed"), end=end[:46], sim=r.get("sim_total", 0), cov=100 * cov, path=r.get("true_path_m", 0),
                         contacts=len(r.get("contacts") or []), ff=100 * ff.get("share", 0), clr=100 * r.get("min_clearance_m", 0),
-                        legs=r.get("legs", 0), stations=r.get("stations", 0)))
+                        legs=r.get("legs", 0), stations=r.get("stations", 0), done=(r.get("explorer") or {}).get("legs_done", 0),
+                        stops=(r.get("explorer") or {}).get("range_stops", 0),
+                        speeds=[c.get("speed", 0.0) for c in (r.get("contacts") or [])]))
     return out
 
 
@@ -42,6 +44,10 @@ def main():
                   ("", sum(r["sim"] for r in rs) / n, sum(r["cov"] for r in rs) / n, sum(r["path"] for r in rs) / n,
                    sum(r["contacts"] for r in rs), sum(r["ff"] for r in rs) / n, min(r["clr"] for r in rs),
                    sum(r["legs"] for r in rs) / n, sum(r["stations"] for r in rs) / n))
+            # legs completed, range stops and the speed at each contact (m/s)
+            print("      legs done per run (mean) %.1f of %.1f legs; range stops per run (mean) %.1f; contacts: %s" %
+                  (sum(r["done"] for r in rs) / n, sum(r["legs"] for r in rs) / n, sum(r["stops"] for r in rs) / n,
+                   ", ".join("s%s at %.3f m/s" % (r["seed"], v) for r in sorted(rs, key=lambda x: x["seed"]) for v in r["speeds"]) or "none"))
 
 
 if __name__ == "__main__":

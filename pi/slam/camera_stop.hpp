@@ -13,6 +13,8 @@
 #define ROVER_SLAM_CAMERA_STOP_HPP
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 
 #include "camera_range.hpp"
 
@@ -41,11 +43,43 @@ struct CameraStopConfig {
   double blind_s = 0.8;          // no frame vouched for the way for this long (head centred): creep
   double blind_travel_m = 0.30;  // ... and a leg never goes farther than this since a frame last vouched for the way
   double fresh_s = 0.5;          // a frame older than this says nothing
+  // ---- the close approach (rover-bot#123, docs/2026-12-09-close-approach.md) ----
+  // Near (true): the leg goes on over floor the camera certified earlier, until the body's FRONT is rest_gap_m from the nearest remembered
+  // foot, minus the run-on. Far (false): everything above as it was (stop_m + run-on from the lens, blind_travel_m), for comparison.
+  bool near_approach = true;
+  // The run-on of the close approach, in seconds of the speed it really drives: lead_s (0.5) less what the frame pipeline adds (the second of two
+  // frames in a row 0.13 s, exposure to answer 0.04 s): a remembered foot is placed where the body was when its frame was TAKEN (AlongHistory), so those do
+  // not delay the stop; what is left is the Intent period (0.05 s) and the wheels' run-on (0.28 s). 0.33 s is 0.066 m at 0.20 m/s.
+  double runon_s = 0.33;
+  double hold_s = 0.40;          // after a stop the rover stands this long before it backs off (a reverse at once cuts the run-on short)
+  double rest_gap_m = 0.08;      // where the body comes to REST from the nearest remembered foot or occupied cell; never over kMaxRestGapM
+  double body_front_m = 0.10;    // the body's front ahead of the axle (the round chassis' radius: the repo's figure, not measured)
+  double lens_ahead_m = 0.13;    // the lens ahead of the axle (slam_cam_ahead_mm)
+  // A leg is never driven onto floor no frame has certified: it stands still up to certify_wait_s for a first frame that does, and then ends.
+  // (2026-12-10, the bins: with the picture full of two bins the layer answered nothing for the whole leg, and a 0.10 m / 0.30 m allowance
+  // drove the rover 0.27 m at them.)
+  double certify_wait_s = 0.6;
+  // A frame sharp enough to follow whose floor model does not describe the floor under the camera (status "model does not describe the floor":
+  // under mismatch_min of the bands' nearest rows are in the model) is a picture with no floor in it, or one of new floor or no light. In
+  // front of a rover that drives straight it is taken as something close: nofloor_frames of them in a row are a stop, marked nofloor_mark_m
+  // from the lens (inside the blind strip: the nearest thing the camera cannot place).
+  int nofloor_frames = 3;
+  double nofloor_mark_m = 0.30;
+  double see_near_m = 0.60;      // a remembered foot at least this far from the lens is in the camera's view again (the blind strip ends at 0.55)
 };
+
+// The owner's limit: the rover comes to rest no more than 0.10 m from the object (Tom, 2026-12-09).
+constexpr double kMaxRestGapM = 0.10;
+inline bool rest_gap_valid(double gap_m) { return gap_m >= 0.0 && gap_m <= kMaxRestGapM + 1e-9; }
 
 // The speed the distances are for: the filter's, not under the slowest the rover sustains and not above the ceiling.
 inline double effective_speed(const CameraStopConfig& c, double v_filter) { return std::min(c.speed_ceiling_mps, std::max(v_filter, c.speed_floor_mps)); }
-inline double stop_range_m(const CameraStopConfig& c, double v) { return c.stop_m + c.lead_s * std::max(v, 0.0); }
+// From the lens. Far: stop_m and the run-on. Near: the rest gap from the body's front (the lens is lens_ahead_m - body_front_m ahead of it) and the run-on;
+// the remembered foot is judged against it (ApproachMemory), a frame's own foot only through the memory.
+inline double stop_range_m(const CameraStopConfig& c, double v) {
+  const double base = c.near_approach ? c.rest_gap_m - (c.lens_ahead_m - c.body_front_m) : c.stop_m;
+  return base + (c.near_approach ? c.runon_s : c.lead_s) * std::max(v, 0.0);
+}
 inline double slow_range_m(const CameraStopConfig& c, double v) { return c.slow_m + c.lead_s * std::max(v, 0.0); }
 inline double speed_cap(const CameraStopConfig& c, double cruise) { return std::min(cruise, c.cruise_cap_mps); }
 
@@ -72,6 +106,117 @@ inline bool vouches(const CameraStopConfig& c, const CameraRangeIn& in, double v
 inline bool foot_trusted(const CameraStopConfig& c, const CameraRangeIn& in) {
   return in.answered && in.foot && in.range_m <= c.trust_m;
 }
+
+// ---- the close approach: what the camera certified on this leg, kept in the leg's own frame ----
+// The leg is a straight line, so a place in the world on it is one number: s, metres along the line from the leg's start (the axle's s is
+// `along`; the body's front is s + body_front_m). The odometry carries the rover along it, so a foot seen at 0.8 m from the lens is at the
+// same s when the rover is 0.3 m nearer to it, however long ago the frame was and whatever is in the blind strip. Plain arithmetic, no
+// allocation, no clock: the explorer feeds it and the tests ask it the same questions.
+struct ApproachMemory {
+  bool have_clear = false;  // a frame has certified floor on this leg
+  double clear_s = 0;       // ... as far as this (the front's s): the floor was followed clear to here, and no farther
+  bool foot = false;        // the nearest foot in the corridor, as two frames in a row saw it
+  double foot_s = 0;        // ... where it is (the front's s at which the body would touch it)
+  double foot_seen_m = 0;   // ... the range from the lens it was last measured at
+  int streak = 0;           // frames in a row with a trusted foot
+
+  void reset() { *this = ApproachMemory(); }
+  // The leg's origin moved by d metres along the line (a rolled leg): the places keep their world place.
+  void shift(double d) {
+    clear_s -= d;
+    foot_s -= d;
+  }
+
+  // One frame, made when the body's front was at front_s along the line. The lens is l2f = lens_ahead_m - body_front_m (0.03 m) AHEAD of the front: a foot at range r from the lens is r + l2f from the front.
+  //  - A trusted foot (inside trust_m), seen by two frames in a row, is remembered. A foot nearer than the remembered one, or within err_m
+  //    beyond it (the same object, measured from nearer), replaces it. One farther by more than that replaces it only when the remembered
+  //    one is in the camera's view (see_near_m from the lens or more): it should have been seen there, so it was false or has gone. A foot
+  //    in the blind strip is not looked at: it stays.
+  //  - A foot on the picture's bottom row is "at or inside the blind strip", a bound and not a place: it only counts when it is nearer than
+  //    what is remembered, and then the body is at it already (stop).
+  //  - The floor followed clear (to the foot, or to the shortest clear band, at most trust_m) certifies the corridor as far as that.
+  void observe(const CameraStopConfig& c, const CameraRangeIn& in, double front_s) {
+    if (!in.answered) {
+      streak = 0;
+      return;
+    }
+    const double l2f = c.lens_ahead_m - c.body_front_m;
+    const bool trusted_foot = in.foot && in.range_m <= c.trust_m;
+    double to = c.trust_m;
+    if (in.foot) to = std::min(to, in.range_m);
+    const bool certifies = (in.bands_clear > 0 || in.foot) && !(in.foot && in.at_bottom);
+    if (in.bands_clear > 0) to = std::min(to, in.clear_to_m);
+    const double cs = front_s + l2f + to;
+    if (certifies && (!have_clear || cs > clear_s)) {
+      have_clear = true;
+      clear_s = cs;
+    }
+    const double lens_s = front_s + l2f;
+    if (trusted_foot) {
+      if (++streak < 2) return;
+      if (in.at_bottom) {
+        if (!foot || foot_s > lens_s + in.range_m + c.err_m) {  // (the remembered place is beyond the bound by more than its own error)
+          foot = true;
+          foot_s = front_s;
+          foot_seen_m = in.range_m;
+        }
+        return;
+      }
+      const double p = lens_s + in.range_m;
+      if (!foot || p <= foot_s + c.err_m || foot_s - lens_s >= c.see_near_m) {
+        foot = true;
+        foot_s = p;
+        foot_seen_m = in.range_m;
+      }
+      return;
+    }
+    streak = 0;
+    if (foot && certifies && cs > foot_s + c.err_m && foot_s - lens_s >= c.see_near_m) foot = false;
+  }
+
+  // The gap from the front at front_s to the remembered foot (m; a large number when none).
+  double foot_gap(double front_s) const { return foot ? foot_s - front_s : 1e9; }
+  // How much certified floor is left ahead of the front (m); with nothing certified yet, none.
+  double clear_left(double front_s) const { return have_clear ? clear_s - front_s : 0.0; }
+};
+
+// The run-on and the rest gap: the remembered foot stops the rover when the gap to it is no more than this.
+inline double near_trigger_m(const CameraStopConfig& c, double v) { return c.rest_gap_m + c.runon_s * std::max(v, 0.0); }
+
+// The rover's progress along the leg over the last second or so, to put a frame (made a few tenths of a second ago, its pose known only by
+// the frame's time) where the body was when it was taken.
+class AlongHistory {
+ public:
+  void clear() { n_ = 0; }
+  void push(std::int64_t t_ns, double along) {
+    if (n_ > 0 && t_ns - t_[(head_ + kN - 1) % kN] < 20000000) return;  // 50 a second is plenty
+    t_[head_] = t_ns;
+    a_[head_] = along;
+    head_ = (head_ + 1) % kN;
+    if (n_ < kN) ++n_;
+  }
+  // The progress at t_ns: interpolated; before the oldest the oldest, after the newest the newest.
+  double at(std::int64_t t_ns) const {
+    if (n_ == 0) return 0;
+    const std::size_t newest = (head_ + kN - 1) % kN, oldest = (head_ + kN - n_) % kN;
+    if (t_ns >= t_[newest]) return a_[newest];
+    if (t_ns <= t_[oldest]) return a_[oldest];
+    for (std::size_t k = 1; k < n_; ++k) {
+      const std::size_t i1 = (oldest + k) % kN, i0 = (oldest + k - 1) % kN;
+      if (t_ns <= t_[i1]) {
+        const double f = static_cast<double>(t_ns - t_[i0]) / static_cast<double>(t_[i1] - t_[i0]);
+        return a_[i0] + (a_[i1] - a_[i0]) * f;
+      }
+    }
+    return a_[newest];
+  }
+
+ private:
+  static constexpr std::size_t kN = 96;
+  std::int64_t t_[kN] = {};
+  double a_[kN] = {};
+  std::size_t head_ = 0, n_ = 0;
+};
 
 }  // namespace slam
 }  // namespace rover

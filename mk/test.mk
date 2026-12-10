@@ -198,14 +198,18 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	            slam_wheel_gain_milli=10 slam_wheel_gain_milli=301 slam_wheel_gain_band_permille=999 slam_wheel_gain_band_permille=5001 \
 	            slam_wheel_gain_right_permille=499 slam_wheel_gain_right_permille=2001 slam_record_keep_mb=0 slam_record_keep_mb=-5 \
 	            slam_imu_rest_mrads=101 slam_imu_rest_mrads=-1 slam_imu_rest_quiet_ms=299 slam_imu_rest_quiet_ms=10001 \
-	            slam_range_sensor=radar slam_range_sensor=None slam_range_sensor=; do printf '%s\n' "$${kv%%=*} = $${kv#*=}" > "$$t/bad.conf"; \
+	            slam_range_sensor=radar slam_range_sensor=None slam_range_sensor= \
+	            slam_rest_gap_mm=101 slam_rest_gap_mm=150 slam_rest_gap_mm=-1 slam_camera_stop=Near slam_camera_stop=middle slam_body_half_mm=29 slam_body_half_mm=301 \
+	            slam_body_margin_mm=151 slam_body_front_mm=29; do printf '%s\n' "$${kv%%=*} = $${kv#*=}" > "$$t/bad.conf"; \
 	    PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/bad.conf" ./pi/rover snap >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: $$kv should exit 1"; exit 1; }; done && \
 	  for kv in slam_gyro_sign=-1 slam_pan_sign=-1 slam_cam_tilt_decideg=-80 slam_cam_roll_decideg=10 slam_cam_height_mm=300 slam_cam_calibrated=1 slam_pan_lag_ms=-45 slam_cv_threads=0 slam_cv_threads=4 \
 	            slam_wheel_lag_ms=0 slam_wheel_lag_ms=500 slam_track_mm=190 slam_cam_ahead_mm=100 \
 	            slam_wheel_gain_milli=20 slam_wheel_gain_milli=300 slam_wheel_gain_band_permille=1000 slam_wheel_gain_band_permille=5000 \
 	            slam_wheel_gain_right_permille=500 slam_wheel_gain_right_permille=2000 slam_record_dir= slam_record_keep_mb=1 slam_record_keep_mb=4000 \
 	            slam_imu_rest_mrads=0 slam_imu_rest_mrads=100 slam_imu_rest_quiet_ms=300 slam_imu_rest_quiet_ms=10000 \
-	            slam_range_sensor=sonar slam_range_sensor=none slam_range_sensor=auto; do \
+	            slam_range_sensor=sonar slam_range_sensor=none slam_range_sensor=auto \
+	            slam_rest_gap_mm=0 slam_rest_gap_mm=80 slam_rest_gap_mm=100 slam_camera_stop=near slam_camera_stop=far slam_body_half_mm=30 slam_body_half_mm=300 \
+	            slam_body_margin_mm=0 slam_body_margin_mm=150 slam_body_front_mm=30; do \
 	    printf '%s\n' "$${kv%%=*} = $${kv#*=}" > "$$t/ok.conf"; \
 	    PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/ok.conf" ./pi/rover snap >/dev/null 2>&1 || { echo "FAIL: $$kv should load"; exit 1; }; done
 	@sh pi/test_rovercam.sh

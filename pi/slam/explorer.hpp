@@ -282,6 +282,10 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   bool fast_start_stops = false;
   double start_stop_m = 0.12;
   int second_looks = 0;
+  //   object_giveup / object_r_m (close approach only, docs/2026-12-09-close-approach.md): the object_giveup-th camera stop at the same object (feet
+  //     within object_r_m of each other) gives up the frontier the leg was for. 0 turns it off.
+  int object_giveup = 2;
+  double object_r_m = 0.35;
   //   roll_legs: a leg with less than roll_start_m left, while the camera vouches, plans again from where the rover is (every roll_every_s at
   //     most); a first leg that goes on within roll_max_deg of the heading and is at least roll_min_m long is the same leg, carried on: no
   //     station, no pivot, no settle between 0.3 m legs. A leg driven on a map that grows ahead of the rover is as long as the camera has seen.
@@ -380,8 +384,10 @@ struct ExploreStats {
   std::uint64_t retry_passes = 0;    // times the given-up frontiers were forgotten and tried again
   std::uint64_t uncertified_ends = 0;  // runs that ended with open floor the camera could not certify (not "explored")
   std::uint64_t camera_stops_not_aborted = 0;  // camera stops that did not count toward "no leg could be driven"
+  std::uint64_t camera_nofloor_stops = 0;  // stops for frames with no floor in them (camera.nofloor_frames in a row): "blocked ahead"
   std::uint64_t camera_start_stops = 0;  // camera stops with under start_stop_m travelled: no back-off, a quick station (ExploreConfig::fast_start_stops)
   std::uint64_t quick_stations = 0;      // ... the stations they made (settle, post, plan: the head did not sweep)
+  std::uint64_t object_giveups = 0;      // frontiers given up because the camera had stopped legs at the same object before (ExploreConfig::object_giveup)
   std::uint64_t second_looks = 0;        // times "no leg could be driven" was put off for a second round (ExploreConfig::second_looks)
   int frontiers_left = 0;           // at the end of a run that ended for want of certified floor: the frontiers there were
   std::uint64_t breakaways = 0;       // drives in which the level was raised and the rover then moved (a floor was learned)
@@ -407,7 +413,15 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     bp.cap[static_cast<int>(MoveKind::kPivotLeft)] = bp.cap[static_cast<int>(MoveKind::kPivotRight)] = static_cast<float>(cfg_.pivot_cap_level);
     ba_ = Breakaway(bp);
     cap_fwd_ = static_cast<double>(bp.cap[0]);
+    // The owner's limit (rest at most 0.10 m from the object): roverslam refuses such a setting before it gets here (main.cpp, rover_conf.hpp);
+    // an Explorer given one anyway holds the limit and says so (camera_config_ok()).
+    if (!rest_gap_valid(cfg_.camera.rest_gap_m)) {
+      camera_config_ok_ = false;
+      cfg_.camera.rest_gap_m = std::min(std::max(cfg_.camera.rest_gap_m, 0.0), kMaxRestGapM);
+    }
   }
+  // False when the camera's rest gap given was over kMaxRestGapM (0.10 m) or negative: it was held at the limit.
+  bool camera_config_ok() const { return camera_config_ok_; }
 
   // The floors the breakaway controller has learned (forward, reverse, pivot left, pivot right), for saving with the map, and
   // the ones a run starts from (restored from the map, or from the last saved ones).
@@ -488,6 +502,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     cam_ = in;
     cam_.status = "";  // (the pointer is not kept: `used` is)
     cam_used_ = in.status != nullptr && std::strcmp(in.status, "used") == 0;
+    // A sharp frame (not blur, a pose, a model) whose model does not describe the floor under the camera: no floor in the picture (docs/2026-12-09-close-approach.md).
+    cam_nofloor_ = in.status != nullptr && std::strcmp(in.status, "model does not describe the floor") == 0;
     cam_rx_ = now;
     have_cam_ = true;
     if (cam_used_) ++stats_.camera_frames_used;
@@ -1307,6 +1323,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   // A leg ended STUCK or blocked: stop, back off, mark a no-go across `heading` (and the map's stuck layer), then sweep and plan again.
   void give_up_here(std::int64_t now, double heading, bool pivot) {
+    hold_until_ = 0;
     range_backoff_ = false;
     look_station_ = false;
     ++stats_.stucks;
@@ -1343,6 +1360,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     stop_count_ = 0;
     cam_vouch_pending_ = false;
     vouch_along_ = 0;
+    mem_.reset();
+    along_hist_.clear();
+    hold_until_ = 0;
+    nofloor_streak_ = 0;
+    nofloor_stop_ = false;
     leg_hdg_ = std::atan2(leg_.y - leg_sy_, leg_.x - leg_sx_);
     leg_len_ = std::hypot(leg_.x - leg_sx_, leg_.y - leg_sy_);
     set_cmd(0, 0, 0);
@@ -1502,22 +1524,66 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         vouch_along_ = along;
       }
       cam_trusted = centred && have_cam_ && since(now, cam_rx_) <= cfg_.camera.fresh_s && cam_used_ && foot_trusted(cfg_.camera, cam_);
+      const bool near = cfg_.camera.near_approach;
+      const double front_s = along + cfg_.camera.body_front_m;
+      const double l2f = cfg_.camera.lens_ahead_m - cfg_.camera.body_front_m;  // the lens ahead of the front
+      const double v_eff = effective_speed(cfg_.camera, pose_.v);
+      along_hist_.push(now, along);
+      double stop_rng = cam_.range_m;  // the nearest foot, from the lens, that the stop is for
+      bool cam_stop = false;
       if (have_cam_ && cam_.seq != cam_judged_seq_) {  // each frame is counted once
         cam_judged_seq_ = cam_.seq;
-        if (centred && since(now, cam_rx_) <= cfg_.camera.fresh_s && cam_used_ && foot_trusted(cfg_.camera, cam_) &&
-            cam_.range_m < stop_range_m(cfg_.camera, effective_speed(cfg_.camera, pose_.v)))
+        const bool usable = centred && since(now, cam_rx_) <= cfg_.camera.fresh_s && cam_used_;
+        if (near) {
+          // The frame goes into the leg's memory where the body was when the frame was taken (the odometry's progress at the frame's time).
+          if (centred && since(now, cam_rx_) <= cfg_.camera.fresh_s) {
+            if (cam_nofloor_) ++nofloor_streak_;
+            else if (cam_used_) nofloor_streak_ = 0;
+          }
+          if (usable) {
+            const std::int64_t age_ns = now - cam_.t_ns;
+            const double a_f = (cam_.t_ns > 0 && age_ns >= 0 && age_ns < 1000000000) ? along_hist_.at(cam_.t_ns) : along;
+            mem_.observe(cfg_.camera, cam_, a_f + cfg_.camera.body_front_m);
+          } else {
+            mem_.streak = 0;
+          }
+        } else if (usable && foot_trusted(cfg_.camera, cam_) && cam_.range_m < stop_range_m(cfg_.camera, v_eff)) {
           ++stop_count_;
-        else
+        } else {
           stop_count_ = 0;
+        }
       }
-      if (stop_count_ >= 2) {
+      if (near) {
+        stop_count_ = mem_.streak;
+        if (centred && mem_.foot) {
+          const double gap = mem_.foot_gap(front_s);
+          if (gap <= near_trigger_m(cfg_.camera, v_eff)) {
+            cam_stop = true;
+            stop_rng = gap - l2f;  // from the lens (the lens is l2f ahead of the front)
+          }
+        }
+        // No floor in the picture, frame after frame: something fills it (two bins at 0.4 m, 2026-12-10). Blocked ahead, whatever was certified.
+        if (!cam_stop && centred && nofloor_streak_ >= cfg_.camera.nofloor_frames) {
+          cam_stop = true;
+          stop_rng = cfg_.camera.nofloor_mark_m;
+        }
+        nofloor_stop_ = cam_stop && nofloor_streak_ >= cfg_.camera.nofloor_frames && !mem_.foot;
+      } else {
+        cam_stop = stop_count_ >= 2;
+      }
+      if (cam_stop) {
         ++stats_.range_stops;
         ++stats_.range_stops_camera;
         // What stopped it, for the trace and the log (docs/2026-12-09-camera-stops-real.md).
         stop_by_ = "camera";
-        stop_cam_m_ = cam_.range_m;
+        if (nofloor_stop_) {
+          ++stats_.camera_nofloor_stops;
+          note("explore: %.0f frames in a row with no floor in the picture: something close, blocked ahead (marked %.0f cm from the lens)",
+               static_cast<double>(nofloor_streak_), stop_rng * 100.0);
+        }
+        stop_cam_m_ = stop_rng;
         stop_bearing_deg_ = cam_.foot_bearing_rad * 180.0 / kPi;
-        stop_need_m_ = stop_range_m(cfg_.camera, effective_speed(cfg_.camera, pose_.v));
+        stop_need_m_ = stop_range_m(cfg_.camera, v_eff);
         stop_along_m_ = along;
         stop_v_ = pose_.v;
         stop_frame_ns_ = cam_.t_ns;
@@ -1531,11 +1597,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
           std::snprintf(lb, sizeof lb,
                         "explore: camera stop: nearest floor end %.0f cm at bearing %+.0f deg, stop distance %.0f cm, %d frames in a row (frame %.3f s), "
                         "%.2f m into the leg at %.2f m/s%s",
-                        cam_.range_m * 100.0, stop_bearing_deg_, stop_need_m_ * 100.0, stop_count_, static_cast<double>(cam_.t_ns) / 1e9, along, pose_.v,
+                        stop_rng * 100.0, stop_bearing_deg_, stop_need_m_ * 100.0, stop_count_, static_cast<double>(cam_.t_ns) / 1e9, along, pose_.v,
                         start_stop ? ": it had not moved, no back-off, no sweep" : ": backing off and marking it");
           sink_->log(lb);
         }
-        mark_range();
+        mark_range(stop_rng);
         set_cmd(0, 0, 0);
         if (start_stop) {
           // The rover is where it swept a few seconds ago and has not moved: nothing to back away from and nothing new to look at. Count it as
@@ -1550,9 +1616,27 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         range_backoff_ = true;
         phase_ = Phase::kBackoff;
         t_phase_ = now;
+        // The close approach rests the rover where its wheels' run-on takes it (runon_s is for a plain stop): a reverse command at once would cut
+        // that short and leave it farther from the object than the rest gap. Hold still camera.hold_s, then back off.
+        hold_until_ = cfg_.camera.near_approach ? now + static_cast<std::int64_t>(cfg_.camera.hold_s * 1e9) : 0;
         return;
       }
-      if (along - vouch_along_ > cfg_.camera.blind_travel_m) {
+      if (near) {
+        // Never onto floor no frame has certified clear: the front may go to the certified point less the rest gap and the run-on; before any
+        // frame of this leg has certified anything, none: it stands still up to certify_wait_s and then ends (no grace, no creep, no wheels-alone leg).
+        const double left = mem_.clear_left(front_s);
+        // (a remembered foot is the stop rule's: the floor up to it was what the frames that saw it followed)
+        if (!mem_.foot && !mem_.have_clear && since(now, drive_t0_) < cfg_.camera.certify_wait_s) {
+          set_cmd(0, 0, 0);  // nothing certified yet: stand until a frame does (no creep, no grace)
+          return;
+        }
+        const bool blind_end = !mem_.foot && (!mem_.have_clear || left <= near_trigger_m(cfg_.camera, v_eff));
+        if (blind_end) {
+          ++stats_.camera_blind_legs;
+          note("explore: no frame has certified the floor ahead of the body (%.0f cm left): leg abandoned", left * 100.0);
+          return abandon_leg(now);
+        }
+      } else if (along - vouch_along_ > cfg_.camera.blind_travel_m) {
         ++stats_.camera_blind_legs;
         note("explore: the camera could not vouch for the way ahead for %.0f cm: leg abandoned", cfg_.camera.blind_travel_m * 100.0);
         return abandon_leg(now);
@@ -1570,7 +1654,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         stop_frames_ = stop_count_;
         ++stop_n_;
         note("explore: range %.0f cm: stopped, backing off and marking it", range_cm_);
-        mark_range();
+        mark_range(0.0);
         phase_ = Phase::kBackoff;
         t_phase_ = now;
         set_cmd(0, 0, 0);
@@ -1604,7 +1688,13 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     double v = cfg_.camera_range ? speed_cap(cfg_.camera, cfg_.cruise_mps) : cfg_.cruise_mps;
     bool creep = false;
     if (cfg_.camera_range) {
-      if (cam_trusted && cam_.range_m < slow_range_m(cfg_.camera, effective_speed(cfg_.camera, pose_.v))) creep = true;
+      const double slow_at = slow_range_m(cfg_.camera, effective_speed(cfg_.camera, pose_.v));
+      if (cfg_.camera.near_approach) {
+        // the remembered foot, from the lens now (it is in the blind strip once the camera cannot see it any more)
+        if (mem_.foot && mem_.foot_gap(along + cfg_.camera.body_front_m) - (cfg_.camera.lens_ahead_m - cfg_.camera.body_front_m) < slow_at) creep = true;
+      } else if (cam_trusted && cam_.range_m < slow_at) {
+        creep = true;
+      }
     } else if (have_range && range_cm_ < cfg_.slow_cm + lead_cm) {
       creep = true;
     }
@@ -1658,6 +1748,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     ++stats_.legs_rolled;
     note("explore: leg carried on %.2f m to heading %.0f deg", nl.length, nl.heading * 180.0 / kPi);
     vouch_along_ -= along;  // the origin moves to here: the distance since a frame last vouched stays what it was
+    mem_.shift(along);      // ... and what the camera certified keeps its place in the world
+    along_hist_.clear();
     leg_ = nl;
     leg_sx_ = pose_.x;
     leg_sy_ = pose_.y;
@@ -1716,6 +1808,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
       n_nogo_ = keep;
       n_ex_ = 0;
+      n_objs_ = 0;
       have_target_ = false;
       look_station_ = false;
       begin_station(now, false);
@@ -1742,15 +1835,18 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   // What the sonar stopped at: a capsule across the line, at the reading (the sonar is 0.135 m ahead of the axle).
   // With the camera as the sensor the range is the foot's from the lens, and the lens is 0.13 m ahead of the axle.
-  void mark_range() {
+  void mark_range(double cam_range_m) {
     const double ux = std::cos(pose_.heading), uy = std::sin(pose_.heading);
-    const double d = cfg_.camera_range ? cam_.range_m + 0.13 + 0.04 : range_cm_ / 100.0 + 0.135 + 0.04;
+    const double d = cfg_.camera_range ? cam_range_m + cfg_.camera.lens_ahead_m + 0.04 : range_cm_ / 100.0 + 0.135 + 0.04;
     const double cx = pose_.x + ux * d, cy = pose_.y + uy * d;
     NoGo g;
-    g.ax = static_cast<float>(cx - uy * 0.15);
-    g.ay = static_cast<float>(cy + ux * 0.15);
-    g.bx = static_cast<float>(cx + uy * 0.15);
-    g.by = static_cast<float>(cy - ux * 0.15);
+    // The capsule is as wide as the corridor that stopped the rover (the body and its margin) in the close approach, not 0.30 m: the floor
+    // beside the object is what the next leg is to certify, and a rover that fits past it is to go there.
+    const double hw = cfg_.camera_range && cfg_.camera.near_approach ? cfg_.plan.body_radius_m + cfg_.plan.margin_m - cfg_.stuck_mark_r_m : 0.15;
+    g.ax = static_cast<float>(cx - uy * hw);
+    g.ay = static_cast<float>(cy + ux * hw);
+    g.bx = static_cast<float>(cx + uy * hw);
+    g.by = static_cast<float>(cy - ux * hw);
     g.r = static_cast<float>(cfg_.stuck_mark_r_m);
     if (n_nogo_ < kMaxNoGo) {
       nogo_range_[n_nogo_] = true;
@@ -1759,7 +1855,29 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // The sonar stops a leg that the map says is clear (a table's leg is a few cells, a wall less than the sonar's stop
     // distance away): the same frontier again, from a few centimetres off the same place, stops again. The second time in a
     // row, the frontier it was for is given up (looked at: the planner goes to another one).
-    if (++range_in_row_ >= 2 && have_target_ && n_ex_ < kMaxExhausted) {
+    // The close approach also keeps count PER OBJECT: the two recorded real runs of 2026-12-09 went back to the same chair leg, box or tub up to eight
+    // times, with legs that were not in a row (a leg done between two stops resets range_in_row_). A camera stop is where the rover stood and saw the
+    // object's foot (the stop is at the rest gap now: the floor beside it is what the sweep from there certifies); the object_giveup-th stop at the
+    // same place, within object_r_m, gives up the frontier that sent the rover to it (the frontier near it is looked at from here, and was not
+    // there to be found).
+    bool object_again = false;
+    if (cfg_.camera_range && cfg_.camera.near_approach && cfg_.object_giveup > 0) {
+      const double fx = pose_.x + ux * (cam_range_m + cfg_.camera.lens_ahead_m), fy = pose_.y + uy * (cam_range_m + cfg_.camera.lens_ahead_m);
+      std::size_t k = 0;
+      for (; k < n_objs_; ++k)
+        if (std::hypot(objs_[k].x - fx, objs_[k].y - fy) <= cfg_.object_r_m) break;
+      if (k == n_objs_ && n_objs_ < kMaxObjs) {
+        objs_[n_objs_].x = static_cast<float>(fx);
+        objs_[n_objs_].y = static_cast<float>(fy);
+        objs_[n_objs_].n = 0;
+        ++n_objs_;
+      }
+      if (k < n_objs_ && ++objs_[k].n >= cfg_.object_giveup) {
+        object_again = true;
+        ++stats_.object_giveups;
+      }
+    }
+    if ((++range_in_row_ >= 2 || object_again) && have_target_ && n_ex_ < kMaxExhausted) {
       Wedge w;
       w.x = static_cast<float>(target_x_);
       w.y = static_cast<float>(target_y_);
@@ -1785,6 +1903,14 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // the correction must push RIGHT: the right wheel's PWM must go further down, which a negative angular does. With the linear
   // level signed, trim * linear is negative in reverse and positive forward, and the one formula holds both ways.
   void backoff(std::int64_t now) {
+    if (hold_until_ != 0) {
+      if (now < hold_until_) {
+        set_cmd(0, 0, 0);
+        return;
+      }
+      hold_until_ = 0;
+      t_phase_ = now;  // the back-off proper starts here
+    }
     // The heading held is the one at the back-off's first tick; a fresh back-off carries a fresh t_phase_ (set by whoever
     // began it), so the capture re-arms by itself. While the gyro is away the wheels are held and t_phase_ is pushed on with
     // the clock (gyro_gate): the rover is at rest then, and the heading is re-read at the tick the hold ends, which is the
@@ -1920,9 +2046,23 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // the camera as the range sensor (cfg_.camera_range)
   CameraRangeIn cam_;              // the last frame it was given (its status text is not kept: cam_used_)
   bool cam_used_ = false, have_cam_ = false, cam_vouch_pending_ = false, cam_answered_ever_ = false, cam_vouch_last_ = false;
+  bool cam_nofloor_ = false;       // the last frame: sharp, but its model does not describe the floor (no floor in the picture)
+  int nofloor_streak_ = 0;         // such frames in a row on this leg (a frame the follower followed, or one that is blurred, does not count either way: only "used" resets)
+  bool nofloor_stop_ = false;      // the stop being made is for them
   std::int64_t cam_rx_ = 0;
   std::uint64_t cam_judged_seq_ = 0;  // the frame whose range was last counted toward a stop
   double vouch_along_ = 0;         // the leg's progress (m) when a frame last vouched for the way
+  bool camera_config_ok_ = true;
+  struct ObjStop {
+    float x = 0, y = 0;
+    int n = 0;
+  };
+  static constexpr std::size_t kMaxObjs = 32;
+  ObjStop objs_[kMaxObjs];  // the objects (feet) the camera stopped legs at, and how many times (ExploreConfig::object_giveup)
+  std::size_t n_objs_ = 0;
+  std::int64_t hold_until_ = 0;    // a camera stop of the close approach holds still until then, before the back-off
+  ApproachMemory mem_;           // the close approach: what the camera certified on this leg, and the nearest foot (camera_stop.hpp)
+  AlongHistory along_hist_;        // the leg's progress over the last second, to place a frame where the body was when it was taken
 
   // driving
   std::int64_t drive_ref_t_ = 0, corridor_t_ = 0, stuck_since_ = 0;

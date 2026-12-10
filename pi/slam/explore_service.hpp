@@ -624,6 +624,7 @@ class ExploreService : private ExploreSink {
       re.range_stops = es.range_stops;
       re.range_stops_camera = es.range_stops_camera;
       re.camera_blind_legs = es.camera_blind_legs;
+      re.camera_nofloor_stops = es.camera_nofloor_stops;
       re.range_sensor = range_sensor_;
       re.plans = es.plans;
       observer_->run_end(re);

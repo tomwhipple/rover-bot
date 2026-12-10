@@ -12,6 +12,9 @@
 //     of the 4 s leg is within a metre-wide window around the bin (a stand-in for the tape's inch).
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
@@ -274,7 +277,8 @@ struct RuleRun {
 
 RuleRun apply_rule(const ClipRun& r, double v) {
   RuleRun out;
-  const CameraStopConfig cfg;
+  CameraStopConfig cfg;
+  cfg.near_approach = false;  // the far stop's per-frame rule (0.62 m from the lens): these clips pin its numbers; the close approach judges a remembered foot instead
   int run = 0;
   for (std::size_t i = 0; i < r.frames.size(); ++i) {
     const CameraRangeIn& c = r.frames[i].cr;
@@ -342,6 +346,48 @@ void rule_on_clips(GreyDecoder* dec) {
 
 }  // namespace
 
+// The bins (recording 20261210-004214, 466.7 to 470.4 s after the run's start; docs/2026-12-09-close-approach.md): the rover stood about 0.4 m from two
+// storage bins that filled the picture, and the layer said "model does not describe the floor" for every frame. The frames are sharp and lit
+// (so the status is the picture's, not a dark or blurred frame's), and the statuses are the layer's own (a clip alone cannot reproduce them: the model is
+// the run's, learned over 466 s; status.csv comes from the whole run replayed with the service's settings).
+void bins(GreyDecoder* dec) {
+  const std::string dir = std::string(ROVERSLAM_TESTDATA_DIR) + "/real-bins-nofloor/";
+  int none = 0, used_in_drive = 0, rows = 0;
+  {
+    std::ifstream f(dir + "status.csv");
+    std::string line;
+    while (std::getline(f, line)) {
+      if (line.empty() || line[0] == '#') continue;
+      const double t = std::atof(line.c_str());
+      ++rows;
+      if (t < 466.6 || t > 470.5) continue;
+      if (line.find("model does not describe the floor") != std::string::npos) ++none;
+      if (line.find(",used") != std::string::npos) ++used_in_drive;
+    }
+  }
+  check(rows >= 30 && none >= 25 && used_in_drive == 0, "bins: from 466.6 s on, every frame is 'model does not describe the floor' and none is used", none, 25);
+  for (const char* name : {"bins-466.7.jpg", "bins-467.5.jpg", "bins-468.6.jpg", "bins-470.4.jpg"}) {
+    std::ifstream f(dir + name, std::ios::binary);
+    const std::vector<char> jpg((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::vector<unsigned char> grey(700 * 500);
+    int w = 0, h = 0;
+    const bool ok = !jpg.empty() && dec->decode_half_grey(reinterpret_cast<const unsigned char*>(jpg.data()), jpg.size(), grey.data(), grey.size(), &w, &h);
+    check(ok && w > 100 && h > 100, "bins: the frame decodes", ok ? w : 0, 100);
+    if (!ok) continue;
+    double sum = 0, grad = 0;
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x) {
+        const double g = grey[static_cast<std::size_t>(y * w + x)];
+        sum += g;
+        if (x > 0) grad += std::fabs(g - grey[static_cast<std::size_t>(y * w + x - 1)]);
+      }
+    const double mean = sum / (w * h), sharp = grad / (w * h);
+    std::printf("  bins frame %s: mean grey %.0f, mean horizontal gradient %.2f\n", name, mean, sharp);
+    check(mean >= 40 && mean <= 215, "bins: the frame is lit (neither dark nor blown out)", mean, 40);
+    check(sharp >= 1.0, "bins: the frame is sharp (it has edges, it is not a smear)", sharp, 1.0);
+  }
+}
+
 int main() {
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
   TjDecoder dec;
@@ -357,6 +403,7 @@ int main() {
   exposure();
   real_clips(&dec);
   rule_on_clips(&dec);
+  bins(&dec);
   if (failures != 0) {
     std::fprintf(stderr, "test_camera_range: %d failures\n", failures);
     return 1;

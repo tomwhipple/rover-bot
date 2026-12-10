@@ -44,7 +44,8 @@ constexpr double kCapTrue = 0.115;
 // ---- camera_stop.hpp on its own ----
 
 void stop_rule_tests() {
-  const CameraStopConfig c;
+  CameraStopConfig c;
+  c.near_approach = false;  // the far stop's numbers (the near ones: near_rule_tests)
   check(c.stop_m == 0.62 && c.slow_m == 0.90 && c.trust_m == 1.0 && c.cruise_cap_mps == 0.10 && c.lead_s == 0.5 && c.blind_s == 0.8 &&
             c.blind_travel_m == 0.30 && c.fresh_s == 0.5 && c.speed_floor_mps == 0.20 && c.err_m == 0.10,
         "the defaults are the doc's numbers");
@@ -126,6 +127,7 @@ struct Plant {
   double cmd_lin = 0, cmd_ang = 0, cmd_pan = 0;
   std::int64_t cmd_t = 0;
   double vl = 0, vr = 0, last_v = 0, last_w = 0;
+  double coast_tau = 0, svl = 0, svr = 0;  // coast_tau > 0: the wheels' speeds lag the command by this (s)
   double room_x0 = 0, room_y0 = 0, room_x1 = 3.0, room_y1 = 3.0;
   std::vector<Seg> kerbs, poles;  // the kerb: blocks, nobody sees it; the pole: blocks, the camera sees its foot, the map does not know it
   double gain = 0.115, deadband = 1.7, pack = 11.0, track = 0.18, curve = 1.0, body_r = 0.10;  // the carpet's (docs/2026-12-07-false-stuck.md)
@@ -166,9 +168,10 @@ struct Plant {
     return 99;
   }
   // The nearest foot in the body's corridor (0.16 m either side), from the lens, along the body's heading.
+  double corr_half = 0.16;  // the corridor's half width (the close approach's tests: the body's half width plus its margin)
   double corridor_foot(bool poles_too = true) const {
     double best = 99;
-    for (const double off : {-0.16, 0.0, 0.16}) {
+    for (const double off : {-corr_half, 0.0, corr_half}) {
       const double lx = x + 0.13 * std::cos(th) - off * std::sin(th), ly = y + 0.13 * std::sin(th) + off * std::cos(th);
       best = std::min(best, ray(lx, ly, th, poles_too));
     }
@@ -193,6 +196,13 @@ struct Plant {
       const double up = min_speed - (vl + vr) / 2;
       vl += up;
       vr += up;
+    }
+    if (coast_tau > 0) {  // the wheels' run-on: the speed follows the command with a first-order lag (0.28 s on the real rover, about 6 cm at 0.2 m/s)
+      const double a = std::min(1.0, dt / coast_tau);
+      svl += (vl - svl) * a;
+      svr += (vr - svr) * a;
+      vl = svl;
+      vr = svr;
     }
     const double d = cmd_pan - pan, m = 62.5 * dt;
     pan += std::fabs(d) <= m ? d : (d > 0 ? m : -m);
@@ -251,7 +261,8 @@ struct World {
 
 // What the camera says: from the plant's geometry (kGeometry), "clear to 1.5 m" whatever is there (kClear: it does not see the thing), or
 // nothing (kSilent: the frames come, none answers).
-enum class CamMode { kGeometry, kClear, kSilent };
+// kSilent: every frame "model does not describe the floor" (no floor in the picture); kReal: the statuses of the real recording's frames (stream).
+enum class CamMode { kGeometry, kClear, kSilent, kReal };
 
 struct Run {
   Sink sink;
@@ -270,7 +281,13 @@ struct Run {
   std::int64_t cam_next = 0;
   std::uint32_t rng = 12345;
   double cam_noise = 0.1;
+  bool noise_scaled = false;  // the foot's error grows with the square of its range (cam_noise at 1 m) instead of being flat
+  std::int64_t cam_delay_ns = 0;         // frames reach the explorer this long after they were taken (0: at once)
+  std::vector<CameraRangeIn> pending;
+  bool blind_strip = false;   //a foot nearer than 0.55 m reads 0.55 m on the bottom row (the real camera), not its true range
   std::uint64_t cam_frames = 0;
+  std::string stream;         // kReal: one character per frame ('n' no floor, 'b' blur, 'u' used, nothing answered); the last one holds
+  std::size_t stream_k = 0;
   int tick_no = 0;
 
   Run() {
@@ -280,6 +297,7 @@ struct Run {
     cfg.box_y1 = 3.2;
     cfg.settle_s = 0.2;
     cfg.camera_range = true;
+    cfg.camera.near_approach = false;  // these tests are of the far stop (0.62 m from the lens); the close approach's are below (near_*_test)
   }
   void start() { ex.reset(new Explorer(cfg, &sink)); }
 
@@ -306,21 +324,37 @@ struct Run {
     ++cam_frames;
     if (cam == CamMode::kSilent) {
       in.status = "model does not describe the floor";
+    } else if (cam == CamMode::kReal) {
+      const char c = stream.empty() ? 'n' : stream[std::min(stream_k++, stream.size() - 1)];
+      in.status = c == 'b' ? "blur (turning)" : (c == 'u' ? "used" : "model does not describe the floor");
     } else {
       const double d = cam == CamMode::kGeometry ? plant.corridor_foot() : 99;
       in.answered = true;
       if (d <= 1.5) {
         in.foot = true;
         in.bands_foot = 3;
-        in.range_m = std::max(0.05, d + cam_noise * uniform());
+        // (the foot's error: cam_noise flat, or with noise_scaled the lens-model's, growing with the square of the range: cam_noise at 1 m)
+        const double sd = noise_scaled ? cam_noise * d * d : cam_noise;
+        in.range_m = std::max(0.05, d + sd * uniform());
         in.at_bottom = d < 0.55;
+        if (blind_strip && d < 0.55) in.range_m = 0.55;  // the real camera cannot see the floor nearer: the foot is on the picture's bottom row
       } else {
         in.range_m = 1.5;
         in.clear_to_m = 1.5;
         in.bands_clear = 5;
       }
     }
-    ex->on_camera_range(now, in);
+    if (cam_delay_ns <= 0) {
+      ex->on_camera_range(now, in);
+      return;
+    }
+    pending.push_back(in);  // (the frame is delivered cam_delay_ns after it was taken: the decode, the follower, the wait for the pan's State)
+  }
+  void deliver_cam() {
+    while (!pending.empty() && now - pending.front().t_ns >= cam_delay_ns) {
+      ex->on_camera_range(now, pending.front());
+      pending.erase(pending.begin());
+    }
   }
 
   void tick() {
@@ -361,6 +395,7 @@ struct Run {
     }
     if (n % 100 == 0) send_cs();
     feed_cam();
+    deliver_cam();
     const int takes_before = sink.takes;
     ex->tick(now, world.grid);
     if (sink.takes > takes_before && holder.empty()) {
@@ -816,7 +851,378 @@ void sonar_unchanged_test() {
 
 }  // namespace
 
+// ---- the close approach (docs/2026-12-09-close-approach.md): the stop rule with remembered feet ----
+
+CameraRangeIn foot_frame(double range, bool bottom = false) {
+  CameraRangeIn in;
+  in.answered = true;
+  in.foot = true;
+  in.range_m = range;
+  in.bands_foot = 3;
+  in.at_bottom = bottom;
+  return in;
+}
+CameraRangeIn clear_frame(double to) {
+  CameraRangeIn in;
+  in.answered = true;
+  in.clear_to_m = to;
+  in.bands_clear = 5;
+  return in;
+}
+
+struct Lcg {
+  std::uint32_t s;
+  double u() {  // [-1, 1)
+    s = s * 1664525u + 1013904223u;
+    return static_cast<double>(s >> 8) / 8388608.0 - 1.0;
+  }
+};
+
+// One approach to a foot at F (the front's s at which the body touches it) by the rule, as the explorer drives it: frames at 7.5 a second, the foot's
+// error err(r) (flat 0.10, or 0.10 r^2 from the lens), nothing seen inside the blind strip (the bottom row), the stop the moment the gap to the remembered
+// foot is under the trigger, then the run-on (lead_s of the speed, +-30 %). Returns the gap from the front to the foot at rest (negative: a touch).
+double approach_trial(Lcg& rng, bool flat, double v) {
+  const CameraStopConfig c;
+  const double l2f = c.lens_ahead_m - c.body_front_m;
+  const double F = 1.6;
+  ApproachMemory m;
+  double front = 0.2;
+  double next_frame = 0;
+  for (int tick = 0; tick < 4000; ++tick) {
+    if (front >= next_frame) {
+      next_frame = front + v * c.frame_s;
+      const double r = F - front - l2f;  // the true range from the lens
+      if (r < 0.55) {
+        m.observe(c, foot_frame(0.55, true), front);
+      } else if (r <= c.trust_m) {
+        const double e = (flat ? 0.10 : 0.10 * r * r) * rng.u();
+        m.observe(c, foot_frame(r + e), front);
+      } else {
+        m.observe(c, clear_frame(c.trust_m), front);
+      }
+    }
+    if (m.foot && m.foot_gap(front) <= near_trigger_m(c, v)) break;
+    front += v * 0.005;
+  }
+  const double runon = c.runon_s * v * (1.0 + 0.3 * rng.u());
+  return F - (front + runon);
+}
+
+void near_rule_tests() {
+  CameraStopConfig c;
+  check(c.near_approach && c.rest_gap_m == 0.08 && c.lead_s == 0.5 && c.certify_wait_s == 0.6 && c.nofloor_frames == 3, "near: the defaults (rest gap 0.08 m, run-on 0.5 s)");
+  check(kMaxRestGapM == 0.10, "near: the owner's limit is 0.10 m");
+  check(rest_gap_valid(0.0) && rest_gap_valid(0.08) && rest_gap_valid(0.10) && !rest_gap_valid(0.1011) && !rest_gap_valid(0.2) && !rest_gap_valid(-0.01),
+        "near: a rest gap over 0.10 m (or negative) is refused");
+  check(std::fabs(stop_range_m(c, 0.20) - (0.08 - 0.03 + 0.066)) < 1e-12, "near: the stop range from the lens is the rest gap, less the lens' lead, and the run-on",
+        stop_range_m(c, 0.20), 0.116);
+  check(std::fabs(near_trigger_m(c, 0.20) - 0.146) < 1e-12, "near: the trigger from the front at 0.2 m/s is 0.146 m (rest gap and 0.33 s of run-on)", near_trigger_m(c, 0.20), 0.146);
+  {  // an Explorer given a rest gap over the limit holds it at the limit and says so
+    ExploreConfig ec;
+    ec.camera.rest_gap_m = 0.15;
+    Sink s;
+    Explorer ex(ec, &s);
+    check(!ex.camera_config_ok(), "near: an Explorer given a rest gap of 0.15 m says the setting was refused");
+    Sink s2;
+    ExploreConfig ok;
+    Explorer ex2(ok, &s2);
+    check(ex2.camera_config_ok(), "near: and one given 0.08 m does not");
+  }
+  {  // a foot is remembered after two frames, and carried through the blind strip by the front's progress alone
+    ApproachMemory m;
+    m.observe(c, foot_frame(0.90), 0.0);
+    check(!m.foot, "memory: one frame is not a foot");
+    m.observe(c, foot_frame(0.90), 0.0);
+    check(m.foot && std::fabs(m.foot_s - 0.93) < 1e-9, "memory: two frames make it: the front's s plus the lens' lead plus the range", m.foot_s, 0.93);
+    check(std::fabs(m.foot_gap(0.5) - 0.43) < 1e-9, "memory: 0.5 m on, the gap to it is 0.43 m, with no frame since", m.foot_gap(0.5), 0.43);
+    check(m.have_clear && std::fabs(m.clear_s - 0.93) < 1e-9, "memory: the floor was certified clear to the foot", m.clear_s, 0.93);
+  }
+  {  // a nearer foot replaces it; one a little farther (the same object from nearer) replaces it too
+    ApproachMemory m;
+    m.observe(c, foot_frame(0.95), 0.0);
+    m.observe(c, foot_frame(0.95), 0.0);
+    m.observe(c, foot_frame(0.60), 0.2);  // 0.2 + 0.03 + 0.60 = 0.83: nearer
+    m.observe(c, foot_frame(0.60), 0.2);
+    check(std::fabs(m.foot_s - 0.83) < 1e-9, "memory: a nearer foot replaces it", m.foot_s, 0.83);
+    m.observe(c, foot_frame(0.66), 0.2);  // 0.89: 6 cm farther, inside the foot's error: the same object, measured again
+    m.observe(c, foot_frame(0.66), 0.2);
+    check(std::fabs(m.foot_s - 0.89) < 1e-9, "memory: a foot farther by less than the error replaces it (a nearer view of the same object)", m.foot_s, 0.89);
+  }
+  {  // a foot far beyond it replaces it only when the remembered one is in the camera's view; in the blind strip it stays
+    ApproachMemory m;
+    m.observe(c, foot_frame(0.60), 0.0);
+    m.observe(c, foot_frame(0.60), 0.0);  // at 0.63, in view from 0.0 (0.60 from the lens)
+    m.observe(c, foot_frame(0.95), 0.0);
+    m.observe(c, foot_frame(0.95), 0.0);  // 0.98: farther by 0.35, and the remembered one is in view: it was false
+    check(std::fabs(m.foot_s - 0.98) < 1e-9, "memory: a far foot replaces a remembered one that is in view (it was false)", m.foot_s, 0.98);
+    ApproachMemory b;
+    b.observe(c, foot_frame(0.60), 0.0);
+    b.observe(c, foot_frame(0.60), 0.0);  // 0.63
+    b.observe(c, foot_frame(0.90), 0.35);  // the front is 0.35 on: the remembered foot is 0.25 from the lens, in the blind strip
+    b.observe(c, foot_frame(0.90), 0.35);
+    check(std::fabs(b.foot_s - 0.63) < 1e-9, "memory: but a far foot seen past a remembered one in the blind strip does not forget it (a thin leg)", b.foot_s, 0.63);
+  }
+  {  // clear floor beyond a remembered foot, from where it is in view, forgets it; in the blind strip it does not
+    ApproachMemory m;
+    m.observe(c, foot_frame(0.90), 0.0);
+    m.observe(c, foot_frame(0.90), 0.0);  // 0.93
+    m.observe(c, clear_frame(1.5), 0.2);  // certified to 0.2 + 0.03 + 1.0 = 1.23 beyond 0.93 + 0.10, and 0.93 is 0.70 from the lens
+    check(!m.foot, "memory: clear floor beyond it, from where it is in view, forgets a foot");
+    ApproachMemory b;
+    b.observe(c, foot_frame(0.90), 0.0);
+    b.observe(c, foot_frame(0.90), 0.0);
+    b.observe(c, clear_frame(1.5), 0.5);  // the foot is 0.40 from the lens now: the strip
+    check(b.foot, "memory: and in the blind strip it does not (the camera cannot see there)");
+  }
+  {  // the picture's bottom row is a bound, not a place
+    ApproachMemory m;
+    m.observe(c, foot_frame(0.90), 0.0);
+    m.observe(c, foot_frame(0.90), 0.0);
+    m.observe(c, foot_frame(0.55, true), 0.5);
+    m.observe(c, foot_frame(0.55, true), 0.5);  // the lens is at 0.53: the bound 1.08 is beyond the remembered 0.93: nothing new
+    check(std::fabs(m.foot_s - 0.93) < 1e-9, "memory: a bottom-row foot beyond the remembered one changes nothing", m.foot_s, 0.93);
+    ApproachMemory b;
+    b.observe(c, foot_frame(0.55, true), 0.3);
+    b.observe(c, foot_frame(0.55, true), 0.3);
+    check(b.foot && std::fabs(b.foot_gap(0.3)) < 1e-9, "memory: a bottom-row foot with nothing remembered is a stop where the body stands", b.foot_gap(0.3), 0);
+    ApproachMemory f;
+    f.observe(c, foot_frame(0.95), 0.0);
+    f.observe(c, foot_frame(0.95), 0.0);  // 0.98
+    f.observe(c, foot_frame(0.55, true), 0.2);  // bound 0.2 + 0.03 + 0.55 = 0.78: nearer than the remembered 0.98: something new
+    f.observe(c, foot_frame(0.55, true), 0.2);
+    check(f.foot && std::fabs(f.foot_gap(0.2)) < 1e-9, "memory: a bottom-row foot nearer than the remembered one is a stop (something new)");
+  }
+  {  // what is certified: never beyond trust_m from the lens, never past a foot, nothing certified by a frame that did not answer
+    ApproachMemory m;
+    m.observe(c, CameraRangeIn(), 0.0);
+    check(!m.have_clear, "memory: a frame that did not answer certifies nothing");
+    m.observe(c, clear_frame(1.5), 0.0);
+    check(std::fabs(m.clear_s - 1.03) < 1e-9, "memory: clear to 1.5 m is certified to trust_m (1.0 m) from the lens", m.clear_s, 1.03);
+    m.observe(c, clear_frame(0.7), 0.1);
+    check(std::fabs(m.clear_s - 1.03) < 1e-9, "memory: a later frame that sees less does not take it back", m.clear_s, 1.03);
+    check(std::fabs(m.clear_left(0.5) - 0.53) < 1e-9, "memory: the certified floor left from the front", m.clear_left(0.5), 0.53);
+    ApproachMemory g;
+    check(g.clear_left(0.10) == 0.0 && g.clear_left(0.15) == 0.0, "memory: with nothing certified yet, none is left (no grace)", g.clear_left(0.10), 0);
+  }
+  {  // the along history places a frame where the body was
+    AlongHistory h;
+    for (int i = 0; i <= 50; ++i) h.push(static_cast<std::int64_t>(i) * 20000000, 0.004 * i);
+    check(std::fabs(h.at(500000000) - 0.1) < 1e-9 && std::fabs(h.at(510000000) - 0.102) < 1e-9, "history: interpolated", h.at(510000000), 0.102);
+    check(h.at(-5) == 0 && std::fabs(h.at(5000000000) - 0.2) < 1e-9, "history: clamped to the oldest and the newest");
+  }
+  // How often the rule rests inside 0.10 m of the object, and how often it touches, for the foot's error taken flat at +-0.10 (what the doc says of the
+  // lens model inside 1 m) and as the lens model has it (0.10 r^2). Speed 0.2 m/s, the run-on +-30 %.
+  for (const bool flat : {true, false}) {
+    Lcg rng{777u};
+    const int n = 4000;
+    int touch = 0, inside = 0, over = 0;
+    double sum = 0;
+    for (int i = 0; i < n; ++i) {
+      const double g = approach_trial(rng, flat, 0.20);
+      sum += g;
+      if (g < 0) ++touch;
+      else if (g <= 0.10) ++inside;
+      else ++over;
+    }
+    std::printf("  approach, foot error %s: rests under 0.10 m %.1f %%, touches %.1f %%, rests over 0.10 m %.1f %%, mean gap %.3f m (%d trials)\n",
+                flat ? "flat +-0.10 m" : "0.10 r^2 m", 100.0 * inside / n, 100.0 * touch / n, 100.0 * over / n, sum / n, n);
+    if (flat) {
+      check(touch <= n / 8, "approach: with the foot's error flat at +-0.10 m, at most 1 in 8 approaches touches", 100.0 * touch / n, 12.5);
+    } else {
+      check(touch <= n / 100, "approach: with the lens model's error (0.10 r^2), at most 1 approach in 100 touches", 100.0 * touch / n, 1.0);
+      check(inside >= n * 3 / 4, "approach: and 3 in 4 rest inside 0.10 m of the foot (the rest gap is 0.08: the run-on's +-30 % and the foot's error spread it)", 100.0 * inside / n, 75.0);
+    }
+  }
+}
+
+// ---- the explorer on a wall the map does not know, with the close approach ----
+struct NearResult {
+  double nearest = 1e9;  // the body's edge to the wall, closest (m): negative or ~0 is a touch
+  double contact_v = -1;
+  std::uint64_t camera_stops = 0;
+  double fastest = 0;
+};
+
+NearResult near_wall_run(std::uint32_t seed, bool flat) {
+  Run r;
+  r.rng = seed;
+  r.cfg.camera.near_approach = true;
+  r.cfg.first_leg_m = 1.0;
+  r.cfg.first_leg_heading_rad = 0;
+  r.plant.poles.push_back(Seg{1.6, 0.3, 1.6, 2.7});
+  r.plant.min_speed = 0.20;  // the real rover's sustained speed
+  r.plant.corr_half = 0.10;
+  r.plant.coast_tau = 0.28;          // run-on of about 6 cm at 0.2 m/s
+  r.cam_delay_ns = 150000000;        // frames arrive 0.15 s after they were taken
+  r.blind_strip = true;
+  r.noise_scaled = !flat;
+  r.start();
+  for (int i = 0; i < 24000 && !r.ex->ended(); ++i) {  // 120 s
+    r.tick();
+    if (r.ex->stats().range_stops_camera >= 1 && r.plant.last_v == 0 && i > 400) break;
+  }
+  NearResult o;
+  // (the plant's wall gap is to the pole's middle line; the camera sees its surface 0.02 m before it, ray(): that is the wall)
+  o.nearest = r.plant.min_wall_gap - 0.02;
+  o.contact_v = r.plant.contact_speed;
+  o.camera_stops = r.ex->stats().range_stops_camera;
+  o.fastest = r.plant.max_v;
+  return o;
+}
+
+void near_wall_test() {
+  int n = 0, inside = 0, touched = 0, stopped = 0;
+  double worst = 1e9, far_most = 0;
+  for (const bool flat : {false, true}) {
+    n = inside = touched = stopped = 0;
+    worst = 1e9;
+    far_most = 0;
+    for (std::uint32_t s = 1; s <= 12; ++s) {
+      const NearResult o = near_wall_run(s * 7919u, flat);
+      std::printf("    run %u: closest %.3f m, stops %llu\n", s, o.nearest, static_cast<unsigned long long>(o.camera_stops));
+      ++n;
+      if (o.camera_stops >= 1) ++stopped;
+      if (o.nearest < 0.0 || o.contact_v >= 0) ++touched;
+      else if (o.nearest <= 0.10) ++inside;
+      worst = std::min(worst, o.nearest);
+      if (o.nearest > far_most) far_most = o.nearest;
+    }
+    std::printf("  near wall, foot error %s: %d runs, camera stops %d, rested inside 0.10 m %d, touched %d, closest %.3f m, farthest rest %.3f m\n",
+                flat ? "flat +-0.10 m" : "0.10 r^2 m", n, stopped, inside, touched, worst, far_most);
+    check(stopped == n, "near wall: every run ended its leg on the camera's stop", stopped, n);
+    if (!flat) {
+      check(touched == 0, "near wall: no touch with the lens model's error", touched, 0);
+      check(inside >= 8, "near wall: it rests inside 0.10 m of the wall in 8 of 12 runs at least", inside, 8);
+      check(far_most <= 0.13, "near wall: and never rests farther than 0.13 m", far_most, 0.13);
+    } else {
+      check(touched <= 3, "near wall: with the foot's error flat at +-0.10 m, at most 3 of 12 runs touch", touched, 3);
+    }
+  }
+}
+
+// ---- the same object again and again (docs/2026-12-09-close-approach.md, "repeated objects") ----
+// A pole across the middle of the room that the map does not know (the camera sees its foot and nothing else does), every frontier past it:
+// the rover goes at it, stops 0.08 m from it, backs off, sweeps, and the planner (the map has no pole) sends it again. The second camera stop at the
+// same pole gives the frontier up; without the object count (object_giveup 0) the only thing that ends it is the rule that needs two stops IN A ROW.
+struct RepeatResult {
+  std::uint64_t stops = 0, giveups = 0, object_giveups = 0;
+  double nearest = 1e9;
+};
+RepeatResult repeat_run(int object_giveup) {
+  Run r;
+  r.cfg.camera.near_approach = true;
+  r.cfg.object_giveup = object_giveup;
+  r.cfg.first_leg_m = 1.0;
+  r.cfg.first_leg_heading_rad = 0;
+  r.plant.poles.push_back(Seg{1.6, 0.3, 1.6, 2.7});
+  r.plant.min_speed = 0.20;
+  r.plant.corr_half = 0.10;
+  r.plant.coast_tau = 0.28;
+  r.cam_delay_ns = 150000000;
+  r.blind_strip = true;
+  r.noise_scaled = true;
+  r.start();
+  for (int i = 0; i < 60000 && !r.ex->ended(); ++i) r.tick();  // 300 s
+  RepeatResult o;
+  o.stops = r.ex->stats().range_stops_camera;
+  o.giveups = r.ex->stats().giveups;
+  o.object_giveups = r.ex->stats().object_giveups;
+  o.nearest = r.plant.min_wall_gap - 0.02;
+  return o;
+}
+
+void repeat_test() {
+  const RepeatResult off = repeat_run(0), on = repeat_run(2);
+  std::printf("  repeated object: object count off: %llu camera stops, %llu frontiers given up; on: %llu stops, %llu given up (%llu by the object count), nearest %.3f m\n",
+              static_cast<unsigned long long>(off.stops), static_cast<unsigned long long>(off.giveups), static_cast<unsigned long long>(on.stops),
+              static_cast<unsigned long long>(on.giveups), static_cast<unsigned long long>(on.object_giveups), on.nearest);
+  check(off.stops >= 2, "repeat: the pole stops the rover more than once without the object count", static_cast<double>(off.stops), 2);
+  check(on.object_giveups >= 1, "repeat: the second stop at the same pole gives the frontier up", static_cast<double>(on.object_giveups), 1);
+  check(on.stops <= off.stops, "repeat: and it stops no more often than without", static_cast<double>(on.stops), static_cast<double>(off.stops));
+  check(on.nearest >= 0.0, "repeat: no touch", on.nearest, 0);
+}
+
+// ---- no floor in the picture (docs/2026-12-09-close-approach.md, "the bins") ----
+// 2026-12-10, recording 20261210-004214, 466.7 to 470.4 s: two storage bins filled the picture 0.4 m ahead, the layer said "model does not
+// describe the floor" for every frame (no foot, nothing clear, nothing vouching), and the old 0.30 m allowance drove the rover 0.27 m at them.
+// The close approach drives no leg without certified floor, and takes frames like these as something close: blocked ahead.
+const char* const kBinsStream =
+#include "testdata/real-bins-nofloor/status.inc"
+    ;
+
+void bins_test() {
+  {  // the real statuses, from a rover that has just turned to the bins: it does not move, marks the way ahead, ends the leg
+    Run r;
+    r.cfg.camera.near_approach = true;
+    r.cfg.first_leg_m = 1.0;
+    r.cfg.first_leg_heading_rad = 0;
+    r.cam = CamMode::kReal;
+    r.stream = kBinsStream;
+    r.start();
+    double path = 0, fwd = 0;  // how far from where it stood, and how far ahead along the first leg's heading (the bins' direction)
+    const double x0 = r.plant.x, y0 = r.plant.y;
+    for (int i = 0; i < 3000 && !r.ex->ended(); ++i) {  // 15 s
+      r.tick();
+      path = std::max(path, std::hypot(r.plant.x - x0, r.plant.y - y0));
+      if (std::fabs(r.plant.th) < 0.2) fwd = std::max(fwd, r.plant.x - x0);
+    }
+    const ExploreStats& st = r.ex->stats();
+    std::printf("  bins (real statuses): farthest from the start %.3f m, farthest ahead %.3f m, no-floor stops %llu, no-go marks %zu, legs done %llu\n", path, fwd,
+                static_cast<unsigned long long>(st.camera_nofloor_stops), r.ex->nogo_count(), static_cast<unsigned long long>(st.legs_done));
+    check(fwd <= 0.02, "bins: the rover does not advance on a picture with no floor (the real case drove 0.27 m)", fwd, 0.02);
+    check(st.camera_nofloor_stops >= 1, "bins: the frames are taken as something close (a no-floor stop)", static_cast<double>(st.camera_nofloor_stops), 1);
+    check(r.ex->nogo_count() >= 1, "bins: the way ahead is marked", static_cast<double>(r.ex->nogo_count()), 1);
+    check(st.legs_done == 0, "bins: no leg was driven to its end", static_cast<double>(st.legs_done), 0);
+    check(r.sink.logged("no floor in the picture"), "bins: the line says no floor in the picture");
+  }
+  {  // a camera that answers nothing at all (every frame blur): no leg is driven, there is no grace and no creep
+    Run r;
+    r.cfg.camera.near_approach = true;
+    r.cfg.first_leg_m = 1.0;
+    r.cfg.first_leg_heading_rad = 0;
+    r.cfg.max_run_s = 60;
+    r.cam = CamMode::kReal;
+    r.stream = "b";
+    r.start();
+    for (int i = 0; i < 12000 && !r.ex->ended(); ++i) r.tick();
+    std::printf("  uncertified (every frame blurred): path %.3f m, legs done %llu, blind legs %llu\n", r.plant.path,
+                static_cast<unsigned long long>(r.ex->stats().legs_done), static_cast<unsigned long long>(r.ex->stats().camera_blind_legs));
+    check(r.plant.path <= 0.03, "uncertified: nothing is driven on floor no frame has certified", r.plant.path, 0.03);
+    check(r.ex->stats().camera_blind_legs >= 1, "uncertified: the legs end as legs the camera could not vouch for", static_cast<double>(r.ex->stats().camera_blind_legs), 1);
+  }
+  {  // certified floor for a while, then a picture with no floor: stops within the run-on, whatever was certified
+    Run r;
+    r.cfg.camera.near_approach = true;
+    r.cfg.first_leg_m = 1.5;
+    r.cfg.first_leg_heading_rad = 0;
+    r.cam = CamMode::kClear;
+    r.start();
+    double path_at = 0;
+    bool switched = false;
+    for (int i = 0; i < 6000 && !r.ex->ended(); ++i) {
+      r.tick();
+      if (!switched && r.plant.path > 0.30) {
+        switched = true;
+        r.cam = CamMode::kSilent;
+        path_at = r.plant.path;
+      }
+      if (switched && r.ex->stats().camera_nofloor_stops >= 1) break;
+    }
+    // (let it come to rest)
+    for (int i = 0; i < 400; ++i) r.tick();
+    const double more = r.plant.path - path_at;
+    std::printf("  no floor after %.2f m of certified floor: %.3f m more, no-floor stops %llu\n", path_at, more,
+                static_cast<unsigned long long>(r.ex->stats().camera_nofloor_stops));
+    check(switched && r.ex->stats().camera_nofloor_stops >= 1, "no floor mid-leg: a no-floor stop");
+    check(more <= 0.25, "no floor mid-leg: no more than 0.25 m on (3 frames, 0.1 s of pipeline and the run-on at 0.2 m/s)", more, 0.25);
+  }
+}
+
 int main() {
+  bins_test();
+  near_rule_tests();
+  near_wall_test();
+  repeat_test();
   stop_rule_tests();
   wall_test();
   open_floor_test();
