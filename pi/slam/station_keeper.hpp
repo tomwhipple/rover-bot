@@ -15,9 +15,11 @@
 #ifndef ROVER_SLAM_STATION_KEEPER_HPP
 #define ROVER_SLAM_STATION_KEEPER_HPP
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -31,6 +33,7 @@
 #include "live_correction.hpp"
 #include "map_dir.hpp"
 #include "map_service.hpp"
+#include "rest_check.hpp"
 #include "spsc_ring.hpp"
 #include "station_publisher.hpp"
 
@@ -49,6 +52,25 @@ struct KeeperConfig {
   KeyframeRule rule;
   float cell_m = 0.05f;
   std::string boot_id;
+  double pan_sign = 1.0;  // a rising State pan turns the head to the left when +1 (the rest record's pan is positive to the left)
+};
+
+// The start-up check of where the rover is (rest_check.hpp), armed by main when a saved map is continued and has a rest record.
+struct RestArm {
+  bool armed = false;
+  RestCheckParams params;
+  RestRecord rec;                       // what was saved
+  std::vector<unsigned char> jpeg;      // the saved frame
+  bool new_on_differ = false;           // a start that went on with the newest map only if verified: the map is dropped for a new one when the views differ
+  std::string how;                      // "start", "load" or "continue": for the log
+};
+
+// What the check came to, for rs-map's loop to act on (once).
+struct RestOutcome {
+  enum Kind { kNone, kAgree, kDiffer, kNoView } kind = kNone;
+  std::string text;  // the numbers and the rule applied, in words
+  bool new_on_differ = false;
+  std::string how;
 };
 
 struct KeeperStats {
@@ -122,6 +144,82 @@ class Keeper : public StationHandler {
   const KeeperStats& stats() const { return stats_; }
   const std::string& keyframe_dir_root() const { return md_.path(); }
   const std::vector<StationRow>& station_rows() const { return info_.stations; }
+
+  // ---- where the rover is (rest_check.hpp) ----
+  void arm_rest_check(const RestArm& a) {
+    rest_ = a;
+    rest_done_ = !a.armed;
+    rest_t0_ = 0;
+    rest_attempts_ = rest_differ_ = 0;
+  }
+  void set_roverd(const RoverdWitness* w) { roverd_ = w; }
+  // After the outcome was handed over, or never: false. Once true, the check is over.
+  bool take_rest_outcome(RestOutcome* o) {
+    if (!outcome_pending_) return false;
+    outcome_pending_ = false;
+    *o = outcome_;
+    return true;
+  }
+  // The run is being thrown away (the views disagreed, a new map follows): nothing more is saved, so the map on disk stays as it was saved.
+  void abandon_final_save() { abandoned_ = true; }
+
+  // StationHandler: rs-map's loop, every pass. Compares the first frame at rest with the saved one.
+  void on_idle(const Mapper& m, const PoseIn& last_pose, bool have_last, std::int64_t now) override {
+    if (rest_done_ || !rest_.armed) return;
+    if (rest_t0_ == 0) rest_t0_ = now;
+    drain_frames();
+    if (now - rest_t0_ > kRestDeadlineNs)
+      return finish_rest(RestOutcome::kNoView, "no frame at rest near the saved pan within 30 s of the start (last obstacle: " + rest_block_ + ")");
+    if (now - rest_try_ns_ < kRestEveryNs) return;
+    if (decoder_ == nullptr || describer_ == nullptr) return finish_rest(RestOutcome::kNoView, "this build has no JPEG decoder or ORB to compare frames");
+    if (!have_last || last_pose.driven || std::fabs(last_pose.v) > 0.02 || std::fabs(last_pose.w) > 0.05) {  // not at rest
+      rest_block_ = have_last ? "the filter says the rover is moving" : "no pose yet";
+      return;
+    }
+    if (count_ == 0) {
+      rest_block_ = "no camera frame has come";
+      return;
+    }
+    const KeyFrameSlot& f = hist_[(head_ + count_ - 1) % kHistory];
+    if (f.sensor_boot_ns == rest_frame_ns_) return;  // tried this frame
+    double pan = 0;
+    if (!steady_pan(m, f.sensor_boot_ns, &pan)) {
+      rest_block_ = "the head's pan is not steady, or State's pan is not held";
+      return;
+    }
+    const double pan_left = cfg_.pan_sign * pan;
+    if (std::fabs(pan_left - rest_.rec.pan_left_deg) > rest_.params.max_pan_diff_deg) {  // the head is elsewhere: wait for it
+      char b[96];
+      std::snprintf(b, sizeof b, "the head is at %+.1f deg, the saved view at %+.1f", pan_left, rest_.rec.pan_left_deg);
+      rest_block_ = b;
+      return;
+    }
+    rest_try_ns_ = now;
+    rest_frame_ns_ = f.sensor_boot_ns;
+    const std::int64_t t0 = boot_ns();
+    if (!rest_saved_ok_) {  // the saved frame's features, once
+      int w = 0, h = 0;
+      if (!decoder_->decode_full_grey(rest_.jpeg.data(), rest_.jpeg.size(), grey_.data(), grey_.size(), &w, &h) || !describer_->describe(grey_.data(), w, h, &rest_saved_)) {
+        return finish_rest(RestOutcome::kNoView, "the saved rest frame cannot be read");
+      }
+      rest_saved_ok_ = true;
+    }
+    int w = 0, h = 0;
+    FeatureSet now_f;
+    if (!decoder_->decode_full_grey(f.data, f.size, grey_.data(), grey_.size(), &w, &h) || !describer_->describe(grey_.data(), w, h, &now_f)) return;
+    std::string why;
+    const Continuity c = roverd_ != nullptr ? judge_continuity(rest_.rec, cfg_.boot_id, *roverd_, &why) : Continuity::kNone;
+    if (roverd_ == nullptr) why = "no State seen";
+    const RestVerdict v = judge_rest(rest_saved_, rest_.rec.pan_left_deg, now_f, pan_left, c == Continuity::kContinuous, rest_.params);
+    ++rest_attempts_;
+    const double ms = static_cast<double>(boot_ns() - t0) / 1e6;
+    std::string text = v.why + (c == Continuity::kContinuous ? "; roverd ran on since the save and relayed no command" : "; roverd's evidence is missing (" + why + ")");
+    char b[64];
+    std::snprintf(b, sizeof b, "; the check took %.0f ms", ms);
+    text += b;
+    if (v.agree) return finish_rest(RestOutcome::kAgree, text);
+    if (++rest_differ_ >= kRestDifferAttempts) return finish_rest(RestOutcome::kDiffer, text);
+  }
 
   // The frame ring's frames into the history (rs-map, every pass).
   void drain_frames() {
@@ -395,12 +493,21 @@ class Keeper : public StationHandler {
 
   // StationHandler: the run is ending cleanly (rs-map, after the last event).
   void on_finish(const Mapper& mapper, const PoseIn& last_pose, bool have_last) override {
-    if (!open_) return;
+    if (!open_ || abandoned_) return;
     drain_frames();
-    if (saved_once_ && !views_dirty_ && mapper.grid().revision() == saved_revision_ && mapper.map_revision() == saved_map_revision_ && info_.clean) return;
+    if (saved_once_ && !views_dirty_ && mapper.grid().revision() == saved_revision_ && mapper.map_revision() == saved_map_revision_ && info_.clean) {
+      write_rest(mapper, last_pose, have_last, "shutdown");  // (the newest revision is clean already: only the frame is new)
+      return;
+    }
     if (!saved_once_ && mapper.grid().tiles() == 0 && info_.stations.empty()) return;  // nothing to keep
+    const std::uint64_t fails = stats_.save_failures;
     commit(mapper, last_pose, have_last, true);
+    if (stats_.save_failures == fails) write_rest(mapper, last_pose, have_last, "shutdown");
   }
+
+  // Whether the pose of this run is the one the map says (a new map, or a continued one that was checked, vouched for or measured): only then
+  // is a rest record written, so that a guess is never made into the next start's evidence. Set by the app; the default says yes.
+  void set_pose_trusted(std::function<bool()> f) { trusted_ = std::move(f); }
 
   // StationHandler: a save on request (the console's): a revision now, as the mapper stands, not flagged clean; the name goes in a
   // file of its own beside the revisions (<map>/name), so that no revision's format changes.
@@ -416,6 +523,7 @@ class Keeper : public StationHandler {
       *why = "the save failed: " + last_error_;
       return false;
     }
+    write_rest(mapper, last_pose, have_last, "save");  // (when the rover stands: a later load of this name can then be checked)
     std::string err;
     const std::size_t n = std::strlen(name);
     if (!map_dir_detail::atomic_write(md_.path() + "/name", name, n, &err)) {
@@ -461,6 +569,81 @@ class Keeper : public StationHandler {
   }
 
  private:
+  static constexpr std::int64_t kRestDeadlineNs = 30000000000LL;  // no verdict by then: no view
+  static constexpr std::int64_t kRestEveryNs = 400000000LL;       // a try at most this often
+  static constexpr int kRestDifferAttempts = 3;                   // views that differ this many times (on different frames) are a verdict
+
+  // State's pan at the exposure of a frame (the head's pan then, lag taken off), when it was steady over the 0.3 s before (the head does not
+  // move between two frames that are compared).
+  bool steady_pan(const Mapper& m, std::int64_t frame_ns, double* pan) const {
+    double a = 0, b = 0;
+    const std::int64_t t = frame_ns - cfg_.pan_lag_ns;
+    if (!m.pan_at_time(t, &a) || !m.pan_at_time(t - 300000000LL, &b)) return false;
+    if (std::fabs(a - b) > 0.5) return false;
+    *pan = a;
+    return true;
+  }
+
+  void finish_rest(RestOutcome::Kind k, const std::string& text) {
+    rest_done_ = true;
+    outcome_.kind = k;
+    outcome_.text = text;
+    outcome_.new_on_differ = rest_.new_on_differ;
+    outcome_.how = rest_.how;
+    outcome_pending_ = true;
+  }
+
+  // The rest record of the revision just saved: the newest steady frame, the head's pan, the pose and what roverd said. Only when the pose is
+  // trusted and the rover stands. Best effort: a failure is a line in the log and the next start begins a new map.
+  void write_rest(const Mapper& m, const PoseIn& last, bool have_last, const char* how) {
+    const auto skip = [&](const char* why) {
+      std::fprintf(stderr, "roverslam: no rest record with this save (%s): the next start will not be able to check the view\n", why);
+    };
+    if (!open_ || next_seq_ < 2) return;
+    if (count_ == 0) return skip("no camera frame was kept");
+    if (!have_last) return skip("no pose yet");
+    if (trusted_ && !trusted_()) return skip("the pose of this run is not verified");
+    if (last.driven || std::fabs(last.v) > 0.02 || std::fabs(last.w) > 0.05) return skip("the rover was moving");
+    for (std::size_t k = 0; k < count_ && k < 30; ++k) {  // the newest frames first, a couple of seconds back at most
+      const KeyFrameSlot& f = hist_[(head_ + count_ - 1 - k) % kHistory];
+      double pan = 0;
+      if (!steady_pan(m, f.sensor_boot_ns, &pan)) {
+        if (k + 1 == count_ || k + 1 == 30) return skip("the head was not steady, or State's pan is no longer held");
+        continue;
+      }
+      RestRecord r;
+      r.valid = true;
+      r.revision = next_seq_ - 1;
+      r.pan_left_deg = cfg_.pan_sign * pan;
+      r.x = last.x;
+      r.y = last.y;
+      r.heading = last.heading;
+      r.var_x = last.var_x;
+      r.var_y = last.var_y;
+      r.var_h = last.var_h;
+      r.saved_wall_ns = wall_ns();
+      r.boot_id = cfg_.boot_id;
+      if (roverd_ != nullptr && roverd_->have) {
+        r.have_roverd = true;
+        r.roverd_synced = roverd_->synced;
+        r.roverd_seq = roverd_->seq;
+        r.roverd_intent_seq = roverd_->intent_seq;
+        r.roverd_source_ns = roverd_->source_ns;
+        r.roverd_hz = roverd_->hz;
+      }
+      r.how = how;
+      std::string err;
+      const std::string t = r.to_text();
+      if (!map_dir_detail::atomic_write(md_.path() + "/rest.jpg", f.data, f.size, &err) || !map_dir_detail::atomic_write(md_.path() + "/rest.txt", t.data(), t.size(), &err)) {
+        std::fprintf(stderr, "roverslam: warning: the rest record was not written (%s): the next start begins a new map\n", err.c_str());
+      } else {
+        std::fprintf(stderr, "roverslam: rest record for revision %llu (%s): pan %+.1f deg, pose x %.2f y %.2f heading %.0f deg\n", static_cast<unsigned long long>(r.revision), how,
+                     r.pan_left_deg, r.x, r.y, r.heading * 180.0 / 3.14159265358979323846);
+      }
+      return;
+    }
+  }
+
   static void copy_slot(KeyFrameSlot* d, const KeyFrameSlot& s) {
     d->sensor_boot_ns = s.sensor_boot_ns;
     d->arrival_ns = s.arrival_ns;
@@ -676,6 +859,16 @@ class Keeper : public StationHandler {
   KeeperStats stats_;
   bool views_dirty_ = false;             // view keyframes are on disk that no committed revision lists yet
   std::int64_t last_view_commit_ns_ = 0;
+  // the rest check and the rest record
+  RestArm rest_;
+  FeatureSet rest_saved_;
+  bool rest_saved_ok_ = false, rest_done_ = true, outcome_pending_ = false, abandoned_ = false;
+  std::int64_t rest_t0_ = 0, rest_try_ns_ = 0, rest_frame_ns_ = -1;
+  int rest_attempts_ = 0, rest_differ_ = 0;
+  RestOutcome outcome_;
+  std::string rest_block_ = "nothing tried";  // what kept the check from a frame, for the log
+  const RoverdWitness* roverd_ = nullptr;
+  std::function<bool()> trusted_;
 };
 
 }  // namespace slam

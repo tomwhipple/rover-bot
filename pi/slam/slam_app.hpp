@@ -249,6 +249,7 @@ struct KeepParts {
   LiveCorrectionConfig live;            // the corrector at each station (live_correction.hpp); needs keyframes and a maps directory
   ViewConfig view;                      // single-view keyframes while no run is on (view_keyframe.hpp): off unless view.enabled
   HandDriveConfig hand;                 // a hand drive as a recorded, announced episode (hand_drive.hpp)
+  RestArm rest;                         // the start-up check of where the rover is (rest_check.hpp); armed when a saved map is continued and has a rest record
 };
 
 // The home marker (home_service.hpp): the detector and the fix, for a map whose origin is the home marker. Needs the map and the camera's floor decoder.
@@ -338,6 +339,12 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         hand_.reset(new HandDrive(parts.keep.hand));
         if (explore_) explore_->set_run_observer(hand_.get());  // (a run's begin ends an episode first; the recorder is set_run_recorder's)
       }
+      if (explore_) keeper_->set_roverd(&explore_->roverd_witness());
+      if (parts.keep.loaded != nullptr) {  // a continued map's pose is a record's only once something has checked it, vouched for it or measured it
+        ExploreService* e = explore_.get();
+        keeper_->set_pose_trusted([e]() { return e != nullptr && !e->map_unverified(); });
+      }
+      keeper_->arm_rest_check(parts.keep.rest);
     }
   }
 
@@ -376,7 +383,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       for (const auto& m : named_maps(root_, map_wire::kMaxSavedMaps)) out.push_back(m.first);
       return out;
     }
-    bool load_map(const char* name, std::string* why, bool* no_such) override {
+    bool load_map(const char* name, const char* at_home_by, std::string* why, bool* no_such) override {
       *no_such = false;
       if (keeper_ == nullptr || root_.empty()) {
         *why = "this run keeps no saved map (no maps directory)";
@@ -396,7 +403,12 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         *why = b;
         return false;
       }
-      const std::string text = id + "\n";
+      std::string text = id + "\n";
+      if (at_home_by != nullptr && at_home_by[0] != '\0') {
+        std::string by = at_home_by;
+        for (char& ch : by) ch = (ch == '\n' || ch == '\r') ? ' ' : ch;
+        text += "at-home " + by + "\n";  // (line 2: the next start reads it)
+      }
       std::string err;
       if (!map_dir_detail::atomic_write(root_ + "/" + kStartLoadMarker, text.data(), text.size(), &err)) {
         *why = "cannot write the marker for the next start: " + err;
@@ -1003,6 +1015,11 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         }
       }
       any = map_->step(boot_ns(), publish) || any;
+      if (keeper_) {  // the start-up check of where the rover is: the first frame at rest against the saved one
+        map_->idle(boot_ns());
+        RestOutcome ro;
+        if (keeper_->take_rest_outcome(&ro)) apply_rest_outcome(ro);
+      }
       {
         FrameOrigin changed;
         if (map_->take_frame_change(&changed) && explore_) explore_->set_frame(changed, true);
@@ -1051,6 +1068,47 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (!any) sleep_for_ns(5000000);
     }
     map_->finish(boot_ns(), publish);
+  }
+
+  // What the start-up check came to (rs-map's thread). Agreed: the pose is measured and a start from the console is allowed. Differed, or no view
+  // to compare: a start that went on with the newest map only if verified (new_on_differ) drops it for a NEW map, saying why (the map on disk
+  // is left as it was saved: this run saves nothing more); a load, or --continue-map, goes on unverified as it always did.
+  void apply_rest_outcome(const RestOutcome& ro) {
+    const std::string& root = parts_.keep.keeper.root;
+    const std::string& id = parts_.keep.keeper.map_id;
+    if (ro.kind == RestOutcome::kAgree) {
+      const std::string line = "continuing map " + id + ", pose verified (" + ro.text + ")";
+      std::fprintf(stderr, "roverslam: %s\n", line.c_str());
+      write_start_status(root, line);
+      if (explore_) explore_->on_pose_measured("the first frame at rest agrees with the saved one");
+      return;
+    }
+    const char* what = ro.kind == RestOutcome::kDiffer ? "the views differ" : "no view to compare";
+    if (explore_ && !explore_->map_unverified()) {  // the operator vouched for the pose or a home fix measured it while the check ran: that stands
+      const std::string line = "continuing map " + id + ", pose verified by the operator's word or a home fix (the check: " + std::string(what) + ": " + ro.text + ")";
+      std::fprintf(stderr, "roverslam: %s\n", line.c_str());
+      write_start_status(root, line);
+      return;
+    }
+    if (ro.new_on_differ && explore_) {
+      const std::string why = std::string("the saved pose is not where the rover is (") + what + ": " + ro.text + "); load it with --at-home if the rover is on the marker";
+      std::string err;
+      const std::string text = why + "\n";
+      std::fprintf(stderr, "roverslam: NEW map: %s\n", why.c_str());
+      if (!map_dir_detail::atomic_write(root + "/" + kStartNewMarker, text.data(), text.size(), &err)) {
+        std::fprintf(stderr, "roverslam: cannot write the marker for the new map (%s): this map goes on unverified\n", err.c_str());
+        write_start_status(root, "continuing map " + id + ", pose NOT verified: " + ro.text);
+        return;
+      }
+      std::remove((root + "/" + kStartLoadMarker).c_str());
+      write_start_status(root, "NEW map: " + why + " (restarting)");
+      keeper_->abandon_final_save();
+      explore_->request_restart();
+      return;
+    }
+    const std::string line = "continuing map " + id + ", pose NOT verified (" + what + ": " + ro.text + "); confirm the position by hand, or let the home marker's fix measure it";
+    std::fprintf(stderr, "roverslam: %s\n", line.c_str());
+    write_start_status(root, line);
   }
 
   // ---- recorder thread ----

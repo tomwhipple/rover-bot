@@ -147,6 +147,14 @@ class StationHandler {
   virtual void on_station(const Station& s, Mapper& m, const PoseIn& last_pose, bool have_last) = 0;
   virtual void on_finish(const Mapper& m, const PoseIn& last_pose, bool have_last) = 0;
   // The console asked for the map to be saved now (and named): a revision as the mapper stands. False with the reason in *why.
+  // Every pass of rs-map (the keeper's start-up check of where the rover is, rest_check.hpp): the mapper as it stands, the newest map-frame pose and
+  // the boot clock.
+  virtual void on_idle(const Mapper& m, const PoseIn& last_pose, bool have_last, std::int64_t now_ns) {
+    (void)m;
+    (void)last_pose;
+    (void)have_last;
+    (void)now_ns;
+  }
   virtual bool on_save(const Mapper& m, const PoseIn& last_pose, bool have_last, const char* name, std::string* why) {
     (void)m;
     (void)last_pose;
@@ -299,6 +307,11 @@ class MapWorker : private MapSink {
   // The off-limits rectangles (the configured or restored list before the thread starts; the console's SET_OFF_LIMITS on rs-map's thread):
   // the mapper's off_limits layer is drawn from them.
   void set_off_limits(const OffLimits& list) { mapper_.set_off_limits(list); }
+
+  // Every pass, after step(): the handler's own work between stations (rs-map's thread).
+  void idle(std::int64_t now_ns) {
+    if (handler_ != nullptr) handler_->on_idle(mapper_, last_pose_, have_last_, now_ns);
+  }
 
   // A save on request (the console's, through the explore service): on rs-map's thread, between two passes.
   bool save_now(const char* name, std::string* why) {

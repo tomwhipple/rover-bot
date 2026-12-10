@@ -42,6 +42,7 @@
 #include "map_command_wire.hpp"
 #include "messages.hpp"
 #include "off_limits.hpp"
+#include "roverd_witness.hpp"
 #include "run_observer.hpp"
 #include "spsc_ring.hpp"
 
@@ -92,8 +93,11 @@ class MapActions {
   virtual std::vector<std::string> saved_map_names() const { return {}; }
   // Makes the next start continue the saved map called `name` (a marker the next start reads, as new_map's); false with the reason in
   // *why, and *no_such set when no saved map has that name.
-  virtual bool load_map(const char* name, std::string* why, bool* no_such) {
+  // `at_home_by`, when not empty, is who says the rover is on the home marker: the next start places the rover at that map's origin and
+  // takes the pose as verified by that word.
+  virtual bool load_map(const char* name, const char* at_home_by, std::string* why, bool* no_such) {
     (void)name;
+    (void)at_home_by;
     *no_such = false;
     *why = "this run keeps no saved maps";
     return false;
@@ -109,6 +113,7 @@ class ExploreService : private ExploreSink {
     std::snprintf(id_, sizeof id_, "%s", parts.config.controller_id);
     std::snprintf(label_, sizeof label_, "%s", parts.config.label);
     map_wire::set_text(status_.map_id, map_wire::kMaxMapId, parts.map_id.c_str());
+    status_.map_unverified = parts.map_unverified;
     describe_limits(parts.config);
     describe_off_limits();
     if (!parts.trace_path.empty()) {
@@ -183,10 +188,17 @@ class ExploreService : private ExploreSink {
   bool map_unverified() const { return map_unverified_; }
   // The same from any thread (the bus thread's pose flag).
   bool map_unverified_any() const { return unverified_flag_.load(std::memory_order_acquire); }
-  // The pose is now measured, not assumed (the home marker's fix was applied on this map; rs-map's thread): the refusal ends. Logged once.
+  // What roverd's State said (rs-map's thread): the keeper saves it with the rest record and judges it against the saved one.
+  const RoverdWitness& roverd_witness() const { return witness_; }
+  // Ends roverslam for the service manager to start it again (exit code 75), as a new map or a load does; the caller has put its marker
+  // for the next start in the maps' directory (rs-map's thread, or any).
+  void request_restart() { restart_flag_.store(true, std::memory_order_release); }
+  // The pose is now measured, not assumed (the home marker's fix was applied on this map, or the rest check agreed; rs-map's thread): the
+  // refusal ends. Logged once.
   void on_pose_measured(const char* how) {
     if (!map_unverified_) return;
     map_unverified_ = false;
+    status_.map_unverified = false;
     unverified_flag_.store(false, std::memory_order_release);
     std::fprintf(stderr, "roverslam: the continued map's pose is now verified: %s\n", how);
   }
@@ -230,6 +242,7 @@ class ExploreService : private ExploreSink {
             state_ = s;
             state_status_ = st;
             state_rx_ = m->t_ns;
+            witness_.on_state(s.have_header, s.synced, s.seq, s.source_time_ns, s.last_intent_seq);
             if (running_) ex_->on_state(m->t_ns, s, st);
           }
           break;
@@ -440,10 +453,12 @@ class ExploreService : private ExploreSink {
     if (actions_ == nullptr || !parts_.have_store) return answer(c, false, map_wire::kRefNoMapStore, "the robot keeps no saved maps");
     std::string why;
     bool no_such = false;
-    if (!actions_->load_map(c.name, &why, &no_such)) return answer(c, false, no_such ? map_wire::kRefNoSuchMap : map_wire::kRefNone, why.c_str());
+    const char* who = c.requester[0] != '\0' ? c.requester : "(unnamed requester)";
+    if (!actions_->load_map(c.name, c.at_home ? who : "", &why, &no_such)) return answer(c, false, no_such ? map_wire::kRefNoSuchMap : map_wire::kRefNone, why.c_str());
     restart_flag_.store(true, std::memory_order_release);
+    if (c.at_home) std::fprintf(stderr, "roverslam: %s says the rover is on the home marker: '%s' is loaded with the rover at its origin\n", who, c.name);
     char b[map_wire::kMaxText + 1];
-    std::snprintf(b, sizeof b, "saving this map and loading '%.60s': roverslam restarts", c.name);
+    std::snprintf(b, sizeof b, "saving this map and loading '%.50s'%s: roverslam restarts", c.name, c.at_home ? " at home" : "");
     answer(c, true, map_wire::kRefNone, b);
   }
 
@@ -454,6 +469,7 @@ class ExploreService : private ExploreSink {
     if (running_) return answer(c, false, map_wire::kRefBusy, "stop exploring first");
     if (!map_unverified_) return answer(c, true, map_wire::kRefNone, "the pose is already verified: nothing changed");
     map_unverified_ = false;
+    status_.map_unverified = false;
     unverified_flag_.store(false, std::memory_order_release);
     std::fprintf(stderr, "roverslam: the continued map's pose is now verified: %s says the rover is where the map says (request %llu)\n",
                  c.requester[0] != '\0' ? c.requester : "(unnamed requester)", static_cast<unsigned long long>(c.request_id));
@@ -878,7 +894,8 @@ class ExploreService : private ExploreSink {
            std::strcmp(a.end_text, b.end_text) != 0 || std::strcmp(a.reply_text, b.reply_text) != 0 || a.time_limit_s != b.time_limit_s ||
            a.speed_cap_mps != b.speed_cap_mps || a.box_min_x != b.box_min_x || a.box_max_x != b.box_max_x || a.director != b.director ||
            a.last_choice_decision_id != b.last_choice_decision_id || a.last_choice_source != b.last_choice_source ||
-           std::strcmp(a.home_phase, b.home_phase) != 0 || a.home_seen != b.home_seen || a.home_park_error_m != b.home_park_error_m;
+           std::strcmp(a.home_phase, b.home_phase) != 0 || a.home_seen != b.home_seen || a.home_park_error_m != b.home_park_error_m ||
+           a.map_unverified != b.map_unverified;
   }
 
   // ---- the Explorer's wishes, encoded for the bus thread ----
@@ -972,6 +989,7 @@ class ExploreService : private ExploreSink {
   bool have_floors_ = false;
   float floors_[4] = {0, 0, 0, 0};
   ExploreParts parts_;
+  RoverdWitness witness_;
   std::atomic<bool> unverified_flag_{false};  // map_unverified_ for the bus thread
   bool map_unverified_ = false;  // rs-map's thread only (the start's refusal; ended by the operator's CONFIRM_POSE or a home fix)
   std::unique_ptr<Explorer> ex_;

@@ -273,6 +273,24 @@ void decode() {
 
 void checks() {
   unsigned char buf[mw::kMaxStatusBytes];
+  {  // LOAD_MAP "hall" with MapCommand.at_home (8): read; without the field: false
+    const unsigned char ah[] = {0x12, 0x03, 't', '@', 'c', 0x20, 0x06, 0x32, 0x04, 'h', 'a', 'l', 'l', 0x40, 0x01};
+    mw::CommandIn c;
+    check(mw::decode_map_command(ah, sizeof ah, &c) && c.kind == mw::kCmdLoadMap && c.at_home && !std::strcmp(c.name, "hall") && !std::strcmp(c.requester, "t@c"),
+          "a load with at_home (8) is read");
+    const unsigned char plain[] = {0x20, 0x06, 0x32, 0x04, 'h', 'a', 'l', 'l'};
+    mw::CommandIn d;
+    check(mw::decode_map_command(plain, sizeof plain, &d) && d.kind == mw::kCmdLoadMap && !d.at_home, "a load without it is not at home");
+    mw::StatusOut s;
+    ew::Stamp st;
+    check(mw::encode_map_status(s, st, buf, sizeof buf) > 0, "a status encodes");
+    mw::StatusOut u;
+    u.map_unverified = true;
+    unsigned char b2[mw::kMaxStatusBytes];
+    const std::size_t n0 = mw::encode_map_status(s, st, buf, sizeof buf), n1 = mw::encode_map_status(u, st, b2, sizeof b2);
+    check(n1 == n0 + 3 && b2[n1 - 3] == 0xf0 && b2[n1 - 2] == 0x01 && b2[n1 - 1] == 0x01, "map_unverified is field 30 (tag f0 01, value 1), written last, only when set",
+          static_cast<double>(n1), static_cast<double>(n0 + 3));
+  }
   const std::vector<Case> cs = cases_ext();
   const Case& big = cs.back();
   const std::size_t n = mw::encode_map_status(big.s, big.st, buf, sizeof buf);
@@ -328,6 +346,36 @@ void decode_director() {
     mw::CommandIn c;
     const bool ok = mw::decode_map_command(b, n, &c);
     std::printf("dir %d %u\n", ok ? 1 : 0, c.limits.director);
+  }
+}
+
+// One line per MapCommand read from stdin (hex): ah <read ok> <kind> <at_home 0|1> <requester>
+void decode_at_home() {
+  static char h[32768];
+  while (std::scanf("%32767s", h) == 1) {
+    static unsigned char b[16384];
+    std::size_t n = 0;
+    unhex(h, b, &n);
+    mw::CommandIn c;
+    const bool ok = mw::decode_map_command(b, n, &c);
+    std::printf("ah %d %u %d %s\n", ok ? 1 : 0, c.kind, c.at_home ? 1 : 0, dash(c.requester).c_str());
+  }
+}
+
+// MapStatus.map_unverified (30), both ways: su <0|1> <hex of the message>
+void emit_unverified() {
+  unsigned char buf[mw::kMaxStatusBytes];
+  std::uint64_t seq = 1;
+  for (const bool u : {false, true}) {
+    mw::StatusOut s;
+    mw::set_text(s.map_id, mw::kMaxMapId, "map-20261210-120000");
+    s.map_unverified = u;
+    ew::Stamp st;
+    st.seq = seq++;
+    st.source_time_ns = 1765000000123456789ULL;
+    st.synced = true;
+    const std::size_t n = mw::encode_map_status(s, st, buf, sizeof buf);
+    std::printf("su %d %s\n", u ? 1 : 0, hex(buf, n).c_str());
   }
 }
 
@@ -456,6 +504,14 @@ int main(int argc, char** argv) {
   if (argc > 1 && !std::strcmp(argv[1], "--emit-director")) {
     emit_director();
     return failures == 0 ? 0 : 1;
+  }
+  if (argc > 1 && !std::strcmp(argv[1], "--emit-unverified")) {
+    emit_unverified();
+    return 0;
+  }
+  if (argc > 1 && !std::strcmp(argv[1], "--decode-at-home")) {
+    decode_at_home();
+    return 0;
   }
   if (argc > 1 && !std::strcmp(argv[1], "--decode-director")) {
     decode_director();

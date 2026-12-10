@@ -70,6 +70,7 @@ struct CommandIn {
   LimitsIn limits;
   char name[kMaxName + 1] = {0};
   bool name_cut = false;  // longer than kMaxName: the service refuses it
+  bool at_home = false;   // MAP_COMMAND_LOAD_MAP (MapCommand 8): the operator says the rover is on the home marker (rover-bot#46)
   char requester[kMaxRequester + 1] = {0};
   // MAP_COMMAND_SET_OFF_LIMITS: the rectangles, in the order sent; the first kMaxRects are kept and `rects_over` says there were more
   // (the service refuses that).
@@ -150,10 +151,11 @@ inline bool decode_map_command(const unsigned char* data, std::size_t len, Comma
       } else if (!decode_limits(d, n, &c.limits)) {
         return false;
       }
-    } else if ((f == 3 || f == 4) && w == 0) {
+    } else if ((f == 3 || f == 4 || f == 8) && w == 0) {
       std::uint64_t v = 0;
       if (!r.varint(&v)) return false;
       if (f == 3) c.request_id = v;
+      else if (f == 8) c.at_home = v != 0;
       else c.kind = static_cast<std::uint32_t>(v);
     } else if (!r.skip(w)) {
       return false;
@@ -197,6 +199,9 @@ struct StatusOut {  // NOLINT(clang-analyzer-optin.performance.Padding): one per
   char home_phase[kMaxHomePhase + 1] = {0};
   float home_park_error_m = 0;
   bool home_seen = false;
+  // A continued map whose pose nobody has checked yet (MapStatus 30, rover-bot#46): a start is refused until the check, a home fix or the
+  // operator's CONFIRM_POSE ends it. The console offers "confirm position" only while this is set.
+  bool map_unverified = false;
 };
 
 inline void set_text(char* dst, std::size_t cap_without_nul, const char* src) {
@@ -256,6 +261,7 @@ inline std::size_t encode_map_status(const StatusOut& s, const explore_wire::Sta
   w.string_field(27, s.home_phase, explore_wire::clip(s.home_phase, kMaxHomePhase));
   w.float_field(28, s.home_park_error_m);
   w.bool_field(29, s.home_seen);
+  w.bool_field(30, s.map_unverified);
   return w.size();
 }
 

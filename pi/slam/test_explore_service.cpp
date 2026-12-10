@@ -51,12 +51,14 @@ struct FakeActions : MapActions {
   int loads = 0;
   std::string loaded;
   std::vector<std::string> saved_map_names() const override { return names; }
-  bool load_map(const char* name, std::string* why, bool* no_such) override {
+  std::string at_home;  // who said the rover was on the home marker, with the last load ("" = nobody)
+  bool load_map(const char* name, const char* at_home_by, std::string* why, bool* no_such) override {
     *no_such = false;
     for (const std::string& n : names)
       if (n == name) {
         ++loads;
         loaded = name;
+        at_home = at_home_by;
         return true;
       }
     *no_such = true;
@@ -118,11 +120,20 @@ struct Rig {
     w.bool_field(6, stopped);
     put(kEvControl, b, w.size());
   }
+  std::uint64_t state_seq = 0, intents_relayed = 0;  // State's header.seq and last_intent_seq
   float wheel_pwm = 0;   // the wheels' applied PWM in State (both)
   bool gyro_ok = true;   // the pose frames say the gyro is there
   void put_state() {
     unsigned char b[128];
     pb_out::Writer w(b, sizeof b);
+    {  // the header roverd's evidence is read from (rest_check.hpp): its own count of States, the clock synchronised, and the commands it relayed
+      const std::size_t h = w.begin(1);
+      w.varint_field(1, 1765400000000000000ULL + state_seq * 20000000ULL);
+      w.bool_field(2, true);
+      w.varint_field(3, ++state_seq);
+      w.end(h);
+      w.varint_field(10, intents_relayed);
+    }
     w.string_field(2, "IDLE", 4);
     if (wheel_pwm != 0) {
       for (const char* name : {"left_wheel", "right_wheel"}) {
@@ -145,11 +156,13 @@ struct Rig {
     p->pose.gyro_valid = gyro_ok;
     svc->pose_in().publish();
   }
-  void command(std::uint32_t kind, const char* name = "", const mw::LimitsIn* l = nullptr, std::uint64_t id = 0) {
+  void command(std::uint32_t kind, const char* name = "", const mw::LimitsIn* l = nullptr, std::uint64_t id = 0, bool at_home = false, const char* who = "") {
     unsigned char b[512];
     pb_out::Writer w(b, sizeof b);
+    if (who[0] != '\0') w.string_field(2, who, std::strlen(who));
     w.varint_field(3, id != 0 ? id : ++next_id);
     w.varint_field(4, kind);
+    if (at_home) w.bool_field(8, true);
     if (l != nullptr) {
       const std::size_t m = w.begin(5);
       w.bool_field(1, l->has_box);
@@ -317,11 +330,18 @@ void test_refusals() {
     check(r.st().reply_refusal == mw::kRefMapUnverified, "an unverified map: refused");
     r.run(0.2);
     check(r.svc->map_unverified() && r.svc->map_unverified_any(), "still unverified: nothing else clears it");
+    check(r.st().map_unverified, "the status says the map is unverified (the console offers 'confirm position')");
     // the operator's word (CONFIRM_POSE), e.g. after a person drove the rover by hand: the filter's pose now is the one vouched for
     r.command(mw::kCmdConfirmPose);
     r.run(0.1);
     check(r.st().reply_accepted && r.st().reply_kind == mw::kCmdConfirmPose, "confirm pose: accepted");
     check(!r.svc->map_unverified() && !r.svc->map_unverified_any(), "confirm pose: the map is verified");
+    check(!r.st().map_unverified, "... and the status says so");
+    const RoverdWitness& wit = r.svc->roverd_witness();
+    check(wit.have && wit.synced && wit.seq > 0 && wit.intent_seq == 0, "the service keeps roverd's evidence from State: its count and no command relayed");
+    r.intents_relayed = 3;
+    r.run(0.2);
+    check(r.svc->roverd_witness().intent_seq == 3, "... and sees a relayed command");
     r.command(mw::kCmdExplore);
     r.run(0.1);
     check(r.st().reply_accepted, "after the operator's word: Explore starts");
@@ -331,6 +351,15 @@ void test_refusals() {
     ready(r);
     r.svc->on_pose_measured("the home marker's fix was applied");
     check(!r.svc->map_unverified() && !r.svc->map_unverified_any(), "a home fix: the map is verified");
+    r.run(0.1);
+    check(!r.st().map_unverified, "a home fix (or the start-up check agreeing): the status says verified");
+    check(!r.svc->restart_requested(), "no restart is asked for by that");
+    {
+      Rig q2(false, true);
+      q2.run(0.1);
+      q2.svc->request_restart();
+      check(q2.svc->restart_requested(), "the mapper can ask for its own restart (a start whose check failed)");
+    }
     r.command(mw::kCmdExplore);
     r.run(0.1);
     check(r.st().reply_accepted, "after a home fix: Explore starts");
@@ -765,6 +794,31 @@ void test_load_map() {
     r.command(mw::kCmdLoadMap, "hall");
     r.run(0.1);
     check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefBusy && r.actions.loads == 1, "a second load while restarting: busy");
+    check(r.actions.at_home.empty(), "a plain load carries no word about the home marker");
+  }
+  {  // load --at-home: the operator's word that the rover is on the marker travels to the next start, with who said it
+    Rig r;
+    r.run(0.1);
+    r.command(mw::kCmdLoadMap, "kitchen", nullptr, 0, true, "tom@desk console");
+    r.run(0.1);
+    check(r.st().reply_accepted && std::strstr(r.st().reply_text, "at home") != nullptr, "load at home: accepted, and says so");
+    check(r.actions.loaded == "kitchen" && r.actions.at_home == "tom@desk console" && r.svc->restart_requested(), "... the requester is handed on, roverslam restarts");
+  }
+  {  // at home with no name on the command: still logged as someone
+    Rig r;
+    r.run(0.1);
+    r.command(mw::kCmdLoadMap, "hall", nullptr, 0, true);
+    r.run(0.1);
+    check(r.st().reply_accepted && r.actions.at_home == "(unnamed requester)", "load at home without a requester: logged as unnamed");
+  }
+  {  // refused while a run is on, as any load
+    Rig r;
+    ready(r);
+    r.command(mw::kCmdExplore);
+    r.run(0.2);
+    r.command(mw::kCmdLoadMap, "hall", nullptr, 0, true, "tom");
+    r.run(0.1);
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefBusy && r.actions.loads == 0, "load at home during a run: refused");
   }
   {
     Rig r(false, false, false);  // no maps' directory

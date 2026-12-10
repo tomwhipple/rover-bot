@@ -15,6 +15,9 @@ namespace slam {
 struct FrameOrigin {
   bool on = false;
   double x = 0, y = 0, heading = 0;  // the filter's (0, 0, 0) is here in the map's frame
+  // How well that is known, when a person placed the rover (load --at-home): added to the pose's covariance (0 = a saved pose, whose own
+  // covariance the filter's start already carries).
+  double sd_pos_m = 0, sd_heading_rad = 0;
 
   static double wrap(double a) {
     constexpr double pi = 3.14159265358979323846;
@@ -31,6 +34,8 @@ struct FrameOrigin {
     o.x = a.x + c * b.x - s * b.y;
     o.y = a.y + s * b.x + c * b.y;
     o.heading = wrap(a.heading + b.heading);
+    o.sd_pos_m = std::hypot(a.sd_pos_m, b.sd_pos_m);
+    o.sd_heading_rad = std::hypot(a.sd_heading_rad, b.sd_heading_rad);
     return o;
   }
 
@@ -58,6 +63,9 @@ struct FrameOrigin {
       }
     for (int i = 0; i < 3; ++i)
       for (int j = 0; j < 3; ++j) cov[i * 3 + j] = o[i][j];
+    cov[0] += sd_pos_m * sd_pos_m;  // (the placement's error is round: rotation leaves it as it is)
+    cov[4] += sd_pos_m * sd_pos_m;
+    cov[8] += sd_heading_rad * sd_heading_rad;
   }
 };
 

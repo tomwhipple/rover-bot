@@ -190,6 +190,26 @@ if(_have_cv)
     target_include_directories(slam-match-real SYSTEM PRIVATE "${_replay_dec_inc}")
     target_link_libraries(slam-match-real PRIVATE rover_cv ${_replay_dec_libs} Threads::Threads)
 
+    # slam-rest-check: the rest check (rest_check.hpp) over recordings and JPEG files (pi/slam/slam_rest_check.cpp, docs/2026-12-10-continue-map.md).
+    add_executable(slam-rest-check slam_rest_check.cpp orb_describer.cpp ${_replay_dec_src})
+    target_compile_definitions(slam-rest-check PRIVATE ${_replay_dec_defs})
+    target_compile_options(slam-rest-check PRIVATE ${_warn})
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+      target_compile_options(slam-rest-check PRIVATE -mpopcnt)
+    endif()
+    target_include_directories(slam-rest-check SYSTEM PRIVATE "${_replay_dec_inc}")
+    target_link_libraries(slam-rest-check PRIVATE rover_cv ${_replay_dec_libs} Threads::Threads)
+
+    # test_rest_check: the rest check on real frames, a gain and a box over the view (pi/slam/test_rest_check.cpp, pi/slam/testdata/rest-check).
+    add_executable(test_rest_check test_rest_check.cpp orb_describer.cpp ${_replay_dec_src})
+    target_compile_definitions(test_rest_check PRIVATE ${_replay_dec_defs} ROVERSLAM_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata")
+    target_compile_options(test_rest_check PRIVATE ${_warn})
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+      target_compile_options(test_rest_check PRIVATE -mpopcnt)
+    endif()
+    target_include_directories(test_rest_check SYSTEM PRIVATE "${_replay_dec_inc}")
+    target_link_libraries(test_rest_check PRIVATE rover_cv ${_replay_dec_libs} Threads::Threads)
+
     # The front end's tests and the replay's: synthetic image pairs, a real recording cut to a few
     # seconds (pi/slam/testdata), and the allocation count. Run by `make slam-cv-test`.
     foreach(_t test_front_end test_front_end_alloc test_replay test_odometry_twin test_odometry_real test_moving_rule test_mapper_twin test_map_live test_floor_follower test_camera_range test_home_marker test_home_fix)

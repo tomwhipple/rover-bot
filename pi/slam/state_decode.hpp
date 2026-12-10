@@ -30,6 +30,12 @@ struct BusState {
   bool have_range = false;
   float range_cm = 0;
   float pack_v = 0;
+  // The header and the last relayed intent: roverd's evidence that it ran on (rest_check.hpp judge_continuity).
+  bool have_header = false;
+  bool synced = false;
+  std::uint64_t seq = 0;            // Header.seq: per publisher and topic, from 1 when roverd starts
+  std::int64_t source_time_ns = 0;  // Header.source_time_ns, UTC
+  std::uint64_t last_intent_seq = 0;
 };
 
 struct BusIntent {
@@ -157,6 +163,27 @@ inline bool decode_state(const unsigned char* data, std::size_t len, BusState* o
       }
     } else if (f == 5 && w == 5) {
       if (!top.fixed32(&st.pack_v)) return false;
+    } else if (f == 1 && w == 2) {  // Header { 1 source_time_ns, 2 synced, 3 seq }
+      const unsigned char* d = nullptr;
+      std::size_t n = 0;
+      if (!top.bytes(&d, &n)) return false;
+      Reader r{d, d + n};
+      std::uint32_t g = 0, gw = 0;
+      while (r.p < r.end) {
+        if (!r.tag(&g, &gw)) return false;
+        std::uint64_t v = 0;
+        if (gw == 0 && (g == 1 || g == 2 || g == 3)) {
+          if (!r.varint(&v)) return false;
+          if (g == 1) st.source_time_ns = static_cast<std::int64_t>(v);
+          else if (g == 2) st.synced = v != 0;
+          else st.seq = v;
+          st.have_header = true;
+        } else if (!r.skip(gw)) {
+          return false;
+        }
+      }
+    } else if (f == 10 && w == 0) {
+      if (!top.varint(&st.last_intent_seq)) return false;
     } else if (!top.skip(w)) {
       return false;
     }
