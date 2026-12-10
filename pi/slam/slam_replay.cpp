@@ -21,6 +21,7 @@
 
 #include "map_feed.hpp"
 #include "replay.hpp"
+#include "floor_probe.hpp"
 #include "floor_range_study.hpp"
 #include "floor_replay.hpp"
 #include "station_feed.hpp"
@@ -70,7 +71,9 @@ const char* const kUsage =
     "  --range-csv FILE  with --floor: what the camera's floor says as distances, per frame and band, for the level and for the set camera\n"
     "                  (pi/slam/floor_range_study.hpp; tools/range_study.py reads it)\n"
     "  --floor-param K=V  a camera-layer setting (floor_replay.hpp set_floor_param); may repeat\n"
-    "  --stations      find the stations (pi/slam/station.hpp: a stop with a wide sweep of the head) and list them in the summary\n"
+    "  --floor-probe FILE S0 S1  with --floor: for every frame the layer dealt with between S0 and S1 seconds from the first frame, write the\n"
+    "                  floor model's prototypes and its verdict on the cells of the nearest rows (pi/slam/floor_probe.hpp; tools/floor_model_probe.py)\n"
+    "  --stations     find the stations (pi/slam/station.hpp: a stop with a wide sweep of the head) and list them in the summary\n"
     "  --keyframes     with --stations: choose the keyframes of each station as roverslam would, decode them full size, find their ORB features\n"
     "                  and print their sizes and this machine's costs (nothing is written)\n"
     "  --station-param K=V   a station-rule setting (rest_v, rest_w, rest_s, still_radius_m, still_heading_rad, sweep_span_deg,\n"
@@ -273,7 +276,8 @@ int main(int argc, char** argv) {
   }
   std::string dir = argv[1], csv, odom_csv, summary, conf_path, decoder_name, map_dir, truth_path, world_path;
   bool true_pose = false, stations_on = false, keyframes_on = false, floor_on = false;
-  std::string floor_overlay_dir, range_csv;
+  std::string floor_overlay_dir, range_csv, probe_path;
+  double probe_from = 0, probe_to = 0;
   int floor_every = 1;
   std::vector<std::string> map_params, station_params, floor_params, odom_params;
   bool timing = false;
@@ -328,6 +332,15 @@ int main(int argc, char** argv) {
         return 2;
       }
       range_csv = v;
+    } else if (a == "--floor-probe") {
+      v = val();
+      const char* s0 = val();
+      const char* s1 = val();
+      if (v == nullptr || *v == '\0' || s0 == nullptr || s1 == nullptr || !to_double(s0, &probe_from) || !to_double(s1, &probe_to) || probe_to < probe_from) {
+        std::fputs(kUsage, stderr);
+        return 2;
+      }
+      probe_path = v;
     } else if (a == "--floor-every") {
       v = val();
       double d = 0;
@@ -527,6 +540,12 @@ int main(int argc, char** argv) {
   std::unique_ptr<FloorOverlayWriter> overlays;
   std::unique_ptr<RangeStudyWriter> range_study;
   std::FILE* range_file = nullptr;
+  std::FILE* probe_file = nullptr;
+  std::unique_ptr<rover::slam::FloorProbe> floor_probe;
+  if (!probe_path.empty() && !floor_on) {
+    std::fputs("slam-replay: --floor-probe goes with --map --floor\n", stderr);
+    return 2;
+  }
   if (!range_csv.empty() && !floor_on) {
     std::fputs("slam-replay: --range-csv goes with --map --floor\n", stderr);
     return 2;
@@ -551,6 +570,19 @@ int main(int argc, char** argv) {
       range_study = std::make_unique<RangeStudyWriter>(range_file, overlays.get(), opt.core.camera);
       mapper->set_floor_observer(range_study.get());
     }
+    if (!probe_path.empty()) {
+      probe_file = std::fopen(probe_path.c_str(), "w");
+      if (probe_file == nullptr) {
+        std::perror(probe_path.c_str());
+        return 1;
+      }
+      // a FloorObserver in front of whatever observer there is, and a FrameTap in front of whatever tap there is
+      rover::slam::FloorObserver* prev = range_study ? static_cast<rover::slam::FloorObserver*>(range_study.get())
+                                                     : static_cast<rover::slam::FloorObserver*>(overlays.get());
+      floor_probe = std::make_unique<rover::slam::FloorProbe>(mapper->floor(), dec, probe_file, probe_from, probe_to, 40, prev, opt.frame_tap);
+      mapper->set_floor_observer(floor_probe.get());
+      opt.frame_tap = floor_probe.get();
+    }
     floor_tap = std::make_unique<FloorReplayTap>(floor_feed.get(), opt.frame_tap, overlays.get());
     opt.frame_tap = floor_tap.get();
   } else if (!floor_params.empty()) {
@@ -560,6 +592,7 @@ int main(int argc, char** argv) {
 
   const ReplayResult r = replay_recording(dir, opt, head);
   if (mapper) mapper->finish();
+  if (probe_file != nullptr) std::fclose(probe_file);
   if (stations) stations->finish();
   if (csv_file != nullptr && csv_file != stdout) std::fclose(csv_file);
   if (odom_file != nullptr && odom_file != stdout) std::fclose(odom_file);
