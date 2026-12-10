@@ -115,6 +115,8 @@ class GridPlanner {
     path_.reset(new std::int32_t[max_path_ == 0 ? 1 : max_path_]);
     off_depth_.reset(new std::uint16_t[n]);
     off_queue_.reset(new std::int32_t[n]);
+    fcell_.reset(new std::int32_t[max_frontiers == 0 ? 1 : max_frontiers]);
+    ftotal_.reset(new std::int64_t[max_frontiers == 0 ? 1 : max_frontiers]);
   }
 
   GridPlanner(const GridPlanner&) = delete;
@@ -174,6 +176,9 @@ class GridPlanner {
     for (int k = 0; k < frontiers_; ++k) {
       const Frontier& f = finder_.at(static_cast<std::size_t>(k));
       bool any = false;
+      fcell_[static_cast<std::size_t>(k)] = -1;  // this frontier's own best cell below (select(), candidate()): none until one is found
+      std::int64_t k_total = -1;
+      std::int32_t k_cell = -1;
       // A frontier inside the clearance of an off-limits rectangle (the cell nearest its middle, and its middle) is not gone for. One
       // whose middle is outside it (a frontier that curves past a fence) is gone for from a cell outside it, by the cells below.
       if (off_depth_[index(f.near_cx, f.near_cy)] != 0 && off_->near(f.x_m, f.y_m, off_clear_)) {
@@ -191,6 +196,10 @@ class GridPlanner {
           if (dist > approach_c) continue;
           any = true;
           const std::int64_t total = cost_[c] + static_cast<std::int64_t>(p.approach_weight) * std::llround(dist * 10.0) / 10;
+          if (k_total < 0 || total < k_total || (total == k_total && c < k_cell)) {
+            k_total = total;
+            k_cell = c;
+          }
           if (best_total < 0 || total < best_total || (total == best_total && (f.cells > best_cells || (f.cells == best_cells && c < best_cell)))) {
             best_total = total;
             best_cells = f.cells;
@@ -200,6 +209,8 @@ class GridPlanner {
         }
       }
       if (!any) ++frontiers_unreachable_;
+      fcell_[static_cast<std::size_t>(k)] = k_cell;
+      ftotal_[static_cast<std::size_t>(k)] = k_total;
     }
     if (best_frontier < 0) return frontiers_ == 0 ? kNoFrontier : kNoReachable;
     have_goal_ = true;
@@ -207,21 +218,83 @@ class GridPlanner {
     goal_frontier_ = best_frontier;
     goal_cost_ = cost_[best_cell];
     goal_total_ = best_total;
-    // The path, goal back to the rover, then turned round.
-    std::size_t n = 0;
-    for (std::int32_t c = best_cell; c >= 0; c = parent_[c]) {
-      if (n >= max_path_) {
-        n_path_ = 0;
-        have_goal_ = false;
-        return kTooLarge;
-      }
-      path_[n++] = c;
-    }
-    std::int32_t* const first = path_.get();
-    std::reverse(first, first + n);
-    n_path_ = n;
-    return kOk;
+    return build_path(best_cell) ? kOk : kTooLarge;
   }
+
+  // ---- the candidates of the last plan(): every frontier it found, with what a director is told (rover-bot#148) ----
+  struct Candidate {
+    double x_m = 0, y_m = 0;   // the frontier's middle (its centroid)
+    int cells = 0;             // its size, in cells
+    bool reachable = false;    // a cell it can be looked at from can be reached
+    double path_m = 0;         // the length of the way to that cell (0: none)
+    double cost = 0;           // the planner's own total (path cost plus the approach), in cells of a straight step; the rule's measure
+    double stand_x = 0, stand_y = 0;  // the cell it is looked at from (the middle of it)
+    double look_heading = 0;   // the bearing from there to the frontier's cell nearest its middle
+  };
+  // Frontier k (0 <= k < frontiers(), largest first) as the last plan() left it. False for an index out of range.
+  bool candidate(int k, Candidate* out) const {
+    if (k < 0 || k >= frontiers_ || out == nullptr) return false;
+    const Frontier& f = finder_.at(static_cast<std::size_t>(k));
+    const std::int32_t c = fcell_[static_cast<std::size_t>(k)];
+    out->x_m = f.x_m;
+    out->y_m = f.y_m;
+    out->cells = f.cells;
+    out->reachable = c >= 0;
+    out->path_m = 0;
+    out->cost = 0;
+    out->stand_x = out->stand_y = out->look_heading = 0;
+    if (c < 0) return true;
+    out->cost = static_cast<double>(ftotal_[static_cast<std::size_t>(k)]) / 10.0;
+    const int sx = rect_.min_cx + c % w_, sy = rect_.min_cy + c / w_;
+    out->stand_x = (sx + 0.5) * cell_m_;
+    out->stand_y = (sy + 0.5) * cell_m_;
+    const double fx = (f.near_cx + 0.5) * cell_m_, fy = (f.near_cy + 0.5) * cell_m_;
+    out->look_heading = std::atan2(fy - out->stand_y, fx - out->stand_x);
+    // the way: the parents from its cell back to the rover's, each step a cell or a cell's diagonal
+    double len = 0;
+    std::size_t guard = 0;
+    for (std::int32_t a = c; parent_[a] >= 0 && guard < max_path_; a = parent_[a], ++guard) {
+      const int dx = a % w_ - parent_[a] % w_, dy = a / w_ - parent_[a] / w_;
+      len += (dx != 0 && dy != 0) ? 1.41421356 : 1.0;
+    }
+    out->path_m = len * cell_m_;
+    return true;
+  }
+  // The frontier whose middle is nearest (x, y) within r metres and that has a way to it (-1 when none): how the explorer finds again
+  // the one it chose when it plans anew from the same place.
+  int nearest_candidate(double x, double y, double r) const {
+    int best = -1;
+    double bd = r;
+    for (int k = 0; k < frontiers_; ++k) {
+      if (fcell_[static_cast<std::size_t>(k)] < 0) continue;
+      const Frontier& f = finder_.at(static_cast<std::size_t>(k));
+      const double d = std::hypot(f.x_m - x, f.y_m - y);
+      if (d <= bd) {
+        bd = d;
+        best = k;
+      }
+    }
+    return best;
+  }
+  // Makes frontier k the goal (its best cell, the path to it) in place of the one the rule chose. False, and nothing changed, when it
+  // has no way to it. After this goal_frontier(), leg() and path_size() are for k.
+  bool select(int k) {
+    if (k < 0 || k >= frontiers_ || fcell_[static_cast<std::size_t>(k)] < 0) return false;
+    const std::int32_t c = fcell_[static_cast<std::size_t>(k)];
+    const std::int32_t old_goal = goal_;
+    if (!build_path(c)) {
+      goal_ = old_goal;
+      build_path(old_goal);
+      return false;
+    }
+    have_goal_ = true;
+    goal_ = c;
+    goal_frontier_ = k;
+    goal_cost_ = cost_[c];
+    goal_total_ = ftotal_[static_cast<std::size_t>(k)];
+    return true;
+  }
+  int goal_index() const { return goal_frontier_; }
 
   // ---- what plan() found ----
   bool have_goal() const { return have_goal_; }
@@ -270,6 +343,23 @@ class GridPlanner {
   }
 
  private:
+  // The path from the rover to `goal_cell`, from the parents Dijkstra left: false (and no path) when it is longer than max_path_.
+  bool build_path(std::int32_t goal_cell) {
+    std::size_t n = 0;
+    for (std::int32_t c = goal_cell; c >= 0; c = parent_[c]) {
+      if (n >= max_path_) {
+        n_path_ = 0;
+        have_goal_ = false;
+        return false;
+      }
+      path_[n++] = c;
+    }
+    std::int32_t* const first = path_.get();
+    std::reverse(first, first + n);
+    n_path_ = n;
+    return true;
+  }
+
   static constexpr std::uint8_t kFree = 0, kOcc = 1, kUnknown = 2, kUncertain = 3;
   static constexpr int kDx[8] = {1, 0, -1, 0, 1, 1, -1, -1};
   static constexpr int kDy[8] = {0, 1, 0, -1, 1, -1, 1, -1};
@@ -589,6 +679,8 @@ class GridPlanner {
   std::unique_ptr<std::uint16_t[]> off_depth_;  // the off-limits clearance: 0 outside it, the steps to leave it inside (off_zone())
   std::unique_ptr<std::int32_t[]> off_queue_;   // its cells, once each: the queue of off_zone()'s sweep
   std::unique_ptr<std::int32_t[]> cost_, parent_, heap_, pos_, path_;
+  std::unique_ptr<std::int32_t[]> fcell_;   // each frontier's own best cell to look at it from (-1: none), after plan()
+  std::unique_ptr<std::int64_t[]> ftotal_;  // ... and the planner's total for it (path cost + the approach)
 
   CellRect rect_;
   int w_ = 0, h_ = 0;

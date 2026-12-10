@@ -170,6 +170,11 @@ class Report:
         self.odom = read_csv(odom_path) if os.path.exists(odom_path) else []
         self.odom_t = [num(r, "t_ns") / 1e9 for r in self.odom]
         self.segs = segments(self.trace)
+        # who chose where to go next and why (rover-bot#148): the run's explore-decisions.csv, or the one beside a trace named by hand
+        dec_path = os.path.join(run_dir, "explore-decisions.csv")
+        if not os.path.exists(dec_path):
+            dec_path = trace_path + ".decisions.csv"
+        self.decisions = read_csv(dec_path) if os.path.exists(dec_path) else []
         self.events: list[Event] = []
         self.stucks = 0
         self.range_stops = 0
@@ -204,6 +209,11 @@ class Report:
                              ("time_limit_s", "time limit in force, s"), ("cruise_mps", "cruise speed, m/s"), ("map_id", "map"), ("map_dir_name", "map directory"),
                              ("end_reason", "ended"), ("end_text", "end text"), ("path_m", "path, m (the explorer's)"), ("stucks", "stucks"),
                              ("range_sensor", "range sensor"), ("range_stops", "range stops"),
+                             ("director", "who chooses where next"), ("rank", "the own rule ranks by"), ("decisions", "decisions"),
+                             ("decisions_asked", "decisions asked of the director"), ("choices_director", "chosen by the director"),
+                             ("choices_late", "own pick, the director late"), ("choices_invalid", "own pick, the choice invalid"),
+                             ("choices_none_heard", "own pick, no director heard"), ("director_differed", "the director chose other than the rover's own"),
+                             ("wait_total_s", "stood waiting for the director, s"), ("wait_max_s", "longest wait, s"),
                              ("range_stops_camera", "range stops by the camera"), ("camera_blind_legs", "legs the camera could not vouch for"),
                              ("camera_nofloor_stops", "stops for a picture with no floor in it")):
                 if k in self.run and self.run[k] != "":
@@ -286,6 +296,9 @@ class Report:
                        deg(max(first)) if first else NAN, deg(peak_w), end))
             if detail:
                 self.p("      %s" % detail)
+            why = self._chosen_by(s.t0)
+            if why:
+                self.p("      %s" % why)
             tag = "leg%02d" % n
             self.events.append(Event(tag + "-start", s.t0, "leg %d starts" % n))
             if kind in ("stuck", "range"):
@@ -300,6 +313,45 @@ class Report:
             self.p("  none")
         else:
             self.p("  %d leg(s), %.2f m by the estimate in all; %d stuck, %d range stop(s)" % (n, total_est, self.stucks, self.range_stops))
+        self.p()
+
+    def _chosen_by(self, t: float) -> str:
+        """The newest decision made at or before t (a leg's start): who chose the frontier, which, how long the rover stood, and the words."""
+        best = None
+        for d in self.decisions:
+            if num(d, "t_s") <= t + 0.05:
+                best = d
+        if best is None:
+            return ""
+        asked = inum(best, "asked")
+        stood = ", stood %.1f s waiting for the director" % num(best, "waited_s") if asked else ""
+        decision = "decision %s" % best["decision"] if asked else "not asked"
+        return "frontier #%s chosen by %s (%s%s): %s" % (best["taken_id"], best["source"], decision, stood, best["reason"])
+
+    def decisions_section(self) -> None:
+        """Every decision of the run, and the totals: by source, how often the director differed from the rover's own pick, the waits."""
+        if not self.decisions:
+            return
+        self.p("WHERE NEXT: who chose, and why (the explorer's decisions: explore-decisions.csv)")
+        by: dict[str, int] = {}
+        waits: list[float] = []
+        differed = 0
+        for d in self.decisions:
+            src = d["source"]
+            by[src] = by.get(src, 0) + 1
+            asked = inum(d, "asked")
+            if asked:
+                waits.append(num(d, "waited_s"))
+            if src == "director" and d["taken_id"] != d["own_id"]:
+                differed += 1
+            self.p("  %8.1f s  %-10s %s  of %s offered (%s reachable), the rover's own pick #%s, took #%s%s%s: %s" % (
+                self.rel(num(d, "t_s")), src, ("decision %s" % d["decision"]) if asked else "not asked", d["offered"], d["reachable"], d["own_id"],
+                d["taken_id"], ", stood %.1f s" % num(d, "waited_s") if asked else "", ", %s" % d["director"] if d.get("director") else "", d["reason"]))
+        mean = sum(waits) / len(waits) if waits else 0.0
+        self.p("  %d decision(s), %d asked of the director; by source: %s; the director's choice differed from the rover's own %d time(s); "
+               "stood waiting %.1f s in all (mean %.2f s, longest %.2f s)" % (
+                   len(self.decisions), len(waits), ", ".join("%s %d" % kv for kv in sorted(by.items())), differed, sum(waits), mean,
+                   max(waits) if waits else 0.0))
         self.p()
 
     def _camera_stop(self, s: Segment, nxt: Segment, length: float) -> tuple[str, str, str] | None:
@@ -733,6 +785,7 @@ def main(argv: list[str] | None = None) -> int:
     rep.header()
     rep.timeline()
     rep.legs()
+    rep.decisions_section()
     rep.pivots()
     rep.stops()
     rep.corrections(args.corrections or os.path.join(run_dir, "corr.csv"))

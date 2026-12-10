@@ -83,6 +83,8 @@ struct Rig {
   std::int64_t now = 10000000000LL;
   std::uint64_t next_id = 100;
   Counts n;
+  int n_cand = 0;                          // offers (ExploreCandidates) that went out
+  std::vector<unsigned char> last_cand;    // the newest
   const char* holder = "";
   bool stopped = false, state_on = true, pose_on = true;
   std::uint32_t pose_flags = 0;
@@ -157,6 +159,7 @@ struct Rig {
       w.float_field(5, l->box_max_y);
       w.float_field(6, l->time_limit_s);
       w.float_field(7, l->speed_cap_mps);
+      w.varint_field(8, l->director);
       w.end(m);
     }
     w.string_field(6, name, std::strlen(name));
@@ -186,6 +189,10 @@ struct Rig {
       else if (o->kind == kOutIntent) ++n.intent;
       else if (o->kind == kOutHome) ++n.home;
       else if (o->kind == kOutStatus) ++n.status;
+      else if (o->kind == kOutCandidates) {
+        ++n_cand;
+        last_cand.assign(o->data, o->data + o->len);
+      }
       svc->out().pop();
     }
   }
@@ -687,7 +694,138 @@ void test_load_map() {
   }
 }
 
+// ---- the explore director (rover-bot#148): the offer goes out on kOutCandidates, a choice comes in as kEvMapChoice, the status says what happened ----
+
+// A square room 2 m wide round the origin with a doorway in the middle of each side: unknown floor beyond each (four frontiers).
+void four_doorways(TileGrid* g) {
+  const double cell = 0.05;
+  for (int cy = -26; cy <= 26; ++cy) {
+    for (int cx = -26; cx <= 26; ++cx) {
+      const double x = (cx + 0.5) * cell, y = (cy + 0.5) * cell;
+      const double ax = std::fabs(x), ay = std::fabs(y);
+      if (ax < 1.0 && ay < 1.0) {
+        g->add(cx, cy, -30);
+      } else if (ax < 1.12 && ay < 1.12 && !(ax < 0.3 && ay < 1.12) && !(ay < 0.3 && ax < 1.12)) {
+        g->add(cx, cy, 30);
+      } else if (ax < 1.12 && ay < 1.12) {  // a doorway cell: free, and the unknown floor beyond it
+        g->add(cx, cy, -30);
+      }
+    }
+  }
+}
+
+struct CandidateOffer {
+  std::uint64_t decision = 0;
+  std::vector<std::uint32_t> ids;
+  bool ok = false;
+};
+
+CandidateOffer read_offer(const std::vector<unsigned char>& b) {
+  using namespace pb_detail;
+  CandidateOffer o;
+  Reader r{b.data(), b.data() + b.size()};
+  std::uint32_t f = 0, w = 0;
+  while (r.p < r.end) {
+    if (!r.tag(&f, &w)) return o;
+    if (f == 3 && w == 0) {
+      std::uint64_t v = 0;
+      if (!r.varint(&v)) return o;
+      o.decision = v;
+    } else if (f == 9 && w == 2) {
+      const unsigned char* d = nullptr;
+      std::size_t n = 0;
+      if (!r.bytes(&d, &n)) return o;
+      Reader q{d, d + n};
+      std::uint32_t qf = 0, qw = 0;
+      while (q.p < q.end) {
+        if (!q.tag(&qf, &qw)) return o;
+        if (qf == 1 && qw == 0) {
+          std::uint64_t v = 0;
+          if (!q.varint(&v)) return o;
+          o.ids.push_back(static_cast<std::uint32_t>(v));
+        } else if (!q.skip(qw)) {
+          return o;
+        }
+      }
+    } else if (!r.skip(w)) {
+      return o;
+    }
+  }
+  o.ok = true;
+  return o;
+}
+
+void test_the_director() {
+  for (int mode = 0; mode < 3; ++mode) {  // 0: a valid choice, 1: nothing in time, 2: an id never offered
+    Rig r;
+    four_doorways(&r.grid);
+    ready(r);
+    mw::LimitsIn l;
+    l.has_box = true;
+    l.box_min_x = -3;
+    l.box_min_y = -3;
+    l.box_max_x = 3;
+    l.box_max_y = 3;
+    l.time_limit_s = 120;
+    l.director = kDirectorExternal;
+    r.command(mw::kCmdExplore, "", &l);
+    r.run(0.3);
+    check(r.st().reply_accepted && r.st().state == mw::kStateExploring, "director: the run is accepted");
+    check(r.st().director == kDirectorExternal, "director: the status says external");
+    r.grant();
+    CandidateOffer offer;
+    for (int i = 0; i < 4000 && !offer.ok; ++i) {  // up to 80 s: the settle, the sweep, then the offer
+      r.run(0.02);
+      if (r.n_cand > 0) offer = read_offer(r.last_cand);
+    }
+    check(offer.ok && offer.decision == 1 && offer.ids.size() >= 2, "director: an offer went out, decision 1, with two or more candidates");
+    check(r.svc->holding(), "director: the rover still holds control while it waits");
+    if (!offer.ok || offer.ids.empty()) continue;
+    const int intents = r.n.intent;
+    r.run(1.0);
+    check(r.n.intent >= intents + 10, "director: the Intent heartbeat goes on while it stands (at least 10 a second)");
+    check(r.st().last_choice_decision_id == 0, "director: no decision yet");
+    unsigned char b[200];
+    pb_out::Writer w(b, sizeof b);
+    w.varint_field(3, 1);
+    w.varint_field(4, mode == 2 ? 9999 : offer.ids.back());
+    w.string_field(6, "the far doorway", 15);
+    w.string_field(2, "test-director", 13);
+    if (mode != 1) r.put(kEvMapChoice, b, w.size());
+    r.run(mode == 1 ? 14.0 : 1.0);
+    if (mode == 0) {
+      check(r.st().last_choice_source == kChoiceDirector && r.st().last_choice_decision_id == 1 && r.st().last_choice_candidate_id == offer.ids.back(),
+            "director: the status says the director chose, which, and for which decision");
+      check(std::strcmp(r.st().last_choice_reason, "the far doorway") == 0, "director: and its words");
+    } else if (mode == 1) {
+      check(r.st().last_choice_source == kChoiceNoneHeard && r.st().last_choice_decision_id == 1, "director: no choice in time: none heard");
+      check(std::strstr(r.st().last_choice_reason, "12 s") != nullptr, "director: the status says how long it waited");
+    } else {
+      check(r.st().last_choice_source == kChoiceInvalid, "director: an id never offered: invalid");
+    }
+  }
+  {  // on-board: nothing is offered
+    Rig r;
+    four_doorways(&r.grid);
+    ready(r);
+    mw::LimitsIn l;
+    l.has_box = true;
+    l.box_min_x = -3;
+    l.box_min_y = -3;
+    l.box_max_x = 3;
+    l.box_max_y = 3;
+    l.time_limit_s = 60;
+    l.director = kDirectorOnboard;
+    r.command(mw::kCmdExplore, "", &l);
+    r.run(0.3);
+    r.grant();
+    r.run(40.0);
+    check(r.n_cand == 0 && r.st().director == kDirectorOnboard, "on-board: nothing offered, the status says on-board");
+  }
+}
+
 int main() {
+  test_the_director();
   test_the_observer_is_told();
   test_idle_and_heartbeat();
   test_refusals();

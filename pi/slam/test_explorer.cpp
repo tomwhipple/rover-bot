@@ -70,6 +70,15 @@ struct Sink : ExploreSink {
     last_intent_t = now;
   }
   void log(const char* s) override { log_lines.push_back(s); }
+  // the explore director's offers and the decisions (rover-bot#148)
+  std::vector<ExploreOffer> offers;
+  std::vector<ChoiceRecord> decisions;
+  std::vector<std::int64_t> offer_at;
+  void offer(const ExploreOffer& o) override {
+    offers.push_back(o);
+    offer_at.push_back(now);
+  }
+  void decided(const ChoiceRecord& r) override { decisions.push_back(r); }
   int stuck_marks = 0, pivot_marks = 0;
   void stuck_mark(double, double, double, bool pivot) override {
     ++stuck_marks;
@@ -1181,8 +1190,144 @@ void off_limits_set_during_run_test() {
 
 }  // namespace
 
+// ---- the explore director (rover-bot#148) ----
+
+// A scripted director for a room run. mode: 0 never answers; 1 names the reachable candidate that is not the rover's own (else its own);
+// 2 answers after the wait; 3 names an id that was never offered; 4 answers decision_id + 1; 5 answers candidate 0; 6 ends the run at its
+// third decision; 7 names the own pick. Returns the run for the checks.
+struct DirRun {
+  Run r;
+  std::size_t answered = 0;
+  int mode = 0;
+  double max_standing_cmd = 0;   // the largest wheel command while standing for a choice
+  int standing_ticks = 0, standing_intents_missing = 0;
+  void go(int mode_, double seconds, std::uint32_t director = kDirectorExternal) {
+    mode = mode_;
+    r.cfg.director = director;
+    r.cfg.max_run_s = 600;
+    r.cfg.max_path_m = 60;
+    r.start();
+    const std::int64_t end = r.now + static_cast<std::int64_t>(seconds * 1e9);
+    int n = 0;
+    std::int64_t last_intent = 0;
+    while (!r.ex->ended() && r.now < end) {
+      r.tick(n++);
+      if (r.ex->choosing()) {
+        ++standing_ticks;
+        max_standing_cmd = std::max(max_standing_cmd, std::max(std::fabs(r.sink.lin), std::fabs(r.sink.ang)));
+        if (last_intent != 0 && r.now - r.sink.last_intent_t > 400000000) ++standing_intents_missing;  // the watchdog's window is 500 ms
+      }
+      last_intent = r.sink.last_intent_t;
+      while (answered < r.sink.offers.size()) {
+        const ExploreOffer& o = r.sink.offers[answered];
+        const std::int64_t at = r.sink.offer_at[answered];
+        ChoiceIn c;
+        c.decision_id = o.decision_id;
+        std::snprintf(c.director, sizeof c.director, "test");
+        std::snprintf(c.reason, sizeof c.reason, "scripted answer %zu", answered);
+        std::uint32_t own = 0, other = 0;
+        for (std::size_t i = 0; i < o.n; ++i) {
+          if (o.c[i].own_choice) own = o.c[i].id;
+          else if (o.c[i].reachable && other == 0) other = o.c[i].id;
+        }
+        bool send = true;
+        std::int64_t when = at + 1000000000;  // one second after the offer
+        switch (mode) {
+          case 0: send = false; break;
+          case 1: c.candidate_id = other != 0 ? other : own; break;
+          case 2: c.candidate_id = other; when = at + static_cast<std::int64_t>((o.wait_s + 1.0) * 1e9); break;
+          case 3: c.candidate_id = 9999; break;
+          case 4: c.candidate_id = other; ++c.decision_id; break;
+          case 5: c.candidate_id = 0; break;
+          case 6: if (answered == 2) c.end = true; else c.candidate_id = other != 0 ? other : own; break;
+          default: c.candidate_id = own; break;
+        }
+        if (!send) { ++answered; continue; }
+        if (r.now < when) break;  // not yet: the explorer goes on ticking until the answer's time
+        r.ex->on_choice(r.now, c);
+        ++answered;
+      }
+    }
+  }
+};
+
+void director_test() {
+  const char* names[] = {"never answers", "names another frontier", "answers after the wait", "names an id never offered", "answers the wrong decision",
+                         "answers 0", "ends the run at the third decision", "names the own pick"};
+  for (int mode = 0; mode < 8; ++mode) {
+    DirRun d;
+    d.go(mode, 400);
+    const ExploreStats& st = d.r.ex->stats();
+    const auto& recs = d.r.sink.decisions;
+    std::printf("  director %s: %zu offers, %llu decisions (onboard %llu, director %llu, late %llu, invalid %llu, none heard %llu), differed %llu, waited %.1f s (max %.1f), %s, legs %llu\n",
+                names[mode], d.r.sink.offers.size(), static_cast<unsigned long long>(st.decisions), static_cast<unsigned long long>(st.choice_by[1]),
+                static_cast<unsigned long long>(st.choice_by[2]), static_cast<unsigned long long>(st.choice_by[3]),
+                static_cast<unsigned long long>(st.choice_by[4]), static_cast<unsigned long long>(st.choice_by[5]),
+                static_cast<unsigned long long>(st.director_differed), st.wait_sum_s, st.wait_max_s, d.r.ex->reason(), static_cast<unsigned long long>(st.legs));
+    check(!d.r.sink.offers.empty(), "the director run made offers");
+    check(d.max_standing_cmd == 0, "standing for the choice: the wheels at zero", d.max_standing_cmd, 0);
+    check(d.standing_ticks > 0 && d.standing_intents_missing == 0, "standing for the choice: the heartbeat goes on", d.standing_intents_missing, 0);
+    // the first offer
+    const ExploreOffer& o = d.r.sink.offers[0];
+    check(o.decision_id == 1, "the first decision is 1", static_cast<double>(o.decision_id), 1);
+    check(o.wait_s == 12.0f, "the first wait is the first-decision wait", o.wait_s, 12);
+    check(o.n >= 2 && o.n <= 12, "an offer of 2 to 12 candidates", static_cast<double>(o.n), 2);
+    int own = 0;
+    for (std::size_t i = 0; i < o.n; ++i) own += o.c[i].own_choice ? 1 : 0;
+    check(own == 1, "exactly one candidate is the rover's own pick", own, 1);
+    for (std::size_t i = 0; i < d.r.sink.offers.size(); ++i)
+      check(d.r.sink.offers[i].decision_id == i + 1, "decision ids rise by one from 1", static_cast<double>(d.r.sink.offers[i].decision_id), static_cast<double>(i + 1));
+    check(d.r.sink.offers.size() < 2 || d.r.sink.offers[1].wait_s == 8.0f, "later waits are the plain wait", d.r.sink.offers[1].wait_s, 8);
+    // a decision is asked, and every asked decision was recorded
+    std::uint64_t asked = 0;
+    for (const auto& rec : recs) asked += rec.asked ? 1 : 0;
+    check(asked == st.decisions_asked, "asked decisions counted", static_cast<double>(asked), static_cast<double>(st.decisions_asked));
+    switch (mode) {
+      case 0:
+        check(st.choice_by[5] > 0 && st.choice_by[2] == 0 && st.choice_by[3] == 0, "nobody heard: none heard");
+        check(st.wait_max_s >= 11.9 && st.wait_max_s < 12.6, "the first wait ran its 12 s", st.wait_max_s, 12);
+        break;
+      case 1:
+        check(st.choice_by[2] > 0, "the director's choice is driven", static_cast<double>(st.choice_by[2]), 1);
+        check(st.director_differed > 0, "it differed from the own pick", static_cast<double>(st.director_differed), 1);
+        check(st.wait_max_s < 1.6, "a valid choice ends the wait at once", st.wait_max_s, 1.5);
+        for (const auto& rec : recs)
+          if (rec.source == kChoiceDirector) check(std::strncmp(rec.reason, "scripted answer", 15) == 0, "the director's reason is kept");
+        break;
+      case 2: check(st.choice_by[3] > 0 && st.choice_by[2] == 0, "after the wait: late", static_cast<double>(st.choice_by[3]), 1); break;
+      case 3: check(st.choice_by[4] > 0 && st.choice_by[2] == 0, "an id never offered: invalid", static_cast<double>(st.choice_by[4]), 1); break;
+      case 4: check(st.choice_by[2] == 0 && st.choice_by[5] + st.choice_by[3] > 0, "the wrong decision id is not taken"); break;
+      case 5: check(st.choice_by[2] == 0 && st.choice_by[3] > 0, "candidate 0: the own pick after the wait", static_cast<double>(st.choice_by[3]), 1); break;
+      case 6:
+        check(d.r.ex->ended() && d.r.ex->explored(), "the director ended the run, orderly");
+        check(std::strstr(d.r.ex->reason(), "director") != nullptr, "the end says the director ended it");
+        check(d.r.sink.offers.size() == 3, "no offer after the end", static_cast<double>(d.r.sink.offers.size()), 3);
+        break;
+      default: check(st.choice_by[2] > 0 && st.director_differed == 0, "naming the own pick: director's, not different"); break;
+    }
+    check(d.r.ex->ended() || mode != 6, "ended");
+  }
+  {  // on-board: nothing is offered, every decision is the rule's, nothing stands
+    DirRun d;
+    d.go(1, 400, kDirectorOnboard);
+    check(d.r.sink.offers.empty(), "on-board: nothing offered");
+    check(d.r.ex->stats().decisions > 0 && d.r.ex->stats().choice_by[1] == d.r.ex->stats().decisions, "on-board: every decision is the rule's");
+    check(d.r.ex->stats().wait_sum_s == 0 && d.standing_ticks == 0, "on-board: no standing");
+    check(d.r.ex->explored(), "on-board: the room is explored");
+  }
+  {  // gain ranking on-board: still explores the room
+    DirRun d;
+    d.r.cfg.rank_gain = true;
+    d.go(1, 500, kDirectorOnboard);
+    check(d.r.sink.offers.empty(), "gain rank: nothing offered");
+    check(d.r.ex->explored(), "gain rank: the room is explored");
+    std::printf("  rank gain: %s after %.0f s, legs %llu, path %.1f m\n", d.r.ex->reason(), d.r.sim_s, static_cast<unsigned long long>(d.r.ex->stats().legs), d.r.plant.path);
+  }
+}
+
 int main() {
   protocol_tests();
+  director_test();
   explore_room("a room, no mismatch", 0.0, 0, 0, true);
   explore_room("a room, 8 % mismatch and a curve right", 0.08, 0, 0, true);
   explore_room("a room, pivots with a stall floor", 0.0, 72, 66, true);

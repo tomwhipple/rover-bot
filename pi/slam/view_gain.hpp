@@ -125,7 +125,7 @@ class ViewGainEstimator {
         const int dx = cx - scx, dy = cy - scy;
         // A sample further than the square cannot be, by the size above; it is skipped rather than read.
         if (dx < -half_ || dx > half_ || dy < -half_ || dy > half_) continue;
-        const int v = grid.get(cx, cy);
+        const int v = grid.get(cx, cy) + 0;  // an int expression: the log-odds are a signed byte, not a character
         if (v >= p_.occ_min) {  // the ray ends here, and the cell is not counted
           ++blocked;
           ended = true;

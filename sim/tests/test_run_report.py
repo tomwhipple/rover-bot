@@ -209,6 +209,28 @@ def test_report_without_lab_session_or_run_txt(tmp_path, capsys):
     assert "no run.txt" in text and "no events.bin" in text and "no lab session" in text
 
 
+def test_report_says_who_chose_and_why(tmp_path, capsys):
+    """rover-bot#148: explore-decisions.csv gives each leg its chooser and the words, and the run its totals."""
+    run = tmp_path / "run"
+    run.mkdir()
+    write_recording(run, build_trace())
+    head = "t_s,decision,source,asked,offered,reachable,own_id,taken_id,waited_s,took_s,director,reason\n"
+    rows = [f"{BOOT0 + 0.2:.3f},0,onboard,0,1,1,1,1,0.00,0.00,,the only frontier it can reach: not asked\n",
+            f"{BOOT0 + 2.1:.3f},1,director,1,4,4,2,3,2.75,2.70,qwen4@mac,the doorway on the left is unseen floor\n",
+            f"{BOOT0 + 6.1:.3f},2,late,1,4,3,2,2,8.00,0.00,,no choice came within 8 s\n"]
+    (run / "explore-decisions.csv").write_text(head + "".join(rows))
+    rc = run_report.main([str(run), "--no-frames"])
+    text = capsys.readouterr().out
+    assert rc == 0
+    legs = text[text.index("STRAIGHT LEGS"):text.index("WHERE NEXT")]
+    assert "frontier #3 chosen by director (decision 1, stood 2.8 s waiting for the director): the doorway on the left is unseen floor" in legs
+    where = text[text.index("WHERE NEXT"):text.index("PIVOTS")]
+    assert "3 decision(s), 2 asked of the director" in where
+    assert "director 1, late 1, onboard 1" in where
+    assert "differed from the rover's own 1 time(s)" in where
+    assert "stood waiting 10.8 s in all (mean 5.38 s, longest 8.00 s)" in where
+
+
 def test_report_needs_a_trace(tmp_path, capsys):
     (tmp_path / "empty").mkdir()
     assert run_report.main([str(tmp_path / "empty")]) == 2

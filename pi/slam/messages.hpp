@@ -44,6 +44,7 @@ enum EventKind : std::uint16_t {
   kEvBusEvent = 3,
   kEvControl = 4,
   kEvMapCommand = 5,  // the console's MapCommand (map/command): for the explore service only, never recorded
+  kEvMapChoice = 6,   // the explore director's ExploreChoice (map/choice): for the explore service only, never recorded (rover-bot#148)
   kEvImu = 16,
   kEvImuRestart = 17,
   kEvStream = 18,

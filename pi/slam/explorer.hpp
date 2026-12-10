@@ -77,12 +77,14 @@
 #include "../vision/grid.hpp"
 #include "breakaway.hpp"
 #include "camera_stop.hpp"
+#include "explore_director.hpp"
 #include "explore_wire.hpp"
 #include "frame_result.hpp"
 #include "grid_planner.hpp"
 #include "gyro_watch.hpp"
 #include "odometry.hpp"
 #include "tof_stop.hpp"
+#include "view_gain.hpp"
 
 namespace rover {
 namespace slam {
@@ -174,6 +176,10 @@ class ExploreSink {
   // A leg ended STUCK or blocked at this pose (the map's frame): the body's front is at `heading` (a blocked pivot: the heading it
   // could not turn to). The owner of the map's stuck layer (mapper.hpp) marks the strip ahead; `pivot` says it was a pivot.
   virtual void stuck_mark(double /*x*/, double /*y*/, double /*heading*/, bool /*pivot*/) {}
+  // The explore director (rover-bot#148, explore_director.hpp): the offer of a decision whose run has an external director (the owner
+  // publishes it), and what became of every decision, whoever made it (the owner keeps the trace, the status and the totals).
+  virtual void offer(const ExploreOffer& /*o*/) {}
+  virtual void decided(const ChoiceRecord& /*r*/) {}
 };
 
 struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): grouped by meaning, one per run
@@ -332,6 +338,29 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   int max_aborted_legs = 6;
   double no_progress_s = 4;  // a leg that has gone under 5 cm in this long (and is not STUCK) is abandoned
 
+  // WHERE NEXT, AND WHO SAYS (rover-bot#148, robo-control#122; docs/slam.md "Exploring", docs/2026-12-09-explore-director-rover.md).
+  // Each time a plan has a frontier to go for, the choice among the frontiers the planner can reach is made here:
+  //   director    kDirectorOnboard (default; also unspecified): the rover's own rule, nothing published. kDirectorExternal: with two or more
+  //               reachable frontiers the explorer publishes them (ExploreOffer) and STANDS (phase kChoose, wheels zero, the Intent heartbeat
+  //               going) for at most director_wait_s (the first decision of a run: director_first_wait_s, the model may be cold) for a
+  //               choice; a valid one (an offered, reachable id) is taken at once, anything else (nothing, late, 0, an id not offered or
+  //               not reachable, another decision's or map's) is the own rule's pick and says which. With one reachable frontier it
+  //               does not ask. The rover still plans the way and keeps every safety rule: the choice is among frontiers it accepted.
+  //   offer_max   candidates in an offer: the nearest by way and the largest, the own pick among them (12)
+  //   match_r_m   a frontier within this of one seen at an earlier decision of the run is the same (it keeps its id as the map grows)
+  //   rank_gain   the own rule ranks by cost minus rank_gain_weight (m per m2) times the unseen floor a look from where it would stand
+  //               would show (view_gain.hpp: gain_range_m, the camera's certifying range, within gain_half_deg of the bearing to the
+  //               frontier), instead of the nearest alone. Off (default): the nearest.
+  std::uint32_t director = kDirectorOnboard;
+  double director_wait_s = 8;
+  double director_first_wait_s = 12;
+  int offer_max = 12;
+  double match_r_m = 0.5;
+  bool rank_gain = false;
+  double rank_gain_weight = 1.5;
+  double gain_range_m = 0.75;
+  double gain_half_deg = 35;
+
   // The gyro the real hub delivers: it is away for about half of the time the wheels are driven, in gaps of 0.3 s to 6.5 s, and not at rest
   // (docs/2026-12-07-explorer-gyro-dropouts.md). While it is away the filter turns on the camera and the motor model alone.
   bool gyro_hold = true;                 // stop the wheels while the gyro is away, and drive on when it is back (the head, sweeps and settling go on)
@@ -405,12 +434,18 @@ struct ExploreStats {
   std::uint64_t breakaways = 0;       // drives in which the level was raised and the rover then moved (a floor was learned)
   std::int64_t plan_ns_sum = 0, plan_ns_max = 0;
   double path_m = 0;
+  // Decisions (rover-bot#148): each time a plan chose a frontier to go for. `choice_by[ChoiceSource]` counts them by who chose (index
+  // kChoiceOnboard ... kChoiceNoneHeard); `asked` those whose offer went out; `waited` the seconds the rover stood waiting for a director.
+  std::uint64_t decisions = 0, decisions_asked = 0, choice_by[6] = {0, 0, 0, 0, 0, 0};
+  std::uint64_t director_differed = 0;  // choices of the director's that were not the own rule's pick
+  double wait_sum_s = 0, wait_max_s = 0;
 };
 
 class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
  public:
   enum class Phase : std::uint8_t {
-    kWaiting, kTaking, kSettle, kSweep, kPost, kPlan, kTurn, kDrive, kBackoff, kFinish, kEnded
+    kWaiting, kTaking, kSettle, kSweep, kPost, kPlan, kTurn, kDrive, kBackoff, kFinish, kEnded,
+    kChoose  // standing, the offer out, waiting for the director's choice (ExploreConfig::director)
   };
 
   Explorer(const ExploreConfig& cfg, ExploreSink* sink)
@@ -418,6 +453,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const double cell = 0.05;
     max_cells_ = static_cast<std::size_t>(std::ceil(std::max(cfg_.box_x1 - cfg_.box_x0, cfg_.box_y1 - cfg_.box_y0) / cell)) + 4;
     planner_.reset(new GridPlanner(max_cells_, max_cells_, 32, 4096));
+    view_.reset(new ViewGainEstimator(static_cast<float>(cell), 1.5f));  // the unseen floor a look from a frontier's place would show (decide())
     planner_->set_off_limits(&cfg_.off_limits);  // the operator's rectangles (cfg_ outlives the planner); none: an empty list
     BreakawayParams bp = cfg_.ba;
     bp.cap[static_cast<int>(MoveKind::kForward)] = bp.cap[static_cast<int>(MoveKind::kReverse)] =
@@ -549,6 +585,28 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     else if (std::strcmp(e.code, "HOMED") == 0) homed_event_ = true;
     else if (std::strcmp(e.code, "HOME_TIMEOUT") == 0 || std::strcmp(e.code, "HOME_DENIED") == 0) home_failed_ = true;
   }
+  // A director's ExploreChoice, with the time it arrived (rover-bot#148). It counts only while the rover stands waiting (phase kChoose),
+  // for the decision on offer, for this map (`map_ok`) and no later than the wait: the first valid one wins, a second is ignored. Any
+  // choice at all, whatever it was for, shows that a director is there ("late" and "none heard" differ by it). The explorer acts on it at
+  // its next tick.
+  void on_choice(std::int64_t now, const ChoiceIn& in) {
+    director_heard_ = true;
+    if (phase_ != Phase::kChoose || choice_state_ != ChoiceState::kNone || in.decision_id != offer_.decision_id || !in.map_ok) return;
+    if (since(now, t_phase_) > wait_cur_s_) return;  // after its time: the tick takes the own pick, as "late"
+    choice_in_ = in;
+    if (in.end) {
+      choice_state_ = ChoiceState::kEnd;
+      return;
+    }
+    if (in.candidate_id == 0) return;  // no opinion: the wait goes on, then the own pick
+    choice_cand_ = -1;
+    for (int i = 0; i < n_cands_; ++i)
+      if (cands_[i].offered && cands_[i].reach && cands_[i].id == in.candidate_id) choice_cand_ = i;
+    choice_state_ = choice_cand_ >= 0 ? ChoiceState::kValid : ChoiceState::kInvalid;
+  }
+  // What became of the newest decision (decision_id 0: none yet), for the trace and the status.
+  const ChoiceRecord& last_choice() const { return last_choice_; }
+  bool choosing() const { return phase_ == Phase::kChoose; }
 
   // ---- the gyro the hub delivers (2026-12-07, docs/2026-12-07-explorer-gyro-dropouts.md) ----
   // The share of the driving it wanted, over about the last gyro_window_s, in which the gyro was away (gyro_watch.hpp), and whether it is
@@ -575,7 +633,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double target_x() const { return target_x_; }
   double target_y() const { return target_y_; }
   static const char* phase_name(Phase p) {
-    static const char* const n[] = {"waiting", "taking", "settle", "sweep", "post", "plan", "turn", "drive", "backoff", "finish", "ended"};
+    static const char* const n[] = {"waiting", "taking", "settle", "sweep", "post", "plan", "turn", "drive", "backoff", "finish", "ended", "choose"};
     return n[static_cast<int>(p)];
   }
   // The last command it computed (what the next Intent carries).
@@ -645,7 +703,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       default: active_tick(now, grid); break;
     }
     if (holding_ && (phase_ == Phase::kTurn || phase_ == Phase::kDrive || phase_ == Phase::kBackoff || phase_ == Phase::kSettle ||
-                     phase_ == Phase::kSweep || phase_ == Phase::kPost || phase_ == Phase::kPlan)) {
+                     phase_ == Phase::kSweep || phase_ == Phase::kPost || phase_ == Phase::kPlan || phase_ == Phase::kChoose)) {
       if (gyro_gate(now) || gyro_limit(now)) set_cmd(0, 0, cmd_pan_);
     }
     shape(now);
@@ -870,6 +928,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       case Phase::kSweep: sweep(now); break;
       case Phase::kPost: post(now); break;
       case Phase::kPlan: plan(now, grid); break;
+      case Phase::kChoose: choose(now, grid); break;
       case Phase::kTurn: turn(now); break;
       case Phase::kDrive: drive(now, grid); break;
       case Phase::kBackoff: backoff(now); break;
@@ -960,6 +1019,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     leg.x = pose_.x + std::cos(hdg) * leg.length;
     leg.y = pose_.y + std::sin(hdg) * leg.length;
     leg.last = bd <= cfg_.leg_max_m;
+    cur_rec_ = -1;  // (a trip to a place already swept: no frontier's leg)
     leg_ = leg;
     leg_sx_ = pose_.x;
     leg_sy_ = pose_.y;
@@ -1146,7 +1206,6 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       return;
     }
     if (blind_ && blind_legs_ >= cfg_.max_blind_legs) return begin_finish(now, "the pose is lost (the camera did not recover)");
-    const double cell = grid.cell_m();
     CellRect rect;
     rect.min_cx = TileGrid::cell_of(static_cast<float>(cfg_.box_x0), grid.cell_m());
     rect.min_cy = TileGrid::cell_of(static_cast<float>(cfg_.box_y0), grid.cell_m());
@@ -1218,6 +1277,13 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       note("explore: the rover stands inside an off-limits rectangle: leaving by the shortest way out, and keeping out from then on");
     }
     if (try_revisit(now, grid)) return;
+    if (!decide(now, grid)) return;  // standing for a director's choice (kChoose): choose() goes on from there
+    go(now, grid);
+  }
+
+  // The plan's goal is the frontier that was chosen (decide(), or the rule's own): the target, the leg, or a look from here.
+  void go(std::int64_t now, const TileGrid& grid) {
+    const double cell = grid.cell_m();
     // The frontier this plan is for: looked at from where the path ends.
     const Frontier& f = planner_->goal_frontier();
     target_x_ = (f.near_cx + 0.5) * cell;
@@ -1246,6 +1312,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       leg_sy_ = pose_.y;
       note("explore: leg %.2f m to heading %.0f deg", leg.length, leg.heading * 180.0 / kPi);
       ++stats_.legs;
+      count_try();
       if (blind_) ++blind_legs_;
       begin_turn(now, leg.heading, After::kDrive);
       return;
@@ -1278,6 +1345,286 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     } else {
       begin_station(now, false);
     }
+  }
+
+  // ---- where next, and who says (ExploreConfig::director, explore_director.hpp) ----
+  enum class ChoiceState : std::uint8_t { kNone, kValid, kInvalid, kEnd };
+  struct FrontRec {  // a frontier as the run has seen it: where, its id, and what has become of the legs driven at it
+    float x = 0, y = 0;
+    std::uint32_t id = 0, tries = 0, stops = 0;
+    std::uint64_t last_seen = 0;  // the decision that last saw it
+  };
+  struct Cand {  // a frontier of this decision's plan
+    int k = 0;                 // the planner's index of it
+    int rec = 0;               // its place in fr_
+    std::uint32_t id = 0;
+    bool reach = false, offered = false;
+    double path_m = 0, cost_m = 0, gain = 0, size_m = 0, x = 0, y = 0;
+  };
+  static constexpr std::size_t kMaxFront = 256, kMaxCands = 32;
+
+  // The frontiers of the plan just made, each with its id: a frontier near one seen at an earlier decision (match_r_m) keeps that one's
+  // id; a new one gets the next, and an id is never used twice. Gains are looked at only when something ranks or offers by them.
+  void build_cands(const TileGrid& grid) {
+    n_cands_ = 0;
+    own_ = -1;
+    bool claimed[kMaxFront] = {};
+    const int nf = std::min(planner_->frontiers(), static_cast<int>(kMaxCands));
+    const double cell = grid.cell_m();
+    const bool want_gain = cfg_.rank_gain || cfg_.director == kDirectorExternal;
+    const double half = cfg_.gain_half_deg * kPi / 180.0;
+    for (int k = 0; k < nf; ++k) {
+      GridPlanner::Candidate pc;
+      if (!planner_->candidate(k, &pc)) continue;
+      int rec = -1;
+      double bd = cfg_.match_r_m;
+      for (std::size_t r = 0; r < n_fr_; ++r) {
+        if (claimed[r]) continue;
+        const double d = std::hypot(static_cast<double>(fr_[r].x) - pc.x_m, static_cast<double>(fr_[r].y) - pc.y_m);
+        if (d <= bd) {
+          bd = d;
+          rec = static_cast<int>(r);
+        }
+      }
+      if (rec < 0) {  // new: a free place in the table, or the one unseen longest (its id goes with it; ids are not reused)
+        if (n_fr_ < kMaxFront) {
+          rec = static_cast<int>(n_fr_++);
+        } else {
+          std::uint64_t oldest = ~std::uint64_t{0};
+          for (std::size_t r = 0; r < n_fr_; ++r)
+            if (!claimed[r] && static_cast<int>(r) != cur_rec_ && fr_[r].last_seen < oldest) {
+              oldest = fr_[r].last_seen;
+              rec = static_cast<int>(r);
+            }
+          if (rec < 0) continue;
+        }
+        fr_[rec] = FrontRec();
+        fr_[rec].id = next_fid_++;
+      }
+      claimed[rec] = true;
+      fr_[rec].x = static_cast<float>(pc.x_m);
+      fr_[rec].y = static_cast<float>(pc.y_m);
+      fr_[rec].last_seen = decision_n_;
+      Cand& c = cands_[n_cands_++];
+      c = Cand();
+      c.k = k;
+      c.rec = rec;
+      c.id = fr_[rec].id;
+      c.reach = pc.reachable;
+      c.path_m = pc.path_m;
+      c.cost_m = pc.cost * cell;
+      c.size_m = pc.cells * cell;
+      c.x = pc.x_m;
+      c.y = pc.y_m;
+      if (want_gain && c.reach) {
+        ViewGain g;
+        if (view_->estimate(grid, static_cast<float>(pc.stand_x), static_cast<float>(pc.stand_y), static_cast<float>(pc.look_heading),
+                            static_cast<float>(half), static_cast<float>(cfg_.gain_range_m), &g))
+          c.gain = g.unknown_m2;
+      }
+    }
+    // The own rule's pick: the planner's (the nearest), or the best cost less the weighted gain.
+    double best = 0;
+    for (int i = 0; i < n_cands_; ++i) {
+      if (!cands_[i].reach) continue;
+      if (!cfg_.rank_gain) {
+        if (cands_[i].k == planner_->goal_index()) own_ = i;
+        continue;
+      }
+      const double score = cands_[i].cost_m - cfg_.rank_gain_weight * cands_[i].gain;
+      if (own_ < 0 || score < best) {
+        best = score;
+        own_ = i;
+      }
+    }
+    if (own_ < 0)
+      for (int i = 0; i < n_cands_ && own_ < 0; ++i)
+        if (cands_[i].reach) own_ = i;
+  }
+
+  // The candidates an offer carries: at most offer_max of them, the nearest by way (two thirds), then the largest edges of the rest, the own
+  // pick always among them; the ones with no way to them only for the record, if there is room. In id order, as the director's brief does.
+  void build_offer() {
+    const int cap = std::max(1, std::min(cfg_.offer_max, static_cast<int>(kMaxOfferCandidates)));
+    for (int i = 0; i < n_cands_; ++i) cands_[i].offered = false;
+    int taken = 0;
+    const auto pick = [&](int i) {
+      if (!cands_[i].offered && taken < cap) {
+        cands_[i].offered = true;
+        ++taken;
+      }
+    };
+    pick(own_);
+    for (int round = 0; round < 3; ++round) {  // 0: the nearest by way (two thirds of the room), 1: the largest, 2: those with no way
+      const int limit = round == 0 ? std::max(1, cap - cap / 3) : cap;
+      while (taken < limit) {
+        int best = -1;
+        for (int i = 0; i < n_cands_; ++i) {
+          if (cands_[i].offered || cands_[i].reach != (round < 2)) continue;
+          const bool better = best < 0 || (round == 0 ? cands_[i].path_m < cands_[best].path_m : cands_[i].size_m > cands_[best].size_m);
+          if (better) best = i;
+        }
+        if (best < 0) break;
+        pick(best);
+      }
+    }
+    offer_ = ExploreOffer();
+    offer_.decision_id = offer_n_;  // (rising from 1 over the offers; a decision not asked has no number)
+    offer_.wait_s = static_cast<float>(wait_cur_s_);
+    offer_.x_m = static_cast<float>(pose_.x);
+    offer_.y_m = static_cast<float>(pose_.y);
+    offer_.yaw_rad = static_cast<float>(pose_.heading);
+    offer_.explore_time_s = static_cast<float>(offer_t_run_);
+    offer_.path_m = static_cast<float>(stats_.path_m);
+    for (int i = 0; i < n_cands_ && offer_.n < kMaxOfferCandidates; ++i) {
+      if (!cands_[i].offered) continue;
+      OfferCandidate& o = offer_.c[offer_.n++];
+      o.id = cands_[i].id;
+      o.x_m = static_cast<float>(cands_[i].x);
+      o.y_m = static_cast<float>(cands_[i].y);
+      o.size_m = static_cast<float>(cands_[i].size_m);
+      o.path_m = cands_[i].reach ? static_cast<float>(cands_[i].path_m) : 0.0f;
+      o.reachable = cands_[i].reach;
+      o.tries = fr_[cands_[i].rec].tries;
+      o.stops = fr_[cands_[i].rec].stops;
+      o.own_choice = i == own_;
+      o.unknown_m2 = static_cast<float>(cands_[i].gain);
+    }
+  }
+
+  // Makes the decision: the choice is among the frontiers this plan found. True when the plan goes on at once (the own rule's pick, or
+  // the only one it can reach); false when an offer went out and the rover stands (kChoose).
+  bool decide(std::int64_t now, const TileGrid& grid) {
+    ++decision_n_;
+    build_cands(grid);
+    int n_reach = 0;
+    for (int i = 0; i < n_cands_; ++i) n_reach += cands_[i].reach ? 1 : 0;
+    pinned_ = cfg_.director == kDirectorExternal || cfg_.rank_gain;
+    if (own_ < 0) {  // (a plan with a goal has one; the rule goes on as it was)
+      cur_rec_ = -1;
+      return true;
+    }
+    if (cfg_.director != kDirectorExternal || n_reach < 2) {
+      char why[kMaxChoiceReason + 1] = "";
+      if (cfg_.director == kDirectorExternal)
+        std::snprintf(why, sizeof why, "the only frontier it can reach: not asked");
+      else if (cfg_.rank_gain)
+        std::snprintf(why, sizeof why, "ranked by the unseen floor a look shows: about %.2f m2, a way of %.1f m", cands_[own_].gain, cands_[own_].path_m);
+      take(own_, kChoiceOnboard, why, false, 0.0, nullptr);
+      return true;
+    }
+    wait_cur_s_ = stats_.decisions_asked == 0 ? cfg_.director_first_wait_s : cfg_.director_wait_s;
+    offer_t_run_ = elapsed_s(now);
+    ++offer_n_;
+    build_offer();
+    choice_state_ = ChoiceState::kNone;
+    choice_cand_ = -1;
+    sink_->offer(offer_);
+    phase_ = Phase::kChoose;
+    t_phase_ = now;
+    set_cmd(0, 0, 0);
+    note("explore: decision %.0f: %.0f frontiers offered to the director: standing up to %.0f s for its choice",
+         static_cast<double>(offer_n_), static_cast<double>(offer_.n), wait_cur_s_);
+    return false;
+  }
+
+  // The rover stands, the offer out: the director's choice (on_choice), or the wait's end, makes the decision.
+  void choose(std::int64_t now, const TileGrid& grid) {
+    set_cmd(0, 0, 0);
+    const double waited = since(now, t_phase_);
+    char why[kMaxChoiceReason + 1];
+    switch (choice_state_) {
+      case ChoiceState::kEnd: {
+        ChoiceRecord r;
+        r.decision_id = offer_n_;
+        r.source = kChoiceDirector;
+        r.asked = true;
+        r.n_offered = static_cast<std::uint32_t>(offer_.n);
+        r.own_id = cands_[own_].id;
+        r.waited_s = waited;
+        r.took_s = choice_in_.took_s;
+        copy_text(r.reason, kMaxChoiceReason, choice_in_.reason);
+        copy_text(r.director, kMaxDirectorName, choice_in_.director);
+        record(r);
+        explored_ = true;  // END_DONE, as the contract says; the end text says the director ended it
+        std::snprintf(why, sizeof why, "explored: the director ended the run: %.150s", choice_in_.reason);
+        return begin_finish(now, why);
+      }
+      case ChoiceState::kValid:
+        take(choice_cand_, kChoiceDirector, choice_in_.reason, true, waited, &choice_in_);
+        break;
+      case ChoiceState::kInvalid:
+        std::snprintf(why, sizeof why, "the director named #%u, which was not offered and reachable", choice_in_.candidate_id);
+        take(own_, kChoiceInvalid, why, true, waited, &choice_in_);
+        break;
+      case ChoiceState::kNone:
+        if (waited < wait_cur_s_) return;
+        std::snprintf(why, sizeof why, director_heard_ ? "no choice came within %.0f s" : "no director heard: no choice came within %.0f s", wait_cur_s_);
+        take(own_, director_heard_ ? kChoiceLate : kChoiceNoneHeard, why, true, waited, nullptr);
+        break;
+    }
+    // (the decision is recorded once: from here the phase is the plan's, which go() leaves for the leg, the look or the next plan)
+    phase_ = Phase::kPlan;
+    t_phase_ = now;
+    choice_state_ = ChoiceState::kNone;
+    if (!pose_fresh(now)) return;  // (the wait was long: plan again once there is a pose; the decision stands recorded)
+    go(now, grid);
+  }
+
+  // The decision is taken: candidate i is the goal (the planner's, unless another is chosen), and it is recorded.
+  void take(int i, std::uint32_t source, const char* reason, bool asked, double waited, const ChoiceIn* in) {
+    if (cands_[i].k != planner_->goal_index() && !planner_->select(cands_[i].k)) {
+      i = own_;  // (no way to it after all: the rule's own goal stands)
+      source = kChoiceInvalid;
+      reason = "the way to the chosen frontier could not be built";
+    }
+    cur_rec_ = cands_[i].rec;
+    ChoiceRecord r;
+    r.decision_id = asked ? offer_n_ : 0;
+    r.candidate_id = cands_[i].id;
+    r.source = source;
+    r.asked = asked;
+    for (int j = 0; j < n_cands_; ++j) {
+      r.n_offered += asked ? (cands_[j].offered ? 1u : 0u) : 1u;
+      r.n_reachable += cands_[j].reach ? 1u : 0u;
+    }
+    r.own_id = cands_[own_].id;
+    r.waited_s = waited;
+    copy_text(r.reason, kMaxChoiceReason, reason);
+    if (in != nullptr) {
+      r.took_s = in->took_s;
+      copy_text(r.director, kMaxDirectorName, in->director);
+    }
+    record(r);
+    if (cfg_.director == kDirectorExternal || cfg_.rank_gain) {
+      char b[200];
+      std::snprintf(b, sizeof b, "explore: decision %llu: %s chose #%u (the rule's own pick: #%u), stood %.1f s", static_cast<unsigned long long>(r.decision_id),
+                    choice_source_name(source), r.candidate_id, r.own_id, waited);
+      sink_->log(b);
+    }
+  }
+
+  void record(const ChoiceRecord& r) {
+    last_choice_ = r;
+    ++stats_.decisions;
+    if (r.asked) ++stats_.decisions_asked;
+    if (r.source < 6) ++stats_.choice_by[r.source];
+    if (r.source == kChoiceDirector && r.candidate_id != r.own_id) ++stats_.director_differed;
+    stats_.wait_sum_s += r.waited_s;
+    if (r.waited_s > stats_.wait_max_s) stats_.wait_max_s = r.waited_s;
+    sink_->decided(last_choice_);
+  }
+
+  // A leg is driven at the frontier chosen; a stop short of it (STUCK, hit, blocked, the camera's or the sonar's range stop) counts once a leg.
+  void count_try() {
+    if (cur_rec_ < 0) return;
+    ++fr_[cur_rec_].tries;
+    leg_stop_counted_ = false;
+  }
+  void count_stop() {
+    if (cur_rec_ < 0 || leg_stop_counted_) return;
+    ++fr_[cur_rec_].stops;
+    leg_stop_counted_ = true;
   }
 
   // ---- pivots ----
@@ -1353,6 +1700,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     range_backoff_ = false;
     look_station_ = false;
     ++stats_.stucks;
+    count_stop();
     mark_stuck(heading);
     sink_->stuck_mark(pose_.x, pose_.y, heading, pivot);
     if (stats_.stucks > static_cast<std::uint64_t>(cfg_.max_stucks)) return begin_finish(now, "stuck too often");
@@ -1806,6 +2154,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     rect.max_cx = TileGrid::cell_of(static_cast<float>(cfg_.box_x1), grid.cell_m()) - 1;
     rect.max_cy = TileGrid::cell_of(static_cast<float>(cfg_.box_y1), grid.cell_m()) - 1;
     if (planner_->plan(grid, rect, pose_.x, pose_.y, cfg_.plan, nogo_, n_nogo_, exhausted_, n_ex_) != GridPlanner::kOk) return false;
+    if (pinned_ && cur_rec_ >= 0) {  // a frontier was chosen (by the director, or by view gain): the leg carried on is for that one, or none
+      const int k = planner_->nearest_candidate(fr_[cur_rec_].x, fr_[cur_rec_].y, cfg_.match_r_m);
+      if (k < 0 || !planner_->select(k)) return false;
+    }
     Leg nl;
     if (!planner_->leg(pose_.x, pose_.y, cfg_.leg_max_m, &nl) || nl.length < cfg_.roll_min_m) return false;
     if (std::fabs(wrap(nl.heading - leg_hdg_)) > cfg_.roll_max_deg * kPi / 180.0) return false;
@@ -1905,6 +2257,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // What the sonar stopped at: a capsule across the line, at the reading (the sonar is 0.135 m ahead of the axle).
   // With the camera as the sensor the range is the foot's from the lens, and the lens is 0.13 m ahead of the axle.
   void mark_range(double cam_range_m) {
+    count_stop();
     const double ux = std::cos(pose_.heading), uy = std::sin(pose_.heading);
     const double d = range_from_tof_ ? tof_.range_m + cfg_.tof.sensor_ahead_m + 0.04
                      : cfg_.camera_range ? cam_range_m + cfg_.camera.lens_ahead_m + 0.04 : range_cm_ / 100.0 + 0.135 + 0.04;
@@ -2060,6 +2413,25 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int revisit_tries_used_ = 0;
   double cmd_lin_ = 0, cmd_ang_ = 0, cmd_pan_ = 0;
   ExploreStats stats_;
+
+  // where next, and who says (decide(), choose())
+  std::unique_ptr<ViewGainEstimator> view_;
+  FrontRec fr_[kMaxFront];
+  std::size_t n_fr_ = 0;
+  std::uint32_t next_fid_ = 1;
+  Cand cands_[kMaxCands];
+  int n_cands_ = 0, own_ = -1;
+  std::uint64_t decision_n_ = 0, offer_n_ = 0;
+  ExploreOffer offer_;
+  double wait_cur_s_ = 0, offer_t_run_ = 0;
+  ChoiceState choice_state_ = ChoiceState::kNone;
+  ChoiceIn choice_in_;
+  int choice_cand_ = -1;
+  bool director_heard_ = false;  // a choice of any kind has arrived in this run
+  bool pinned_ = false;          // the frontier chosen is kept when the plan is made again on the way (try_roll)
+  int cur_rec_ = -1;             // fr_ of the frontier the leg in hand is for
+  bool leg_stop_counted_ = false;
+  ChoiceRecord last_choice_;
 
   // the plan
   NoGo nogo_[kMaxNoGo];
