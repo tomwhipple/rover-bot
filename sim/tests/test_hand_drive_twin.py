@@ -38,6 +38,7 @@ class HandTap(Tap):
         super().start(ns, endpoints, listen)
         from robo import bus as robo_bus
         self.statuses = []
+        assert self.bus is not None
         self.bus.subscribe(robo_bus.map_status_key(ROBOT), self._on_status)
 
     def _on_status(self, key, msg):
