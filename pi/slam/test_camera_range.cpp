@@ -237,6 +237,39 @@ ClipRun run_clip(GreyDecoder* dec, const char* clip, bool no_sonar, int expose_p
   return out;
 }
 
+double median_of(std::vector<double> v);
+
+void home_tape(GreyDecoder* dec) {
+  // The home triangle's tape (rover-bot#149, docs/2026-12-10-go-home.md): on three REAL clips with the triangle in view (the ones test_home_marker
+  // finds it in; the model is learned from the declared patch at the clip's start, as in real_clips) the camera layer's corridor reports a FOOT
+  // in most frames, 8 to 12 bands wide, at the range the detector puts the triangle (to the foot's own quantisation: it reads 0.05 to 0.15 m
+  // late, from the body's front). So a leg that ends at the foot stops 8 cm short of the tape, and the go-home final leg needs the exemption
+  // (explorer.hpp, home_foot_exempt). If this test starts failing because the layer stopped reading the tape as a foot, the exemption is
+  // harmless but no longer needed.
+  struct Clip {
+    const char* name;
+    double tri_lo, tri_hi;  // the detector's range from the pivot, from test_home_marker
+    double min_share;       // the share of the used frames with a foot
+  };
+  for (const Clip& c : {Clip{"real-home-marker-near", 0.85, 0.95, 0.9}, Clip{"real-home-marker-far", 1.0, 1.31, 0.8}, Clip{"real-home-marker-run4", 0.75, 0.85, 0.5}}) {
+    const ClipRun r = run_clip(dec, c.name, true, 45);
+    int used = 0, foot = 0;
+    std::vector<double> ranges;
+    for (const FrameRange& f : r.frames) {
+      if (!f.used) continue;
+      ++used;
+      if (f.m.foot) {
+        ++foot;
+        ranges.push_back(f.m.range_m);
+      }
+    }
+    check(used >= 10, (std::string(c.name) + ": the layer answers on the clip").c_str(), used, 10);
+    check(foot >= c.min_share * used, (std::string(c.name) + ": the tape is read as a foot in most frames").c_str(), foot, c.min_share * used);
+    const double med = median_of(ranges);
+    check(med >= c.tri_lo - 0.10 && med <= c.tri_hi + 0.20, (std::string(c.name) + ": the foot is at the triangle's range").c_str(), med, c.tri_hi);
+  }
+}
+
 double median_of(std::vector<double> v) {
   if (v.empty()) return -1;
   std::sort(v.begin(), v.end());
@@ -402,6 +435,7 @@ int main() {
   corridor();
   exposure();
   real_clips(&dec);
+  home_tape(&dec);
   rule_on_clips(&dec);
   bins(&dec);
   if (failures != 0) {

@@ -39,6 +39,7 @@
 #include <functional>
 
 #include "home_marker.hpp"
+#include "home_sighting.hpp"
 
 namespace rover {
 namespace slam {
@@ -136,6 +137,10 @@ class HomeFixer {
     find_sink_ = std::move(find);
     fix_sink_ = std::move(fix);
   }
+
+  // Go home (rover-bot#149): told each time the agreement rule holds (before the gate: whether or not a fix follows), with the cluster's place,
+  // spread and, when read, the point's direction, in the map frame as the fixer has it now.
+  void set_sighting_sink(std::function<void(const HomeSighting&)> sink) { sighting_sink_ = std::move(sink); }
 
   // The gate's G for these inputs (also for the tests and the docs).
   double gate_m(double sd_pos, double d_since) const {
@@ -363,6 +368,21 @@ class HomeFixer {
       }
     }
 
+    if (sighting_sink_) {  // the agreement, for the explorer's go home: where the triangle is NOW, in this frame, and which way its point lies
+      HomeSighting sg;
+      sg.valid = true;
+      sg.t_ns = newest.row.t_ns;
+      sg.x = cx;
+      sg.y = cy;
+      sg.sigma_m = sigma;
+      sg.spread_m = std::sqrt(std::max(scat, 0.0) * n);  // (scat is the variance of the mean: the finds' own scatter is sqrt(n) times it)
+      sg.n = n;
+      sg.point_known = heading;
+      sg.point_dir = heading ? -dturn : 0.0;
+      sg.point_sigma = sigma_turn;
+      sighting_sink_(sg);
+    }
+
     // The implied pose: the newest frame's pose moved so that the triangle is at (0, 0) (and, with a heading, its point along +x).
     const double ph = newest.pose.h, px = newest.pose.x, py = newest.pose.y;
     const double rc = std::cos(ph), rs = std::sin(ph);
@@ -462,6 +482,7 @@ class HomeFixer {
   HomeFixStats stats_;
   std::function<void(const HomeFindRow&)> find_sink_;
   std::function<void(const HomeFixRow&)> fix_sink_;
+  std::function<void(const HomeSighting&)> sighting_sink_;
   Entry win_[kWin];
   int n_win_ = 0;
   HomeFindRow pend_rows_[kWin];
