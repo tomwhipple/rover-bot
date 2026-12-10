@@ -931,6 +931,7 @@ void four_doorways(TileGrid* g) {
 struct CandidateOffer {
   std::uint64_t decision = 0;
   std::vector<std::uint32_t> ids;
+  bool info = false;  // for_information
   bool ok = false;
 };
 
@@ -945,6 +946,10 @@ CandidateOffer read_offer(const std::vector<unsigned char>& b) {
       std::uint64_t v = 0;
       if (!r.varint(&v)) return o;
       o.decision = v;
+    } else if (f == 10 && w == 0) {
+      std::uint64_t v = 0;
+      if (!r.varint(&v)) return o;
+      o.info = v != 0;
     } else if (f == 9 && w == 2) {
       const unsigned char* d = nullptr;
       std::size_t n = 0;
@@ -1018,7 +1023,7 @@ void test_the_director() {
       check(r.st().last_choice_source == kChoiceInvalid, "director: an id never offered: invalid");
     }
   }
-  {  // on-board: nothing is offered
+  {  // on-board: the same offer goes out for information (robo-control#124), nothing waits
     Rig r;
     four_doorways(&r.grid);
     ready(r);
@@ -1034,7 +1039,10 @@ void test_the_director() {
     r.run(0.3);
     r.grant();
     r.run(40.0);
-    check(r.n_cand == 0 && r.st().director == kDirectorOnboard, "on-board: nothing offered, the status says on-board");
+    check(r.n_cand > 0 && r.st().director == kDirectorOnboard, "on-board: offers go out for information, the status says on-board");
+    const CandidateOffer info = read_offer(r.last_cand);
+    check(info.ok && info.info && info.decision >= 1 && !info.ids.empty(), "on-board: the offer is marked for information, decision >= 1, with candidates");
+    check(r.st().last_choice_source == kChoiceOnboard, "on-board: every choice is still the rule's own");
   }
 }
 

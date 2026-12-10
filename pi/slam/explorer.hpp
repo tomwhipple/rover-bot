@@ -1878,7 +1878,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         ++taken;
       }
     };
-    pick(own_);
+    if (own_ >= 0) pick(own_);  // (an offer for information may have none: no frontier it can reach)
     for (int round = 0; round < 3; ++round) {  // 0: the nearest by way (two thirds of the room), 1: the largest, 2: those with no way
       const int limit = round == 0 ? std::max(1, cap - cap / 3) : cap;
       while (taken < limit) {
@@ -1916,6 +1916,19 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
   }
 
+  // A run with the rover's own rule publishes the same offer, for information (robo-control#124: the console draws the frontiers with their
+  // numbers): wait_s 0, for_information set, nothing stands and no choice is wanted; decision_id counts every decision of the run, from 1.
+  // The own pick is marked (it is the one taken); with no gain estimate unknown_m2 is 0. Never in an external run (its decisions have ids of
+  // their own, the asked ones).
+  void offer_for_information(std::int64_t now) {
+    wait_cur_s_ = 0;
+    offer_t_run_ = elapsed_s(now);
+    build_offer();
+    offer_.decision_id = decision_n_;
+    offer_.for_information = true;
+    sink_->offer(offer_);
+  }
+
   // Makes the decision: the choice is among the frontiers this plan found. True when the plan goes on at once (the own rule's pick, or
   // the only one it can reach); false when an offer went out and the rover stands (kChoose).
   bool decide(std::int64_t now, const TileGrid& grid) {
@@ -1924,6 +1937,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     int n_reach = 0;
     for (int i = 0; i < n_cands_; ++i) n_reach += cands_[i].reach ? 1 : 0;
     pinned_ = cfg_.director == kDirectorExternal || cfg_.rank_gain;
+    if (cfg_.director != kDirectorExternal) offer_for_information(now);
     if (own_ < 0) {  // (a plan with a goal has one; the rule goes on as it was)
       cur_rec_ = -1;
       return true;

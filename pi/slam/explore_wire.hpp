@@ -161,6 +161,7 @@ inline std::size_t encode_candidates(const char* map_id, const ExploreOffer& o, 
     w.float_field(10, c.unknown_m2);
     w.end(m);
   }
+  w.bool_field(10, o.for_information);
   return w.size();
 }
 

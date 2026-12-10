@@ -1307,10 +1307,22 @@ void director_test() {
     }
     check(d.r.ex->ended() || mode != 6, "ended");
   }
-  {  // on-board: nothing is offered, every decision is the rule's, nothing stands
+  {  // on-board: every decision is the rule's, nothing stands; the offers go out for information (robo-control#124)
     DirRun d;
     d.go(1, 400, kDirectorOnboard);
-    check(d.r.sink.offers.empty(), "on-board: nothing offered");
+    check(!d.r.sink.offers.empty(), "on-board: offers for information go out");
+    bool all_info = true, rising = true, own_marked = true;
+    for (std::size_t i = 0; i < d.r.sink.offers.size(); ++i) {
+      const ExploreOffer& o = d.r.sink.offers[i];
+      all_info = all_info && o.for_information && o.wait_s == 0.0f;
+      rising = rising && (i == 0 || o.decision_id > d.r.sink.offers[i - 1].decision_id) && o.decision_id >= 1;
+      int own = 0;
+      for (std::size_t j = 0; j < o.n; ++j) own += o.c[j].own_choice ? 1 : 0;
+      own_marked = own_marked && own <= 1;
+    }
+    check(all_info, "on-board: every offer is for information with wait_s 0");
+    check(rising, "on-board: decision ids rise from 1");
+    check(own_marked, "on-board: at most one own pick in an offer");
     check(d.r.ex->stats().decisions > 0 && d.r.ex->stats().choice_by[1] == d.r.ex->stats().decisions, "on-board: every decision is the rule's");
     check(d.r.ex->stats().wait_sum_s == 0 && d.standing_ticks == 0, "on-board: no standing");
     check(d.r.ex->explored(), "on-board: the room is explored");
@@ -1319,7 +1331,8 @@ void director_test() {
     DirRun d;
     d.r.cfg.rank_gain = true;
     d.go(1, 500, kDirectorOnboard);
-    check(d.r.sink.offers.empty(), "gain rank: nothing offered");
+    check(!d.r.sink.offers.empty() && d.r.sink.offers[0].for_information, "gain rank: offers for information, none asked");
+    check(d.r.ex->stats().decisions_asked == 0 && d.standing_ticks == 0, "gain rank: nothing asked, nothing stands");
     check(d.r.ex->explored(), "gain rank: the room is explored");
     std::printf("  rank gain: %s after %.0f s, legs %llu, path %.1f m\n", d.r.ex->reason(), d.r.sim_s, static_cast<unsigned long long>(d.r.ex->stats().legs), d.r.plant.path);
   }

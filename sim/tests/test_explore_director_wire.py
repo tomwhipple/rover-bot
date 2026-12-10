@@ -20,6 +20,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 BIN = pathlib.Path(os.environ.get("EXPLORE_WIRE_BIN", REPO / "build/test/test_explore_wire"))
 HAS_GAIN = "unknown_m2" in pb.ExploreCandidate.DESCRIPTOR.fields_by_name
+HAS_INFO = "for_information" in pb.ExploreCandidates.DESCRIPTOR.fields_by_name     # robo-control#124
 
 
 def run(arg, stdin=None):
@@ -46,12 +47,15 @@ def f(tok):
 
 def build(case, with_gain):
     r = case["row"]
-    (_, map_id, dec, wait, x, y, yaw, t, path, has_box, bx0, by0, bx1, by1, tl, sp, director, seq, t_ns, syn, n, _variant, _hex) = r
+    (_, map_id, dec, wait, x, y, yaw, t, path, has_box, bx0, by0, bx1, by1, tl, sp, director, seq, t_ns, syn, n, _variant, info,
+     _hex) = r
     m = pb.ExploreCandidates(header=pb.Header(source_time_ns=int(t_ns), synced=bool(int(syn)), seq=int(seq)),
                              map_id="" if map_id == "-" else map_id, decision_id=int(dec), wait_s=f(wait),
                              pose=pb.Pose2D(x_m=f(x), y_m=f(y), yaw_rad=f(yaw)), explore_time_s=f(t), path_m=f(path),
                              limits=pb.ExploreLimits(has_box=bool(int(has_box)), box_min_x_m=f(bx0), box_min_y_m=f(by0), box_max_x_m=f(bx1),
                                                      box_max_y_m=f(by1), time_limit_s=f(tl), speed_cap_mps=f(sp), director=int(director)))
+    if int(info):
+        m.for_information = True                 # (ExploreCandidates field 10; HAS_INFO says the generated copy has it)
     assert len(case["cands"]) == int(n)
     for c in case["cands"]:
         _, cid, cx, cy, size, cpath, reach, tries, stops, own, gain = c
@@ -66,7 +70,7 @@ def test_the_offer_is_the_librarys(offers):
     assert len(offers) >= 5
     for case in offers:
         has_gain = any(f(c[-1]) != 0 for c in case["cands"])
-        if has_gain and not HAS_GAIN:
+        if (has_gain and not HAS_GAIN) or (int(case["row"][-2]) and not HAS_INFO):
             continue
         want = build(case, with_gain=HAS_GAIN)
         raw = bytes.fromhex(case["row"][-1])

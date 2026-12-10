@@ -394,6 +394,13 @@ started 7.7 m down a hall was refused for being "outside the box". The rule (`pi
 
 ### Where next: the director (rover-bot#148, robo-control#122)
 
+**For information (robo-control#124).** A run whose director is on-board publishes the same `ExploreCandidates` at every decision, marked
+`for_information` (field 10), with `wait_s` 0: the console's Frontiers layer draws the frontiers and their numbers, and the explore
+director (which ignores such an offer) and the rover do nothing with it. Nothing stands, no choice is read, `decision_id` counts the run's
+decisions from 1 and the candidate with `own_choice` is the one taken. `unknown_m2` is 0 unless `slam_rank_gain` is on. An external run
+publishes only its asked offers, as before. Needs robo-control's `for_information` field (merge robo-control#124 first; an older generated
+copy decodes the offer without the flag, and an older explore director would answer it with "no time").
+
 Which frontier to go for next may be said from off the rover. A run started with `ExploreLimits.director = EXTERNAL` (the console's command; for
 `--explore` the `slam_explore_director` setting or `--explore-director external`) offers its choice: at each plan with two or more reachable
 frontiers `roverslam` publishes `ExploreCandidates` on `<ns>/robot/<id>/map/candidates` (the decision, the pose, the run's time and path, the
