@@ -450,7 +450,7 @@ struct OdomOut {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool imu_stuck = false;   // the STUCK flag was raised by the IMU's witness (and is held by it)
 };
 
-class OdometryFilter {
+class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
  public:
   // The state's entries: the pose, the forward and turning speed, the gains of the two sides, the deadband, the gyro's bias.
   enum OdomIndex { kX = 0, kY, kTh, kV, kW, kGL, kGR, kDb, kBias };
