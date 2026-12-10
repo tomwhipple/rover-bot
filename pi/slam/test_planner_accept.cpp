@@ -565,6 +565,39 @@ void hand_cases() {
     check(pl.leg(0.025, 0.025, 1.0, &leg), "open room: a leg");
     check(leg.length <= 1.0 + 1e-9 && leg.length > 0.5, "open room: the leg is about as long as asked", static_cast<long long>(leg.length * 100), 100);
   }
+  {  // the candidates of a plan (rover-bot#148): every frontier with a way, the goal switchable to any of them, the leg then toward it
+    TileGrid g(0.05f, 64);
+    World w;
+    room(g, w, -10, -10, 40, 20, -30);  // a room walled all round, with a doorway to unknown floor in the east wall and one in the north wall
+    room(g, w, -12, -12, -11, 22, 30);
+    room(g, w, -12, -12, 42, -11, 30);
+    room(g, w, 41, -12, 42, 22, 30);
+    room(g, w, -12, 21, 42, 22, 30);
+    room(g, w, 41, 0, 42, 3, 0);    // the doorways: unknown cells in the wall
+    room(g, w, 10, 21, 13, 22, 0);
+    const GridPlanner::Status st = pl.plan(g, r, 0.025, 0.025, p, nullptr, 0, nullptr, 0);
+    check(st == GridPlanner::kOk && pl.frontiers() >= 2, "candidates: a room open to the east and the north has two or more frontiers", pl.frontiers(), 2);
+    int reachable = 0;
+    for (int k = 0; k < pl.frontiers(); ++k) {
+      GridPlanner::Candidate c;
+      check(pl.candidate(k, &c), "candidates: each index reads");
+      if (!c.reachable) continue;
+      ++reachable;
+      check(c.cells > 0 && c.path_m > 0.0 && c.cost > 0.0, "candidates: a reachable one has a size, a way and a cost", static_cast<long long>(c.path_m * 100));
+      check(pl.nearest_candidate(c.x_m, c.y_m, 0.05) >= 0, "candidates: found again by place");
+      check(pl.select(k) && pl.goal_index() == k, "candidates: select(k) makes it the goal", pl.goal_index(), k);
+      Leg leg;
+      check(pl.leg(0.025, 0.025, 1.0, &leg) && leg.length > 0.1, "candidates: and there is a leg toward it");
+      // the leg points at the side the frontier is on: east (heading near 0) or north (near +90 degrees)
+      const bool east = c.x_m > 1.9;  // the doorway in the east wall is at x = 2.1 m, the one in the north wall at y = 1.05 m
+      const bool toward = east ? std::fabs(leg.heading) < 1.0 : leg.heading > 0.5;
+      check(toward, "candidates: the leg heads toward the frontier's side", static_cast<long long>(leg.heading * 100), 0);
+    }
+    check(reachable >= 2, "candidates: two or more are reachable", reachable, 2);
+    GridPlanner::Candidate none;
+    check(!pl.candidate(pl.frontiers(), &none) && !pl.candidate(-1, &none), "candidates: an index out of range is refused");
+    check(!pl.select(pl.frontiers()) && !pl.select(-1), "candidates: selecting one out of range changes nothing");
+  }
   {  // fully unknown: no frontier at all
     TileGrid g(0.05f, 64);
     const GridPlanner::Status st = pl.plan(g, r, 0.025, 0.025, p, nullptr, 0, nullptr, 0);
