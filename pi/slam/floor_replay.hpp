@@ -76,6 +76,31 @@ inline bool set_floor_param(FloorConfig* c, const std::string& kv) {
   else if (k == "declare_strip") c->declare_strip = i != 0;
   else if (k == "sonar_certifies") c->sonar_certifies = i != 0;
   else if (k == "start_frames") c->start_frames = i;
+  else if (k == "seam") c->seam.enabled = i != 0;
+  else if (k == "seam_act") c->seam_act = i != 0;
+  else if (k == "seam_near_m") c->seam.near_m = d;
+  else if (k == "seam_far_m") c->seam.far_m = d;
+  else if (k == "seam_min_bands") c->seam.min_bands = i;
+  else if (k == "seam_max_gap") c->seam.max_gap = i;
+  else if (k == "seam_min_span_m") c->seam.min_span_m = d;
+  else if (k == "seam_max_slope") c->seam.max_slope = d;
+  else if (k == "seam_line_tol_m") c->seam.line_tol_m = d;
+  else if (k == "seam_line_tol_rows") c->seam.line_tol_rows = d;
+  else if (k == "seam_inlier_min_pct") c->seam.inlier_min_pct = i;
+  else if (k == "seam_skip_rows") c->seam.skip_rows = i;
+  else if (k == "seam_learn_rows") c->seam.learn_rows = i;
+  else if (k == "seam_far_share_pct") c->seam.far_share_pct = i;
+  else if (k == "seam_beyond_m") c->seam.beyond_m = d;
+  else if (k == "seam_min_beyond_view_m") c->seam.min_beyond_view_m = d;
+  else if (k == "seam_beyond_share_pct") c->seam.beyond_share_pct = i;
+  else if (k == "seam_tex_lo_pct") c->seam.tex_lo_pct = i;
+  else if (k == "seam_tex_hi_pct") c->seam.tex_hi_pct = i;
+  else if (k == "seam_tex_min_t") c->seam.tex_min_t = i;
+  else if (k == "seam_aniso_max") c->seam.aniso_max = i;
+  else if (k == "seam_aniso_rows") c->seam.aniso_rows = i;
+  else if (k == "seam_edge_t") c->seam.edge_t = i;
+  else if (k == "seam_edge_rows") c->seam.edge_rows = i;
+  else if (k == "seam_edge_share_pct") c->seam.edge_share_pct = i;
   else return false;
   return true;
 }
@@ -103,6 +128,11 @@ inline void print_floor_summary(std::FILE* f, const Mapper& m, const FloorFeed& 
                  static_cast<double>(fs.decode_ns_sum) / static_cast<double>(fs.timed) / 1e3, static_cast<double>(fs.features_ns_sum) / static_cast<double>(fs.timed) / 1e3,
                  static_cast<double>(s.ns_sum) / static_cast<double>(s.timed) / 1e3, static_cast<double>(s.ns_follow_sum) / static_cast<double>(s.timed) / 1e3,
                  static_cast<double>(fs.decode_ns_max) / 1e3);
+  if (timing && s.seam_frames > 0)
+    std::fprintf(f, "floor seam       the classifier ran on %llu frames (found a seam in %llu): %.1f us per frame it ran on, %.1f us per frame taken (mean)\n",
+                 static_cast<unsigned long long>(s.seam_frames), static_cast<unsigned long long>(s.seam_found),
+                 static_cast<double>(s.ns_seam_sum) / static_cast<double>(s.seam_frames) / 1e3,
+                 s.timed > 0 ? static_cast<double>(s.ns_seam_sum) / static_cast<double>(s.timed) / 1e3 : 0.0);
 }
 
 }  // namespace slam

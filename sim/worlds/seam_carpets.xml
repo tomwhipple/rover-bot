@@ -1,0 +1,11 @@
+<!-- Two carpets meeting at a doorway: the lab's (room A, x -3 to 0) and a darker one in the hallway (room B), the same floor height. The seam is under the
+     doorway at x = 0. Start in room A facing it. docs/2026-12-10-floor-seam.md. -->
+<mujoco model="rover-seam-carpets">
+  <include file="parts/base.xml"/>
+  <include file="parts/rover.xml"/>
+  <include file="parts/seam_walls.xml"/>
+  <worldbody>
+    <geom name="floor_a" type="plane" pos="-1.5 0 0" size="1.5 2.0 0.1" material="carpet" friction="0.05 0.005 0.0001"/>
+    <geom name="floor_b" type="plane" pos="1.75 0 0" size="1.75 2.0 0.1" material="carpet_dark" friction="0.05 0.005 0.0001"/>
+  </worldbody>
+</mujoco>

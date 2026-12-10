@@ -1,0 +1,14 @@
+<!-- A real step down beyond the seam: the lab's carpet ends at the doorway (x = 0) and the hallway's darker one is 6 cm lower (a drop the body would fall
+     off: the rover's wheels are 4 cm radius). What the camera sees at the seam is the same as in seam_carpets; the twin is where the classifier and the
+     crossing leg's refusal are tried against a drop. The lab floor is a slab (box) whose top is at z = 0; the hall is a plane at z = -0.06.
+     docs/2026-12-10-floor-seam.md. -->
+<mujoco model="rover-seam-step">
+  <include file="parts/base.xml"/>
+  <include file="parts/rover.xml"/>
+  <include file="parts/seam_walls.xml"/>
+  <worldbody>
+    <geom name="floor_a" type="box" pos="-1.5 0 -0.1" size="1.5 2.0 0.1" material="carpet" friction="0.05 0.005 0.0001"/>
+    <geom name="floor_b" type="plane" pos="1.75 0 -0.06" size="1.75 2.0 0.1" material="carpet_dark" friction="0.05 0.005 0.0001"/>
+    <geom name="step_face" type="box" pos="0.05 0 -0.05" size="0.05 2.0 0.05" material="carpet_dark"/>
+  </worldbody>
+</mujoco>

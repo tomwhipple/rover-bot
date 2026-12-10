@@ -100,6 +100,10 @@ inline Conf defaults() {
           //   slam_body_margin_mm   the margin on each side of it: 17, so that half + margin is 100 mm, exactly two of the map's 5 cm cells (a larger one needs a path
           //                         cell three cells from the wall, and a gap under 0.30 m between wall cells is then never driven)
           //   slam_body_front_mm    the body's front ahead of the axle: 100, the repo's figure (the twin's chassis radius), NOT measured
+          //   slam_floor_seam       "observe": a seam (the floor changes kind at a straight line on the floor plane: docs/2026-12-10-floor-seam.md) is looked
+          //                         for and logged, nothing else changes. "cross" also treats it as the end of certified floor and not an obstacle (no
+          //                         capsule, no give-up count, drawn beyond as unconfirmed floor). "off": not looked for.
+          {"slam_floor_seam", "observe"},
           {"slam_camera_stop", "near"},
           {"slam_rest_gap_mm", "80"},
           {"slam_body_half_mm", "83"},
@@ -255,7 +259,8 @@ inline bool is_signed_key(const std::string& key) {
 inline bool is_text_key(const std::string& key) {
   return key == "slam_stream_url" || key == "slam_imu_dev" || key == "slam_record_dir" || key == "slam_odom_profile" || key == "slam_maps_dir" ||
          key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount" || key == "slam_off_limits" ||
-         key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_camera_view" || key == "slam_home_marker" || key == "slam_corrections" ||
+         key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_camera_view" || key == "slam_floor_seam" || key == "slam_home_marker" ||
+         key == "slam_corrections" ||
          key == "slam_explore_director" ||
          key == "slam_explore_rank";
 }
@@ -313,6 +318,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_cam_mount") ok = val == "level" || val == "pan";
     if (ok && key == "slam_range_sensor") ok = val == "sonar" || val == "none" || val == "tof" || val == "auto";
     if (ok && key == "slam_camera_stop") ok = val == "near" || val == "far";
+    if (ok && key == "slam_floor_seam") ok = val == "off" || val == "observe" || val == "cross";
     if (ok && key == "slam_rest_gap_mm") ok = std::stoi(val) <= 100;  // the owner's limit: at rest no more than 10 cm from the object
     if (ok && key == "slam_body_half_mm") ok = std::stoi(val) >= 30 && std::stoi(val) <= 300;
     if (ok && key == "slam_body_margin_mm") ok = std::stoi(val) <= 150;

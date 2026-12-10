@@ -107,6 +107,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   // The close approach and the body (docs/2026-12-09-close-approach.md): slam_camera_stop, slam_rest_gap_mm, slam_body_half_mm, slam_body_margin_mm,
   // slam_body_front_mm; --camera-stop, --rest-gap, --body-half, --body-margin, --body-front override them.
   bool near_stop = true;
+  std::string floor_seam = "observe";  // slam_floor_seam: off | observe | cross (docs/2026-12-10-floor-seam.md)
   int rest_gap_mm = 80, body_half_mm = 83, body_margin_mm = 17, body_front_mm = 100;
   int camera_view_hz = 4;  // slam_camera_view (off: 0) and slam_camera_view_hz: the console's overlay (camera_view.hpp)
   // The home marker (docs/2026-12-09-home-fix.md): slam_home_marker / --home-marker (off, watch or fix: whether a NEW map's origin is the yellow
@@ -339,6 +340,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->continue_map = o->map_start == "continue";
   o->range_setting = conf.at("slam_range_sensor");
   o->near_stop = conf.at("slam_camera_stop") != "far";
+  o->floor_seam = conf.at("slam_floor_seam");
   o->rest_gap_mm = std::stoi(conf.at("slam_rest_gap_mm"));
   o->body_half_mm = std::stoi(conf.at("slam_body_half_mm"));
   o->body_margin_mm = std::stoi(conf.at("slam_body_margin_mm"));
@@ -1276,6 +1278,8 @@ int main(int argc, char** argv) {
     fc.period_s = 0.1;
     fc.far_confirm_m = 0.75;
     fc.declare_strip = true;
+    fc.seam.enabled = o.floor_seam != "off";
+    fc.seam_act = o.floor_seam == "cross";
     // The stop's corridor: the body's width plus the margin (the same setting as the planner's clearance); the far stop keeps its 0.16 m.
     if (o.near_stop) fc.corridor_half_m = (o.body_half_mm + o.body_margin_mm) / 1000.0;
     parts.map.floor_ring = 8;

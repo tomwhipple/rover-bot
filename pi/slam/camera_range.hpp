@@ -120,6 +120,8 @@ struct CameraRangeIn {
   bool at_bottom = false;       // the nearest foot is in the picture's bottom row: something at or inside the blind strip
   double foot_bearing_rad = 0;  // the nearest foot's bearing from the lens, from the body's heading (to the left): atan2(its lateral place, range_m)
   int foot_band = -1;           // the image band it is in (-1: none)
+  bool seam = false;            // the corridor's clear bands end at a seam (floor of another kind beyond: docs/2026-12-10-floor-seam.md), not at an obstacle
+  double seam_m = 0;            // the nearest seam's distance from the lens along the heading (0: none)
   double pan_rad = 0;           // the head's pan at the frame (State's, after the pan sign)
   const char* status = "";      // "used", or why the frame was not followed ("blur (turning)", "model does not describe the floor", ...)
 };

@@ -1272,6 +1272,13 @@ class Mapper {
         r.foot_band = cr.foot_band;
       }
       for (int b = 0; b < floor_->last_columns().bands; ++b) {
+        if (floor_->seam_band(b) && pts[b].kind == kFloorClear && pts[b].x < 100.0f) {
+          const double ax = std::cos(rel) * pts[b].x - std::sin(rel) * pts[b].y, ay = std::sin(rel) * pts[b].x + std::cos(rel) * pts[b].y;
+          if (std::fabs(ay) <= cfg_.floor.corridor_half_m && (!r.seam || ax < r.seam_m)) {
+            r.seam = true;
+            r.seam_m = ax;
+          }
+        }
         if (pts[b].kind == kFloorFoot && pts[b].at_bottom) {
           const double ay = std::sin(rel) * pts[b].x + std::cos(rel) * pts[b].y;
           if (std::fabs(ay) <= cfg_.floor.corridor_half_m) r.at_bottom = true;

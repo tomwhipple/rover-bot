@@ -55,6 +55,7 @@
 #include "../vision/grid.hpp"
 #include "camera_model.hpp"
 #include "floor_follower.hpp"
+#include "floor_seam.hpp"
 
 namespace rover {
 namespace slam {
@@ -98,6 +99,13 @@ struct FloorConfig {
   // it leads to is floor: it stands on the floor the model was declared from, and nothing earlier can have seen it. Later the strip is the floor
   // that was seen from farther back.
   bool declare_strip = false;
+  // A seam (floor_seam.hpp): feet that are the boundary to floor of another kind. Off (seam.enabled false) the layer is exactly what it was.
+  SeamParams seam;
+  // seam_act (slam_floor_seam = cross): a confirmed seam is the end of certified floor and not an obstacle: its bands become CLEAR up to the line
+  // (so no foot, no capsule, no give-up count), and the floor beyond it is drawn at far_floor (floor, unconfirmed kind) for seam_draw_rows rows.
+  // Off (observe), the classifier only reports.
+  bool seam_act = false;
+  int seam_draw_rows = 6;
   // With no range sensor nothing contradicts a boundary that runs on (a dark skirting taken for floor paints free floor through a wall, the
   // twin's failure): free evidence from a cell farther than far_confirm_m from the lens is held at far_floor (-6: not yet free for the planner,
   // which needs -8), and only a view of the cell from within far_confirm_m (from a later station, nearer, or from another heading) makes it
@@ -125,7 +133,8 @@ struct FloorStats {
   std::uint64_t bands_foot = 0, bands_clear = 0, bands_unknown = 0;
   std::uint64_t cells_free = 0, cells_foot = 0, cells_contested = 0;  // contested: camera free over a sonar cell held at hold_at or more (not lowered)
   std::uint64_t cells_changed = 0;
-  std::int64_t ns_sum = 0, ns_max = 0, ns_follow_sum = 0;
+  std::int64_t ns_sum = 0, ns_max = 0, ns_follow_sum = 0, ns_seam_sum = 0;
+  std::uint64_t seam_frames = 0, seam_found = 0;  // frames the seam classifier ran on (enough feet), and those with a seam in them
   std::uint64_t timed = 0;
 };
 
@@ -155,6 +164,12 @@ class FloorLayer {
   const FloorGeometry& geometry() const { return geom_; }
   const TileGrid& camera_grid() const { return cam_; }
   const FloorColumns& last_columns() const { return cols_; }
+  // The cells of the last frame given to process() (at the exposure gain it was followed at); valid until the next frame. Null before the first.
+  const FloorFeatures* last_features() const { return last_f_; }
+  // What the seam classifier said of the last followed frame (all clear when it is off or did not run).
+  const SeamResult& last_seam() const { return seam_; }
+  // seam_act: this band's foot was a seam on the last frame (its column was made CLEAR up to the line).
+  bool seam_band(int b) const { return b >= 0 && b < kFloorBands && seam_row_[b] >= 0; }
 
   // The image's size, once (the first frame): the geometry. False when it does not fit.
   bool set_image(int w, int h) {
@@ -184,6 +199,7 @@ class FloorLayer {
       }
     }
     const FloorFeatures& f = *fp;
+    last_f_ = fp;
     ++stats_.frames;
     last_status_ = "";
     has_columns_ = false;
@@ -226,6 +242,28 @@ class FloorLayer {
     floor_follow(f, model_, cfg_.follower, &cols_);
     has_columns_ = true;
     if (now != nullptr) stats_.ns_follow_sum += now() - t1;
+    seam_.clear();
+    if (cfg_.seam.enabled && cols_.n_foot >= cfg_.seam.min_bands && static_cast<double>(cols_.near_match) >= cfg_.mismatch_min * static_cast<double>(cols_.bands)) {
+      const std::int64_t ts = now != nullptr ? now() : 0;
+      BandPoint pts[kFloorBands];
+      camera_band_points(cols_, geom_, geom_.cam, pts);
+      floor_seam_classify(f, cols_, model_, geom_, cfg_.follower, cfg_.seam, pts, &seam_);
+      if (now != nullptr) stats_.ns_seam_sum += now() - ts;
+      ++stats_.seam_frames;
+      if (seam_.n_seam_bands > 0) ++stats_.seam_found;
+    }
+    for (int b = 0; b < kFloorBands; ++b) seam_row_[b] = -1;
+    if (cfg_.seam_act && seam_.n_seam_bands > 0) {
+      for (int b = 0; b < cols_.bands && b < kFloorBands; ++b) {
+        if (!seam_.seam[b] || cols_.state[b] != kFloorFoot) continue;
+        seam_row_[b] = cols_.foot[b];
+        cols_.state[b] = kFloorClear;
+        cols_.reach[b] = cols_.foot[b];
+        cols_.foot[b] = -1;
+        --cols_.n_foot;
+        ++cols_.n_clear;
+      }
+    }
     stats_.bands_foot += static_cast<std::uint64_t>(cols_.n_foot);
     stats_.bands_clear += static_cast<std::uint64_t>(cols_.n_clear);
     stats_.bands_unknown += static_cast<std::uint64_t>(cols_.n_unknown);
@@ -415,6 +453,7 @@ class FloorLayer {
         const double dx = (static_cast<double>(ix) + 0.5) * cell - cx0, dy = (static_cast<double>(iy) + 0.5) * cell - cy0;
         const double xa = dx * cph + dy * sph, yl = -dx * sph + dy * cph;
         int delta = 0;
+        bool beyond_seam = false;
         if (strip_on && xa > 0.0 && xa < geom_.d_near[0]) {
           // The blind strip at the start: the floor between the lens and the nearest the picture shows. The model was declared from the patch
           // in front of the rover, which is the floor there (FloorConfig::declare_strip). The strip's cells take the state of the nearest cell
@@ -446,6 +485,9 @@ class FloorLayer {
             }
           } else if (row < cols_.reach[band]) {
             delta = -static_cast<int>(std::lround(e_free_nf * weight_at(xa)));
+          } else if (seam_row_[band] >= 0 && row < seam_row_[band] + cfg_.seam_draw_rows) {
+            delta = -static_cast<int>(std::lround(e_free_nf * weight_at(xa)));  // beyond a seam: floor of an unconfirmed kind (held at far_floor below)
+            beyond_seam = true;
           }
         }
         if (delta == 0) continue;
@@ -464,7 +506,7 @@ class FloorLayer {
         int c1 = std::max(cfg_.cam_lo, std::min(cfg_.cam_hi, c0 + delta));
         // A far view of a cell does not make it free: it is held at far_floor until a nearer view (or the stations' next) has seen it (the rule's
         // comment is on FloorConfig::far_confirm_m). A value already lower than that stays.
-        if (delta < 0 && cfg_.far_confirm_m > 0 && xa > cfg_.far_confirm_m) c1 = std::max(c1, std::min(c0, cfg_.far_floor));
+        if (delta < 0 && ((cfg_.far_confirm_m > 0 && xa > cfg_.far_confirm_m) || beyond_seam)) c1 = std::max(c1, std::min(c0, cfg_.far_floor));
         if (c1 == c0) continue;
         tl.c[k] = static_cast<std::int8_t>(c1);
         if (c1 < c0 && tl.s[k] >= cfg_.hold_at) ++stats_.cells_contested;
@@ -501,6 +543,9 @@ class FloorLayer {
   bool have_strip_ = false;  // declare_strip: where the first followed frame was taken
   double strip_x_ = 0, strip_y_ = 0;
   FloorFeatures comp_;  // the frame at the model's exposure, when the gain is not 1
+  const FloorFeatures* last_f_ = nullptr;
+  SeamResult seam_;
+  int seam_row_[kFloorBands] = {};  // seam_act: the band's seam foot row (-1: not a seam this frame)
   Snap snaps_[kSnaps] = {};
   int snap_next_ = 0;
   std::int64_t snap_order_ = 0;

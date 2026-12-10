@@ -455,7 +455,8 @@ struct ExploreStats {
   std::uint64_t hit_legs = 0;        // legs ended by the hit rule (moving, then still with the wheels driven)
   std::uint64_t blind_creep_ticks = 0;  // drive ticks at the creep because the sonar had no echo ahead (camera mode: no frame vouched)
   std::uint64_t range_stops_camera = 0;  // the share of range_stops that came from the camera (range_stops is the total)
-  std::uint64_t camera_blind_legs = 0;   // legs ended because the camera had not vouched for the way for camera.blind_travel_m
+  std::uint64_t seam_legs = 0;           // legs ended at a seam, the end of certified floor (slam_floor_seam = cross; not an obstacle: no capsule, no give-up)
+  std::uint64_t camera_blind_legs = 0;  // legs ended because the camera had not vouched for the way for camera.blind_travel_m
   std::uint64_t camera_frames_used = 0;  // camera frames the explorer was given that the follower followed (status "used")
   std::uint64_t range_stops_tof = 0;     // the share of range_stops that came from the time-of-flight sensor (an obstacle or a drop)
   std::uint64_t tof_drop_stops = 0;      // ... of them, for a drop (the floor ends)
@@ -624,6 +625,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     cam_nofloor_ = in.status != nullptr && std::strcmp(in.status, "model does not describe the floor") == 0;
     cam_rx_ = now;
     have_cam_ = true;
+    if (cam_used_ && in.seam) seam_t_ = now;  // (seam_ahead(): the certified floor ends at a seam, docs/2026-12-10-floor-seam.md)
     if (cam_used_) ++stats_.camera_frames_used;
     if (cam_used_ && in.answered) cam_answered_ever_ = true;
     // It vouches for the way when the camera saw far enough for a stop at the speed the rover really drives (camera_stop.hpp vouches()).
@@ -2492,6 +2494,20 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
           return;
         }
         const bool blind_end = !mem_.foot && (!mem_.have_clear || left <= near_trigger_m(cfg_.camera, v_eff));
+        if (blind_end && seam_t_ != 0 && since(now, seam_t_) < 1.5) {
+          // The certified floor ends at a seam (floor of another kind beyond): the rover rests here. Not an obstacle: no capsule, no
+          // object count, no abandoned leg (the frontier is not given up).
+          ++stats_.seam_legs;
+          note("explore: seam: the end of certified floor, %.0f cm left; the floor beyond is of another kind (not an obstacle)", left * 100.0);
+          // Until the crossing leg (the next change) the rover cannot go on from here: the third leg in a row that ends at a seam is a leg that
+          // could not be driven (so a run is never stuck re-planning the same one).
+          if (++seam_in_row_ >= 3) {
+            seam_in_row_ = 0;
+            note("explore: three legs in a row ended at the seam: leg abandoned");
+            return abandon_leg(now);
+          }
+          return leg_done(now);
+        }
         if (blind_end) {
           ++stats_.camera_blind_legs;
           note("explore: no frame has certified the floor ahead of the body (%.0f cm left): leg abandoned", left * 100.0);
@@ -2965,6 +2981,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int nofloor_streak_ = 0;         // such frames in a row on this leg (a frame the follower followed, or one that is blurred, does not count either way: only "used" resets)
   bool nofloor_stop_ = false;      // the stop being made is for them
   std::int64_t cam_rx_ = 0;
+  int seam_in_row_ = 0;
+  std::int64_t seam_t_ = 0; // when a used frame last said the corridor ends at a seam (0: never)
   std::uint64_t cam_judged_seq_ = 0;  // the frame whose range was last counted toward a stop
   // the time-of-flight sensor (cfg_.tof_range)
   TofRangeIn tof_;
