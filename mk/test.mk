@@ -218,6 +218,7 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	    printf '%s\n' "$${kv%%=*} = $${kv#*=}" > "$$t/ok.conf"; \
 	    PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/ok.conf" ./pi/rover snap >/dev/null 2>&1 || { echo "FAIL: $$kv should load"; exit 1; }; done
 	@sh pi/test_rovercam.sh
+	@sh pi/test_board_reset.sh
 	@sh pi/test_board_clock.sh
 	@sh pi/test_board_imu.sh
 	@sh pi/test_board_tof.sh

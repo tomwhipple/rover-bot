@@ -26,7 +26,7 @@ pi=$home/rover-cam
 mkdir -p "$t/bin" "$pi/pi" "$pi/deploy-in" "$t/running" "$t/units" "$t/ts"
 for f in roverd.service rovercam.service roverslam.service rover.conf timesyncd-lab.conf; do cp "pi/$f" "$pi/pi/$f"; done
 # The board scripts are the repo's own elsewhere (their own tests); here they record the call.
-for s in board-clock board-imu board-tof board-journal; do
+for s in board-reset board-clock board-imu board-tof board-journal; do
   printf '#!/bin/sh\necho "%s ran" >> "%s"\n' "$s" "$t/board.log" > "$pi/pi/$s.sh"
 done
 : > "$t/board.log"
@@ -142,7 +142,7 @@ for want in 'After=network-online.target roverd.service rovercam.service' 'Resta
   grep -Fq -- "$want" "$t/units/roverslam.service" || fail "roverslam.service lacks '$want'"
 done
 ! grep -Eq -- '--record( |$)' "$t/units/roverslam.service" || fail "roverslam.service records"
-grep -Fq 'board-clock ran' "$t/board.log" && grep -Fq 'board-imu ran' "$t/board.log" && grep -Fq 'board-tof ran' "$t/board.log" && grep -Fq 'board-journal ran' "$t/board.log" || fail "first deploy: board-clock.sh, board-imu.sh, board-tof.sh and board-journal.sh did not all run"
+grep -Fq 'board-reset ran' "$t/board.log" && grep -Fq 'board-clock ran' "$t/board.log" && grep -Fq 'board-imu ran' "$t/board.log" && grep -Fq 'board-tof ran' "$t/board.log" && grep -Fq 'board-journal ran' "$t/board.log" || fail "first deploy: board-clock.sh, board-imu.sh, board-tof.sh and board-journal.sh did not all run"
 nocompiler "first deploy"
 
 # --- the same again: nothing differs, nothing installs, nothing restarts ---

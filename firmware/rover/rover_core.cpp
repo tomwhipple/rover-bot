@@ -5,10 +5,10 @@ namespace rover {
 namespace {
 
 struct LineBuf {
-  // 160 holds the longest line, the hello (133 bytes framed with the rail limits and rail_cal), with
-  // room for a longer version number. c() drops what does not fit, which would cut a line without a
-  // sign of it, so the host test compares every hello with its whole text.
-  char b[160];
+  // 192 holds the longest line, the hello (at most 171 bytes framed with the rail limits, rail_cal
+  // and the reset fields), with room for a longer version number. c() drops what does not fit, which
+  // would cut a line without a sign of it, so the host test compares every hello with its whole text.
+  char b[192];
   uint8_t n = 1;  // b[0] is reserved for '$'
 
   void c(char ch) {
@@ -21,6 +21,10 @@ struct LineBuf {
     uint8_t k = 0;
     do { t[k++] = static_cast<char>('0' + v % 10); v /= 10; } while (v);
     while (k) c(t[--k]);
+  }
+  void hex2(uint8_t v) {
+    c("0123456789ABCDEF"[v >> 4]);
+    c("0123456789ABCDEF"[v & 15]);
   }
   void s(int32_t v) {
     if (v < 0) { c('-'); u((uint32_t)(-(v + 1)) + 1u); }
@@ -68,12 +72,21 @@ int16_t clamp_pwm(int v) {
 
 }  // namespace
 
-Core::Core(bool rail_calibrated)
+uint8_t reset_flags(const ResetInfo &r) {
+  const uint8_t all = RST_PORF | RST_EXTRF | RST_BORF | RST_WDRF;
+  if (r.mcusr & all) return r.mcusr & all;
+  if ((r.r2 & all) && !(r.r2 & ~all)) return r.r2;
+  return 0;
+}
+
+Core::Core(bool rail_calibrated, const ResetInfo *reset)
     : rx_n_(0), in_line_(false), overflow_(false), garbage_(false),
       tx_head_(0), tx_n_(0), tx_dropped_(0), bad_count_(0),
       cmd_l_(0), cmd_r_(0), seq_(0), last_v_ms_(0), next_t_ms_(0),
       loop_max_us_(0), have_cmd_(false), v_pending_(false), timed_out_(false),
       bad_seen_(false), t_started_(false), rail_calibrated_(rail_calibrated),
+      reset_known_(reset != nullptr), reset_{reset ? reset->mcusr : uint8_t(0), reset ? reset->r2 : uint8_t(0)},
+      boot_started_(false), boot_ms_(0),
       pan_(PAN_DEFAULT), pan_target_(PAN_DEFAULT), refusing_(0), pan_moving_(false), pan_ms_(0),
       applied_l_(0), applied_r_(0), rail_bad_(false), rail_seen_(false), rail_since_ms_(0) {
   rxbuf_[0] = 0;
@@ -123,6 +136,22 @@ void Core::send_hello() {
   l.u(RAIL_MAX_MV);
   l.str(" rail_cal=");
   l.c(rail_calibrated_ ? '1' : '0');
+  if (reset_known_) {
+    // Why the chip restarted, from MCUSR: names of every flag set joined by '+', "none" when there is
+    // nothing to read (a bootloader that clears MCUSR without passing it on), and the two raw bytes.
+    const uint8_t f = reset_flags(reset_);
+    l.str(" reset=");
+    if (!f) l.str("none");
+    const char *sep = "";
+    if (f & RST_PORF) { l.str(sep); l.str("PWR"); sep = "+"; }
+    if (f & RST_EXTRF) { l.str(sep); l.str("EXT"); sep = "+"; }
+    if (f & RST_BORF) { l.str(sep); l.str("BOR"); sep = "+"; }
+    if (f & RST_WDRF) { l.str(sep); l.str("WDT"); sep = "+"; }
+    l.str(" mcusr=");
+    l.hex2(reset_.mcusr);
+    l.str(" r2=");
+    l.hex2(reset_.r2);
+  }
   l.finish();
   queue(l.b, l.n);
 }
@@ -138,7 +167,8 @@ void Core::send_error(uint8_t code, const char *text) {
 }
 
 void Core::send_state(const Inputs &in, bool moving, bool low, bool slowed, bool rail) {
-  uint8_t flags = (moving ? F_MOVING : 0) | (slowed ? F_SLOWED : 0) |
+  const bool booting = reset_known_ && (uint32_t)(in.now_ms - boot_ms_) < (uint32_t)BOOT_FLAG_MS;
+  uint8_t flags = (moving ? F_MOVING : 0) | (slowed ? F_SLOWED : 0) | (booting ? F_BOOT : 0) |
                   (low ? F_LOW_PACK : 0) | (timed_out_ ? F_CMD_TIMEOUT : 0) |
                   (bad_seen_ ? F_BAD_LINE : 0) | (rail ? F_RAIL : 0);
   LineBuf l;
@@ -250,6 +280,10 @@ void Core::command(const char *p) {
 
 Outputs Core::tick(const Inputs &in) {
   if (in.loop_us > loop_max_us_) loop_max_us_ = in.loop_us;
+  if (!boot_started_) {
+    boot_started_ = true;
+    boot_ms_ = in.now_ms;
+  }
 
   // F_RAIL follows the rail once it has read the other way for RAIL_HOLD_MS. A change of the input
   // shorter than that never reaches the flag (a dip, or a brief recovery); a longer one only has its
@@ -354,6 +388,12 @@ RC_EXPORT void *rc_host_new(void) { return new (std::nothrow) rover::Core(false)
 
 RC_EXPORT void *rc_host_new_calibrated(uint8_t calibrated) {
   return new (std::nothrow) rover::Core(calibrated != 0);
+}
+
+// A core that says why it "restarted", as the sketch's does (the hello's reset fields and F_BOOT).
+RC_EXPORT void *rc_host_new_reset(uint8_t calibrated, uint8_t mcusr, uint8_t r2) {
+  const rover::ResetInfo info = {mcusr, r2};
+  return new (std::nothrow) rover::Core(calibrated != 0, &info);
 }
 
 RC_EXPORT void rc_host_free(void *rc) { delete static_cast<rover::Core *>(rc); }

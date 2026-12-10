@@ -71,8 +71,11 @@ twin's tests, but has not run on the board: a bench check with a meter, and the 
   `robot-pi.yml` create it (in the serial, camera and GPIO groups); `make deploy` refuses a Pi without
   it. The login accounts build and deploy; nothing of the rover's runs as one.
 - `pi/flash-alamode.sh` flashes the aLaMode from the Pi: it pulses the reset on
-  GPIO18 (header pin 12), then runs `avrdude` over `/dev/serial0`. The Pi needs
-  `avrdude` and `pinctrl`.
+  GPIO18 (header pin 12), then runs `avrdude` over `/dev/serial0`, and leaves the pin driven high.
+  The Pi needs `avrdude` and `pinctrl`.
+- `pi/board-reset.sh` (run by `make deploy`; `make board-reset`) holds GPIO18, the ATmega's reset
+  line, output high at every boot and now, so noise cannot reset the controller through the coupling
+  capacitor ([docs/2026-12-10-firmware-restarts.md](docs/2026-12-10-firmware-restarts.md)).
 
 ## On the Pi
 

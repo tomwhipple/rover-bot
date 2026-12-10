@@ -49,6 +49,8 @@ constexpr int64_t STATS_LOG_PERIOD_MS = 10000;
 constexpr int64_t READY_POLL_MS = 100;
 constexpr int64_t READY_WAIT_MS = 10000;
 constexpr int64_t HOME_TIMEOUT_MS = 3000;
+// After a firmware restart without a hello from it: how long to wait for the answer to roverd's `?`.
+constexpr int64_t RESTART_CAUSE_WAIT_MS = 1500;
 
 std::atomic<int> g_wake_fd{-1};
 volatile std::sig_atomic_t g_quit = 0;
@@ -265,6 +267,10 @@ private:
             for (const auto& [k, v] : hello_->limits) (*m.mutable_limits())[k] = v;
         }
         (*m.mutable_limits())["drive_trim"] = std::to_string(opts_.drive_trim);
+        // How often the controller has restarted under roverd, and why it last did (or, before any
+        // restart, why this boot of it began, when its hello says).
+        (*m.mutable_limits())["firmware_restarts"] = std::to_string(firmware_restarts_);
+        if (!last_reset_.empty()) (*m.mutable_limits())["last_reset"] = last_reset_;
         m.set_hostname(hostname_);
         for (const auto& e : robo::bus::advertised_endpoints(listen_, robo::bus::local_ipv4_addresses())) {
             m.add_endpoints(e);
@@ -419,9 +425,14 @@ private:
     }
 
     void on_hello(Hello h) {
-        const bool changed = !hello_ || hello_->version != h.version || hello_->limits != h.limits;
+        bool changed = !hello_ || hello_->version != h.version || hello_->limits != h.limits;
         // The firmware says hello at boot: whatever pan it had is gone.
         pan_sent_.reset();
+        if (!h.reset.empty() && describe_reset(h) != last_reset_) {
+            last_reset_ = describe_reset(h);
+            changed = true;
+        }
+        hello_fresh_ = true;
         hello_ = std::move(h);
         if (!hello_seen_on_port_ || changed) {
             event(pb::SEVERITY_INFO, "FIRMWARE_HELLO", hello_->name + " " + hello_->version);
@@ -432,14 +443,51 @@ private:
             log("the firmware's 5 V rail is uncalibrated (hello rail_cal=0): the rail sensor is not valid "
                 "and the firmware judges nothing on it; to calibrate see docs/2026-12-07-rail-telemetry.md");
         }
+        if (restart_wait_since_ms_ >= 0) announce_restart();  // the hello this restart was waiting for
         if (changed) publish_info();
     }
 
+    // The controller has restarted: the firmware's clock started over, or it says it just booted.
+    // What it lost with its RAM is sent again (the pan target; the drive command is valid for 300 ms and
+    // follows with the next Intent), and the restart is counted and announced with its cause.
+    void on_firmware_restart(int64_t now) {
+        ++firmware_restarts_;
+        if (pan_cmd_ && serial_.is_open()) {
+            send(cmd_pan(*pan_cmd_));
+            pan_sent_ = pan_cmd_;
+        } else {
+            pan_sent_.reset();
+        }
+        if (hello_fresh_ && hello_) {
+            announce_restart();
+        } else {
+            // No hello from this boot yet: ask, and say it when the answer comes.
+            send(cmd_hello());
+            restart_wait_since_ms_ = now;
+        }
+    }
+
+    void announce_restart() {
+        const std::string cause = hello_fresh_ && hello_ ? describe_reset(*hello_) : "unknown (no hello from this boot)";
+        restart_wait_since_ms_ = -1;
+        last_reset_ = cause;
+        event(pb::SEVERITY_WARNING, "FIRMWARE_RESTART",
+              "the controller restarted (cause: " + cause + "), restart " + std::to_string(firmware_restarts_) +
+                  " since roverd started");
+        publish_info();
+    }
+
     void on_telemetry(const Telemetry& t, int64_t rx_ns, int64_t now) {
+        const uint64_t clock_restarts_before = clock_.restarts();
         const int64_t mapped = clock_.map(t.ms, rx_ns);
-        // MOVING and SLOWED describe how the rover is driving; they are not faults.
+        const bool clock_restarted = clock_.restarts() != clock_restarts_before;
+        // A boot that roverd did not see happen (it started within two seconds of it) is not a restart
+        // under roverd: no earlier telemetry, no count.
+        const bool boot_rose = has_t_ && (t.flags & FLAG_BOOT) && !(prev_flags_ & FLAG_BOOT);
+        // MOVING and SLOWED describe how the rover is driving; they are not faults, and BOOT is said once
+        // as FIRMWARE_RESTART.
         const uint32_t rising = t.flags & ~prev_flags_ &
-                                ~static_cast<uint32_t>(FLAG_MOVING | FLAG_SLOWED);
+                                ~static_cast<uint32_t>(FLAG_MOVING | FLAG_SLOWED | FLAG_BOOT);
         prev_flags_ = t.flags;
         last_t_ = t;
         has_t_ = true;
@@ -448,6 +496,8 @@ private:
             no_link_reported_ = false;
             event(pb::SEVERITY_INFO, "LINK_OK", "firmware telemetry resumed");
         }
+        if (clock_restarted || boot_rose) on_firmware_restart(now);
+        hello_fresh_ = false;
         for (uint32_t bit = 1; bit != 0 && bit <= rising; bit <<= 1) {
             if (!(rising & bit)) continue;
             const auto sev = bit == FLAG_CMD_TIMEOUT ? pb::SEVERITY_INFO : pb::SEVERITY_WARNING;
@@ -602,6 +652,7 @@ private:
         const int64_t silent_since = has_t_ ? last_t_ms_ : start_ms_;
         d = std::min(d, std::max(silent_since + NO_LINK_AFTER_MS, next_no_link_ms_));
         if (bad_lines_ != bad_lines_reported_) d = std::min(d, next_bad_line_event_ms_);
+        if (restart_wait_since_ms_ >= 0) d = std::min(d, restart_wait_since_ms_ + RESTART_CAUSE_WAIT_MS);
         if (!ready_sent_) d = std::min(d, now + READY_POLL_MS);
         if (homing()) d = std::min(d, homing_since_ms_ + HOME_TIMEOUT_MS);
         return std::max(d, now);
@@ -614,6 +665,10 @@ private:
     }
 
     void periodic(int64_t now) {
+        if (restart_wait_since_ms_ >= 0 && now - restart_wait_since_ms_ >= RESTART_CAUSE_WAIT_MS) {
+            hello_fresh_ = false;
+            announce_restart();  // no hello came: say so
+        }
         if (homing() && now - homing_since_ms_ >= HOME_TIMEOUT_MS) {
             homing_since_ms_ = -1;
             event(pb::SEVERITY_WARNING, "HOME_TIMEOUT",
@@ -653,7 +708,9 @@ private:
                 ", dropped while homing " + std::to_string(dropped_homing_) +
                 ", bad lines " + std::to_string(bad_lines_) + ", overlong " +
                 std::to_string(lines_.overlong()) + ", unknown " + std::to_string(unknown_lines_) +
-                ", clock restarts " + std::to_string(clock_.restarts()));
+                ", clock restarts " + std::to_string(clock_.restarts()) + ", firmware restarts " +
+                std::to_string(firmware_restarts_) +
+                (last_reset_.empty() ? "" : ", last reset: " + last_reset_));
         }
     }
 
@@ -689,6 +746,15 @@ private:
     bool has_t_ = false;
     bool no_link_reported_ = false;
     uint32_t prev_flags_ = 0;
+
+    // Firmware restarts roverd has seen (the firmware's clock stepping back or jumping, or its BOOT flag
+    // rising), and why the last one happened as its hello said. A restart waits for a hello from the
+    // boot (hello_fresh_: one arrived since the last T) so the event can say why; without one roverd
+    // asks, and the event goes out when it comes or after RESTART_CAUSE_WAIT_MS.
+    uint64_t firmware_restarts_ = 0;
+    std::string last_reset_;
+    bool hello_fresh_ = false;
+    int64_t restart_wait_since_ms_ = -1;
 
     Wheels commanded_;
     std::optional<int> pan_cmd_;

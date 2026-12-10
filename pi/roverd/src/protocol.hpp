@@ -24,6 +24,9 @@ enum Flag : uint32_t {
     // Firmware 2.2.0: the board's 5 V rail has read outside rail_min..rail_max (the hello) for 200 ms.
     // A report: the firmware drives on.
     FLAG_RAIL = 64,
+    // Firmware 2.3.0: the controller restarted less than 2 s ago. Not a fault of its own and not an
+    // event of its own: the restart is announced once, as FIRMWARE_RESTART.
+    FLAG_BOOT = 128,
 };
 
 // Name of a single flag bit; "FLAG_<bit>" for bits the protocol does not define.
@@ -87,7 +90,18 @@ struct Hello {
     // (BANDGAP_MV) is not yet set, so that the rail it reports is not to be believed. A hello without
     // the key (older firmware, which reports no rail) leaves it true.
     bool rail_calibrated = true;
+    // Firmware 2.3.0: why the chip started (the MCUSR reset flags). `reset` is the firmware's own names
+    // joined by '+' (PWR, EXT, BOR, WDT) or "none" (the bootloader cleared MCUSR and passed nothing on);
+    // empty when the hello has no such field (older firmware). mcusr and r2 are its two raw hex bytes.
+    // The three are not in `limits`: they describe one boot, not the firmware.
+    std::string reset;
+    std::string mcusr;
+    std::string r2;
 };
+
+// The cause of a restart in words, from a hello's reset field: "external reset", "power-on",
+// "brown-out", "watchdog", several joined by " + ", or why it is not known.
+std::string describe_reset(const Hello& h);
 
 struct Telemetry {
     uint32_t ms = 0;
