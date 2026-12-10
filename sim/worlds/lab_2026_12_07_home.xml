@@ -1,0 +1,21 @@
+<!-- The lab of lab_2026_12_07.xml with the HOME MARKER on its floor at the twin's start pose (rover-bot#149, docs/2026-12-10-go-home.md; the real one:
+     docs/2026-12-09-home-marker.md): an equilateral triangle of 2 cm yellow tape, 0.30 m a side, with a centre line from the middle of its base to its
+     point. Its centroid is at the twin's start (twin_start: -2.2 0), the centre line along the start's heading (+x, east) and the point toward +x: so a map
+     begun at the start has the triangle's centroid at the origin and the point along map +x, as the owner's maps do, and the start is "parked at home".
+     Visual only (contype 0: the wheels do not feel it), 0.6 mm proud of the floor (the patches' lesson: coplanar tops flicker).
+       centroid (cx, cy) = (-2.2, 0); the point at (cx + 0.1732, cy); the base at x = cx - 0.0866, from y = cy - 0.15 to cy + 0.15 -->
+<mujoco model="rover-lab-2026-12-07-home">
+  <include file="lab_2026_12_07.xml"/>
+  <asset>
+    <material name="home_tape" rgba="0.96 0.80 0.04 1"/>
+  </asset>
+  <worldbody>
+    <!-- the two sides that meet at the point (0.30 m long; 150 and -150 degrees from the point) -->
+    <geom name="home_tape_side_l" type="box" pos="-2.1567 0.075 0.0006" size="0.15 0.01 0.0004" euler="0 0 150" material="home_tape" contype="0" conaffinity="0"/>
+    <geom name="home_tape_side_r" type="box" pos="-2.1567 -0.075 0.0006" size="0.15 0.01 0.0004" euler="0 0 -150" material="home_tape" contype="0" conaffinity="0"/>
+    <!-- the base (0.30 m, across the heading) -->
+    <geom name="home_tape_base" type="box" pos="-2.2866 0 0.0006" size="0.15 0.01 0.0004" euler="0 0 90" material="home_tape" contype="0" conaffinity="0"/>
+    <!-- the centre line, from the middle of the base to the point (0.26 m) -->
+    <geom name="home_tape_centre" type="box" pos="-2.1567 0 0.0006" size="0.1299 0.01 0.0004" material="home_tape" contype="0" conaffinity="0"/>
+  </worldbody>
+</mujoco>

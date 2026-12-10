@@ -47,7 +47,7 @@ def make_twin(lib, tmp_path):
 
 
 def test_the_worlds_are_there():
-    assert WORLDS == ["doorway", "doorway_lived", "floor_clutter", "home", "kerb", "lab_2026_12_07", "lab_2026_12_07_panel", "patches", "patches_lived", "softpanel", "surfaces_lived"]
+    assert WORLDS == ["doorway", "doorway_lived", "floor_clutter", "home", "kerb", "lab_2026_12_07", "lab_2026_12_07_home", "lab_2026_12_07_panel", "patches", "patches_lived", "softpanel", "surfaces_lived"]
 
 
 def _canon(el, drop=()):
@@ -104,6 +104,42 @@ def test_mast_camera_is_the_real_ones():
         f_px = 0.5 * 486 / math.tan(math.radians(m.cam_fovy[cam.id]) / 2)
         hfov = 2 * math.degrees(math.atan(324 / f_px))
         assert 625 <= f_px <= 646 and 53.3 <= hfov <= 54.8, (world, f_px, hfov)
+
+
+def test_the_home_triangle_is_on_the_lab_floor_at_the_start():
+    """rover-bot#149: the lab world with the home marker: an equilateral triangle of 2 cm tape, 0.30 m a side, its centroid at the twin's start, its point
+    along the start's heading, a centre line from the middle of its base to the point, and nothing the wheels feel."""
+    import mujoco
+    import numpy as np
+    m = mujoco.MjModel.from_xml_path(str(SIM / "worlds" / "lab_2026_12_07_home.xml"))
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    start = np.array(m.numeric("twin_start").data[:2])
+    ends = []
+    for name in ("home_tape_side_l", "home_tape_side_r", "home_tape_base"):
+        g = m.geom(name)
+        assert g.contype == 0 and g.conaffinity == 0, name  # the wheels do not feel it
+        assert g.size[1] == pytest.approx(0.01) and g.size[0] == pytest.approx(0.15) and g.size[2] < 0.001, name  # 2 cm tape, 0.30 m long
+        c, rot = d.geom_xpos[g.id], d.geom_xmat[g.id].reshape(3, 3)
+        ends.append((c - rot[:, 0] * g.size[0])[:2])
+        ends.append((c + rot[:, 0] * g.size[0])[:2])
+    verts = []
+    for e in ends:  # the corners: the ends that meet
+        if not any(np.linalg.norm(e - v) < 0.002 for v in verts):
+            verts.append(e)
+    assert len(verts) == 3, verts
+    assert np.linalg.norm(np.mean(verts, axis=0) - start) < 0.002  # the centroid is at the start
+    for i in range(3):
+        assert np.linalg.norm(verts[i] - verts[(i + 1) % 3]) == pytest.approx(0.30, abs=0.002)
+    apex = max(verts, key=lambda v: v[0])
+    assert apex == pytest.approx(start + [0.1732, 0.0], abs=0.002)  # the point along +x, the heading the twin starts at
+    cl = m.geom("home_tape_centre")
+    c = d.geom_xpos[cl.id]
+    assert cl.contype == 0 and c[0] - cl.size[0] == pytest.approx(start[0] - 0.0866, abs=0.002) and c[0] + cl.size[0] == pytest.approx(apex[0], abs=0.002)
+    assert c[1] == pytest.approx(start[1], abs=0.002)
+    assert 0.0 < c[2] < 0.001  # on the floor, not in it
+    mat = m.material("home_tape")
+    assert m.mat_rgba[mat.id][0] > 0.8 and m.mat_rgba[mat.id][1] > 0.6 and m.mat_rgba[mat.id][2] < 0.2  # yellow
 
 
 def fetch_frames(twin, name, n):

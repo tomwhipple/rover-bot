@@ -377,6 +377,26 @@ rover's own, the wait's sum, mean and longest) and `tools/run_report.py` puts th
 frontier, within `slam_gain_range_mm` = 750, the camera's certifying range). Details, the twin comparison and what it does and does not show are in
 `docs/2026-12-09-explore-director-rover.md`.
 
+### Going home (rover-bot#149, [2026-12-10-go-home.md](2026-12-10-go-home.md))
+
+`MAP_COMMAND_GO_HOME` (robo-control#131) starts the explorer in its go-to mode: plan with the grid planner over cells known free to a map pose, drive
+the legs with the same stop rules, stuck and hit handling and limits as exploring, re-plan when a leg ends short; no way through known free floor ends
+the run "no known way home" (it never explores to find one). Go home is that mode in three phases, each in the status (`home_phase`) and the trace's
+`home` column:
+
+- **approach**: to a staging pose 0.85 m (`slam_home_stage_mm`) from the origin on the side opposite the triangle's point (negative map x), facing +x,
+  or the reachable pose nearest that bearing; one look from a station as soon as within 2 m (`slam_home_near_mm`) of the origin.
+- **search**: stand (the head sweeps, then the body pivots in 60 degree steps, `slam_home_search_pivots` of them, `slam_home_search_s` at most) until the
+  home service has agreeing finds. A home fix moves the pose, so the staging pose is planned again after it. Not found: park at the origin by the pose
+  estimate and say so (`home_seen` false), the filter's own sd as the error.
+- **final**: one straight leg to the triangle's centroid (the last 0.6 m on odometry alone, the camera being blind nearer), then a pivot to the point's
+  direction if the heading is off by more than 4 degrees; the park error is the finds' sigma and spread plus the odometry over the blind part.
+
+The tape is not a stop: floor-row pixels the home detector attributes to the marker are not a "foot" of the close approach (home maps only).
+`slam_explore_return_home = 1` makes an orderly end of an exploring run (time limit, explored, give-up; never stuck, hit, lost or Stop) go home before
+it reports, so each run measures its own drift. The record: `home_run_*` keys in run.txt, the `home` trace column, the "Go home" section of
+`tools/run_report.py`.
+
 ## Keeping the map
 
 The map (station graph, tiles, layers, keyframes, labels) is saved on the Pi at each station and
