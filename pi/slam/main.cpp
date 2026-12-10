@@ -1042,7 +1042,7 @@ int main(int argc, char** argv) {
                      o.map_id.c_str(), static_cast<unsigned long long>(loaded.info.seq), static_cast<unsigned long long>(loaded.info.map_revision),
                      static_cast<unsigned>(loaded.info.tile_count), loaded.info.stations.size(), loaded.info.keyframes.size(),
                      loaded.info.clean ? "saved at a clean shutdown" : "NOT saved at a clean shutdown: the last stop of the run may be missing",
-                     at_home ? "ON THE HOME MARKER (the operator's word, from the console; hand placement: 5 cm and 5 deg sd) at" : "TAKEN to be, until the check says so, at",
+                     at_home ? "ON THE HOME MARKER (the operator's word, from the console; hand placement: 5 cm and 5 deg sd) at" : "TAKEN to be (poses carry MAP_UNVERIFIED until the check, a home fix or the operator says so) at",
                      origin.x, origin.y, origin.heading * 180.0 / kPi, loaded.revisions_refused ? "; newer revisions were damaged and are skipped: " : "",
                      loaded.note.c_str(), "");
         if (at_home) {
