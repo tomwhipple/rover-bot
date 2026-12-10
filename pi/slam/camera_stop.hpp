@@ -65,7 +65,8 @@ struct CameraStopConfig {
   // from the lens (inside the blind strip: the nearest thing the camera cannot place).
   int nofloor_frames = 3;
   double nofloor_mark_m = 0.30;
-  double see_near_m = 0.60;      // a remembered foot at least this far from the lens is in the camera's view again (the blind strip ends at 0.55)
+  int bound_frames = 3;         // a bottom-row bound with no floor certified out to it is a stop only after this many frames in a row
+  double see_near_m = 0.60;     // a remembered foot at least this far from the lens is in the camera's view again (the blind strip ends at 0.55)
 };
 
 // The owner's limit: the rover comes to rest no more than 0.10 m from the object (Tom, 2026-12-09).
@@ -152,10 +153,28 @@ struct ApproachMemory {
       clear_s = cs;
     }
     const double lens_s = front_s + l2f;
+    // A bottom-row foot is a BOUND ("something at or inside the blind strip"), not a place, and the bottom row flickers (2026-12-10: three legs
+    // from home each ended at 0.00 m by one, on open carpet; docs/2026-12-09-close-approach.md "The first real run"). So it is a stop only when it
+    // contradicts floor a frame certified on this leg (below), never one the leg has no certificate for (nothing was driven onto, and the leg's
+    // own rule, "no frame has certified the floor", ends it), and never when clear bands in the same corridor were followed: the floor of those
+    // bands is certified, as far as they were followed, and the bound is an object narrower than the corridor beside them, not the body's place.
+    if (trusted_foot && in.at_bottom && in.bands_clear > 0) {
+      streak = 0;
+      const double cs_part = front_s + l2f + std::min(c.trust_m, in.clear_to_m);
+      if (!have_clear || cs_part > clear_s) {
+        have_clear = true;
+        clear_s = cs_part;
+      }
+      return;
+    }
     if (trusted_foot) {
       if (++streak < 2) return;
       if (in.at_bottom) {
-        if (!foot || foot_s > lens_s + in.range_m + c.err_m) {  // (the remembered place is beyond the bound by more than its own error)
+        // Blocked across the whole corridor at the picture's bottom: the body is at it only where floor was certified up to or past the bound.
+        // With nothing certified out to it, only a bound that holds for bound_frames frames in a row (about half a second, shorter than certify_wait_s)
+        // is the body's stop (a wall or a cable in the blind strip marks and ends the leg as before); the bottom row's flicker does not.
+        const bool contradicts = (have_clear && lens_s + in.range_m < clear_s) || streak >= c.bound_frames;
+        if (contradicts && (!foot || foot_s > lens_s + in.range_m + c.err_m)) {  // (the remembered place is beyond the bound by more than its own error)
           foot = true;
           foot_s = front_s;
           foot_seen_m = in.range_m;
