@@ -86,7 +86,10 @@ struct ChoiceRecord {
 
 inline void copy_text(char* dst, std::size_t cap_without_nul, const char* src) {
   std::size_t n = std::strlen(src);
-  if (n > cap_without_nul) n = cap_without_nul;
+  if (n > cap_without_nul) {
+    n = cap_without_nul;
+    while (n > 0 && (static_cast<unsigned char>(src[n]) & 0xC0) == 0x80) --n;  // not in the middle of a UTF-8 character
+  }
   std::memcpy(dst, src, n);
   dst[n] = '\0';
 }

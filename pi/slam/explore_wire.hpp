@@ -209,7 +209,8 @@ struct ControlStateIn {
 };
 
 inline bool copy_string(const unsigned char* d, std::size_t n, char* out, std::size_t cap, bool* cut) {
-  const std::size_t k = n < cap - 1 ? n : cap - 1;
+  std::size_t k = n < cap - 1 ? n : cap - 1;
+  while (k < n && k > 0 && (d[k] & 0xC0) == 0x80) --k;  // a cut text ends before a UTF-8 character, never inside one
   std::memcpy(out, d, k);
   out[k] = '\0';
   if (cut != nullptr) *cut = n > k;
