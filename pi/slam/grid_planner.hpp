@@ -61,6 +61,9 @@ struct PlanParams {
   int min_frontier_cells = 4;
   double body_radius_m = 0.10;
   double margin_m = 0.08;
+  // The clearance kept from an operator's off-limits rectangle is body_radius_m + off_margin_m, whatever margin_m is: a fence is not a gap to
+  // squeeze through (rover-bot#123, docs/2026-12-09-close-approach.md: margin_m is 0.025 on the camera-only rover, a fence keeps 0.08).
+  double off_margin_m = 0.08;
   double soft_extra_m = 0.10;
   double unknown_near_m = 0.10;
   double self_free_m = 0.15;    // the floor within this of the rover is free (it is standing on it), unless occupied
@@ -277,7 +280,7 @@ class GridPlanner {
   // The largest integer squared distance, in cells, that is under r metres.
   int lim2(double r_m) const {
     const double rc = r_m / cell_m_;
-    return static_cast<int>(std::ceil(rc * rc)) - 1;
+    return static_cast<int>(std::ceil(rc * rc - 1e-9)) - 1;  // (the 1e-9: a distance of exactly r is clear, whatever the last bit of r / cell says)
   }
 
   void classify(const TileGrid& grid, const NoGo* nogo, std::size_t n_nogo, double sx, double sy) {
@@ -395,7 +398,7 @@ class GridPlanner {
   void off_zone() {
     const int n = w_ * h_;
     for (int i = 0; i < n; ++i) off_depth_[i] = 0;
-    off_clear_ = std::fmax(p_.body_radius_m + p_.margin_m, 0.0);  // as OffLimits::near reads a margin: never below 0
+    off_clear_ = std::fmax(p_.body_radius_m + p_.off_margin_m, 0.0);  // as OffLimits::near reads a margin: never below 0
     if (off_ == nullptr || off_->size() == 0) return;
     const double clear = off_clear_;
     std::size_t in_zone = 0;

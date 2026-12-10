@@ -498,6 +498,7 @@ void random_cases(int n, std::uint64_t seed, const OffLimits* off_limits = nullp
     paint(grid, c.world, c.rect, rng);
     c.p.body_radius_m = rng.chance(0.6) ? 0.10 : rng.real(0.05, 0.14);
     c.p.margin_m = rng.chance(0.6) ? 0.08 : rng.real(0.0, 0.12);
+    c.p.off_margin_m = c.p.margin_m;  // (the reference reads one margin for the cells and the fences; the planner has two since rover-bot#123's close approach)
     c.p.soft_extra_m = rng.chance(0.6) ? 0.10 : rng.real(0.0, 0.2);
     c.p.unknown_near_m = rng.chance(0.6) ? 0.10 : rng.real(0.0, 0.2);
     c.p.approach_max_m = rng.chance(0.6) ? 0.60 : rng.real(0.1, 1.0);
@@ -589,6 +590,51 @@ void hand_cases() {
       room(g, w, 25, -10, 40, 40, -30);
       pl.plan(g, r, 0.025, 0.525, p, nullptr, 0, nullptr, 0);
       check((pl.cost_at(30, 12) != GridPlanner::kInf) == (gap == 10), "a gap in the wall: wide enough or not", pl.cost_at(30, 12), gap);
+    }
+  }
+  {  // the close approach's clearance (rover-bot#123, docs/2026-12-09-close-approach.md): the body's half-width 0.083 m (the owner's tape measure) plus
+     // 0.017 m, 0.100 m, two cells. Wall cells whose centres are 4 or more cells (0.20 m) apart leave a cell that is 2 cells from both: passable; 3 cells
+     // (0.15 m): not. (The cell grid cannot tell 4 cells from 5: the middle cell is 2 cells from a wall in both; see the table below.)
+    PlanParams q;
+    q.body_radius_m = 0.083;
+    q.margin_m = 0.017;
+    q.unknown_near_m = 0.083;
+    for (const int sep : {3, 4, 5, 6}) {
+      TileGrid g(0.05f, 64);
+      World w;
+      room(g, w, -10, -10, 20, 40, -30);
+      room(g, w, 21, -10, 24, 40, 30);
+      room(g, w, 21, 10 + 1, 24, 10 + sep - 1, -30);  // the gap's free cells: sep - 1 of them between the wall cells at 10 and 10 + sep
+      room(g, w, 21, 10, 24, 10, 30);
+      room(g, w, 21, 10 + sep, 24, 40, 30);
+      room(g, w, 25, -10, 40, 40, -30);
+      pl.plan(g, r, 0.025, 0.525 + 0.025 * sep, q, nullptr, 0, nullptr, 0);
+      check((pl.cost_at(30, 10 + sep / 2) != GridPlanner::kInf) == (sep >= 4), "a gap of wall cells sep apart, for a body 0.083 + 0.017: 4 cells yes, 3 no", sep, 4);
+    }
+    // The map draws a wall in the cell that holds its surface, so the cell's centre is up to 2.5 cm to either side of it: a gap of true width w is drawn
+    // between wall cells that are w +- 5 cm apart (centre to centre). The share of the gap's positions (1 cm steps over a cell) that are driven:
+    const double widths[] = {0.15, 0.165, 0.20, 0.225, 0.25, 0.275, 0.30, 0.35};
+    for (const double wd : widths) {
+      int pass = 0, n = 0;
+      for (int ph = 0; ph < 5; ++ph) {
+        TileGrid g(0.05f, 64);
+        World w;
+        const double a = 0.501 + 0.01 * ph;  // the left wall's surface (the gap's lower edge), y
+        const double b = a + wd;               // the right wall's
+        const int cl = TileGrid::cell_of(static_cast<float>(a), 0.05f), cr = TileGrid::cell_of(static_cast<float>(b), 0.05f);
+        room(g, w, -10, -10, 20, 40, -30);
+        room(g, w, 21, -10, 24, 40, 30);
+        room(g, w, 21, cl + 1, 24, cr - 1, -30);
+        room(g, w, 21, cl, 24, cl, 30);
+        room(g, w, 21, cr, 24, cr, 30);
+        room(g, w, 25, -10, 40, 40, -30);
+        pl.plan(g, r, 0.025, 0.5 * (a + b), q, nullptr, 0, nullptr, 0);
+        ++n;
+        if (pl.cost_at(30, (cl + cr) / 2) != GridPlanner::kInf) ++pass;
+        if (wd <= 0.151) check(pass == 0, "a gap narrower than the body (0.150 m against 0.165) is never driven", pass, 0);
+        if (wd >= 0.199) check(pass == n, "a gap of 0.20 m (body and 3.5 cm) or more is always driven, whatever its place on the grid", pass, n);
+      }
+      std::printf("  gap of %.3f m (body 0.165): driven at %d of %d positions across a cell\n", wd, pass, n);
     }
   }
   {  // a no-go capsule across the only way

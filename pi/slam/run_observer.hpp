@@ -26,7 +26,7 @@ struct RunEnd {
   std::string end_name, text;
   double elapsed_s = 0, path_m = 0;
   std::uint64_t legs = 0, legs_done = 0, stations = 0, stucks = 0, range_stops = 0, plans = 0;
-  std::uint64_t range_stops_camera = 0, camera_blind_legs = 0;  // (range_stops is the total)
+  std::uint64_t range_stops_camera = 0, camera_blind_legs = 0, camera_nofloor_stops = 0;  // (range_stops is the total)
   const char* range_sensor = "sonar";
 };
 

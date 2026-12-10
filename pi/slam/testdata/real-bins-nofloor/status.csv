@@ -1,0 +1,44 @@
+# what the camera layer said of each frame of the recording 20261210-004214 (the service's settings, the whole run replayed so that
+# the model is the run's own), from 465.5 s to 471.0 s after the run's start. t_s,answered,status. The rover pivoted to the bins until
+# 466.6 s (blur), drove 467.1 to 470.4 s and stood about 0.4 m from them.
+465.607,1,model does not describe the floor
+465.741,1,model does not describe the floor
+465.874,1,model does not describe the floor
+466.007,1,model does not describe the floor
+466.141,0,blur (turning)
+466.274,0,blur (turning)
+466.407,1,model does not describe the floor
+466.541,1,model does not describe the floor
+466.674,1,model does not describe the floor
+466.807,1,model does not describe the floor
+466.940,1,model does not describe the floor
+467.074,1,model does not describe the floor
+467.207,1,model does not describe the floor
+467.340,1,model does not describe the floor
+467.474,1,model does not describe the floor
+467.607,1,model does not describe the floor
+467.740,1,model does not describe the floor
+467.874,1,model does not describe the floor
+468.007,1,model does not describe the floor
+468.140,1,model does not describe the floor
+468.274,1,model does not describe the floor
+468.407,1,model does not describe the floor
+468.540,1,model does not describe the floor
+468.673,1,model does not describe the floor
+468.807,1,model does not describe the floor
+468.940,1,model does not describe the floor
+469.073,1,model does not describe the floor
+469.207,1,model does not describe the floor
+469.340,1,model does not describe the floor
+469.473,1,model does not describe the floor
+469.607,1,model does not describe the floor
+469.740,1,model does not describe the floor
+469.873,1,model does not describe the floor
+470.006,1,model does not describe the floor
+470.140,1,model does not describe the floor
+470.273,1,model does not describe the floor
+470.406,1,model does not describe the floor
+470.540,1,model does not describe the floor
+470.673,1,model does not describe the floor
+470.806,1,model does not describe the floor
+470.940,1,model does not describe the floor

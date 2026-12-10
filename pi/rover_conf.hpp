@@ -90,7 +90,21 @@ inline Conf defaults() {
           // What stops the explorer (rover-bot#123): "sonar" (the ultrasonic sensor), "none" (no range sensor: the camera is it,
           // pi/slam/camera_stop.hpp; roverslam then turns the camera's floor on and uses the measured camera, slam_cam_mount = pan) or
           // "auto" (the default: follow the profile, range_sensor_is_none() below: the real rover has no sonar since 2026-12-07, so none).
-          {"slam_range_sensor", "auto"}};
+          {"slam_range_sensor", "auto"},
+          // The close approach and the body (rover-bot#123, docs/2026-12-09-close-approach.md), on the camera-only rover:
+          //   slam_camera_stop      "near": drive on floor the camera certified earlier until the body's front is slam_rest_gap_mm from the
+          //                         nearest remembered foot (less the run-on); "far": the old stop, 0.62 m from the lens plus the run-on (for comparison)
+          //   slam_rest_gap_mm      where the rover comes to REST from the object, 0 to 100 (the owner's limit: never more than 10 cm; refused above)
+          //   slam_body_half_mm     the body's widest half-width: 83 is the owner's tape measure of 2026-12-09 (6.5 in = 165 mm wide), rounded up. The planner's
+          //                         clearance and the stop's corridor are this plus slam_body_margin_mm. The twin's chassis is 100: set it for twin runs
+          //   slam_body_margin_mm   the margin on each side of it: 17, so that half + margin is 100 mm, exactly two of the map's 5 cm cells (a larger one needs a path
+          //                         cell three cells from the wall, and a gap under 0.30 m between wall cells is then never driven)
+          //   slam_body_front_mm    the body's front ahead of the axle: 100, the repo's figure (the twin's chassis radius), NOT measured
+          {"slam_camera_stop", "near"},
+          {"slam_rest_gap_mm", "80"},
+          {"slam_body_half_mm", "83"},
+          {"slam_body_margin_mm", "17"},
+          {"slam_body_front_mm", "100"}};
 }
 
 // Whether roverslam runs with no range sensor, and why (the start-up line says it). `setting` is slam_range_sensor ("sonar", "none" or "auto"),
@@ -130,7 +144,7 @@ inline bool is_signed_key(const std::string& key) {
 inline bool is_text_key(const std::string& key) {
   return key == "slam_stream_url" || key == "slam_imu_dev" || key == "slam_record_dir" || key == "slam_odom_profile" || key == "slam_maps_dir" ||
          key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount" || key == "slam_off_limits" ||
-         key == "slam_range_sensor";
+         key == "slam_range_sensor" || key == "slam_camera_stop";
 }
 
 inline std::string trim(const std::string& s) {
@@ -185,6 +199,11 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_cam_calibrated") ok = val == "0" || val == "1";
     if (ok && key == "slam_cam_mount") ok = val == "level" || val == "pan";
     if (ok && key == "slam_range_sensor") ok = val == "sonar" || val == "none" || val == "auto";
+    if (ok && key == "slam_camera_stop") ok = val == "near" || val == "far";
+    if (ok && key == "slam_rest_gap_mm") ok = std::stoi(val) <= 100;  // the owner's limit: at rest no more than 10 cm from the object
+    if (ok && key == "slam_body_half_mm") ok = std::stoi(val) >= 30 && std::stoi(val) <= 300;
+    if (ok && key == "slam_body_margin_mm") ok = std::stoi(val) <= 150;
+    if (ok && key == "slam_body_front_mm") ok = std::stoi(val) >= 30 && std::stoi(val) <= 300;
     if (ok && (key == "slam_mount_axis_pitch_decideg" || key == "slam_mount_axis_roll_decideg" || key == "slam_mount_pitch_decideg" ||
                key == "slam_mount_roll_decideg"))
       ok = std::abs(std::stoi(val)) <= 300;
