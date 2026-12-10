@@ -363,8 +363,10 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   double home_stage_tol_m = 0.15;      // the staging pose is reached within this
   double home_near_m = 2.0;            // within this of the marker's expected place the rover stands once and looks, before it goes on to the staging pose
   double home_stand_s = 0.8;           // a sighting is stood on this long before the final leg: a home fix needs the rover still 0.5 s, and moves the pose
-  int home_search_pivots = 6;          // SEARCH: after the head's sweep, up to this many pivots of the body (home_search_step_deg each, alternating sides) ...
-  double home_search_step_deg = 60;
+  int home_search_pivots = 7;          // SEARCH: after the first look, up to this many pivots of the body (home_search_step_deg each) ...
+  double home_search_step_deg = 45;    // (the camera sees 54 degrees across: 8 looks of 45 degrees cover the circle with an overlap)
+  int home_glimpse_max = 4;            // a glimpse of the triangle (one find) while driving or pivoting stops the rover to look at it, this many times a run
+  double home_stare_s = 2.5;          // ... each look standing still, the head ahead, this long (four agreeing finds within 1.5 s at three frames a second)
   double home_search_s = 90;           // ... and at most this long in all; then the marker "was not seen" and the rover parks by its estimate
   double home_sight_age_s = 6;         // FINAL: a sighting this old is still in hand
   double home_max_spread_m = 0.20;     // ... if its finds scatter by no more than this (a cluster that wide is not a triangle's centroid)
@@ -485,6 +487,8 @@ struct ExploreStats {
   double wait_sum_s = 0, wait_max_s = 0;
   // Going to a pose and going home (rover-bot#149): the run.txt's home_* counters beside the home service's
   std::uint64_t goto_plans = 0, goto_legs = 0, goto_no_way = 0;       // plans to a goal, the legs they made, the plans that found no way
+  std::uint64_t goto_blind_legs = 0;   // legs driven on the wheels because VISION_LOST stopped the same leg three times at one place
+  std::uint64_t home_glimpses = 0, home_glimpses_acted = 0;  // single finds of the triangle told to a go-home run; the ones it stopped to look at
   std::uint64_t home_runs = 0, home_approach_legs = 0, home_near_looks = 0, home_search_steps = 0, home_search_pivots = 0, home_sightings = 0,
                 home_sightings_dropped = 0, home_replans_after_fix = 0, home_final_legs = 0, home_feet_exempt = 0, home_stage_fallbacks = 0,
                 home_not_seen = 0, home_parked = 0, home_park_pivots = 0;
@@ -582,6 +586,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // or a leg in flight was planned in the old one: it is given up and planned again from where the rover is, in the new frame.
   void on_frame_change(std::int64_t now) {
     ++stats_.frame_changes;
+    have_glimpse_ = false;  // (its place is in the old frame)
     if (have_sight_) {  // the sighting is in the old frame (a home fix moved the pose, or a correction did): the finds that follow make a new one
       have_sight_ = false;
       sight_seen_t_ = 0;
@@ -589,6 +594,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     if (home_ && hp_ == HomePhase::kSearch) {  // a home fix taken while it stood and looked: the staging pose is planned again in the new frame
       ++stats_.home_replans_after_fix;
+      near_search_ = false;
       hp_ = HomePhase::kApproach;
       note("explore: the map frame moved (a home fix): the staging pose is planned again");
     }
@@ -652,6 +658,17 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     sight_rx_ = now;
     have_sight_ = true;
     if (home_) ++stats_.home_sightings;
+  }
+
+  // A GLIMPSE (home_fix.hpp): one find of the triangle, sharp or not, where that one frame put it. Going home, a glimpse while the rover is driving to
+  // the staging pose or turning in a search stops it and turns it to face the triangle, standing, to look (the agreement rule of the sightings needs
+  // sharp finds, which a moving rover does not make). Used a few times a run, with a pause between.
+  void on_home_glimpse(std::int64_t now, const HomeSighting& s) {
+    if (!home_ || !s.valid) return;
+    glimpse_ = s;
+    glimpse_rx_ = now;
+    have_glimpse_ = true;
+    ++stats_.home_glimpses;
   }
 
   void on_control_state(std::int64_t now, const explore_wire::ControlStateIn& cs) {
@@ -1018,6 +1035,39 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         note("explore: the pose is UNCERTAIN (its sd is past the soft limit): going on, the map is drawn smeared");
       }
     }
+    if (home_ && have_glimpse_ && (hp_ == HomePhase::kApproach || hp_ == HomePhase::kSearch) && (phase_ == Phase::kTurn || phase_ == Phase::kDrive) &&
+        since(now, glimpse_rx_) < 1.0 && stats_.home_glimpses_acted < static_cast<std::uint64_t>(cfg_.home_glimpse_max) &&
+        (glimpse_acted_t_ == 0 || since(now, glimpse_acted_t_) > 6.0) && std::hypot(glimpse_.x - pose_.x, glimpse_.y - pose_.y) <= 2.2) {
+      have_glimpse_ = false;
+      glimpse_acted_t_ = now;
+      ++stats_.home_glimpses_acted;
+      final_leg_ = false;
+      set_hp(now, HomePhase::kSearch);
+      search_t0_ = now;
+      search_step_ = 0;
+      sight_seen_t_ = 0;
+      const double bearing = std::atan2(glimpse_.y - pose_.y, glimpse_.x - pose_.x);
+      note("explore: home: a glimpse of the triangle %.2f m away, bearing %.0f deg: stopping to look at it", std::hypot(glimpse_.x - pose_.x, glimpse_.y - pose_.y), bearing * 180.0 / kPi);
+      set_cmd(0, 0, 0);
+      begin_turn(now, bearing, After::kStation);
+      return;
+    }
+    if (moving_phase() && !backing_from_lost_ && !(pose_.flags & kFlagLost) && (pose_.flags & kFlagVisionLost) && !blind_ && goto_on_) {
+      // Going to a place, the same leg is planned again after each stop and sweep, and the camera that tracks again while the rover stands loses the floor as
+      // soon as it drives: the twin's batch of 2026-12-10 had one leg stopped five times at one place, without a step. Exploring chooses another frontier;
+      // a go-to has one goal. The third stop at one place goes on at the creep on the wheels (as a VISION_LOST that does not clear does), the way is
+      // known free floor and the wheels say how far they have gone.
+      if (lost_goto_n_ > 0 && std::hypot(pose_.x - lost_goto_x_, pose_.y - lost_goto_y_) < 0.20) ++lost_goto_n_;
+      else lost_goto_n_ = 1;
+      lost_goto_x_ = pose_.x;
+      lost_goto_y_ = pose_.y;
+      if (lost_goto_n_ >= 3) {
+        lost_goto_n_ = 0;
+        blind_ = true;
+        ++stats_.goto_blind_legs;
+        note("explore: goto: VISION_LOST again and again at one place: going on at the creep on the wheels");
+      }
+    }
     if (moving_phase() && !backing_from_lost_ &&
         ((pose_.flags & kFlagLost) || ((pose_.flags & kFlagVisionLost) && !blind_))) {
       ++stats_.lost_stops;
@@ -1147,11 +1197,18 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return look_station_ && cfg_.look_sweep_half_deg > 0 ? std::min(cfg_.look_sweep_half_deg, cfg_.sweep_half_deg) : cfg_.sweep_half_deg;
   }
 
+  // Searching for the home marker, a station STARES (the head ahead, still, home_stare_s) instead of sweeping: the home fix wants four agreeing finds
+  // within 1.5 s from sharp frames, and a sweep passes the triangle in a few tenths of a second, at three frames a second: a sweep does not give them
+  // (the twin's batch of 2026-12-10: 20 finds in one run, 0 sightings). A station of VISION_LOST recovery still sweeps.
+  bool staring() const { return home_ && hp_ == HomePhase::kSearch && !lost_mode_; }
+
   double sweep_duration() const {
+    if (staring()) return cfg_.home_stare_s;
     return (sweep_half() * 4.0) / cfg_.sweep_rate_dps + cfg_.sweep_hold_s;
   }
   // The pan angle t seconds into a sweep: centre to one side, across to the other, back to the centre.
   double sweep_pan(double t) const {
+    if (staring()) return 0;
     const double h = sweep_half(), r = cfg_.sweep_rate_dps;
     const double t1 = h / r, t2 = t1 + 2 * h / r, t3 = t2 + h / r;
     if (t <= 0) return 0;
@@ -1482,6 +1539,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     hp_t_ = now;
     home_t0_ = now;
     near_looked_ = false;
+    near_search_ = false;
+    stage_bad_ = 0;
+    stage_last_i_ = -1;
+    stage_fail_ = 0;
+    stage_stops_seen_ = stats_.range_stops;
     search_step_ = 0;
     final_tries_ = 0;
     park_pivoted_ = false;
@@ -1529,7 +1591,16 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   Step act_on_plan(std::int64_t now, double gx, double gy, double ex, double ey, double tol) {
     if (std::hypot(pose_.x - gx, pose_.y - gy) <= tol || std::hypot(pose_.x - ex, pose_.y - ey) <= 0.08) return Step::kArrived;
     Leg leg;
-    if (!planner_->leg(pose_.x, pose_.y, cfg_.leg_max_m, &leg) || leg.length < 0.08) return Step::kStuck;
+    const bool have_leg = planner_->leg(pose_.x, pose_.y, cfg_.leg_max_m, &leg);
+    if (!have_leg || leg.length < 0.08) {
+      // A path whose first leg is a few centimetres is no leg to drive. Within a quarter of a metre of where the path ends, that is as near as the
+      // planner can put the rover to the goal: arrived (the staging pose, and the goal of a go-to, are not metre-exact things). Farther, the path is no good.
+      const double to_end = std::hypot(pose_.x - ex, pose_.y - ey);
+      note("explore: goto: the path has no leg to drive from here (first leg %.2f m, 0 = none; its end %.2f m away, the goal %.2f m)", have_leg ? static_cast<double>(leg.length) : 0.0,
+           to_end, std::hypot(pose_.x - gx, pose_.y - gy));
+      if (to_end <= 0.25) return Step::kArrived;
+      return Step::kStuck;
+    }
     final_leg_ = false;
     leg_ = leg;
     leg_.last = false;
@@ -1587,20 +1658,40 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void home_approach(std::int64_t now, const TileGrid& grid) {
     const double mx = marker_x(), my = marker_y(), dir = marker_dir();
     if (!near_looked_ && std::hypot(pose_.x - mx, pose_.y - my) <= cfg_.home_near_m) {
-      // Within a couple of metres of where the marker should be: stand and look once, so that a marker that is not where the map says has been seen
-      // (and a home fix taken) before the staging pose is chosen.
+      // Within a couple of metres of where the marker should be: stand and look HERE, all round (the head's sweep, then the body in steps), before
+      // any leg is driven: the pose may have drifted by a metre, so the triangle may be anywhere about, and the camera sees the floor only where it
+      // looks (a leg driven blind of the marker would only carry the rover from one unseen place to another). A marker seen from here is gone for
+      // directly (final); one not seen leaves either "on it" (nearer than the camera sees) or "elsewhere" (the staging pose, below).
       near_looked_ = true;
+      near_search_ = true;
       ++stats_.home_near_looks;
-      note("explore: home: within %.1f m of the marker's place: standing to look", cfg_.home_near_m);
+      set_hp(now, HomePhase::kSearch);
+      search_t0_ = now;
+      search_step_ = 0;
+      sight_seen_t_ = 0;
+      note("explore: home: within %.1f m of the marker's place: standing to look all round", cfg_.home_near_m);
       return begin_station(now, false);
     }
     static const int kOffsDeg[] = {0, 20, -20, 40, -40, 60, -60, 80, -80, 100, -100, 120, -120, 140, -140, 160, -160, 180};
+    // A staging pose whose legs keep being stopped by something the rover sees (a range stop each time, the same pose chosen again) is given up for this
+    // run, and the next one on the ring is tried: the twin's batch of 2026-12-10 ended "no leg could be driven" after six stops at one wall.
+    if (stats_.range_stops != stage_stops_seen_) {
+      stage_stops_seen_ = stats_.range_stops;
+      if (stage_last_i_ >= 0 && ++stage_fail_ >= 2) {
+        stage_bad_ |= 1u << stage_last_i_;
+        stage_fail_ = 0;
+        note("explore: home: the legs to the staging pose %.0f deg round are stopped again and again: trying another", static_cast<double>(kOffsDeg[stage_last_i_]));
+      }
+    }
     for (std::size_t i = 0; i < sizeof kOffsDeg / sizeof kOffsDeg[0]; ++i) {
+      if ((stage_bad_ >> i) & 1u) continue;
       const double a = dir + kOffsDeg[i] * kPi / 180.0;
       const double cx = mx - cfg_.home_stage_m * std::cos(a), cy = my - cfg_.home_stage_m * std::sin(a);
       double ex = 0, ey = 0;
       if (!plan_place(grid, cx, cy, cfg_.home_stage_tol_m, &ex, &ey)) continue;
       if (std::hypot(ex - cx, ey - cy) > cfg_.home_stage_tol_m + 0.03) continue;
+      if (static_cast<int>(i) != stage_last_i_) stage_fail_ = 0;
+      stage_last_i_ = static_cast<int>(i);
       if (i > 0) {
         ++stats_.home_stage_fallbacks;
         note("explore: home: the staging pose at the marker's bearing is out of reach: staging %.0f deg round from it", kOffsDeg[i], 0, 0);
@@ -1621,6 +1712,16 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (std::fabs(wrap(bearing - pose_.heading)) * 180.0 / kPi > 8.0) return begin_turn(now, bearing, After::kStation);
       return begin_station(now, false);
     }
+    // No staging pose can be reached. Standing within a short way of the origin (the pose's own error, and the camera's blind strip) after a look all round
+    // that saw nothing, the rover is as near home as it can tell: it parks by the estimate and says so. Farther off, there is no known way.
+    const double dh = std::hypot(cfg_.home_x - pose_.x, cfg_.home_y - pose_.y);
+    if (near_looked_ && dh <= cfg_.camera.see_near_m + 0.30) {
+      ++stats_.home_not_seen;
+      home_not_seen_ = true;
+      set_hp(now, HomePhase::kBlindPark);
+      note("explore: home: no staging pose can be reached and the origin is %.2f m away by the pose: parking by the pose estimate", dh);
+      return;
+    }
     ++stats_.goto_no_way;
     begin_finish(now, "no known way home");
   }
@@ -1631,6 +1732,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (sight_seen_t_ == 0) sight_seen_t_ = now;
       if (since(now, sight_seen_t_) < cfg_.home_stand_s) return;  // stand a moment: a home fix needs the rover still 0.5 s, and moves the pose
       stats_.home_seen = true;
+      near_search_ = false;
       set_hp(now, HomePhase::kFinal);
       note("explore: home: the marker is seen %.2f m away (%.0f finds, spread %.0f cm)", std::hypot(sight_.x - pose_.x, sight_.y - pose_.y),
            static_cast<double>(sight_.n), sight_.spread_m * 100.0);
@@ -1638,6 +1740,16 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     sight_seen_t_ = 0;
     if (since(now, search_t0_) > cfg_.home_search_s || search_step_ >= cfg_.home_search_pivots) {
+      if (near_search_) {  // all round from here, nothing: on it (the camera is blind nearer than see_near_m) or somewhere the staging pose will look from
+        near_search_ = false;
+        const double d = std::hypot(cfg_.home_x - pose_.x, cfg_.home_y - pose_.y);
+        // Nothing all round: the triangle is nearer than the camera sees (the pose says it may be: the estimate's sd is a third of a metre after a few
+        // minutes) or farther than it reads. Either way the place to look from is the staging pose, a metre from where the pose puts it, with the whole
+        // triangle in the picture: a park by the estimate alone is the last resort (no staging pose is reachable, home_approach).
+        set_hp(now, HomePhase::kApproach);
+        note("explore: home: nothing seen from here, %.2f m from the origin by the pose: on to the staging pose", d);
+        return;
+      }
       ++stats_.home_not_seen;
       home_not_seen_ = true;
       set_hp(now, HomePhase::kBlindPark);
@@ -2869,6 +2981,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool lost_mode_ = false;
   bool blind_ = false;
   int blind_legs_ = 0;
+  int lost_goto_n_ = 0;
+  double lost_goto_x_ = 0, lost_goto_y_ = 0;
   bool first_leg_done_ = false;
   int lost_backoffs_ = 0;
   int lost_resweeps_ = 0;
@@ -3010,10 +3124,15 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool at_cap_ = false, boosted_ = false;
 
   // go to a pose, go home
-  bool goto_on_ = false, home_ = false, final_leg_ = false, near_looked_ = false, home_not_seen_ = false, park_pivoted_ = false, arrived_ = false;
+  std::uint32_t stage_bad_ = 0;
+  int stage_last_i_ = -1, stage_fail_ = 0;
+  std::uint64_t stage_stops_seen_ = 0;
+  bool goto_on_ = false, home_ = false, final_leg_ = false, near_looked_ = false, near_search_ = false, home_not_seen_ = false, park_pivoted_ = false, arrived_ = false;
   bool have_sight_ = false;
   HomePhase hp_ = HomePhase::kApproach;
-  HomeSighting sight_;
+  HomeSighting sight_, glimpse_;
+  bool have_glimpse_ = false;
+  std::int64_t glimpse_rx_ = 0, glimpse_acted_t_ = 0;
   std::int64_t sight_rx_ = 0, sight_seen_t_ = 0, hp_t_ = 0, home_t0_ = 0, search_t0_ = 0;
   int search_step_ = 0, final_tries_ = 0;
   std::uint64_t final_stops_ = 0;  // the range stops there were when the last final leg began

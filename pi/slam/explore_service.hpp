@@ -228,6 +228,9 @@ class ExploreService : private ExploreSink {
   void on_home_sighting(const HomeSighting& s) {
     if (running_) ex_->on_home_sighting(last_now_, s);
   }
+  void on_home_glimpse(const HomeSighting& s) {
+    if (running_) ex_->on_home_glimpse(last_now_, s);
+  }
   // ... and the time-of-flight sensor's (the mapper's tof_range(); only looked at with ExploreConfig::tof_range).
   void on_tof_range(std::int64_t now, const TofRangeIn& in) {
     if (running_) ex_->on_tof_range(now, in);

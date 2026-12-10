@@ -31,26 +31,36 @@ import console_run  # noqa: E402
 import explore_run  # noqa: E402
 
 
+# where the rover starts, on the triangle's centroid, heading along its point (the world's own twin_start for the first)
+WORLD_STARTS = {"lab_2026_12_07_home": (-2.2, 0.0, 0.0), "lab_2026_12_07_home_mid": (-1.1, 0.0, 0.0)}
+
+
 def one_seed(seed, out, args):
     """One seed: returns a dict of the table's columns."""
     import robo_v1_pb2 as pb
-    start = explore_run.LAB_START
+    start = WORLD_STARTS.get(args.world, explore_run.LAB_START)
     roverd = os.environ.get("ROVERD_BIN", str(REPO / "build/roverd/roverd"))
     roverslam = os.environ.get("ROVERSLAM_BIN", str(REPO / "build/roverslam/roverslam"))
     lib = os.environ.get("ROVER_CORE_LIB", str(REPO / "build/librover_core.so"))
-    conf = {"slam_home_marker": "fix", "slam_explore_return_home": "1" if args.return_home else "0"}
-    ch = console_run.Chain(out, world="lab_2026_12_07_home", start=start, roverd=roverd, roverslam=roverslam, lib=lib, jpeg=(80, False),
-                           conf_extra=conf, twin_extra=("--seed", str(seed)))
+    conf = dict(console_run.HOME_TWIN_CONF, slam_explore_return_home="1" if args.return_home else "0")
+    rec = pathlib.Path(out).parent / ("rec-seed%d" % seed)
+    if args.record:
+        rec.mkdir(parents=True, exist_ok=True)
+    ch = console_run.Chain(out, world=args.world, start=start, roverd=roverd, roverslam=roverslam, lib=lib, jpeg=(80, False),
+                           conf_extra=conf, twin_extra=("--seed", str(seed)), record_dir=rec if args.record else None)
     row = dict(seed=seed, ok=False)
     try:
         c = ch.client
         ch.wait(lambda: c.control.present() and c.holder() is not None and c.last_pose() is not None and ch.sim_t() > 0.5, 180, "the mapper's status and a pose")
-        lim = console_run.limits_for(pb, start, time_limit_s=args.explore_min * 60.0, speed_cap=args.speed)
-        cmd = c.control.explore(lim)
-        ch.wait(lambda: c.reply(cmd) is not None, 30, "the answer to the start")
-        ch.wait(lambda: c.status.explore_state == pb.EXPLORE_EXPLORING, 60, "exploring")
-        ch.wait(lambda: c.status.explore_state == pb.EXPLORE_ENDED, args.explore_min * 60.0 * 6 + 600, "the exploring run's end")
-        row["explore_end"] = pb.ExploreEnd.Name(c.status.end_reason)
+        if args.explore_min > 0:
+            lim = console_run.limits_for(pb, start, time_limit_s=args.explore_min * 60.0, speed_cap=args.speed)
+            cmd = c.control.explore(lim)
+            ch.wait(lambda: c.reply(cmd) is not None, 30, "the answer to the start")
+            ch.wait(lambda: c.status.explore_state == pb.EXPLORE_EXPLORING, 60, "exploring")
+            ch.wait(lambda: c.status.explore_state == pb.EXPLORE_ENDED, args.explore_min * 60.0 * 6 + 600, "the exploring run's end")
+            row["explore_end"] = pb.ExploreEnd.Name(c.status.end_reason)
+        else:  # no exploring: GO_HOME at once, from the marker itself
+            row["explore_end"] = "none"
         if not args.return_home:
             ch.wait(lambda: c.holder() is not None and not c.holder()[1], 30, "control released")
             t0 = ch.sim_t()
@@ -80,6 +90,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("outdir")
     ap.add_argument("--seeds", default="1,2,3")
+    ap.add_argument("--record", action="store_true", help="record each run (OUTDIR/rec-seedN: slam-replay, slam-home-marker and tools/run_report.py read it)")
+    ap.add_argument("--world", default="lab_2026_12_07_home", help="the twin's world (lab_2026_12_07: the same lab without the triangle)")
     ap.add_argument("--explore-min", type=float, default=4.0, help="minutes of exploring (the twin's seconds) before going home")
     ap.add_argument("--time-limit", type=float, default=300.0, help="GO_HOME's time limit, s")
     ap.add_argument("--speed", type=float, default=0.2, help="speed cap, m/s")

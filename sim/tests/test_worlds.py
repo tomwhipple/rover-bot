@@ -47,7 +47,7 @@ def make_twin(lib, tmp_path):
 
 
 def test_the_worlds_are_there():
-    assert WORLDS == ["doorway", "doorway_lived", "floor_clutter", "home", "kerb", "lab_2026_12_07", "lab_2026_12_07_home", "lab_2026_12_07_panel", "patches", "patches_lived", "softpanel", "surfaces_lived"]
+    assert WORLDS == ["doorway", "doorway_lived", "floor_clutter", "home", "kerb", "lab_2026_12_07", "lab_2026_12_07_home", "lab_2026_12_07_home_mid", "lab_2026_12_07_panel", "patches", "patches_lived", "softpanel", "surfaces_lived"]
 
 
 def _canon(el, drop=()):
@@ -106,15 +106,19 @@ def test_mast_camera_is_the_real_ones():
         assert 625 <= f_px <= 646 and 53.3 <= hfov <= 54.8, (world, f_px, hfov)
 
 
-def test_the_home_triangle_is_on_the_lab_floor_at_the_start():
-    """rover-bot#149: the lab world with the home marker: an equilateral triangle of 2 cm tape, 0.30 m a side, its centroid at the twin's start, its point
-    along the start's heading, a centre line from the middle of its base to the point, and nothing the wheels feel."""
+@pytest.mark.parametrize("world, centroid_x", [("lab_2026_12_07_home", -2.2), ("lab_2026_12_07_home_mid", -1.1)])
+def test_the_home_triangle_is_on_the_lab_floor_at_the_start(world, centroid_x):
+    """rover-bot#149: the lab world with the home marker: an equilateral triangle of 2 cm tape, 0.30 m a side, its centroid at the twin's start (the first
+    world; the second has room behind it and is started there with --start), its point along the start's heading, a centre line from the middle of its base
+    to the point, and nothing the wheels feel."""
     import mujoco
     import numpy as np
-    m = mujoco.MjModel.from_xml_path(str(SIM / "worlds" / "lab_2026_12_07_home.xml"))
+    m = mujoco.MjModel.from_xml_path(str(SIM / "worlds" / (world + ".xml")))
     d = mujoco.MjData(m)
     mujoco.mj_forward(m, d)
-    start = np.array(m.numeric("twin_start").data[:2])
+    start = np.array([centroid_x, 0.0])
+    if world == "lab_2026_12_07_home":
+        assert np.array(m.numeric("twin_start").data[:2]) == pytest.approx(start)
     ends = []
     for name in ("home_tape_side_l", "home_tape_side_r", "home_tape_base"):
         g = m.geom(name)

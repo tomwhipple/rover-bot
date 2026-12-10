@@ -318,7 +318,10 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         floor_feed_->set_home(home_.get());
         map_->set_observer(home_.get());
         if (explore_) home_->set_applied_sink([e = explore_.get()]() { e->on_pose_measured("the home marker's fix was applied: the pose is measured"); });
-        if (explore_) home_->set_sighting_sink([e = explore_.get()](const HomeSighting& s) { e->on_home_sighting(s); });  // (both on rs-map: go home's sightings)
+        if (explore_) {  // (both on rs-map: go home's sightings, and its glimpses: single finds)
+          home_->set_sighting_sink([e = explore_.get()](const HomeSighting& s) { e->on_home_sighting(s); });
+          home_->set_glimpse_sink([e = explore_.get()](const HomeSighting& s) { e->on_home_glimpse(s); });
+        }
       }
       if (mc.tof.enabled) tof_ring_.reset(new SpscRing<TofFrame>(64));
     }

@@ -38,6 +38,12 @@ import slam_drive  # noqa: E402
 
 ROBOT = explore_run.ROBOT
 
+# roverslam's settings for a go-home run on the twin: the home fix on (auto is off on the twin), and the staging pose 1.4 m from the triangle. The twin's
+# mast camera is 0.267 m up and level (the real one: 0.165 m up, tilted up 4.7 degrees), its picture holds the floor only from about 0.71 m ahead (the
+# real one from 0.55 m), and its detector finds the triangle best from 1.3 to 1.5 m: measured on the recordings of the twin's go-home runs of 2026-12-10,
+# 65 to 94 % of the frames with the triangle within 20 degrees of the axis there, 0 to 10 % from 0.7 to 1.1 m (docs/2026-12-10-go-home.md).
+HOME_TWIN_CONF = {"slam_home_marker": "fix", "slam_home_stage_mm": "1400"}
+
 
 class Client(explore_run.Monitor):
     """The console's side: the Monitor's subscriptions and second controller, plus the console's own model and MapControl."""

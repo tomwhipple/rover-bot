@@ -187,6 +187,7 @@ class HomeService : public MapObserver, public HomePicture, public RunExtras {
 
   // Go home (rover-bot#149): told, on rs-map, each time the finds agree on where the triangle is (before the fix's gate).
   void set_sighting_sink(std::function<void(const HomeSighting&)> sink) { fixer_.set_sighting_sink(std::move(sink)); }
+  void set_glimpse_sink(std::function<void(const HomeSighting&)> sink) { fixer_.set_glimpse_sink(std::move(sink)); }
 
   // Told, on rs-map, each time a fix was applied to the map frame (the pose is then measured against the triangle: a continued map's
   // "unverified" ends, rover-bot#46). Not told in watch mode (nothing is applied).

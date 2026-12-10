@@ -99,7 +99,8 @@ inline Conf defaults() {
           //                         clearance and the stop's corridor are this plus slam_body_margin_mm. The twin's chassis is 100: set it for twin runs
           //   slam_body_margin_mm   the margin on each side of it: 17, so that half + margin is 100 mm, exactly two of the map's 5 cm cells (a larger one needs a path
           //                         cell three cells from the wall, and a gap under 0.30 m between wall cells is then never driven)
-          //   slam_body_front_mm    the body's front ahead of the axle: 100, the repo's figure (the twin's chassis radius), NOT measured
+          //   slam_body_front_mm    the body's front ahead of the axle: 100 here, the repo's figure (the twin's chassis radius); the real rover's
+          //                         shipped pi/rover.conf says 95 (the owner's tape, 2026-12-10: 3.75 in)
           {"slam_camera_stop", "near"},
           // The camera's floor model (rover-bot#123, docs/2026-12-11-floor-model.md): "v1" as it was (brightness, chroma and texture against the prototypes);
           // "v2" adds the white balance shift (the picture's grey estimate against the one the prototypes were learned in) and the soft state, "unknown, floor-like",
@@ -155,7 +156,7 @@ inline Conf defaults() {
           // explored, give-up; never after stuck, hit, lost or a Stop) goes home before it reports its end (up to slam_home_return_s more seconds), and
           // the run's record carries how far from the triangle it believes it parked. slam_home_stage_mm: the staging pose is this far from the
           // triangle, facing its point (750 to 900); slam_home_near_mm: within this of where the map says the marker is, the rover stands once and looks;
-          // slam_home_search_pivots / slam_home_search_s: the search's bounds (pivots of 60 degrees after the head's sweep; seconds).
+          // slam_home_search_pivots / slam_home_search_s: the search's bounds (pivots of 45 degrees after the first look, each look standing 2.5 s; seconds per search, at the rover's own place and again at the staging pose).
           {"slam_explore_return_home", "0"},
           // The explore box of a run that is asked for none (rover-bot#148): the default 6 m square around the origin, widened to hold the robot and
           // the known map, each with this margin (500 to 10000 mm). A run that is given a box keeps it exactly.
@@ -163,8 +164,8 @@ inline Conf defaults() {
           {"slam_home_return_s", "180"},
           {"slam_home_stage_mm", "850"},
           {"slam_home_near_mm", "2000"},
-          {"slam_home_search_pivots", "6"},
-          {"slam_home_search_s", "90"}};
+          {"slam_home_search_pivots", "7"},
+          {"slam_home_search_s", "120"}};
 }
 
 // The home marker's mode for a NEW map, and why (the start-up line says it): "off", "watch" or "fix". `setting` is slam_home_marker ("auto", "off",
@@ -342,7 +343,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_explore_return_home") ok = val == "0" || val == "1";
     if (ok && key == "slam_explore_box_margin_mm") ok = std::stoi(val) >= 500 && std::stoi(val) <= 10000;
     if (ok && key == "slam_home_return_s") ok = std::stoi(val) >= 30 && std::stoi(val) <= 1800;
-    if (ok && key == "slam_home_stage_mm") ok = std::stoi(val) >= 750 && std::stoi(val) <= 900;
+    if (ok && key == "slam_home_stage_mm") ok = std::stoi(val) >= 750 && std::stoi(val) <= 1600;  // (the twin's camera, 0.267 m up and level, finds the triangle best from 1.3 to 1.5 m: 1400 there)
     if (ok && key == "slam_home_near_mm") ok = std::stoi(val) >= 1000 && std::stoi(val) <= 4000;
     if (ok && key == "slam_home_search_pivots") ok = std::stoi(val) >= 0 && std::stoi(val) <= 12;
     if (ok && key == "slam_home_search_s") ok = std::stoi(val) >= 10 && std::stoi(val) <= 600;
