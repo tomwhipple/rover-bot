@@ -1203,6 +1203,10 @@ void bins_test() {
     check(r.ex->nogo_count() >= 1, "bins: the way ahead is marked", static_cast<double>(r.ex->nogo_count()), 1);
     check(st.legs_done == 0, "bins: no leg was driven to its end", static_cast<double>(st.legs_done), 0);
     check(r.sink.logged("no floor in the picture"), "bins: the line says no floor in the picture");
+    // (2026-12-10: the stop's own line used to read "nearest floor end 30 cm at bearing +0 deg ... 0 frames in a row": a mark in a foot's words)
+    check(r.sink.logged("explore: camera stop: no floor in the picture: the floor model did not describe 3 frames in a row"),
+          "bins: the stop's line names the no-floor rule and its 3 frames");
+    check(!r.sink.logged("camera stop: nearest floor end 30 cm"), "bins: the stop's line is not a floor end at the mark's 30 cm");
   }
   {  // a camera that answers nothing at all (every frame blur): no leg is driven, there is no grace and no creep
     Run r;
