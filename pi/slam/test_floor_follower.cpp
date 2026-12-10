@@ -113,6 +113,19 @@ void loops_and_scene() {
   FloorParams prm;
   FloorGeometry g;
   check(g.set(cam, kW, kH, prm), "the geometry fits a half-size image");
+  {  // 2026-12-10, the hallway and the sunlit bedroom: the prototypes of 20261210-214519 (y 223, cu -28, cv -5, t 11) against what the bedroom's carpet read
+    // under auto white balance: a shadowed patch (y 225, cu 0, cv -16: chroma 28 off) is the model's floor; chroma 40 off, a white wall of the same
+    // brightness, and a sunlit patch four times as bright (y 930, the brightness no rule here accepts) are not.
+    FloorProto q;
+    q.y = 223;
+    q.cu = -28;
+    q.cv = -5;
+    q.t = 11;
+    q.w = 100;
+    check(floor_in_proto(prm, q, 225, 0, -16, 19), "a shadowed patch with the chroma 28 off is in the model");
+    check(!floor_in_proto(prm, q, 225, 12, -16, 19), "a patch with the chroma 40 off is not");
+    check(!floor_in_proto(prm, q, 930, 0, -8, 19), "a sunlit patch four times as bright is not (brightness is not loosened)");
+  }
   auto feat = std::make_unique<FloorFeatures>(), ref = std::make_unique<FloorFeatures>();
   auto fast = std::make_unique<FloorColumns>(), slow = std::make_unique<FloorColumns>();
 

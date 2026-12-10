@@ -120,6 +120,7 @@ struct ApproachMemory {
   bool foot = false;        // the nearest foot in the corridor, as two frames in a row saw it
   double foot_s = 0;        // ... where it is (the front's s at which the body would touch it)
   double foot_seen_m = 0;   // ... the range from the lens it was last measured at
+  bool foot_bound = false;  // ... it is a bottom-row BOUND (something at or inside the blind strip, put at the body's front), not a measured place
   int streak = 0;           // frames in a row with a trusted foot
 
   void reset() { *this = ApproachMemory(); }
@@ -177,6 +178,7 @@ struct ApproachMemory {
         const bool contradicts = (have_clear && lens_s + in.range_m < clear_s) || streak >= c.bound_frames;
         if (contradicts && (!foot || foot_s > lens_s + in.range_m + c.err_m)) {  // (the remembered place is beyond the bound by more than its own error)
           foot = true;
+          foot_bound = true;
           foot_s = front_s;
           foot_seen_m = in.range_m;
         }
@@ -185,6 +187,7 @@ struct ApproachMemory {
       const double p = lens_s + in.range_m;
       if (!foot || p <= foot_s + c.err_m || foot_s - lens_s >= c.see_near_m) {
         foot = true;
+        foot_bound = false;
         foot_s = p;
         foot_seen_m = in.range_m;
       }

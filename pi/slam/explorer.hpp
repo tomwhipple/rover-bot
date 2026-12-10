@@ -2335,6 +2335,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       along_hist_.push(now, along);
       double stop_rng = cam_.range_m;  // the nearest foot, from the lens, that the stop is for
       bool cam_stop = false;
+      bool by_nofloor = false;  // the stop is the no-floor rule's (not a remembered foot's): the words of the log say which
       const bool tof_has_it = cfg_.tof_range && tof_takes_over_foot(now);
       if (have_cam_ && cam_.seq != cam_judged_seq_) {  // each frame is counted once
         cam_judged_seq_ = cam_.seq;
@@ -2380,6 +2381,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         // No floor in the picture, frame after frame: something fills it (two bins at 0.4 m, 2026-12-10). Blocked ahead, whatever was certified.
         if (!cam_stop && centred && nofloor_streak_ >= cfg_.camera.nofloor_frames && !(final_leg_ && remaining < cfg_.home_blind_m)) {
           cam_stop = true;
+          by_nofloor = true;
           stop_rng = cfg_.camera.nofloor_mark_m;
         }
         nofloor_stop_ = cam_stop && nofloor_streak_ >= cfg_.camera.nofloor_frames && !mem_.foot;
@@ -2408,17 +2410,40 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         const bool start_stop = cfg_.fast_start_stops && along < cfg_.start_stop_m && have_station_ && since(now, station_t_) < 60.0 &&
                                 std::hypot(pose_.x - station_x_, pose_.y - station_y_) < 0.3;
         {
-          char lb[260];
-          // cppcheck-suppress wrongPrintfScanfArgNum
-          std::snprintf(lb, sizeof lb,
-                        "explore: camera stop: nearest floor end %.0f cm at bearing %+.0f deg, stop distance %.0f cm, %d frames in a row (frame %.3f s), "
-                        "%.2f m into the leg at %.2f m/s%s",
-                        stop_rng * 100.0, stop_bearing_deg_, stop_need_m_ * 100.0, stop_count_, static_cast<double>(cam_.t_ns) / 1e9, along, pose_.v,
-                        start_stop ? ": it had not moved, no back-off, no sweep" : ": backing off and marking it");
-          sink_->log(lb);
-          // cppcheck-suppress wrongPrintfScanfArgNum
-          std::snprintf(lb, sizeof lb, "camera stop: nearest floor end %.0f cm at bearing %+.0f deg, stop distance %.0f cm", stop_rng * 100.0,
-                        stop_bearing_deg_, stop_need_m_ * 100.0);
+          char lb[300];
+          const char* tail = start_stop ? ": it had not moved, no back-off, no sweep" : ": backing off and marking it";
+          const double frame_s_abs = static_cast<double>(cam_.t_ns) / 1e9;
+          const double trig_cm = near_trigger_m(cfg_.camera, v_eff) * 100.0;
+          // Which rule fired, and the numbers that decided it (2026-12-10: every stop of the hallway run said "nearest floor end 30 cm at bearing +0
+          // deg, 0 frames in a row": the no-floor rule's mark, in the words of the foot rule).
+          if (by_nofloor) {
+            // cppcheck-suppress wrongPrintfScanfArgNum
+            std::snprintf(lb, sizeof lb,
+                          "explore: camera stop: no floor in the picture: the floor model did not describe %d frames in a row (frame %.3f s, none of them a foot), "
+                          "blocked ahead, marked %.0f cm from the lens; %.2f m into the leg at %.2f m/s%s",
+                          nofloor_streak_, frame_s_abs, stop_rng * 100.0, along, pose_.v, tail);
+            sink_->log(lb);
+            std::snprintf(lb, sizeof lb, "camera stop: no floor in the picture (%d frames in a row), marked %.0f cm from the lens", nofloor_streak_,
+                          stop_rng * 100.0);
+          } else if (near && mem_.foot && mem_.foot_bound) {
+            // cppcheck-suppress wrongPrintfScanfArgNum
+            std::snprintf(lb, sizeof lb,
+                          "explore: camera stop: something at or inside the blind strip: the picture's bottom row was not floor for %d frames in a row (frame %.3f s), "
+                          "a bound that put it at the body's front (gap %.0f cm, trigger %.0f cm); %.2f m into the leg at %.2f m/s%s",
+                          mem_.streak, frame_s_abs, mem_.foot_gap(front_s) * 100.0, trig_cm, along, pose_.v, tail);
+            sink_->log(lb);
+            std::snprintf(lb, sizeof lb, "camera stop: something in the blind strip (bottom row of the picture, %d frames in a row)", mem_.streak);
+          } else {
+            // cppcheck-suppress wrongPrintfScanfArgNum
+            std::snprintf(lb, sizeof lb,
+                          "explore: camera stop: nearest floor end %.0f cm at bearing %+.0f deg, stop distance %.0f cm, %d frames in a row (frame %.3f s), "
+                          "%.2f m into the leg at %.2f m/s%s",
+                          stop_rng * 100.0, stop_bearing_deg_, stop_need_m_ * 100.0, stop_count_, frame_s_abs, along, pose_.v, tail);
+            sink_->log(lb);
+            // cppcheck-suppress wrongPrintfScanfArgNum
+            std::snprintf(lb, sizeof lb, "camera stop: nearest floor end %.0f cm at bearing %+.0f deg, stop distance %.0f cm", stop_rng * 100.0,
+                          stop_bearing_deg_, stop_need_m_ * 100.0);
+          }
           camera_note_.say(now, lb);  // the same words, shorter, for the console's overlay
         }
         mark_range(stop_rng);

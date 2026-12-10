@@ -68,7 +68,11 @@ struct FloorParams {
   int patch_rows = 16;              // the learning patch: this many cell rows from the nearest (0.43 m to about 0.7 m)
   // Limits, in the feature units (y and t in quarter levels, cu and cv in 1/256 of the brightness).
   // A cell is in the model: |y - proto.y| <= in_y (in_y_dark when darker and the chroma matches: a shadow), |c - proto.c| <= in_c, t - proto.t <= in_t.
-  int in_y = 48, in_y_dark = 80, in_c = 20, in_t = 24;
+  // (in_c 32, was 20: 2026-12-10, the hallway and the sunlit bedroom: one carpet under auto white balance and sun and shade moves the chroma
+  // shares by 25 to 31 of 256 against the prototypes learned in the hallway, and the layer called it "no floor in the picture" and the leg stopped.
+  // 32 turns two of the five wrong no-floor stops of 20261210-214519 into followed frames and loses no stop that the 9 recordings of 2026-12-09/10 had:
+  // docs/2026-12-10-afternoon-faults.md. Brightness is NOT loosened: with y free the laundry pile and a door panel are floor too.)
+  int in_y = 48, in_y_dark = 80, in_c = 32, in_t = 24;
   // Gradual change: a cell differs from the band's reference by no more than this.
   int step_y = 20, step_y_dark = 28, step_c = 12, step_t = 24;
   // The reference may not drift farther than this from the band's first row (the prototype it began at).
