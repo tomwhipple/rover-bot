@@ -170,6 +170,16 @@ if(_have_cv)
     target_include_directories(slam-home-fix SYSTEM PRIVATE "${_replay_dec_inc}")
     target_link_libraries(slam-home-fix PRIVATE rover_cv ${_replay_dec_libs} Threads::Threads)
 
+    # slam-landmarks: the station matcher and the corrector judged by the home marker's sightings (pi/slam/slam_landmarks.cpp).
+    add_executable(slam-landmarks slam_landmarks.cpp orb_describer.cpp ${_replay_dec_src})
+    target_compile_definitions(slam-landmarks PRIVATE ${_replay_dec_defs})
+    target_compile_options(slam-landmarks PRIVATE ${_warn})
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+      target_compile_options(slam-landmarks PRIVATE -mpopcnt)
+    endif()
+    target_include_directories(slam-landmarks SYSTEM PRIVATE "${_replay_dec_inc}")
+    target_link_libraries(slam-landmarks PRIVATE rover_cv ${_replay_dec_libs} Threads::Threads)
+
     # slam-match: the station matcher over recordings, across recordings too (pi/slam/slam_match.cpp).
     add_executable(slam-match slam_match.cpp orb_describer.cpp ${_replay_dec_src})
     target_compile_definitions(slam-match PRIVATE ${_replay_dec_defs})

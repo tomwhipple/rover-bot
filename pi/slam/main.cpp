@@ -35,6 +35,7 @@
 #include "../rover_conf.hpp"
 #include "../vision/recording.hpp"
 #include "boot_clock.hpp"
+#include "corrector_setup.hpp"
 #include "frame_source.hpp"
 #include "keyframe_http.hpp"
 #include "map_dir.hpp"
@@ -124,6 +125,8 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   bool continue_map = false;  // go on with a saved map (--map-id names it, else the newest) instead of a new one
   bool map_id_given = false;
   bool corrections = false; // match each new station against the old ones and correct the map (live_correction.hpp; needs keyframes)
+  bool corrections_shadow = false;  // the same, applying nothing: corrections.csv says what it WOULD do (slam_corrections = shadow)
+  std::string corrections_setting = "auto", corrections_flag;  // slam_corrections / --corrections-mode, --corrections, --no-corrections
   std::string pose_fix = "off";   // --pose-fix off|shadow|on: the pose fixes of --corrections (corrector.hpp FixGateConfig; docs/2026-12-08-pose-corrections.md)
   std::string corrections_trace;  // a CSV of every station and every candidate pair with the matcher's and the gate's verdict ("" = none)
   int http_port = 8081;     // 0 = no HTTP
@@ -215,7 +218,10 @@ const char* const kUsage =
     "                      fix: a NEW map's origin is the home marker, the yellow triangle on the floor, and sharp finds that agree and pass the\n"
     "                      gate move the map frame when the rover stands; watch: the same, every find and every fix that WOULD be applied is\n"
     "                      recorded and nothing is applied; off: no detector. A saved map keeps what it was made with. The detector and fix\n"
-    "                      (docs/2026-12-09-home-fix.md) run only on a map whose origin is the marker, and not with --corrections\n"
+    "                      (docs/2026-12-09-home-fix.md) run only on a map whose origin is the marker; with the corrector the sighting is an\n"
+    "                      anchor of its pose graph and the frame moves once (docs/2026-12-10-landmark-matching-real.md)\n"
+    "  --corrections-mode MODE  off, shadow or on (default slam_corrections, auto: shadow on the real rover, off on the twin): shadow matches\n"
+    "                      and records what the correction WOULD be (corrections.csv) and applies nothing; --corrections is on, --no-corrections off\n"
     "  --no-save           save nothing (stations are still found and announced, no keyframes are kept)\n"
     "  --no-keep           no stations, no keyframes, no saved map\n"
     "  --no-keyframes      stations and the saved map, but no keyframes (no ORB, no HTTP)\n"
@@ -335,6 +341,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->body_front_mm = std::stoi(conf.at("slam_body_front_mm"));
   o->camera_view_hz = conf.at("slam_camera_view") == "off" ? 0 : std::stoi(conf.at("slam_camera_view_hz"));
   o->home_setting = conf.at("slam_home_marker");
+  o->corrections_setting = conf.at("slam_corrections");
   o->home_rate_dhz = std::stoi(conf.at("slam_home_rate_decihz"));
   o->home_finds = std::stoi(conf.at("slam_home_finds"));
   o->home_window_ms = std::stoi(conf.at("slam_home_window_ms"));
@@ -426,9 +433,13 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
     } else if (a == "--continue-map") {
       o->continue_map = true;
     } else if (a == "--corrections") {
-      o->corrections = true;
+      o->corrections_flag = "on";
     } else if (a == "--no-corrections") {
-      o->corrections = false;
+      o->corrections_flag = "off";
+    } else if (a == "--corrections-mode") {
+      const char* v = val();
+      if (v == nullptr || (std::string_view(v) != "off" && std::string_view(v) != "shadow" && std::string_view(v) != "on")) return false;
+      o->corrections_flag = v;
     } else if (a == "--no-save") {
       o->maps_dir.clear();
     } else if (a == "--no-keep") {
@@ -678,6 +689,14 @@ int main(int argc, char** argv) {
   }
   // The range sensor: the real rover has none (rover_conf.hpp range_sensor_is_none says which of the setting, the flag and the profile decided).
   o.range_none = rover_conf::range_sensor_is_none(o.range_setting, o.range_flag, conf.at("slam_odom_profile") == "twin", !o.sim_sensors.empty(), &o.range_why);
+  {  // The landmark corrector's mode (slam_corrections, --corrections-mode): on applies, shadow only records. The home fix stays on either way: its
+     // sighting is then an anchor of the corrector's graph (station_keeper.hpp on_home_anchor), and the frame moves once.
+    std::string why;
+    const std::string cm = rover_conf::corrections_mode(o.corrections_setting, o.corrections_flag, conf.at("slam_odom_profile") == "twin", !o.sim_sensors.empty(), &why);
+    o.corrections = cm != "off";
+    o.corrections_shadow = cm == "shadow";
+    std::fprintf(stderr, "roverslam: corrections: %s (%s)\n", cm.c_str(), why.c_str());
+  }
   // The time-of-flight sensor beside the camera (rover-bot#143): the camera stays the floor sensor, so it is "none" for everything but the stop.
   o.tof = rover_conf::range_sensor_is_tof(o.range_setting, o.range_flag, !o.sim_tof.empty());
   if (o.tof) o.range_none = true;
@@ -842,7 +861,7 @@ int main(int argc, char** argv) {
       }
     }
     // The revisit rule needs the pose fixes to be applied: a trip back to look at known keyframes is made only when a match can correct the pose.
-    if (o.pose_fix == "on" && o.corrections && parts.explore.config.revisit_tries == 0) parts.explore.config.revisit_tries = 2;
+    if (o.pose_fix == "on" && o.corrections && !o.corrections_shadow && parts.explore.config.revisit_tries == 0) parts.explore.config.revisit_tries = 2;
     // A station's sweep settles frontier cells within look_r_m of it: the sonar's sweep sees to the walls, the camera's confirms floor to 0.75 m
     // (FloorConfig::far_confirm_m), so a frontier farther than about 0.4 m from the station is still to be looked at from nearer.
     if (o.range_none) parts.explore.config.look_r_m = std::min(parts.explore.config.look_r_m, 0.4);
@@ -991,11 +1010,6 @@ int main(int argc, char** argv) {
   }
   o.home_fix = home_mode;  // off: no detector even on a home map; watch: judged and recorded, nothing applied; fix: applied when the rover stands
   parts.home.enabled = home_map && home_mode != "off";
-  if (parts.home.enabled && o.corrections) {
-    // A graph correction moves the map frame too (C), and the two moves are not yet combined (a station's row, the redraw): the home fix is off.
-    std::fputs("roverslam: home marker: --corrections is on, and the home fix and the graph's corrections do not yet share a frame: the home fix is OFF\n", stderr);
-    parts.home.enabled = false;
-  }
   {
     HomeServiceConfig& hc = parts.home.cfg;
     hc.camera = parts.core.camera;
@@ -1059,7 +1073,7 @@ int main(int argc, char** argv) {
   parts.keep.view.max_speed_mps = o.home_speed_mmps / 1000.0;
   parts.keep.view.max_turn_rad_s = static_cast<double>(o.home_turn_dps) * kPi / 180.0;
   parts.keep.station.pan_sign = parts.core.pan_sign;
-  parts.keep.station.lost_ok = o.pose_fix == "on" && o.corrections;  // a LOST pose still makes a station, which a match can find again
+  parts.keep.station.lost_ok = o.pose_fix == "on" && o.corrections && !o.corrections_shadow;  // a LOST pose still makes a station, which a match can find again
   parts.keep.station.no_range = o.range_none; // no sonar readings to count: the pan's sweep is the station's (station.hpp)
   if (o.range_none) parts.keep.station.sweep_span_deg = 80.0;  // the camera-as-range sweep is +-45 deg: 90 deg of pan, under the sonar's 100
 
@@ -1109,22 +1123,11 @@ int main(int argc, char** argv) {
   parts.keep.live.trace_path = o.corrections_trace;
   parts.keep.live.redraw = !o.range_none;  // the redraw is of the sonar's arcs: with none it would blank the camera's map (live_correction.hpp)
   parts.keep.live.corr.fix.enabled = o.pose_fix != "off";
-  parts.keep.live.corr.fix.act = o.pose_fix == "on";
+  parts.keep.live.corr.fix.act = o.pose_fix == "on" && !o.corrections_shadow;
+  parts.keep.live.apply = !o.corrections_shadow;  // shadow: the record only (live_correction.hpp)
   if (o.pose_fix != "off" && !o.corrections) std::fputs("roverslam: warning: --pose-fix needs --corrections: no fixes\n", stderr);
   if (o.corrections && !parts.keep.live.enabled) std::fputs("roverslam: warning: --corrections needs the keyframes (the maps' directory, the HTTP port, OpenCV and a JPEG decoder): no corrections\n", stderr);
-  {
-    StationMatchParams& mp = parts.keep.live.corr.match;
-    mp.cam.f = parts.core.camera.focal_px_full;
-    mp.cam_width = parts.core.camera.full_width;
-    mp.cam.tilt_rad = parts.core.camera.tilt_deg * kPi / 180.0;
-    mp.cam.roll_rad = parts.core.camera.roll_deg * kPi / 180.0;
-    mp.mounted = parts.core.camera.mounted;  // slam_cam_mount = pan: the rays come from the head's measured mount (docs/2026-12-07-match-real.md)
-    mp.mount = parts.core.camera.mount;
-    mp.sweep.head_ahead_m = parts.map.config.head_ahead_m;
-    mp.sweep.pan_lag_ns = parts.map.config.pan_lag_ns;
-    mp.sweep.pan_tau_ns = static_cast<std::int64_t>(o.pan_tau_ms) * 1000000LL;
-    parts.keep.live.corr.solve.head_ahead_m = parts.map.config.head_ahead_m;
-  }
+  corrector_config_from(parts.core, parts.map.config, o.pan_tau_ms, &parts.keep.live.corr);  // (corrector_setup.hpp: shared with slam-landmarks)
   // The camera's floor (--floor): rs-map's own colour decoder; off unless asked (docs/2026-12-06-floor-follower.md says why).
   GreyDecoder* floor_decoder = nullptr;
   const bool want_floor = o.floor || o.range_none;  // (no range sensor: the camera's floor is what stops the rover, whatever --floor says)
@@ -1227,6 +1230,8 @@ int main(int argc, char** argv) {
     writer.flush();
   }
   // One recording for each exploring run (slam_record_dir): the explore service tells this when a run begins and ends.
+  ExtrasList extras_list;                       // (before the recorder: it outlives it)
+  std::unique_ptr<LiveExtras> live_extras;
   std::unique_ptr<RunRecorder> run_recorder;
   if (per_run && slam.explore() != nullptr) {
     RunRecorderConfig rc;
@@ -1237,7 +1242,13 @@ int main(int argc, char** argv) {
     rc.base_meta = base_meta;
     run_recorder.reset(new RunRecorder(writer, rc));
     slam.set_run_recorder(run_recorder.get());  // (the explore service's observer; a hand drive's episode begins and ends the same recording)
-    if (slam.home() != nullptr) run_recorder->set_extras(slam.home());  // home.csv, home-fixes.csv and the home_* counters of each run
+    // home.csv, home-fixes.csv and the home_* counters of each run; corrections.csv and the corr_* counters (the corrector's record, shadow or on)
+    extras_list.add(slam.home());
+    if (o.corrections && slam.keeper() != nullptr) {
+      live_extras.reset(new LiveExtras(slam.keeper()));
+      extras_list.add(live_extras.get());
+    }
+    if (!extras_list.empty()) run_recorder->set_extras(&extras_list);
   }
 
   // The bus thread: opens the session, publishes the pose (the results rs-core queued for it, at most one
@@ -1649,6 +1660,7 @@ int main(int argc, char** argv) {
     if (o.corrections) {
       const LiveCorrector* lc = slam.keeper()->live();
       kv.emplace_back("corrections_on", lc != nullptr ? "1" : "0");
+      kv.emplace_back("corrections_mode", o.corrections_shadow ? "shadow" : "on");
       kv.emplace_back("corrections", num(k.corrections));
       kv.emplace_back("correction_redraw_failures", num(k.redraw_failures));
       kv.emplace_back("correction_announce_dropped", num(k.announce_dropped));

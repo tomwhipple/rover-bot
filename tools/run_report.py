@@ -516,6 +516,17 @@ class Report:
         rows = [r for r in read_csv(path) if r.get("kind") == "P" and r.get("ok") == "1"]
         stations = [r for r in read_csv(path) if r.get("kind") == "S"]
         self.p("  %d stations, %d accepted pair matches" % (len(stations), len(rows)))
+        ck = {k: v for k, v in self.run.items() if k.startswith("corr_") or k == "corrections_mode"}
+        if ck:  # the corrector's own record of this run (roverslam slam_corrections = shadow|on; corrections.csv beside odom.csv)
+            self.p("  corrector mode %s: %s candidates, %s accepted, %s refused, %s edges (%s rejected by the graph), %s changes of the correction; it %s have moved the map by %s m in all (largest step %s m)" % (
+                ck.get("corrections_mode", "?"), ck.get("corr_candidates", "?"), ck.get("corr_pairs_accepted", "?"), ck.get("corr_pairs_refused", "?"), ck.get("corr_edges_added", "?"),
+                ck.get("corr_edges_rejected_by_graph", "?"), ck.get("corr_c_changes", "?"), "would" if ck.get("corrections_mode") == "shadow" else "did",
+                ck.get("corr_would_move_total_m", "?"), ck.get("corr_would_move_max_m", "?")))
+            self.p("  home sightings as anchors: %s used, %s stale; matches outweighed by an anchor: %s; correction now (x y h): %s" % (
+                ck.get("corr_anchors_used", "0"), ck.get("corr_anchors_stale", "0"), ck.get("corr_anchor_matches_outweighed", "0"), ck.get("corr_c_now", "?")))
+        moves = [num(r, "would_move_m") for r in stations if r.get("would_move_m")]
+        if moves:
+            self.p("  stations the correction would have moved by more than 5 cm: %d of %d (largest %.2f m)" % (sum(1 for m in moves if m > 0.05), len(moves), max(moves)))
         applied = [r for r in rows if r.get("fix") == "1"]
         watched = [r for r in rows if r.get("fix") == "2"]
         refused: dict[str, int] = {}
@@ -821,7 +832,10 @@ def main(argv: list[str] | None = None) -> int:
     rep.decisions_section()
     rep.pivots()
     rep.stops()
-    rep.corrections(args.corrections or os.path.join(run_dir, "corr.csv"))
+    corr_default = os.path.join(run_dir, "corr.csv")
+    if not os.path.exists(corr_default):
+        corr_default = os.path.join(run_dir, "corrections.csv")  # the corrector's own record (shadow or on)
+    rep.corrections(args.corrections or corr_default)
     rep.gyro()
     rep.gains()
     camera_stop_frames(rep, run_dir)

@@ -236,8 +236,35 @@ class Keeper : public StationHandler {
     // carry the map frame's.
     LiveCorrector::Result cr;
     bool corrected = false;
+    const bool applies = live_ && live_->applying();  // false: SHADOW: the corrector's record says what it would do, and nothing here changes
     if (live_) {
-      cr = live_->add_station(st, std::move(feats));
+      // The home marker's sighting held for this stop (on_home_anchor): an anchor of the graph, unless it has gone stale. Where the corrector is
+      // shadow, the home fix has moved the frame itself, and this copy only lets the shadow graph say what it would have done with the same evidence.
+      HomeAnchor anchor;
+      const HomeAnchor* ap = nullptr;
+      if (have_anchor_) {
+        have_anchor_ = false;
+        if (st.t_stop_ns - pending_anchor_.t_ns > kAnchorMaxAgeNs) live_->note_anchor_stale();
+        else {
+          anchor = pending_anchor_;
+          if (!live_->applying()) {  // the worker shifted the frame itself: the anchor is that whole shift of the odometry frame
+            if (frame_shift_ != nullptr && frame_shift_->on) {
+              anchor.turn = frame_shift_->heading;
+              anchor.tx = frame_shift_->x;
+              anchor.ty = frame_shift_->y;
+              anchor.on_odom = true;
+              ap = &anchor;
+            }
+          } else {
+            ap = &anchor;
+          }
+        }
+      }
+      Pose2 hp{st.x, st.y, st.heading};
+      if (frame_shift_ != nullptr && frame_shift_->on) frame_shift_->apply(&hp.x, &hp.y, &hp.h, nullptr);
+      cr = live_->add_station(st, std::move(feats), ap, &hp);
+    }
+    if (applies) {
       const Pose2 mp = live_->corrector().map_pose_of(cr.node);
       row.x = mp.x;
       row.y = mp.y;
@@ -267,6 +294,9 @@ class Keeper : public StationHandler {
           std::fprintf(stderr, "roverslam: pose fix refused: station %u against station %u: %s\n", st.id, live_->station(static_cast<std::size_t>(p.i)).id,
                        p.fix_why[0] != '\0' ? p.fix_why : "other");
       }
+    } else if (live_ && cr.node > 0) {
+      std::fprintf(stderr, "roverslam: corrections (shadow) station %u: %d candidates, %d accepted, %d refused%s; the correction would move this station %.3f m (nothing applied)\n", st.id,
+                   cr.rep.candidates, cr.rep.matched, cr.rep.refused, cr.rep.anchored ? ", with the home sighting as an anchor" : "", cr.would_move_m);
     }
     // The home marker's shifts of the map frame (map_service.hpp MapObserver): a station made after a fix is where the grid, drawn in the shifted
     // frame, has it. (The stations before a fix keep the pose they were saved at, like the cells drawn then.)
@@ -284,7 +314,7 @@ class Keeper : public StationHandler {
       info_.stations.push_back(row);
       for (const KeyframeRow& k : kfs) info_.keyframes.push_back(k);
       next_station_ = std::max(next_station_, st.id + 1);
-      if (live_) {
+      if (applies) {
         bool redrawn = false;
         if (cr.redraw) {
           redrawn = live_->redraw(&mapper);
@@ -313,7 +343,7 @@ class Keeper : public StationHandler {
       }
       if (open_) commit(mapper, last_pose, have_last, false);
       queue_announcements(st, row, kfs, mapper.grid().revision());
-      if (live_ && (corrected || !cr.rep.moved.empty())) queue_correction(cr.rep, mapper.grid().revision());
+      if (applies && (corrected || !cr.rep.moved.empty())) queue_correction(cr.rep, mapper.grid().revision());
     }
     const std::int64_t dt = boot_ns() - t0;
     stats_.station_ns_sum += dt;
@@ -448,6 +478,24 @@ class Keeper : public StationHandler {
     }
   }
   const LiveCorrector* live() const { return live_.get(); }
+  LiveCorrector* live() { return live_.get(); }
+
+  // StationHandler: the home marker's agreed sighting (map_service.hpp). Kept for the next station as an anchor of the graph, the newest replacing an older
+  // one that has not met a station (the same evidence, a better fix). TRUE only where the graph is the one that moves the frame.
+  bool on_home_anchor(const FrameOrigin& shift, const MapObserver::ShiftDetail& d, std::int64_t t_ns) override {
+    if (!live_) return false;
+    HomeAnchor a;
+    a.turn = shift.heading;
+    a.tx = shift.x;
+    a.ty = shift.y;
+    a.heading = d.heading;
+    a.sd_m = d.sigma_m;
+    a.sd_h = d.sigma_turn;
+    a.t_ns = t_ns;
+    pending_anchor_ = a;
+    have_anchor_ = true;
+    return live_->applying();
+  }
 
   // StationHandler: the correction when it changed (read once by the map worker after on_station).
   bool take_correction(double* cx, double* cy, double* ch, bool* redrawn) override {
@@ -571,7 +619,7 @@ class Keeper : public StationHandler {
     mapper.grid().for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
       refs.push_back(MapStore::TileRef{tx, ty, mapper.grid().tile_revision(tx, ty), cells});
     });
-    if (live_) {  // the graph: its match edges and the correction (the stations' rows carry the poses and the odometry's)
+    if (live_ && live_->applying()) {  // the graph: its match edges and the correction (the stations' rows carry the poses and the odometry's)
       const Pose2 c = live_->correction();
       info_.has_correction = true;
       info_.corr_x = c.x;
@@ -662,6 +710,9 @@ class Keeper : public StationHandler {
   MapDir md_;
   RevisionInfo info_;
   std::unique_ptr<LiveCorrector> live_;
+  static constexpr std::int64_t kAnchorMaxAgeNs = 90000000000LL;  // a sighting waits at most this long for a station (the rover keeps driving: the odometry's drift since)
+  HomeAnchor pending_anchor_;
+  bool have_anchor_ = false;
   FixSlot* fix_slot_ = nullptr;
   const FrameOrigin* frame_shift_ = nullptr;
   double pend_c_[3] = {0, 0, 0};
@@ -676,6 +727,23 @@ class Keeper : public StationHandler {
   KeeperStats stats_;
   bool views_dirty_ = false;             // view keyframes are on disk that no committed revision lists yet
   std::int64_t last_view_commit_ns_ = 0;
+};
+
+// The corrector's run record as a RunExtras that asks the keeper for the corrector each time (the keeper drops it when a station cannot be kept).
+class LiveExtras : public RunExtras {
+ public:
+  explicit LiveExtras(Keeper* k) : keeper_(k) {}
+  std::vector<std::pair<std::string, std::string>> extras_begin(const std::string& dir) override {
+    LiveCorrector* l = keeper_ != nullptr ? keeper_->live() : nullptr;
+    return l != nullptr ? l->extras_begin(dir) : std::vector<std::pair<std::string, std::string>>();
+  }
+  std::vector<std::pair<std::string, std::string>> extras_end() override {
+    LiveCorrector* l = keeper_ != nullptr ? keeper_->live() : nullptr;
+    return l != nullptr ? l->extras_end() : std::vector<std::pair<std::string, std::string>>();
+  }
+
+ private:
+  Keeper* keeper_;
 };
 
 }  // namespace slam

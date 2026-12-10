@@ -291,6 +291,16 @@ makes a station (`StationConfig::lost_ok`) so a match can find it again. Every r
 in the status, the `fix_why` column of the corrections trace, `pose fix refused:` lines in the log). Evidence and limits:
 [2026-12-08-pose-corrections.md](2026-12-08-pose-corrections.md).
 
+*Status 2026-12-10 (#45, real baselines and real drift): the five home-map runs (75 m, the pose 0.13 to 1.76 m off the triangle) are the first real
+truth at real baselines. Of 780 station pairs the matcher accepted 50, all with views under 15 degrees apart; at 0.3 to 1.5 m 21 of 473 (none at
+0.7 to 1.5 m), 2 of them wrong, 76 % within 2 claimed sd: the issue's bar (30 accepted, none wrong, 90 %) is NOT met, and corrections are not applied.
+What stops it: stations a metre apart no longer look at the same floor (views over 15 degrees apart match 2 features), the carpet gives few features,
+and the near-planar and narrow-band rules refuse most of the rest. Run on the five recordings in order (corrector on, home fix unseen) the triangle
+came back from 0.55 / 0.98 / 1.55 / 1.76 m to 0.40 / 0.46 / 0.56 / 0.73 m (runs 2 to 5), 9 of the 10 judged corrections nearer. The corrector runs
+in SHADOW on the real rover by default (`slam_corrections = shadow`: `corrections.csv` and `corr_*` in `run.txt`, nothing applied), and the home fix
+stays on with it: an agreed sighting is an anchor (a prior) of the same pose graph on the station made next, so the frame moves once. Tools:
+`make slam-landmarks-truth`, `make slam-landmarks-triangle`. [2026-12-10-landmark-matching-real.md](2026-12-10-landmark-matching-real.md).*
+
 *Status 2026-12-07 (#45, real truth): the matcher judged on 136 real pairs from the printed board's truth (`slam-match-real`): masked, through
 the head's mount, 25 accepted, all headings within 3 deg, claimed sd too small (68 % within 2 sd) until the new 2 deg / 5 deg floor (100 %);
 the mount is needed (`slam_cam_mount = pan`, now used by the station matcher); the 60 degree span rule costs most real pairs but must stay.
@@ -324,7 +334,8 @@ point. The detector ([2026-12-09-home-marker.md](2026-12-09-home-marker.md)) run
 implied error is inside `min(2.0, 0.15 + 3 sd + 0.08 d)` m (sd the filter's, d the path since the last fix), are a fix: a
 rigid shift of the map frame, held until the rover stands and then applied like a station's correction, with the heading
 when three finds read the point and agree within 3 degrees. The map already drawn is not redrawn: it keeps the drift it
-was drawn with.
+was drawn with. The fix and the landmark corrector are not exclusive: with the corrector applying, the sighting is an anchor of its graph and
+the graph's solve moves the frame (never two jumps); with the corrector in shadow the fix moves the frame as above.
 
 ## Exploring
 

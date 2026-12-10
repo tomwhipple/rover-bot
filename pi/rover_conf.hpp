@@ -115,6 +115,11 @@ inline Conf defaults() {
           // code's default: `make deploy` never overwrites /etc/rover.conf, so nothing has to be edited there) is fix on the real rover and off on
           // the twin and on simulated sensors, whose world has no triangle. A saved map keeps what it was made with.
           {"slam_home_marker", "auto"},
+          // The landmark corrector (rover-bot#45, docs/2026-12-10-landmark-matching-real.md): "off", "shadow" (it runs on every station, writes
+          // corrections.csv and its counters to the run's record, and applies NOTHING), "on" (applied: the map's poses move) or "auto" (shadow on the real
+          // rover, off on the twin and on simulated sensors). With the home marker on, the sighting is an anchor of the same graph: the two never jump
+          // the frame separately. roverslam's --corrections (on), --no-corrections (off) and --corrections-mode override.
+          {"slam_corrections", "auto"},
           {"slam_home_rate_decihz", "30"},      // the detector's frames a second, in tenths: 30 = 3 a second (never more; fewer when it is slow or the pipeline is late)
           {"slam_home_finds", "4"},             // N: sharp finds that must agree for a fix
           {"slam_home_window_ms", "1500"},      // T: within this long
@@ -181,6 +186,29 @@ inline std::string home_marker_mode(const std::string& setting, const std::strin
   return "fix";
 }
 
+// The landmark corrector's mode, and why: "off", "shadow" or "on". `setting` is slam_corrections ("auto", "off", "shadow", "on"), `flag` what
+// --corrections-mode (or --corrections as "on", --no-corrections as "off") said ("" when not given): an explicit one wins. "auto" is shadow on the
+// real rover (the evidence of docs/2026-12-10-landmark-matching-real.md is not yet enough to APPLY corrections) and off on the twin and simulated sensors.
+inline std::string corrections_mode(const std::string& setting, const std::string& flag, bool twin_profile, bool sim_sensors, std::string* why) {
+  auto say = [&](const char* s) {
+    if (why != nullptr) *why = s;
+  };
+  if (!flag.empty()) {
+    say("the command line");
+    return flag;
+  }
+  if (setting == "off" || setting == "shadow" || setting == "on") {
+    say("slam_corrections");
+    return setting;
+  }
+  if (twin_profile || sim_sensors) {
+    say("the default on the twin and on simulated sensors: nothing to compare against, and the run is as it was");
+    return "off";
+  }
+  say("the default on the real rover: it matches and records what it would correct, and applies nothing");
+  return "shadow";
+}
+
 // Whether roverslam runs with no range sensor, and why (the start-up line says it). `setting` is slam_range_sensor ("sonar", "none" or "auto"),
 // `flag` what --range-sensor said ("" when it was not given): an explicit setting or flag always wins. "auto" follows the profile: the REAL rover
 // (slam_odom_profile = rover, real sensors) has had no range sensor since the Ping))) burned on 2026-12-07 (the owner's decision: the camera
@@ -227,7 +255,8 @@ inline bool is_signed_key(const std::string& key) {
 inline bool is_text_key(const std::string& key) {
   return key == "slam_stream_url" || key == "slam_imu_dev" || key == "slam_record_dir" || key == "slam_odom_profile" || key == "slam_maps_dir" ||
          key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount" || key == "slam_off_limits" ||
-         key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_camera_view" || key == "slam_home_marker" || key == "slam_explore_director" ||
+         key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_camera_view" || key == "slam_home_marker" || key == "slam_corrections" ||
+         key == "slam_explore_director" ||
          key == "slam_explore_rank";
 }
 
@@ -291,6 +320,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_camera_view") ok = val == "on" || val == "off";
     if (ok && key == "slam_camera_view_hz") ok = std::stoi(val) >= 1 && std::stoi(val) <= 10;
     if (ok && key == "slam_home_marker") ok = val == "off" || val == "watch" || val == "fix" || val == "auto";
+    if (ok && key == "slam_corrections") ok = val == "off" || val == "shadow" || val == "on" || val == "auto";
     if (ok && key == "slam_home_rate_decihz") ok = std::stoi(val) >= 1 && std::stoi(val) <= 100;
     if (ok && key == "slam_home_finds") ok = std::stoi(val) >= 2 && std::stoi(val) <= 40;
     if (ok && key == "slam_home_window_ms") ok = std::stoi(val) >= 300 && std::stoi(val) <= 5000;

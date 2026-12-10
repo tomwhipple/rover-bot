@@ -135,6 +135,12 @@ class MapObserver {
   }
   virtual void on_frame_shifted(const FrameOrigin& total) { (void)total; }  // `total` the filter's frame in the map's after the shift
   virtual void on_frame_changed() {}                                        // a correction changed C
+  // What the shift that on_pose just asked for is worth (the sighting's sigmas), for a handler that takes it as an anchor instead (StationHandler::on_home_anchor).
+  struct ShiftDetail {
+    double sigma_m = 0.1, sigma_turn = 0.05;
+    bool heading = false;
+  };
+  virtual ShiftDetail shift_detail() const { return ShiftDetail(); }
 };
 
 // Who is told a station is complete, on rs-map, with the mapper as it stands (the grid belongs to this thread, so a
@@ -175,6 +181,16 @@ class StationHandler {
     (void)cy;
     (void)ch;
     (void)redrawn;
+    return false;
+  }
+  // The home marker's fix has been agreed and the rover stands: the map frame should move by `shift` (a rigid transform in the map frame in force). A handler
+  // that corrects the map through a pose graph returns TRUE and keeps the sighting as an anchor on the station it is about to make: the graph's solve is then
+  // the only thing that moves the frame (never two competing jumps). FALSE (the default, and a shadow corrector, which applies nothing): the worker shifts the
+  // frame itself, as it always did. `t_ns`: the boot time of the pose the sighting was held at.
+  virtual bool on_home_anchor(const FrameOrigin& shift, const MapObserver::ShiftDetail& detail, std::int64_t t_ns) {
+    (void)shift;
+    (void)detail;
+    (void)t_ns;
     return false;
   }
 };
@@ -267,7 +283,17 @@ class MapWorker : private MapSink {
         if (p.valid) last_pose_ = p;
         if (view_ && p.valid) view_->on_pose(p);
         if (det_) det_->on_pose(q);
-        if (asked) apply_shift(ask);
+        if (asked) {
+          // With the graph correcting the map, the sighting goes to it as an anchor and the frame moves once, by the graph's solve at the next station.
+          // The observer is told the frame moved by what it asked (as it would have been) so that its bookkeeping and the filter's covariance go on as before.
+          if (handler_ != nullptr && handler_->on_home_anchor(ask, observer_->shift_detail(), p.t_ns)) {
+            ++anchors_;
+            const FrameOrigin base = total_frame();
+            observer_->on_frame_shifted(FrameOrigin::compose(ask, base));
+          } else {
+            apply_shift(ask);
+          }
+        }
       } else {
         if (observer_ != nullptr) observer_->on_state(e->t_ns, e->have_pan, static_cast<double>(e->pan_deg));
         mapper_.on_state(e->t_ns, e->have_pan, static_cast<double>(e->pan_deg), e->have_range, static_cast<double>(e->range_cm));
@@ -340,6 +366,7 @@ class MapWorker : private MapSink {
   void set_observer(MapObserver* o) { observer_ = o; }
   const FrameOrigin* frame_shift() const { return &shift_; }
   std::uint64_t shifts() const { return shifts_; }
+  std::uint64_t anchors() const { return anchors_; }  // home sightings handed to the graph instead of shifting the frame
   // A SharedFrame (live_correction.hpp) to keep up to date for the bus thread; the first value goes in at once.
   void set_frame_sink(void (*store)(void*, const FrameOrigin&, std::int64_t), void* ctx) {
     store_ = store;
@@ -473,7 +500,7 @@ class MapWorker : private MapSink {
   FrameOrigin shift_;                     // the observer's moves of the frame, composed (on after the first)
   MapObserver* observer_ = nullptr;
   bool corr_on_ = false, frame_changed_ = false, redraw_pending_ = false;
-  std::uint64_t corrections_ = 0, shifts_ = 0;
+  std::uint64_t corrections_ = 0, shifts_ = 0, anchors_ = 0;
   void (*store_)(void*, const FrameOrigin&, std::int64_t) = nullptr;
   void* store_ctx_ = nullptr;
   PoseIn last_odo_;
