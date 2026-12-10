@@ -824,7 +824,47 @@ void test_the_director() {
   }
 }
 
+// GO_HOME (rover-bot#149): the same refusals as EXPLORE, the command's box ignored and its limits applied, a run of "going home", and on a map that
+// holds no floor to drive over the end is "no known way home" (END_BLOCKED) with the status's home fields empty.
+void test_go_home() {
+  {
+    Rig r;
+    ready(r);
+    mw::LimitsIn l;
+    l.has_box = true;
+    l.box_min_x = -9;
+    l.box_min_y = -9;
+    l.box_max_x = 9;
+    l.box_max_y = 9;
+    l.time_limit_s = 120;
+    l.speed_cap_mps = 0.1f;
+    r.command(mw::kCmdGoHome, "", &l);
+    r.run(0.3);
+    check(r.st().reply_accepted && r.st().reply_kind == mw::kCmdGoHome && std::strncmp(r.st().reply_text, "going home", 10) == 0, "go home: accepted, 'going home'");
+    check(r.st().state == mw::kStateExploring && r.st().time_limit_s == 120 && r.st().speed_cap_mps == 0.1f, "go home: a run, with the command's time limit and speed cap");
+    check(r.st().box_max_x != 9, "go home: the command's box is ignored");
+    r.command(mw::kCmdGoHome);
+    r.run(0.1);
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefAlreadyExploring, "go home while a run is on is refused");
+    r.grant();
+    r.run(40.0);
+    check(r.st().state == mw::kStateEnded && r.st().end_reason == mw::kEndBlocked, "go home on an empty map: ended BLOCKED");
+    check(std::strstr(r.st().end_text, "no known way home") != nullptr, "go home: 'no known way home'");
+    check(r.st().home_phase[0] == '\0' && !r.st().home_seen && r.st().home_park_error_m == 0, "go home: no phase and no park at the end");
+    check(r.n.release == 1 && r.svc->quiescent(), "go home: control released");
+  }
+  {  // a holder: refused as an explore is
+    Rig r;
+    r.holder = "pad";
+    r.run(0.2, true);
+    r.command(mw::kCmdGoHome);
+    r.run(0.1);
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefControlHeld, "go home with control held: refused");
+  }
+}
+
 int main() {
+  test_go_home();
   test_the_director();
   test_the_observer_is_told();
   test_idle_and_heartbeat();

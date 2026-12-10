@@ -130,7 +130,18 @@ inline Conf defaults() {
           {"slam_director_first_wait_ms", "12000"},
           {"slam_offer_max", "12"},
           {"slam_gain_range_mm", "750"},
-          {"slam_gain_weight_permille", "1500"}};
+          {"slam_gain_weight_permille", "1500"},
+          // Go home (rover-bot#149, docs/2026-12-10-go-home.md). slam_explore_return_home: 1 = an exploring run that ends in order (time limit, distance limit,
+          // explored, give-up; never after stuck, hit, lost or a Stop) goes home before it reports its end (up to slam_home_return_s more seconds), and
+          // the run's record carries how far from the triangle it believes it parked. slam_home_stage_mm: the staging pose is this far from the
+          // triangle, facing its point (750 to 900); slam_home_near_mm: within this of where the map says the marker is, the rover stands once and looks;
+          // slam_home_search_pivots / slam_home_search_s: the search's bounds (pivots of 60 degrees after the head's sweep; seconds).
+          {"slam_explore_return_home", "0"},
+          {"slam_home_return_s", "180"},
+          {"slam_home_stage_mm", "850"},
+          {"slam_home_near_mm", "2000"},
+          {"slam_home_search_pivots", "6"},
+          {"slam_home_search_s", "90"}};
 }
 
 // The home marker's mode for a NEW map, and why (the start-up line says it): "off", "watch" or "fix". `setting` is slam_home_marker ("auto", "off",
@@ -273,6 +284,12 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_home_max_turn_dps") ok = std::stoi(val) >= 1 && std::stoi(val) <= 90;
     if (ok && key == "slam_explore_director") ok = val == "onboard" || val == "external";
     if (ok && key == "slam_explore_rank") ok = val == "nearest" || val == "gain";
+    if (ok && key == "slam_explore_return_home") ok = val == "0" || val == "1";
+    if (ok && key == "slam_home_return_s") ok = std::stoi(val) >= 30 && std::stoi(val) <= 1800;
+    if (ok && key == "slam_home_stage_mm") ok = std::stoi(val) >= 750 && std::stoi(val) <= 900;
+    if (ok && key == "slam_home_near_mm") ok = std::stoi(val) >= 1000 && std::stoi(val) <= 4000;
+    if (ok && key == "slam_home_search_pivots") ok = std::stoi(val) >= 0 && std::stoi(val) <= 12;
+    if (ok && key == "slam_home_search_s") ok = std::stoi(val) >= 10 && std::stoi(val) <= 600;
     if (ok && (key == "slam_director_wait_ms" || key == "slam_director_first_wait_ms")) ok = std::stoi(val) >= 1000 && std::stoi(val) <= 60000;
     if (ok && key == "slam_offer_max") ok = std::stoi(val) >= 1 && std::stoi(val) <= 24;
     if (ok && key == "slam_gain_range_mm") ok = std::stoi(val) >= 100 && std::stoi(val) <= 1500;

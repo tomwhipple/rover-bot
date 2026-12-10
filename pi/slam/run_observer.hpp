@@ -36,6 +36,13 @@ struct RunEnd {
   const char* rank = "nearest";
   std::uint64_t decisions = 0, decisions_asked = 0, choice_by[6] = {0, 0, 0, 0, 0, 0}, director_differed = 0;
   double wait_sum_s = 0, wait_max_s = 0;
+  // Going to a pose and going home (rover-bot#149): written to run.txt as home_run_* only when the run went to a place or home.
+  const char* mode = "explore";  // "explore", "goto" or "home" (a run with return_home is "explore" with home_runs 1)
+  bool went_home = false, home_seen = false, home_parked = false;
+  std::uint64_t goto_plans = 0, goto_legs = 0, goto_no_way = 0, home_approach_legs = 0, home_near_looks = 0, home_search_pivots = 0, home_sightings = 0,
+                home_sightings_dropped = 0, home_replans_after_fix = 0, home_final_legs = 0, home_feet_exempt = 0, home_stage_fallbacks = 0,
+                home_not_seen = 0, home_park_pivots = 0;
+  double home_approach_s = 0, home_search_s = 0, home_final_s = 0, home_park_err_m = 0, home_stage_bearing_deg = 0;
 };
 
 // What else keeps files in a run's directory and counters for its run.txt (the home marker: home_service.hpp), on the map thread like the run itself.
