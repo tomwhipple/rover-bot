@@ -991,6 +991,16 @@ inline std::vector<std::pair<std::string, std::string>> named_maps(const std::st
 // next start of roverslam continues that map as --continue-map --map-id ID would, and removes the file.
 constexpr const char* kStartLoadMarker = ".start-load";
 
+// How the newest start went, one line, for `make deploy` and `make deployed` to print: "continuing map X, pose verified (...)", "continuing map X,
+// pose NOT verified (...)", "NEW map: why", or "continuing map X: pose check pending". Rewritten when the start's check has an outcome.
+constexpr const char* kStartStatusFile = "start-status.txt";
+inline bool write_start_status(const std::string& root, const std::string& line) {
+  if (root.empty()) return false;
+  const std::string text = line + "\n";
+  std::string err;
+  return map_dir_detail::atomic_write(root + "/" + kStartStatusFile, text.data(), text.size(), &err);
+}
+
 // The floors (breakaway.hpp) of the newest saved map under `root` that has any: what a NEW map starts from (the floors belong to the rover and
 // the floors it lives on, not to one room; the explorer lets a floor that is too high sink by 0.02 at each start that moves at once). `from` (if
 // not null) gets that map's id. Reads only manifests, not tiles. False when no saved map has floors.

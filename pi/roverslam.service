@@ -22,6 +22,9 @@ User=robot
 ExecStart=/usr/local/bin/roverslam --require-bus --status 60
 Restart=on-failure
 RestartSec=2
+# Stopping (a deploy, a settings change, a stop of roverd that this is part of) is SIGTERM: roverslam ends its run, saves the map and the
+# view at rest beside it (a clean shutdown, a second or two) and exits 0. Past this it would be killed with the map as last saved.
+TimeoutStopSec=30
 # roverd and rovercam have the Pi's cores first (not measured: a precaution).
 Nice=5
 

@@ -31,7 +31,8 @@
 # Environment: PI_DIR (under ~), PREFIX, CONF; IN (where the programs arrived, under ~; default
 # $PI_DIR/deploy-in); ALLOW_DIRTY (0 or 1); OPENCV_PREFIX (default /opt/rover/opencv-5.1.0; the
 # Pi-built tree there is removed when present, see the end). For tests only: SUDO (default sudo; may be empty), UNIT_DIR, TIMESYNC_DIR,
-# DEPLOY_LDD (default ldd), DEPLOY_SETTLE (seconds to wait before checking the services, default 2).
+# DEPLOY_LDD (default ldd), DEPLOY_SETTLE (seconds to wait before checking the services, default 2), DEPLOY_MAP_WAIT (seconds to wait for
+# roverslam's line about the map it started with, default 35).
 set -eu
 cd "$HOME"
 
@@ -262,6 +263,21 @@ for s in roverd rovercam roverslam; do
 done
 echo "deploy: $("$PREFIX/bin/roverd" --version), description commit $desc"
 echo "deploy: $("$PREFIX/bin/roverslam" --version), running as a service, not recording"
+# The map (rover-bot#46): the restart above stopped roverslam with SIGTERM, which saves the map and the view at rest (a clean shutdown,
+# within the unit's TimeoutStopSec); the new roverslam continues it when its first frame at rest agrees with that view, else begins a new
+# map and says why. Its line is in $maps/start-status.txt; the check runs for up to 30 s after the start, so wait for its verdict.
+# Nothing here ever fails a deploy: the line is information.
+status="$maps/start-status.txt"
+waited=0
+while [ "$waited" -lt "${DEPLOY_MAP_WAIT:-35}" ] && { [ ! -r "$status" ] || grep -q "pose check is pending" "$status"; }; do
+  sleep 1
+  waited=$((waited + 1))
+done
+if [ -r "$status" ]; then
+  echo "deploy: map: $(head -n 1 "$status")"
+else
+  echo "deploy: map: roverslam has not said how it started (no $status)"
+fi
 # OpenCV: the programs link it statically from the cross-build (rover-bot#56), so the Pi-built tree
 # (33 MB, only the old on-Pi `make pi-bench` used it) is dead weight: remove it, only when it is there.
 # The guard requires the directory to be named opencv-5.1.0.

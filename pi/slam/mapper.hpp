@@ -428,6 +428,9 @@ class Mapper {
     return grid_.revision() + (surface_ ? surface_->revision() : 0) + (stuck_ ? stuck_->revision() : 0) + (off_ ? off_->revision() : 0);
   }
 
+  // State's pan angle at t_ns (the head's own: the caller subtracts the lag and applies the sign), from the States the mapper still holds.
+  bool pan_at_time(std::int64_t t_ns, double* deg) const { return pan_at(t_ns, deg); }
+
   // One State: its time on the boot clock, and the pan angle and the range it carried (either may be absent).
   void on_state(std::int64_t t_ns, bool have_pan, double pan_deg, bool have_range, double range_cm) {
     ++stats_.states;

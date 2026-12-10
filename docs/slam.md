@@ -475,6 +475,45 @@ sightings measured the pose against it: `HomeService::set_applied_sink`, nothing
 a person may drive the rover by hand after the map was continued (the filter tracks the pose through that) and then confirm. It is refused while a run is on, logged
 with who sent it, and changes nothing on a map that is already verified.
 
+*The start rule (rover-bot#46, 2026-12-10).* A restart no longer throws the map away. `slam_map_start` is `verified` by default:
+
+1. The newest saved map is the candidate, and only when its newest revision was saved at a clean shutdown (`clean 1`: a kill in mid-run or a
+   console save leaves no knowledge of where the rover stood). Every clean shutdown, and every save made while the rover stood still,
+   writes a **rest record** beside the revision: `rest.jpg` (the newest frame taken with the head steady) and `rest.txt` (the head's pan, the
+   pose and its variances, the time, the Pi's `boot_id`, and what roverd said: its State count `header.seq`, its clock's `synced`, its
+   `last_intent_seq`, State's rate).
+2. The map is continued **provisionally**, as `--continue-map` does (the pose as saved, poses flagged `MAP_UNVERIFIED`), and the first
+   frame taken at rest with the head within 20 degrees of the saved pan is compared with `rest.jpg` (`pi/slam/rest_check.hpp`).
+   Both are described with ORB (500 features); each match is two rays (`geom::ray_from_pixel`, the head's pan taken into account), and
+   if the rover has not moved, every ray of the second view is the first one turned by the same small rotation. The test is
+   the **consensus shift**: the rotation (azimuth and elevation) that most matches agree on, the share of matches within `tol` of it,
+   and its size. A person walking through the view or a change of light spoils some matches, not the consensus; a move of the rover
+   makes the matches disagree (parallax), and a turn shifts the consensus beyond the bound.
+3. *Normal bound*, when roverd's evidence says the motors were not driven (same `boot_id`, State's count `seq` consistent with the time
+   since the save at its rate, `last_intent_seq` unchanged, clock synchronised): at least 25 matches, 20 agreeing within 1.0 degree of the
+   consensus, 40 % of the matches, the consensus within 1.5 degrees of the saved view. *Tight bound*, when that evidence is missing (roverd
+   restarted, the Pi was power-cycled, the clock was not synchronised): 30 agreeing within 0.7 degree, 50 %, a shift of at most 0.8
+   degree. The frame alone then decides, so it must agree more closely.
+4. Agreed: one log line and `start-status.txt` say `continuing map X, pose verified (<the numbers>)`; the poses lose `MAP_UNVERIFIED`, Explore
+   and Go home are allowed. Differed (three tries on different frames), or no frame at rest within 30 s: a start under `verified` ends
+   roverslam (exit 75, as a new map does), saving nothing more into the map, and the next start is a NEW map with the reason and the numbers
+   in the log and `start-status.txt`: *"NEW map: the saved pose is not where the rover is (...); load it with --at-home if the rover is on
+   the marker"*. Never a continued guess.
+5. `slam_map_start = new` always starts a new map; `continue` is the old `--continue-map` (always continues, the check only ends
+   "unverified" when it agrees); `--new-map` and the console's New map stay.
+
+A `load NAME` gets the same check, but a load that fails the check is continued unverified (as before): the operator asked for the map. A
+map saved before the rest record existed has none and is continued unverified on a load, begins a new map under `verified`.
+
+`MAP_COMMAND_LOAD_MAP` with `at_home` (`maprun load NAME --at-home`, the Map tab's "at home" box): the operator says the rover was set on
+the home marker facing along its centre line. The pose is then the map's origin with `(0.05 m, 0.05 m, 5 degrees)` standard deviations (a
+hand placement), verified by that word, logged with who sent it. It applies only to a map begun on the home marker.
+
+`MapStatus.map_unverified` (30) tells the console, which shows **Confirm position** only then. `make deploy` stops roverslam with SIGTERM
+(clean: it saves the map and the rest record, well within `TimeoutStopSec=30`), starts it, waits for the check's verdict (up to 35 s) and
+ends with `deploy: map: continuing map X, pose verified (...)` or `deploy: map: NEW map: <why>`; `make deployed` prints the same line.
+The numbers on real frames and the rule's reasons: [2026-12-10-continue-map.md](2026-12-10-continue-map.md).
+
 ## On the bus
 
 Additive messages in robo-control's schema, none of them specific to this rover:

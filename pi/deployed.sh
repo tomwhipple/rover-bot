@@ -48,6 +48,12 @@ if [ "$(field roverslam_front_end)" = 1 ]; then
 else
   echo "roverslam: NO camera front end (built without OpenCV)"; bad=1
 fi
+status=${MAPS_DIR:-/var/lib/rover/maps}/start-status.txt
+if [ -r "$status" ]; then
+  echo "map: $(head -n 1 "$status")"
+else
+  echo "map: roverslam has not said how it started (no $status)"
+fi
 echo "image: $(field image)"
 echo "built: $(field built_at), toolchain $(field toolchain)"
 

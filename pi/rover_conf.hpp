@@ -83,7 +83,7 @@ inline Conf defaults() {
           {"slam_maps_dir", "/var/lib/rover/maps"},  // the saved maps (deploy makes it); an empty --maps-dir saves nothing
           {"slam_http_port", "8081"},        // the keyframes' JPEGs over HTTP (GET /keyframes/<id>.jpg); 0 = off
           {"slam_keyframe_host", ""},        // the host in each keyframe's URL; "" = <this machine's name>.local
-          {"slam_map_start", "new"},         // "new": every start is a new map; "continue": go on with the newest saved map (it asserts the rover was not moved)
+          {"slam_map_start", "verified"},    // "verified": go on with the newest cleanly saved map when the first frame at rest agrees with the saved one, else a new map; "new": every start is a new map; "continue": always go on with it (it asserts the rover was not moved)
           // roverslam's explorer: the rectangles the rover must not drive over (pi/slam/off_limits.hpp), fenced before a run. Metres in
           // the map frame, each "x0,y0,x1,y1", ";" between them (the command line's --off-limits overrides); "" = none.
           {"slam_off_limits", ""},
@@ -365,7 +365,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_imu_rest_mrads") ok = std::stoi(val) >= 0 && std::stoi(val) <= 100;
     if (ok && key == "slam_imu_rest_quiet_ms") ok = std::stoi(val) >= 300 && std::stoi(val) <= 10000;
     if (ok && key == "slam_http_port") ok = std::stoi(val) <= 65535;
-    if (ok && key == "slam_map_start") ok = val == "new" || val == "continue";
+    if (ok && key == "slam_map_start") ok = val == "new" || val == "continue" || val == "verified";
     if (ok && key == "slam_maps_dir") ok = val[0] == '/';
     if (ok && key == "slam_record_keep_mb") ok = std::stoi(val) >= 1;
     if (ok && key == "stream_fps") ok = val != "0";

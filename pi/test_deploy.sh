@@ -100,7 +100,7 @@ manifest() {
 deploy() {
   rc=0
   env HOME="$home" PATH="$t/bin:$PATH" PI_DIR=rover-cam PREFIX="$t/prefix" CONF="$t/rover.conf" \
-    UNIT_DIR="$t/units" TIMESYNC_DIR="$t/ts" MAPS_DIR="$t/var/lib/rover/maps" RECORDINGS_DIR="$t/var/lib/rover/recordings" SUDO=sudo DEPLOY_LDD="$t/bin/fake-ldd" DEPLOY_SETTLE=0 \
+    UNIT_DIR="$t/units" TIMESYNC_DIR="$t/ts" MAPS_DIR="$t/var/lib/rover/maps" RECORDINGS_DIR="$t/var/lib/rover/recordings" SUDO=sudo DEPLOY_LDD="$t/bin/fake-ldd" DEPLOY_SETTLE=0 DEPLOY_MAP_WAIT=0 \
     OPENCV_PREFIX="$t/no-opencv" "$@" sh "$repo/pi/deploy.sh" < /dev/null > "$t/out" 2>&1 || rc=$?
 }
 reset_logs() { : > "$t/systemctl.log"; : > "$t/sudo.log"; : > "$t/board.log"; }
@@ -123,6 +123,7 @@ cmp -s "$pi/pi/rover.conf" "$t/prefix/share/rover/rover.conf.shipped" || fail "f
 [ -d "$t/var/lib/rover/maps" ] || fail "first deploy: the saved-maps directory was not made"
 grep -Fqx "robot:robot $t/var/lib/rover/maps" "$t/chown.log" || fail "first deploy: the saved-maps directory is not given to robot"
 printf 'x' > "$t/var/lib/rover/maps/keep"
+has "deploy: map: roverslam has not said how it started" "first deploy: no start line from roverslam: said so, did not fail"
 # the run recordings' directory: the same, so a rover that boots records every exploring run with no step by hand
 [ -d "$t/var/lib/rover/recordings" ] || fail "first deploy: the recordings directory was not made"
 grep -Fqx "robot:robot $t/var/lib/rover/recordings" "$t/chown.log" || fail "first deploy: the recordings directory is not given to robot"
@@ -361,9 +362,17 @@ cmdword='(^|[;&|`(]|then|do|else)[[:space:]]*(sudo[[:space:]]+)?(g\+\+|c\+\+|gcc
 mkprog rover v1; mkprog rovercam v1; mkprog imu_dump v1; mkprog tof_dump v1; mkprog roverd v1; mkprog roverslam v1; manifest
 deploy
 expect_rc 0 "deploy for deployed.sh"
-status() { rc=0; env PREFIX="$t/prefix" CONF="$t/rover.conf" sh pi/deployed.sh > "$t/out" 2>&1 || rc=$?; }
+status() { rc=0; env PREFIX="$t/prefix" CONF="$t/rover.conf" MAPS_DIR="$t/var/lib/rover/maps" sh pi/deployed.sh > "$t/out" 2>&1 || rc=$?; }
 status
 expect_rc 0 "deployed"
+has "map: roverslam has not said how it started" "deployed: no start line yet"
+printf 'continuing map map-x, pose verified (test)\n' > "$t/var/lib/rover/maps/start-status.txt"
+status
+has "map: continuing map map-x, pose verified (test)" "deployed says how the mapper started"
+deploy
+has "deploy: map: continuing map map-x, pose verified (test)" "deploy ends with how the mapper started"
+rm -f "$t/var/lib/rover/maps/start-status.txt"
+status
 for p in rover rovercam imu_dump tof_dump roverd roverslam; do has "$p: commit 1111111 (clean)" "deployed names the commit of $p"; done
 has "installed file matches the manifest" "deployed"
 has "image: rover-cross:test sha256:feedface" "deployed names the image"

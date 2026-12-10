@@ -233,6 +233,37 @@ def test_cpp_reads_a_go_home_command():
         assert f(r[9]) == pytest.approx(c.limits.time_limit_s) and f(r[10]) == pytest.approx(c.limits.speed_cap_mps)
 
 
+HAS_AT_HOME = hasattr(pb, "MapStatus") and "map_unverified" in pb.MapStatus.DESCRIPTOR.fields_by_name
+needs_at_home = pytest.mark.skipif(not HAS_AT_HOME, reason="robo-control without MapStatus.map_unverified and MapCommand.at_home "
+                                   "(robo-control's rover-bot#46 pull request for the confirm-position button)")
+
+
+@needs_at_home
+def test_the_status_carries_map_unverified():
+    """MapStatus.map_unverified (30): the C++ bytes are the library's, set and not."""
+    out = subprocess.run([str(BIN), "--emit-unverified"], check=True, capture_output=True, text=True, timeout=60).stdout
+    rows = [line.split() for line in out.splitlines() if line.startswith("su ")]
+    assert len(rows) == 2
+    for _, flag, hexb in rows:
+        got = pb.MapStatus()
+        got.ParseFromString(bytes.fromhex(hexb))
+        assert got.map_unverified == bool(int(flag))
+        want = pb.MapStatus(header=got.header, map_id=got.map_id, map_unverified=bool(int(flag)))
+        want.limits.SetInParent()
+        assert bytes.fromhex(hexb) == want.SerializeToString(deterministic=True)
+
+
+@needs_at_home
+def test_cpp_reads_a_load_at_home():
+    """MapCommand.at_home (8) on LOAD_MAP: read as the library wrote it, and false when it is not set."""
+    cmds = [pb.MapCommand(requester="tom@desk console", request_id=51, kind=pb.MAP_COMMAND_LOAD_MAP, name="hall", at_home=True),
+            pb.MapCommand(requester="tom@desk console", request_id=52, kind=pb.MAP_COMMAND_LOAD_MAP, name="hall")]
+    inp = "".join(c.SerializeToString().hex() + "\n" for c in cmds)
+    out = subprocess.run([str(BIN), "--decode-at-home"], input=inp, check=True, capture_output=True, text=True, timeout=60).stdout
+    rows = [line.split(None, 4) for line in out.splitlines() if line.strip()]
+    assert [r[:4] for r in rows] == [["ah", "1", str(pb.MAP_COMMAND_LOAD_MAP), "1"], ["ah", "1", str(pb.MAP_COMMAND_LOAD_MAP), "0"]]
+
+
 @needs_go_home
 def test_the_status_carries_the_go_home_fields():
     """MapStatus.home_phase (27), home_park_error_m (28), home_seen (29): the C++ bytes are the library's."""

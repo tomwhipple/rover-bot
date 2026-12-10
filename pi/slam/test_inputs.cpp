@@ -112,6 +112,25 @@ void test_decode() {
   check(decode_state(u8(idle), idle.size(), &st) && st.have_pan && st.pan_applied_deg == 0.0f && st.have_wheels, "a State of zeros (fields left out by proto3) decodes");
   check(!st.have_range, "a range marked invalid is not a range");
 
+  {  // roverd's evidence for the start-up check (rover-bot#46): Header.source_time_ns (1), synced (2), seq (3) and State.last_intent_seq (10)
+    std::string header, s;
+    tag(&header, 1, 0);
+    varint(&header, 1765400000123456789ULL);
+    tag(&header, 2, 0);
+    varint(&header, 1);
+    tag(&header, 3, 0);
+    varint(&header, 987654);
+    put_bytes(&s, 1, header);
+    tag(&s, 10, 0);
+    varint(&s, 4242);
+    BusState e;
+    check(decode_state(u8(s), s.size(), &e) && e.have_header && e.synced && e.seq == 987654 && e.source_time_ns == 1765400000123456789LL && e.last_intent_seq == 4242,
+          "State's header (time, synced, seq) and last_intent_seq decode");
+    const std::string none;
+    BusState f;
+    check(decode_state(u8(none), none.size(), &f) && !f.have_header && !f.synced && f.seq == 0 && f.last_intent_seq == 0, "no header: nothing claimed");
+  }
+
   check(!decode_state(u8(a), a.size() - 3, &st), "a truncated State is refused");
   std::string junk(40, '\xff');
   check(!decode_state(u8(junk), junk.size(), &st), "bytes that are no message are refused");
