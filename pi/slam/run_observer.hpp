@@ -56,6 +56,34 @@ class RunExtras {
   virtual std::vector<std::pair<std::string, std::string>> extras_end() = 0;
 };
 
+// Several extras as one (the home marker's and the corrector's shadow record): begun and ended together, their lines in the order added. Not owned.
+class ExtrasList : public RunExtras {
+ public:
+  void add(RunExtras* e) {
+    if (e != nullptr) list_.push_back(e);
+  }
+  bool empty() const { return list_.empty(); }
+  std::vector<std::pair<std::string, std::string>> extras_begin(const std::string& dir) override {
+    std::vector<std::pair<std::string, std::string>> kv;
+    for (RunExtras* e : list_) {
+      auto k = e->extras_begin(dir);
+      kv.insert(kv.end(), k.begin(), k.end());
+    }
+    return kv;
+  }
+  std::vector<std::pair<std::string, std::string>> extras_end() override {
+    std::vector<std::pair<std::string, std::string>> kv;
+    for (RunExtras* e : list_) {
+      auto k = e->extras_end();
+      kv.insert(kv.end(), k.begin(), k.end());
+    }
+    return kv;
+  }
+
+ private:
+  std::vector<RunExtras*> list_;
+};
+
 class RunObserver {
  public:
   virtual ~RunObserver() = default;

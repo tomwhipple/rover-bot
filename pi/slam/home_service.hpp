@@ -172,6 +172,14 @@ class HomeService : public MapObserver, public HomePicture, public RunExtras {
 
   void on_frame_changed() override { fixer_.frame_changed(); }
 
+  ShiftDetail shift_detail() const override {
+    ShiftDetail d;
+    d.sigma_m = asked_row_.sigma_m;
+    d.sigma_turn = asked_row_.sigma_turn;
+    d.heading = asked_row_.heading;
+    return d;
+  }
+
   // Go home (rover-bot#149): told, on rs-map, each time the finds agree on where the triangle is (before the fix's gate).
   void set_sighting_sink(std::function<void(const HomeSighting&)> sink) { fixer_.set_sighting_sink(std::move(sink)); }
 

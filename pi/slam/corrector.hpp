@@ -56,8 +56,24 @@ struct FixGateConfig {
   double nis_gate = 11.8;         // the place against the odometry's idea of it, chi-square (2 dof) at 99.7 %
 };
 
+// The home marker's sighting as a statement about the station made at the stop where it was held (home_fix.hpp): the rigid transform T of the map
+// frame that puts the rover where the triangle says (T(pose) = implied pose, the triangle at (0, 0), its point along +x), and how well. The new
+// station's graph pose is where the graph has it BEFORE the solve; T of that is where the sighting says it is: a Prior on the node
+// (pose_graph.hpp), so that the graph's correction and the home fix are ONE move of the frame, never two (docs/2026-12-10-landmark-matching-real.md).
+struct HomeAnchor {
+  double turn = 0, tx = 0, ty = 0;   // T(p) = R(turn) p + (tx, ty)
+  bool heading = false;              // the sighting read the triangle's point: T's turn is a measurement
+  double sd_m = 0.1;                 // of the implied place
+  double sd_h = 0.05;                // of the implied heading, rad (used when `heading`)
+  bool on_odom = false;              // T is of the odometry frame itself (a SHADOW corrector, whose own correction was never applied), not of the corrected one
+  std::int64_t t_ns = 0;             // when the sighting was held (the keeper drops a stale one)
+  std::uint32_t tag = 0;
+};
+
 struct CorrectorConfig {
   StationMatchParams match;
+  double anchor_min_sd_m = 0.05;    // the least a sighting is believed to, whatever its finds' scatter (the truth from the real triangle is good to 0.05 to 0.15)
+  double anchor_min_sd_rad = 0.035;
   graph::SolveOptions solve;
   bool screen = true;              // false (tests with a stand-in matcher): every station in reach is a candidate
   double sigma_inflate = 1.5;      // multiplies a match's heading and direction sd
@@ -119,6 +135,12 @@ struct CorrectionReport {
   int fix_pair = -1;             // its index in `pairs`
   std::vector<int> moved;        // stations whose map pose changed by more than moved_m / moved_rad
   bool correction_changed = false;  // C changed: the pose message says "corrected" for a while
+  // The home marker's anchor (add_station's `anchor`): put on this station's node (anchored), how far the graph's solve left the node from it (anchor_chi, in sd),
+  // how far the sighting asked the node to move (anchor_move_m), and the new match edges the solve rejected or outweighed (their weight under 0.3: the anchor held).
+  bool anchored = false;
+  double anchor_chi = 0, anchor_move_m = 0;
+  int new_edges_rejected = 0;
+  bool anchor_ignored = false;   // an anchor came with the first station: the map's frame is that station's, it holds nothing
 };
 
 class Corrector {
@@ -150,7 +172,7 @@ class Corrector {
 
   // A station is complete. odom: its pose in the odometry frame; leg_cov: the covariance (x, y, heading, row-major) of the odometry
   // leg from the station before it, in that station's frame (ignored for the first). Returns what happened.
-  CorrectionReport add_station(StationRec rec, const Pose2& odom, const double* leg_cov) {
+  CorrectionReport add_station(StationRec rec, const Pose2& odom, const double* leg_cov, const HomeAnchor* anchor = nullptr) {
     CorrectionReport rep;
     const int j = static_cast<int>(entries_.size());
     rep.node = j;
@@ -168,7 +190,27 @@ class Corrector {
     e.odom = odom;
     entries_.push_back(std::move(e));
     graph_.add_node(guess.x, guess.y, guess.h, entries_.back().rec.id);
-    if (j == 0) return rep;
+    if (j == 0) {
+      rep.anchor_ignored = anchor != nullptr;
+      return rep;
+    }
+    int anchor_prior = -1;
+    if (anchor != nullptr) {  // the sighting: where T puts this station, from where the graph has it now
+      const double c = std::cos(anchor->turn), s = std::sin(anchor->turn);
+      graph::Prior p;
+      p.node = j;
+      const Pose2 base = anchor->on_odom ? odom : guess;
+      p.x = c * base.x - s * base.y + anchor->tx;
+      p.y = s * base.x + c * base.y + anchor->ty;
+      p.h = geom::wrap(base.h + anchor->turn);
+      p.sd_m = std::max(anchor->sd_m, cfg_.anchor_min_sd_m);
+      p.has_h = anchor->heading;
+      p.sd_h = std::max(anchor->sd_h, cfg_.anchor_min_sd_rad);
+      p.tag = anchor->tag;
+      anchor_prior = graph_.add_prior(p);
+      rep.anchored = true;
+      rep.anchor_move_m = std::hypot(p.x - guess.x, p.y - guess.y);  // (from where the graph has it: for a shadow, from where C would have it)
+    }
 
     const Pose2 leg = between(entries_[static_cast<std::size_t>(j - 1)].odom, odom);
     double cov[9];
@@ -317,7 +359,7 @@ class Corrector {
                                 static_cast<std::uint32_t>(a.i) << 16 | static_cast<std::uint32_t>(j), a.fix ? cfg_.fix.near_sd_m : 0.0);
       ++rep.edges_added;
     }
-    if (rep.edges_added == 0) {
+    if (rep.edges_added == 0 && !rep.anchored) {
       // no match: the new station sits where the odometry put it (the node's guess); the correction is unchanged
       return rep;
     }
@@ -330,6 +372,9 @@ class Corrector {
       graph_.nodes() = before;
       return rep;
     }
+    for (const Acc& a : acc)
+      if (a.edge >= 0 && graph_.edges()[static_cast<std::size_t>(a.edge)].rejected) ++rep.new_edges_rejected;
+    if (anchor_prior >= 0) rep.anchor_chi = graph_.prior_chi(anchor_prior);
     for (std::size_t k = 0; k < before.size(); ++k) {
       const graph::Node& a = before[k];
       const graph::Node& b = graph_.nodes()[k];

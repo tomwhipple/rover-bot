@@ -29,6 +29,7 @@
 #include "frame_origin.hpp"
 #include "map_dir.hpp"
 #include "mapper.hpp"
+#include "run_observer.hpp"
 #include "shared_frame.hpp"
 
 namespace rover {
@@ -45,24 +46,72 @@ struct LiveCorrectionConfig {
   bool redraw = true;
   // A CSV of every station and every candidate pair with what the matcher and the gate said (docs/2026-12-08-pose-corrections.md, "the trace"); "" = none.
   std::string trace_path;
+  // false (SHADOW, rover-bot#45): the corrector runs on every station, finds its matches and says in its record what the correction WOULD be; the caller
+  // applies nothing (no frame change, no redraw, no filter fix, no rows moved). The keeper reads this flag.
+  bool apply = true;
 };
 
+constexpr const char* kTraceHeader =
+    "kind,station,other,t_ns,t_other_ns,x,y,h,cov_x,cov_y,cov_h,rel_x,rel_y,rel_h,ok,why,delta,sd_delta,alpha,sd_alpha,translation,heading_only,"
+    "rotation_only,inliers,matches,cells,second,kf_pairs,az_span,rot_fraction,sweep_conclusive,sweep_veto,fix,fix_why,head_dev,nis,"
+    "t_stop_ns,c_x,c_y,c_h,would_move_m,anchored,anchor_chi,new_rejected,home_x,home_y,home_h\n";
 
-class LiveCorrector {
+
+class LiveCorrector : public RunExtras {
  public:
   LiveCorrector(const LiveCorrectionConfig& cfg, const MapConfig& map_cfg) : cfg_(cfg), map_cfg_(map_cfg), corr_(cfg.corr) {
     map_cfg_.floor.enabled = false;  // the redraw is of the sonar's sweeps
     if (!cfg_.trace_path.empty()) {
       trace_ = std::fopen(cfg_.trace_path.c_str(), "w");
-      if (trace_ != nullptr)
-        std::fputs("kind,station,other,t_ns,t_other_ns,x,y,h,cov_x,cov_y,cov_h,rel_x,rel_y,rel_h,ok,why,delta,sd_delta,alpha,sd_alpha,translation,heading_only,"
-                   "rotation_only,inliers,matches,cells,second,kf_pairs,az_span,rot_fraction,sweep_conclusive,sweep_veto,fix,fix_why,head_dev,nis\n",
-                   trace_);
+      if (trace_ != nullptr) std::fputs(kTraceHeader, trace_);
     }
   }
-  ~LiveCorrector() {
+  ~LiveCorrector() override {
     if (trace_ != nullptr) std::fclose(trace_);
+    if (run_f_ != nullptr) std::fclose(run_f_);
   }
+
+  // ---- RunExtras (rs-map, with the run): the run's own record, corrections.csv beside odom.csv, and the counters for run.txt ----
+  std::vector<std::pair<std::string, std::string>> extras_begin(const std::string& dir) override {
+    if (run_f_ != nullptr) std::fclose(run_f_);
+    run_f_ = nullptr;
+    run_start_ = stats_;
+    if (!dir.empty()) {
+      run_f_ = std::fopen((dir + "/corrections.csv").c_str(), "w");
+      if (run_f_ != nullptr) std::fputs(kTraceHeader, run_f_);
+    }
+    return {{"corrections_mode", cfg_.apply ? "on" : "shadow"}};
+  }
+  std::vector<std::pair<std::string, std::string>> extras_end() override {
+    if (run_f_ != nullptr) std::fclose(run_f_);
+    run_f_ = nullptr;
+    const auto n = [](std::uint64_t v) { return std::to_string(v); };
+    const auto f = [](double v) {
+      char b[40];
+      std::snprintf(b, sizeof b, "%.3f", v);
+      return std::string(b);
+    };
+    const Stats& s = stats_;
+    const Stats& z = run_start_;
+    std::vector<std::pair<std::string, std::string>> kv;
+    kv.emplace_back("corr_stations", n(s.stations - z.stations));
+    kv.emplace_back("corr_candidates", n(s.candidates - z.candidates));
+    kv.emplace_back("corr_pairs_accepted", n(s.matched - z.matched));
+    kv.emplace_back("corr_pairs_refused", n(s.pair_refused - z.pair_refused));
+    kv.emplace_back("corr_pairs_repeated_structure", n(s.agree_refused - z.agree_refused));
+    kv.emplace_back("corr_edges_added", n(s.edges - z.edges));
+    kv.emplace_back("corr_edges_rejected_by_graph", n(s.rejected - z.rejected));
+    kv.emplace_back("corr_solves", n(s.solves - z.solves));
+    kv.emplace_back("corr_c_changes", n(s.c_changes - z.c_changes));
+    kv.emplace_back("corr_would_move_total_m", f(s.would_move_sum_m - z.would_move_sum_m));
+    kv.emplace_back("corr_would_move_max_m", f(s.would_move_max_m));
+    kv.emplace_back("corr_anchors_used", n(s.anchors_used - z.anchors_used));
+    kv.emplace_back("corr_anchors_stale", n(s.anchors_stale - z.anchors_stale));
+    kv.emplace_back("corr_anchor_matches_outweighed", n(s.anchor_outweighed - z.anchor_outweighed));
+    kv.emplace_back("corr_c_now", f(corr_.correction().x) + " " + f(corr_.correction().y) + " " + f(corr_.correction().h));
+    return kv;
+  }
+  bool applying() const { return cfg_.apply; }
   LiveCorrector(const LiveCorrector&) = delete;
   LiveCorrector& operator=(const LiveCorrector&) = delete;
 
@@ -70,10 +119,16 @@ class LiveCorrector {
     CorrectionReport rep;
     bool redraw = false;  // some station moved by enough that the grid has to be redrawn
     int node = -1;
+    double would_move_m = 0;  // how far this station's map pose moved by the correction this station made (0 when C did not change)
   };
 
+  // A sighting held past the keeper's patience is not used: counted.
+  void note_anchor_stale() { ++stats_.anchors_stale; }
+
   // `st` as the detector made it (odometry frame), its keyframes' features (may be none: the station is a node of the chain and nothing more).
-  Result add_station(const Station& st, std::vector<KeyframeFeat>&& kfs) {
+  // `anchor`: the home marker's sighting held for this station (corrector.hpp HomeAnchor), or null. `home_pose`: the station's pose with the home
+  // fix's frame shift on it (the map frame the rover shows when the shift is what moves it), for the record only.
+  Result add_station(const Station& st, std::vector<KeyframeFeat>&& kfs, const HomeAnchor* anchor = nullptr, const Pose2* home_pose = nullptr) {
     StationRec rec;
     rec.id = st.id;
     rec.x = st.x;
@@ -86,10 +141,26 @@ class LiveCorrector {
     double leg[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     if (have_prev_) leg_cov_between(prev_, st, leg);
     Result r;
-    r.rep = corr_.add_station(std::move(rec), Pose2{st.x, st.y, st.heading}, have_prev_ ? leg : nullptr);
+    const Pose2 c_before = corr_.correction();
+    r.rep = corr_.add_station(std::move(rec), Pose2{st.x, st.y, st.heading}, have_prev_ ? leg : nullptr, anchor);
     r.node = r.rep.node;
     stations_.emplace_back(new Station(st));
-    if (trace_ != nullptr) write_trace(st, r);
+    {  // how far the correction would move this station's pose (the one number a shadow run is for), and the anchor's account
+      const Pose2 now = corr_.correction();
+      const Pose2 a = compose(c_before, Pose2{st.x, st.y, st.heading}), b = compose(now, Pose2{st.x, st.y, st.heading});
+      r.would_move_m = std::hypot(a.x - b.x, a.y - b.y);
+      if (r.would_move_m > 1e-4 || std::fabs(geom::wrap(a.h - b.h)) > 1e-5) ++stats_.c_changes;
+      stats_.would_move_sum_m += r.would_move_m;
+      stats_.would_move_max_m = std::max(stats_.would_move_max_m, r.would_move_m);
+      if (r.rep.anchored) {
+        ++stats_.anchors_used;
+        stats_.anchor_outweighed += static_cast<std::uint64_t>(r.rep.new_edges_rejected);
+      }
+    }
+    if (trace_ != nullptr || run_f_ != nullptr) {
+      write_trace(trace_, st, r, home_pose);
+      write_trace(run_f_, st, r, home_pose);
+    }
     prev_ = st;
     have_prev_ = true;
     r.redraw = cfg_.redraw && r.rep.solved &&!r.rep.moved.empty() && (r.rep.max_move_m >= cfg_.redraw_move_m || r.rep.max_turn_rad >= cfg_.redraw_turn_rad);
@@ -160,6 +231,7 @@ class LiveCorrector {
 
   const LiveCorrectionConfig& config() const { return cfg_; }
   const Corrector& corrector() const { return corr_; }
+  void set_matcher(Corrector::MatchFn m) { corr_.set_matcher(std::move(m)); }  // (host tests: a matcher that knows the truth)
   Pose2 correction() const { return corr_.correction(); }
   std::size_t size() const { return corr_.size(); }
   const Station& station(std::size_t i) const { return *stations_[i]; }
@@ -169,6 +241,10 @@ class LiveCorrector {
     // The fix gate (corrector.hpp FixGateConfig): accepted pairs that reached it, those that passed, the fixes posted to the filter, and the reasons
     // the others were refused (a static string each, counted: the trace and the run report say them).
     std::uint64_t fix_offered = 0, fix_passed = 0, fix_posted = 0;
+    // The home marker's anchors and the shadow record: stations that changed C, how far C would move the stations (sum, max), anchors used and stale, and
+    // the match edges that an anchor's solve rejected or outweighed.
+    std::uint64_t c_changes = 0, anchors_used = 0, anchors_stale = 0, anchor_outweighed = 0;
+    double would_move_sum_m = 0, would_move_max_m = 0;
     static constexpr int kReasons = 12;
     const char* reason[kReasons] = {};
     std::uint64_t reason_n[kReasons] = {};
@@ -228,18 +304,23 @@ class LiveCorrector {
   }
 
  private:
-  void write_trace(const Station& st, const Result& r) {
-    const Pose2 mp = corr_.map_pose_of(r.node);
-    std::fprintf(trace_, "S,%u,,%lld,,%.5f,%.5f,%.5f,%.6g,%.6g,%.6g,%.5f,%.5f,%.5f,,,,,,,,,,,,,,,,,,,,,,\n", st.id, static_cast<long long>(st.t_end_ns), st.x, st.y,
+  void write_trace(std::FILE* out, const Station& st, const Result& r, const Pose2* home_pose) {
+    if (out == nullptr) return;
+    const Pose2 mp = corr_.map_pose_of(r.node), c = corr_.correction();
+    std::fprintf(out, "S,%u,,%lld,,%.5f,%.5f,%.5f,%.6g,%.6g,%.6g,%.5f,%.5f,%.5f,,,,,,,,,,,,,,,,,,,,,,,", st.id, static_cast<long long>(st.t_end_ns), st.x, st.y,
                  st.heading, st.cov[0], st.cov[4], st.cov[8], mp.x, mp.y, mp.h);
+    std::fprintf(out, "%lld,%.5f,%.5f,%.5f,%.4f,%d,%.3f,%d,", static_cast<long long>(st.t_stop_ns), c.x, c.y, c.h, r.would_move_m, r.rep.anchored ? 1 : 0, r.rep.anchor_chi,
+                 r.rep.new_edges_rejected);
+    if (home_pose != nullptr) std::fprintf(out, "%.5f,%.5f,%.5f\n", home_pose->x, home_pose->y, home_pose->h);
+    else std::fputs(",,\n", out);
     for (const PairLog& p : r.rep.pairs) {
       const Station& o = *stations_[static_cast<std::size_t>(p.i)];
-      std::fprintf(trace_, "P,%u,%u,%lld,%lld,,,,,,,%.4f,%.4f,%.5f,%d,\"%s\",%.5f,%.5f,%.5f,%.5f,%d,%d,%d,%d,%d,%d,%d,%d,%.1f,%.3f,%d,%d,%d,\"%s\",%.5f,%.4f\n", st.id,
+      std::fprintf(out, "P,%u,%u,%lld,%lld,,,,,,,%.4f,%.4f,%.5f,%d,\"%s\",%.5f,%.5f,%.5f,%.5f,%d,%d,%d,%d,%d,%d,%d,%d,%.1f,%.3f,%d,%d,%d,\"%s\",%.5f,%.4f,,,,,,,,,,,\n", st.id,
                    o.id, static_cast<long long>(st.t_end_ns), static_cast<long long>(o.t_end_ns), p.rel_x, p.rel_y, p.rel_h, p.ok ? 1 : 0, p.why, p.delta, p.sd_delta, p.alpha,
                    p.sd_alpha, p.translation ? 1 : 0, p.heading_only ? 1 : 0, p.rotation_only ? 1 : 0, p.inliers, p.matches, p.cells, p.second_inliers, p.kf_pairs, p.az_span_deg,
                    p.rot_fraction, p.sweep_conclusive ? 1 : 0, p.sweep_veto ? 1 : 0, p.fix, p.fix_why, p.gate_head_dev, p.gate_nis);
     }
-    std::fflush(trace_);
+    std::fflush(out);
   }
 
   // The covariance of the leg from `a` to `b` in a's frame: the difference of the filter's two covariances, its diagonal (the floors
@@ -270,8 +351,9 @@ class LiveCorrector {
   std::vector<std::unique_ptr<Station>> stations_;
   Station prev_;
   bool have_prev_ = false;
-  Stats stats_;
-  std::FILE* trace_ = nullptr;
+  Stats stats_, run_start_;
+  std::FILE* trace_ = nullptr;   // --corrections-trace: one file for the process
+  std::FILE* run_f_ = nullptr;   // corrections.csv of the run being recorded
 };
 
 }  // namespace slam

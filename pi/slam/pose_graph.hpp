@@ -65,6 +65,17 @@ struct Edge {
   std::uint32_t tag = 0;      // the caller's own number for the edge (the station pair)
 };
 
+// An ABSOLUTE statement about one station in the map frame (the home marker's sighting: "this station is where the triangle puts it"). Not robust:
+// a sighting has been through its own gate (home_fix.hpp), and a wrong match that disagrees with it is the one that goes (the match edges' kernel).
+struct Prior {
+  int node = 0;
+  double x = 0, y = 0, h = 0;
+  double sd_m = 0.1;
+  bool has_h = false;       // the heading is part of the statement (the sighting read the triangle's point)
+  double sd_h = 0.05;       // rad
+  std::uint32_t tag = 0;
+};
+
 struct SolveOptions {
   double head_ahead_m = 0.08;
   double cauchy_c = 2.0;
@@ -140,6 +151,20 @@ class PoseGraph {
   }
 
   void remove_edge(int k) { edges_.erase(edges_.begin() + k); }
+
+  int add_prior(const Prior& p) {
+    priors_.push_back(p);
+    return static_cast<int>(priors_.size()) - 1;
+  }
+  const std::vector<Prior>& priors() const { return priors_; }
+  // The prior's whitened residual norm at the nodes as they are (what the report says about how well the graph keeps to the statement).
+  double prior_chi(int k) const {
+    const Prior& p = priors_[static_cast<std::size_t>(k)];
+    const Node& n = nodes_[static_cast<std::size_t>(p.node)];
+    double s2 = ((n.x - p.x) * (n.x - p.x) + (n.y - p.y) * (n.y - p.y)) / (p.sd_m * p.sd_m);
+    if (p.has_h) s2 += wrap(n.h - p.h) * wrap(n.h - p.h) / (p.sd_h * p.sd_h);
+    return std::sqrt(s2);
+  }
 
   std::vector<Node>& nodes() { return nodes_; }
   const std::vector<Node>& nodes() const { return nodes_; }
@@ -256,6 +281,11 @@ class PoseGraph {
       }
       const double pw = 1.0 / (o.prior_sd * o.prior_sd);
       cost += 0.5 * pw * ((x[0].x - anchor.x) * (x[0].x - anchor.x) + (x[0].y - anchor.y) * (x[0].y - anchor.y) + wrap(x[0].h - anchor.h) * wrap(x[0].h - anchor.h));
+      for (const Prior& p : priors_) {
+        const Node& n = x[static_cast<std::size_t>(p.node)];
+        cost += 0.5 * ((n.x - p.x) * (n.x - p.x) + (n.y - p.y) * (n.y - p.y)) / (p.sd_m * p.sd_m);
+        if (p.has_h) cost += 0.5 * wrap(n.h - p.h) * wrap(n.h - p.h) / (p.sd_h * p.sd_h);
+      }
       return cost;
     };
 
@@ -306,6 +336,20 @@ class PoseGraph {
         g[0] += pw * ex;
         g[1] += pw * ey;
         g[2] += pw * eh;
+      }
+      for (const Prior& p : priors_) {  // the home marker's statements: absolute, a diagonal block each
+        const std::size_t b = 3 * static_cast<std::size_t>(p.node);
+        const Node& n = nodes_[static_cast<std::size_t>(p.node)];
+        const double wp = 1.0 / (p.sd_m * p.sd_m);
+        H[b * n3 + b] += wp;
+        H[(b + 1) * n3 + b + 1] += wp;
+        g[b] += wp * (n.x - p.x);
+        g[b + 1] += wp * (n.y - p.y);
+        if (p.has_h) {
+          const double wh = 1.0 / (p.sd_h * p.sd_h);
+          H[(b + 2) * n3 + b + 2] += wh;
+          g[b + 2] += wh * wrap(n.h - p.h);
+        }
       }
       bool improved = false;
       for (int tries = 0; tries < 12; ++tries) {
@@ -396,6 +440,7 @@ class PoseGraph {
 
   std::vector<Node> nodes_;
   std::vector<Edge> edges_;
+  std::vector<Prior> priors_;
 };
 
 }  // namespace graph

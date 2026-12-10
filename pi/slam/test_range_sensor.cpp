@@ -66,6 +66,12 @@ int main() {
     check(rover_conf::home_marker_mode("fix", "", true, false, &hw) == "fix", "an explicit fix wins on the twin");
     check(rover_conf::home_marker_mode("fix", "watch", false, false, &hw) == "watch" && hw == "--home-marker", "the flag wins over the key");
     check(rover_conf::home_marker_mode("off", "", false, false, &hw) == "off", "off is off");
+    check(d.at("slam_corrections") == "auto", "slam_corrections is auto by default");
+    check(rover_conf::corrections_mode("auto", "", false, false, &hw) == "shadow", "real rover, auto: shadow");
+    check(rover_conf::corrections_mode("auto", "", true, false, &hw) == "off", "twin profile, auto: off");
+    check(rover_conf::corrections_mode("auto", "", false, true, &hw) == "off", "simulated sensors, auto: off");
+    check(rover_conf::corrections_mode("on", "", true, false, &hw) == "on", "an explicit on wins on the twin");
+    check(rover_conf::corrections_mode("shadow", "off", false, false, &hw) == "off", "the flag wins over the key");
   }
 
   if (failures != 0) {
