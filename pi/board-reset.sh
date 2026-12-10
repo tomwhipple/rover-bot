@@ -87,24 +87,25 @@ if ! command -v pinctrl >/dev/null 2>&1; then
   echo "board-reset: no pinctrl; the state of GPIO$PIN is not known and not set now (config.txt sets it at the next boot)" >&2
   exit 1
 fi
+# `pinctrl get 18` prints, on a Pi 4: `18: op -- pu | hi // GPIO18 = output` (set with `op dh`: the drive
+# is not shown, the level after the bar is) or `18: ip    pd | hi // GPIO18 = input`. The mode is the first
+# word after the pin number, the level the word after the bar.
+out_high() {
+  printf '%s\n' "$1" | awk -F'|' 'NR == 1 { split($1, a, " "); split($2, b, " "); exit !(a[2] == "op" && b[1] == "hi") }'
+}
 state=$(pinctrl get "$PIN" 2>/dev/null || true)
 # Only when it is not already output high: the change itself is an edge on the reset line and restarts the
 # ATmega once (measured 2026-12-10 15:15), so a pin that is right is never touched. With config.txt right,
 # that change happens at most once, at the first deploy; the firmware sets the pin before Linux, and so before
 # roverd, at every boot after it.
-case " $state " in
-  *" op dh "*) ;;
-  *)
-    if [ "$check" = 0 ]; then
-      sudo pinctrl set "$PIN" op dh >/dev/null 2>&1 || echo "board-reset: pinctrl could not set GPIO$PIN" >&2
-      state=$(pinctrl get "$PIN" 2>/dev/null || true)
-    fi ;;
-esac
-case " $state " in
-  *" op dh "*)
-    echo "board-reset: GPIO$PIN is output, driven high ($state)" ;;
-  *)
-    echo "board-reset: GPIO$PIN is not output high now (${state:-no answer from pinctrl}): the ATmega's reset can follow noise on the pin" >&2
-    rc=1 ;;
-esac
+if ! out_high "$state" && [ "$check" = 0 ]; then
+  sudo pinctrl set "$PIN" op dh >/dev/null 2>&1 || echo "board-reset: pinctrl could not set GPIO$PIN" >&2
+  state=$(pinctrl get "$PIN" 2>/dev/null || true)
+fi
+if out_high "$state"; then
+  echo "board-reset: GPIO$PIN is output, driven high ($state)"
+else
+  echo "board-reset: GPIO$PIN is not output high now (${state:-no answer from pinctrl}): the ATmega's reset can follow noise on the pin" >&2
+  rc=1
+fi
 exit $rc

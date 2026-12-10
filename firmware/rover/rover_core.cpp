@@ -74,7 +74,8 @@ int16_t clamp_pwm(int v) {
 
 uint8_t reset_flags(const ResetInfo &r) {
   const uint8_t all = RST_PORF | RST_EXTRF | RST_BORF | RST_WDRF;
-  if (r.mcusr & all) return r.mcusr & all;
+  const uint8_t from_mcusr = (uint8_t)(r.mcusr & all);
+  if (from_mcusr != 0) return from_mcusr;
   if ((r.r2 & all) && !(r.r2 & ~all)) return r.r2;
   return 0;
 }
@@ -142,11 +143,15 @@ void Core::send_hello() {
     const uint8_t f = reset_flags(reset_);
     l.str(" reset=");
     if (!f) l.str("none");
-    const char *sep = "";
-    if (f & RST_PORF) { l.str(sep); l.str("PWR"); sep = "+"; }
-    if (f & RST_EXTRF) { l.str(sep); l.str("EXT"); sep = "+"; }
-    if (f & RST_BORF) { l.str(sep); l.str("BOR"); sep = "+"; }
-    if (f & RST_WDRF) { l.str(sep); l.str("WDT"); sep = "+"; }
+    static const struct { uint8_t bit; const char *name; } names[] = {
+        {RST_PORF, "PWR"}, {RST_EXTRF, "EXT"}, {RST_BORF, "BOR"}, {RST_WDRF, "WDT"}};
+    bool first = true;
+    for (const auto &n : names) {
+      if (!(f & n.bit)) continue;
+      if (!first) l.c('+');
+      l.str(n.name);
+      first = false;
+    }
     l.str(" mcusr=");
     l.hex2(reset_.mcusr);
     l.str(" r2=");
