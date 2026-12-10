@@ -297,7 +297,7 @@ inline void floor_seam_classify(const FloorFeatures& f, const FloorColumns& cols
       if (!chain[band]) continue;
       const int r0 = cols.foot[band] + sp.skip_rows;
       int ry = q.y, rcu = q.cu, rcv = q.cv, rt = q.t;
-      bool fl[kFloorRows];
+      bool fl[kFloorRows] = {};
       int rf = nr;
       for (int r = r0; r < nr; ++r) {
         const int y = f.y[r][band], cu = f.cu[r][band], cv = f.cv[r][band], t = f.t[r][band];

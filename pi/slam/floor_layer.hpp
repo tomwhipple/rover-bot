@@ -256,7 +256,7 @@ class FloorLayer {
     if (cfg_.seam_act && seam_.n_seam_bands > 0) {
       for (int b = 0; b < cols_.bands && b < kFloorBands; ++b) {
         if (!seam_.seam[b] || cols_.state[b] != kFloorFoot) continue;
-        seam_row_[b] = cols_.foot[b];
+        seam_row_[b] = static_cast<int>(cols_.foot[b]);
         cols_.state[b] = kFloorClear;
         cols_.reach[b] = cols_.foot[b];
         cols_.foot[b] = -1;
