@@ -364,7 +364,10 @@ void test_refusals() {
     l.box_min_x = l.box_min_y = 1;  // the robot is at 0, 0: outside
     r.command(mw::kCmdExplore, "", &l);
     r.run(0.1);
-    check(r.st().reply_refusal == mw::kRefBadLimits && std::strstr(r.st().reply_text, "outside") != nullptr, "a box without the robot: refused");
+    check(r.st().reply_refusal == mw::kRefBadLimits &&
+              std::strcmp(r.st().reply_text, "the robot is at (0.0, 0.0), outside the explore box (1 1 3 3): clear the box or give one that contains it") == 0,
+          "a box without the robot: refused, saying where the robot is, the box and what to do");
+    check(std::strcmp(r.st().end_text, r.st().reply_text) == 0, "the status carries the same text");
     mw::LimitsIn s;
     s.speed_cap_mps = 2.0f;
     r.command(mw::kCmdExplore, "", &s);
@@ -379,6 +382,64 @@ void test_refusals() {
     r.command(mw::kCmdExplore);
     r.run(0.1);
     check(r.st().reply_refusal == mw::kRefRobotUnfit, "no State: refused as unfit");
+  }
+}
+
+// rover-bot#148: with no box asked a run starts wherever the robot stands, in a box that holds it.
+void test_default_box() {
+  {  // the robot far down a hall (7.7 m from the origin): accepted, the box in force holds it, the origin's default box too
+    Rig r;
+    r.px = 7.7;
+    r.py = -1.0;
+    ready(r);
+    r.command(mw::kCmdExplore);
+    r.run(0.3);
+    check(r.st().reply_accepted && r.st().state == mw::kStateExploring, "no box, the robot 7.7 m out: accepted");
+    check(r.st().has_box && r.st().box_min_x == -3 && r.st().box_max_x == 10.7f && r.st().box_min_y == -4 && r.st().box_max_y == 3,
+          "the box in force is the default widened by 3 m around the robot");
+  }
+  {  // a known map far from the origin widens it too (tiles: 64 cells of 5 cm = 3.2 m)
+    Rig r;
+    for (int c = 0; c < 400; ++c) r.grid.add(c, 10, -20);  // a hall from x = 0 to 20 m, y = 0.5 m
+    r.px = 1;
+    ready(r);
+    r.command(mw::kCmdExplore);
+    r.run(0.3);
+    check(r.st().reply_accepted && r.st().box_max_x >= 23.0f && r.st().box_min_x == -3, "the known map's extent widens the box");
+  }
+  {  // the robot far past the 40 m cap: still holds it, never longer than 40 m
+    Rig r;
+    r.px = 60;
+    r.py = 0;
+    ready(r);
+    r.command(mw::kCmdExplore);
+    r.run(0.3);
+    check(r.st().reply_accepted && r.st().box_max_x - r.st().box_min_x <= 40.0001f && r.st().box_min_x <= 57 && r.st().box_max_x >= 63, "capped at 40 m, the robot inside");
+  }
+  {  // go home asks for no box either
+    Rig r;
+    r.px = 7.7;
+    ready(r);
+    r.command(mw::kCmdGoHome);
+    r.run(0.3);
+    check(r.st().reply_refusal != mw::kRefBadLimits, "go home from 7.7 m is not refused for a box");
+  }
+  {  // the pure rule
+    const BoxRect base;  // -3 -3 3 3
+    BoxRect b = default_explore_box(base, 0, 0, 3, nullptr);
+    check(b.x0 == -3 && b.y0 == -3 && b.x1 == 3 && b.y1 == 3, "at home, no map: the default, unchanged");
+    b = default_explore_box(base, -10, 8, 3, nullptr);
+    check(b.x0 == -13 && b.x1 == 3 && b.y0 == -3 && b.y1 == 11, "robot off to the south-west: union with its margin");
+    b = default_explore_box(base, 100, 0, 3, nullptr);
+    check(b.x1 - b.x0 == 40 && b.x0 <= 97 && b.x1 >= 103 && b.y0 == -3 && b.y1 == 3, "a start 100 m out: a 40 m window with the robot and its margin");
+    check(b.contains(100, 0), "... holding the robot");
+    b = default_explore_box(base, 0, 0, 5, nullptr);
+    check(b.x0 == -5 && b.x1 == 5, "a larger margin widens the default");
+  }
+  {  // the refusal text fits the wire's 120 bytes at its longest
+    char t[mw::kMaxText + 1];
+    box_refusal_text(t, sizeof t, -12.34, -10.56, BoxRect{-12.5, -10.25, 12.5, 10.75});
+    check(std::strlen(t) < mw::kMaxText && std::strstr(t, "contains it") != nullptr, "the longest refusal text is whole");
   }
 }
 
@@ -901,6 +962,7 @@ int main() {
   test_the_observer_is_told();
   test_idle_and_heartbeat();
   test_refusals();
+  test_default_box();
   test_run_and_a_persons_take();
   test_stop_request_releases();
   test_a_holder_appearing_during_the_take();

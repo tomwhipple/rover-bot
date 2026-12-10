@@ -148,6 +148,9 @@ inline Conf defaults() {
           // triangle, facing its point (750 to 900); slam_home_near_mm: within this of where the map says the marker is, the rover stands once and looks;
           // slam_home_search_pivots / slam_home_search_s: the search's bounds (pivots of 60 degrees after the head's sweep; seconds).
           {"slam_explore_return_home", "0"},
+          // The explore box of a run that is asked for none (rover-bot#148): the default 6 m square around the origin, widened to hold the robot and
+          // the known map, each with this margin (500 to 10000 mm). A run that is given a box keeps it exactly.
+          {"slam_explore_box_margin_mm", "3000"},
           {"slam_home_return_s", "180"},
           {"slam_home_stage_mm", "850"},
           {"slam_home_near_mm", "2000"},
@@ -302,6 +305,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_explore_director") ok = val == "onboard" || val == "external";
     if (ok && key == "slam_explore_rank") ok = val == "nearest" || val == "gain";
     if (ok && key == "slam_explore_return_home") ok = val == "0" || val == "1";
+    if (ok && key == "slam_explore_box_margin_mm") ok = std::stoi(val) >= 500 && std::stoi(val) <= 10000;
     if (ok && key == "slam_home_return_s") ok = std::stoi(val) >= 30 && std::stoi(val) <= 1800;
     if (ok && key == "slam_home_stage_mm") ok = std::stoi(val) >= 750 && std::stoi(val) <= 900;
     if (ok && key == "slam_home_near_mm") ok = std::stoi(val) >= 1000 && std::stoi(val) <= 4000;

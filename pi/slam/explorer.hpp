@@ -198,6 +198,8 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   double max_run_s = 600;
   double max_path_m = 40;
   double box_x0 = -3, box_y0 = -3, box_x1 = 3, box_y1 = 3;  // metres in the map frame
+  // With no box asked, the run's box is this one, widened to hold the robot and the known map, each with this margin (explore_box.hpp).
+  double box_margin_m = 3.0;
   // The rectangles the rover must not drive over (off_limits.hpp; --off-limits, slam_off_limits): the planner, the frontiers it
   // goes for and every leg keep the planner's clearance (PlanParams: body_radius_m + margin_m) from them. Empty: none.
   OffLimits off_limits;

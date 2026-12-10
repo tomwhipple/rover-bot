@@ -365,6 +365,22 @@ whose rest comes within the body's radius of a rectangle is abandoned there (sto
 plant (`test_explorer`), a rectangle set 0.15 m ahead of a driven leg: the leg abandoned at once, the track never inside it (closest
 0.14 m), the room explored.
 
+**The explore box** (rover-bot#148, built 2026-12-10, host tests only). A run is bounded by a box in the map frame, and the robot must stand in it
+at the start. The configured default (`--explore-box`, 6 m square around the origin) fitted one room; the rover now maps a house, and a run
+started 7.7 m down a hall was refused for being "outside the box". The rule (`pi/slam/explore_box.hpp`, in `ExploreService::explore_request`):
+- **No box asked** (an empty area field; also GO_HOME): the box is the union of the default box, a margin (`slam_explore_box_margin_mm`,
+  default 3000) around the robot's start pose, and the same margin around the known map's extent (the tiles the map holds, 3.2 m each), cut to
+  at most 40 m a side (the wire's limit for a box a console asks for) as a window that still holds the robot and its margin. At home with a
+  room-sized map it is the old default; the robot is always inside it.
+- **A box asked for** is kept exactly. If the robot is outside it the start is refused with "the robot is at (x, y), outside the explore box
+  (x0 y0 x1 y1): clear the box or give one that contains it" (numbers lose decimals only if the text would pass the wire's 120 bytes).
+- `MapStatus.has_box`/`box_*` carry the box in force (the idle default's, then each run's); `maprun status` prints it.
+- What the box costs: `Explorer` sizes the planner as a square of `max side / 5 cm + 4` cells, 27 bytes a cell plus the frontier finder's
+  (0.4 MB for 6 x 6 m, 4.4 MB for 20 x 16 m, 17.5 MB at the 40 m cap), and each plan sweeps the whole box. On the host (x86, -O2; the Pi 4 is
+  roughly 3 to 4 times slower), a plan over a 6 x 6 m box takes 0.8 ms with a room known and 1.0 ms with the whole box known free; 20 x 16 m: 1.7 ms
+  and 11.5 ms; 40 x 40 m: 6 ms and 68 ms. A plan runs once per leg (about each second at most), not per tick. The grid is fixed-size
+  for a run (allocated when it starts), so the 40 m cap is what bounds memory and time.
+
 ### Where next: the director (rover-bot#148, robo-control#122)
 
 Which frontier to go for next may be said from off the rover. A run started with `ExploreLimits.director = EXTERNAL` (the console's command; for
