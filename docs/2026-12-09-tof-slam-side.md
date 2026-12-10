@@ -80,8 +80,10 @@ size (64 lanes of u16, one pass; the wedge is a scatter), so none is used; a fra
 `slam_range_sensor = tof`, or `auto` when the sensor's reader reports a source; the real rover's default stays the camera until the part is fitted and proven.
 
 **Stop and slow.** The sensor ranges from 2 cm: it has no blind strip. The trigger is `rest_gap + sensor lead + run-on`: the rover is to come to rest 0.08 m
-from the obstacle's face (the owner's rule: not over 0.10 m, clamped), the sensor sits 0.035 m ahead of the body's front, the run-on is the camera's 0.5 s of the speed
-it really drives (0.10 m at 0.20 m/s): **0.215 m from the sensor at 0.2 m/s**. Two frames in a row must say stop. A slower sensor adds its period: 8 x 8 at 5 Hz and 4 x 4 at 10 Hz
+from the obstacle's face (the owner's rule: not over 0.10 m, clamped), the sensor sits 0.035 m ahead of the body's front, the run-on is the close approach's `runon_s`
+(0.33 s of the speed it really drives: 0.066 m at 0.20 m/s): **0.18 m from the sensor at 0.2 m/s**. Since the close approach merged (3cef229, #123) the numbers are main's,
+not the sensor's own: `main.cpp` sets the sensor's rest gap from `slam_rest_gap_mm`, its front from `slam_body_front_mm`, its run-on from the camera's `runon_s`, and the mapper's
+corridor and the explorer's stop corridor from `slam_body_half_mm + slam_body_margin_mm` (the planner's clearance); the sensor's lead over the bumper (0.035 m) and the drop's 0.45 m stay the sensor's. Two frames in a row must say stop. A slower sensor adds its period: 8 x 8 at 5 Hz and 4 x 4 at 10 Hz
 widen the run-on by the extra frame periods, measured from the frames' own spacing (without it a 5 Hz sensor hit a wall in the first run of the old binary).
 The sensor's error near is +-11 mm and 5 % farther: +-2.5 cm at 0.5 m: inside the 0.08 m gap.
 **A drop** in the body's corridor (0.16 m wide) stops at 0.45 m plus the run-on (the lowest row first sees the floor at 0.46 m): a stop and a no-go mark.
@@ -90,7 +92,7 @@ The sensor's error near is +-11 mm and 5 % farther: +-2.5 cm at 0.5 m: inside th
 
 | What is in the way | Whose stop | Distance |
 |---|---|---|
-| a wall, a box, a leg wide enough for a zone, anything standing in the corridor and in a zone | the sensor | 0.215 m (at 0.2 m/s) from the sensor |
+| a wall, a box, a leg wide enough for a zone, anything standing in the corridor and in a zone | the sensor | 0.18 m (at 0.2 m/s) from the sensor |
 | the same thing, as the camera's "foot" (a camera foot with a sensor return no farther than the foot plus 0.20 m) | the sensor: the camera's 0.62 m foot stop is not applied (the same object seen twice; the nearer and surer instrument decides how close the rover goes) | as above |
 | a cable, a flat dark patch, a board's edge, a thin leg that falls between zones or under the lowest row's reach | the camera | the camera's, 0.72 m |
 | the floor's end where the sensor had no target | the camera | the camera's |
@@ -138,8 +140,21 @@ What it says:
   freed, a few wrongly (a cone's edge past a leg, a corner). The sonar (10.5 %) is the nearer comparison. Note that these cells are freed, not driven.
 * **8 x 8 at 5 Hz** has the worst pose error (73 cm): fewer frames per metre, the same time in the head sweeps. **4 x 4 at 10 Hz** has the best coverage (89 %): a 11 degree zone sees a thin
   leg more often but a wall less sharply; in the twin the sensor's range does not fall with the coarser zone (not established for the real part).
-* Stand-off: ToF runs stop 0.08 m from a face by the rule; the planner's own clearance margin is the pre-close-approach one, so the measured nearest approach (0.10 to 0.12 m) is above the stop's gap.
-  Camera and sonar rows were run with the old stand-off (stop at 0.25 m, run-on included). None of the rows have the close-approach branch's settings.
+* Stand-off: the five rows above were run BEFORE the close approach merged: the ToF rows with a 0.08 m rest gap and a 0.5 s run-on but the planner's old clearance (0.10 + 0.08 m), the
+  camera and sonar rows with the old 0.25 m stop. So those ToF rows stood off the old planner's distance, over 0.10 m.
+* **Re-check on main's close approach** (`build/runs/recheck`: 3 seeds per mode, the sensor's stop, corridor and certification tied to main's settings; camera and sonar not rerun):
+
+| | n | sim s | coverage | path m | contacts | nearest cm | false-free | standing | legs (mean m) | pose error cm |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ToF 8x8, 15 Hz | 3 | 267 | 81.4 % | 6.2 | 0 | 14.0 (min 5.5) | 15.6 % | 59 % | 24.3 (0.57) | 54 |
+| ToF 8x8, 5 Hz | 3 | 257 | 78.5 % | 6.2 | 0 | 33.6 (min 6.6) | 9.3 % | 55 % | 21.7 (0.65) | 35 |
+| ToF 4x4, 10 Hz | 3 | 346 | 87.4 % | 5.6 | 0 | 14.9 (min 6.7) | 13.6 % | 64 % | 33.3 (0.51) | 34 |
+
+  Coverage did not move from the eight-seed means (81.7 / 77.0 / 89.2 %), contacts are 0 of 9, but this is three seeds: the same seeds in the first table had the contacts in seeds 2 and 5. One run
+  ended early: 5 Hz seed 2 at 57 s, coverage 59.7 %, three legs, "13 frontiers, none with a way to them": the new, wider clearance closed the way out of the start in that run (not investigated).
+  Runs end earlier than before (267 s against 330 s for 15 Hz): more of them end with "open floor the camera could not certify" or "no leg could be driven" rather than at the time limit.
+* **Open: the three graze contacts** (tripod twice, chair leg once, in the eight-seed table). They did not repeat in the re-check, but three seeds cannot show that they are gone; with a 0.10 m clearance
+  a thin leg that falls between two zones matters more. Not fixed. To do: a run on the thin-leg world at several seeds, and a look at what the cone caught.
 
 ## 8. What the real part must confirm
 
@@ -164,6 +179,6 @@ return is stable on the carpet's pile.
 * The mount's real pitch and height; the floor rows' use as a cliff check depends on it.
 * Cables near walls: a cable within 0.2 m of a wall is hidden by the corroboration rule (the sensor's return is the wall's, within the foot plus 0.20 m): not established, the unit tests cover a cable in the open.
 * Twin runs are real time and not repeatable run to run: five points of coverage between two runs of the same seed.
-* The numbers needing re-tying when feat/123-close-approach merges: `TofStopConfig::rest_gap_m` and `body_front_m`, `drop_stop_m`, the planner's clearance margin
-  (the planner's clearance is still the pre-close-approach one: the rover stays farther from a wall than the stop requires, so the twin's nearest approach is larger than 0.08 m).
-  The camera and sonar columns of the table were run with the old stand-off; the tof column's stop is the 0.08 m rule.
+* Tied to main's close approach in the code: the sensor's rest gap, front, run-on and corridor. Not re-tied: `drop_stop_m` (0.45 m, the lowest row's floor intercept), the sensor's lead (0.035 m), `corroborate_m` (0.20 m).
+* The eight-seed table is from before the close approach and is not repeated; only the three-seed re-check is on main's settings. The camera and sonar columns were not rerun on them at all (the camera alone now comes
+  to the rest gap as well: `test_explorer_tof.cpp` "near"): what the sensor adds on main is the certification beyond the camera's 1 m and the stops for what the camera cannot see, and the twin comparison of that is owed.
