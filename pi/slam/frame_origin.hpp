@@ -23,6 +23,17 @@ struct FrameOrigin {
     return a;
   }
 
+  // `a` after `b`: the rigid transform that does b and then a (both "on"; the result is on).
+  static FrameOrigin compose(const FrameOrigin& a, const FrameOrigin& b) {
+    FrameOrigin o;
+    o.on = true;
+    const double c = std::cos(a.heading), s = std::sin(a.heading);
+    o.x = a.x + c * b.x - s * b.y;
+    o.y = a.y + s * b.x + c * b.y;
+    o.heading = wrap(a.heading + b.heading);
+    return o;
+  }
+
   // The pose (px, py, ph) of the filter's frame in the map's; cov is the 3 x 3 of (x, y, yaw), row-major, or null.
   void apply(double* px, double* py, double* ph, double* cov) const {
     if (!on) return;

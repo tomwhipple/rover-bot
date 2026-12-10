@@ -104,7 +104,43 @@ inline Conf defaults() {
           {"slam_rest_gap_mm", "80"},
           {"slam_body_half_mm", "83"},
           {"slam_body_margin_mm", "17"},
-          {"slam_body_front_mm", "100"}};
+          {"slam_body_front_mm", "100"},
+          // The home marker (docs/2026-12-09-home-fix.md): the yellow triangle at the origin of a map begun at home. Three values: "off" (no
+          // detector; a NEW map has no home), "watch" (a NEW map is a home map; the detector runs, finds agree and are gated, every find and every
+          // fix that WOULD be applied is recorded, nothing is applied) and "fix" (as watch, and the fix is applied when the rover stands). "auto" (the
+          // code's default: `make deploy` never overwrites /etc/rover.conf, so nothing has to be edited there) is fix on the real rover and off on
+          // the twin and on simulated sensors, whose world has no triangle. A saved map keeps what it was made with.
+          {"slam_home_marker", "auto"},
+          {"slam_home_rate_decihz", "30"},      // the detector's frames a second, in tenths: 30 = 3 a second (never more; fewer when it is slow or the pipeline is late)
+          {"slam_home_finds", "4"},             // N: sharp finds that must agree for a fix
+          {"slam_home_window_ms", "1500"},      // T: within this long
+          {"slam_home_point_finds", "3"},       // K: finds that read the point direction, agreeing, for the fix to carry a heading
+          {"slam_home_gate_cap_mm", "2000"},    // no fix moves the pose by more than this, whatever the filter's uncertainty (the lab is small)
+          {"slam_home_max_speed_mmps", "100"},  // a frame is sharp enough for a find under this speed ...
+          {"slam_home_max_turn_dps", "20"}};    // ... and this turn rate
+}
+
+// The home marker's mode for a NEW map, and why (the start-up line says it): "off", "watch" or "fix". `setting` is slam_home_marker ("auto", "off",
+// "watch" or "fix"), `flag` what --home-marker said ("" when not given): an explicit one wins. "auto" is fix for the real rover and off for the twin
+// (slam_odom_profile = twin) and simulated sensors, whose world has no yellow triangle.
+inline std::string home_marker_mode(const std::string& setting, const std::string& flag, bool twin_profile, bool sim_sensors, std::string* why) {
+  auto say = [&](const char* s) {
+    if (why != nullptr) *why = s;
+  };
+  if (!flag.empty()) {
+    say("--home-marker");
+    return flag;
+  }
+  if (setting == "off" || setting == "watch" || setting == "fix") {
+    say("slam_home_marker");
+    return setting;
+  }
+  if (twin_profile || sim_sensors) {
+    say("the default on the twin and on simulated sensors: its world has no yellow triangle");
+    return "off";
+  }
+  say("the default on the real rover: its maps begin at home, on the yellow triangle");
+  return "fix";
 }
 
 // Whether roverslam runs with no range sensor, and why (the start-up line says it). `setting` is slam_range_sensor ("sonar", "none" or "auto"),
@@ -144,7 +180,7 @@ inline bool is_signed_key(const std::string& key) {
 inline bool is_text_key(const std::string& key) {
   return key == "slam_stream_url" || key == "slam_imu_dev" || key == "slam_record_dir" || key == "slam_odom_profile" || key == "slam_maps_dir" ||
          key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount" || key == "slam_off_limits" ||
-         key == "slam_range_sensor" || key == "slam_camera_stop";
+         key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_home_marker";
 }
 
 inline std::string trim(const std::string& s) {
@@ -204,6 +240,14 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_body_half_mm") ok = std::stoi(val) >= 30 && std::stoi(val) <= 300;
     if (ok && key == "slam_body_margin_mm") ok = std::stoi(val) <= 150;
     if (ok && key == "slam_body_front_mm") ok = std::stoi(val) >= 30 && std::stoi(val) <= 300;
+    if (ok && key == "slam_home_marker") ok = val == "off" || val == "watch" || val == "fix" || val == "auto";
+    if (ok && key == "slam_home_rate_decihz") ok = std::stoi(val) >= 1 && std::stoi(val) <= 100;
+    if (ok && key == "slam_home_finds") ok = std::stoi(val) >= 2 && std::stoi(val) <= 40;
+    if (ok && key == "slam_home_window_ms") ok = std::stoi(val) >= 300 && std::stoi(val) <= 5000;
+    if (ok && key == "slam_home_point_finds") ok = std::stoi(val) >= 1 && std::stoi(val) <= 40;
+    if (ok && key == "slam_home_gate_cap_mm") ok = std::stoi(val) >= 100 && std::stoi(val) <= 5000;
+    if (ok && key == "slam_home_max_speed_mmps") ok = std::stoi(val) >= 5 && std::stoi(val) <= 300;
+    if (ok && key == "slam_home_max_turn_dps") ok = std::stoi(val) >= 1 && std::stoi(val) <= 90;
     if (ok && (key == "slam_mount_axis_pitch_decideg" || key == "slam_mount_axis_roll_decideg" || key == "slam_mount_pitch_decideg" ||
                key == "slam_mount_roll_decideg"))
       ok = std::abs(std::stoi(val)) <= 300;

@@ -107,6 +107,10 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   // slam_body_front_mm; --camera-stop, --rest-gap, --body-half, --body-margin, --body-front override them.
   bool near_stop = true;
   int rest_gap_mm = 80, body_half_mm = 83, body_margin_mm = 17, body_front_mm = 100;
+  // The home marker (docs/2026-12-09-home-fix.md): slam_home_marker / --home-marker (off, watch or fix: whether a NEW map's origin is the yellow
+  // triangle, and whether its fixes are applied), and the fix's numbers (slam_home_*). home_fix is the mode this run resolved to.
+  std::string home_setting = "auto", home_flag, home_fix = "off";
+  int home_rate_dhz = 30, home_finds = 4, home_window_ms = 1500, home_point_finds = 3, home_cap_mm = 2000, home_speed_mmps = 100, home_turn_dps = 20;
   std::string map_id;       // the map's id on the bus (default map-YYYYMMDD-HHMMSS, UTC, at start)
   double map_full_s = 60;   // a full map on the bus this often
   std::string map_dump;     // at the end, write the map's tiles to this directory (slam-replay --map's files)
@@ -198,6 +202,11 @@ const char* const kUsage =
     "                      heading-only match that passes the gate (corrector.hpp FixGateConfig) is a place fix: the map frame moves, the filter's\n"
     "                      covariance falls (UNCERTAIN and LOST clear when it falls enough), a refusal is counted with its reason\n"
     "  --corrections-trace FILE  with --corrections: a CSV of every station and candidate pair, with the matcher's and the gate's verdict\n"
+    "  --home-marker MODE  off, watch or fix (default slam_home_marker, auto: fix on the real rover, off on the twin and on simulated sensors).\n"
+    "                      fix: a NEW map's origin is the home marker, the yellow triangle on the floor, and sharp finds that agree and pass the\n"
+    "                      gate move the map frame when the rover stands; watch: the same, every find and every fix that WOULD be applied is\n"
+    "                      recorded and nothing is applied; off: no detector. A saved map keeps what it was made with. The detector and fix\n"
+    "                      (docs/2026-12-09-home-fix.md) run only on a map whose origin is the marker, and not with --corrections\n"
     "  --no-save           save nothing (stations are still found and announced, no keyframes are kept)\n"
     "  --no-keep           no stations, no keyframes, no saved map\n"
     "  --no-keyframes      stations and the saved map, but no keyframes (no ORB, no HTTP)\n"
@@ -313,6 +322,14 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->body_half_mm = std::stoi(conf.at("slam_body_half_mm"));
   o->body_margin_mm = std::stoi(conf.at("slam_body_margin_mm"));
   o->body_front_mm = std::stoi(conf.at("slam_body_front_mm"));
+  o->home_setting = conf.at("slam_home_marker");
+  o->home_rate_dhz = std::stoi(conf.at("slam_home_rate_decihz"));
+  o->home_finds = std::stoi(conf.at("slam_home_finds"));
+  o->home_window_ms = std::stoi(conf.at("slam_home_window_ms"));
+  o->home_point_finds = std::stoi(conf.at("slam_home_point_finds"));
+  o->home_cap_mm = std::stoi(conf.at("slam_home_gate_cap_mm"));
+  o->home_speed_mmps = std::stoi(conf.at("slam_home_max_speed_mmps"));
+  o->home_turn_dps = std::stoi(conf.at("slam_home_max_turn_dps"));
   if (!read_off_limits(conf.at("slam_off_limits").c_str(), "slam_off_limits", o)) return false;
   std::uint32_t all_us = 0;
   to_us(conf.at("slam_imu_hz").c_str(), &all_us);
@@ -379,6 +396,10 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       double d;
       if (v == nullptr || !to_double(v, &d) || d > 65535) return false;
       o->http_port = static_cast<int>(d);
+    } else if (a == "--home-marker") {
+      const char* v = val();
+      if (v == nullptr || (std::string_view(v) != "off" && std::string_view(v) != "watch" && std::string_view(v) != "fix")) return false;
+      o->home_flag = v;
     } else if (a == "--pose-fix") {
       const char* v = val();
       if (v == nullptr || (std::string_view(v) != "off" && std::string_view(v) != "shadow" && std::string_view(v) != "on")) return false;
@@ -884,6 +905,40 @@ int main(int argc, char** argv) {
   parts.keep.keeper.rule.pan_lag_ns = parts.map.config.pan_lag_ns;
   parts.keep.keeper.rule.pan_tau_ns = static_cast<std::int64_t>(o.pan_tau_ms) * 1000000LL;
   parts.keep.keeper.cell_m = parts.map.config.cell_m;
+  // The home marker (docs/2026-12-09-home-fix.md): whether THIS map's origin is the yellow triangle. A NEW map is made with the setting's answer
+  // (slam_home_marker, --home-marker; auto: yes on the real rover) and its manifest says so; a continued map keeps what it was made with.
+  bool home_map = false;
+  std::string home_why;
+  const std::string home_mode = rover_conf::home_marker_mode(o.home_setting, o.home_flag, conf.at("slam_odom_profile") == "twin", !o.sim_sensors.empty(), &home_why);
+  if (map_on) {
+    if (have_loaded) {
+      home_map = loaded.info.has_home && loaded.info.home_marker;
+      home_why = loaded.info.has_home ? "the continued map's own" : "the continued map was made before maps said, so it has none";
+    } else {
+      home_map = home_mode != "off";
+    }
+  }
+  o.home_fix = home_mode;  // off: no detector even on a home map; watch: judged and recorded, nothing applied; fix: applied when the rover stands
+  parts.home.enabled = home_map && home_mode != "off";
+  if (parts.home.enabled && o.corrections) {
+    // A graph correction moves the map frame too (C), and the two moves are not yet combined (a station's row, the redraw): the home fix is off.
+    std::fputs("roverslam: home marker: --corrections is on, and the home fix and the graph's corrections do not yet share a frame: the home fix is OFF\n", stderr);
+    parts.home.enabled = false;
+  }
+  {
+    HomeServiceConfig& hc = parts.home.cfg;
+    hc.camera = parts.core.camera;
+    hc.pan_sign = parts.core.pan_sign;
+    hc.pan_lag_ns = parts.map.config.pan_lag_ns;
+    hc.rate_hz = static_cast<double>(o.home_rate_dhz) / 10.0;
+    hc.fix.act = home_mode == "fix";
+    hc.fix.min_finds = o.home_finds;
+    hc.fix.window_s = static_cast<double>(o.home_window_ms) / 1000.0;
+    hc.fix.min_point_finds = o.home_point_finds;
+    hc.fix.gate_cap_m = static_cast<double>(o.home_cap_mm) / 1000.0;
+    hc.fix.max_speed_mps = static_cast<double>(o.home_speed_mmps) / 1000.0;
+    hc.fix.max_turn_rad_s = static_cast<double>(o.home_turn_dps) * kPi / 180.0;
+  }
   // The breakaway floors (breakaway.hpp, the explorer's drive levels): a continued map restores its own; a NEW map starts from the floors of the
   // newest saved map that has any (the rover's floor is the rover's, not one room's; an easy start sinks a floor by 0.02), so that the next run
   // starts at the level that worked. They are saved with every revision, whether or not this run explores.
@@ -996,13 +1051,18 @@ int main(int argc, char** argv) {
   // The camera's floor (--floor): rs-map's own colour decoder; off unless asked (docs/2026-12-06-floor-follower.md says why).
   GreyDecoder* floor_decoder = nullptr;
   const bool want_floor = o.floor || o.range_none;  // (no range sensor: the camera's floor is what stops the rover, whatever --floor says)
+  const bool want_floor_decoder = want_floor || parts.home.enabled;  // (the home marker's frames are decoded by the same decoder, in the same ring)
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
   TjDecoder tj_floor;
-  if (decoder != nullptr && want_floor && tj_floor.ok()) floor_decoder = &tj_floor;
+  if (decoder != nullptr && want_floor_decoder && tj_floor.ok()) floor_decoder = &tj_floor;
 #elif defined(ROVERSLAM_HAVE_LIBJPEG)
   LibjpegDecoder lj_floor;
-  if (decoder != nullptr && want_floor) floor_decoder = &lj_floor;
+  if (decoder != nullptr && want_floor_decoder) floor_decoder = &lj_floor;
 #endif
+  if (parts.home.enabled && floor_decoder == nullptr) {
+    std::fputs("roverslam: warning: home marker: no JPEG decoder for the detector: the home fix is OFF\n", stderr);
+    parts.home.enabled = false;
+  }
   if (o.range_none && !map_on && o.range_flag.empty() && o.range_setting == "auto") {
     // The profile's default, on a run with no map: there is no explorer to stop, so there is nothing to refuse (a recorder, a diagnostic run).
     std::fputs("roverslam: no map, so no explorer: the camera is not set up as the range sensor (slam_range_sensor = auto)\n", stderr);
@@ -1051,6 +1111,7 @@ int main(int argc, char** argv) {
   Slam<RunWriter, PiImuBus> slam(parts, recording || per_run ? &writer : nullptr, imu);
   {
     std::string kerr;
+    if (slam.keeper() != nullptr) slam.keeper()->set_home_marker(home_map);  // a NEW map's manifest says whether its origin is the home marker (a saved map's own stays)
     if (!slam.prepare_keep(&kerr)) {
       std::fprintf(stderr, "roverslam: %s\n", kerr.c_str());
       return 1;
@@ -1099,6 +1160,7 @@ int main(int argc, char** argv) {
     rc.base_meta = base_meta;
     run_recorder.reset(new RunRecorder(writer, rc));
     slam.explore()->set_run_observer(run_recorder.get());
+    if (slam.home() != nullptr) run_recorder->set_extras(slam.home());  // home.csv, home-fixes.csv and the home_* counters of each run
   }
 
   // The bus thread: opens the session, publishes the pose (the results rs-core queued for it, at most one
@@ -1258,6 +1320,20 @@ int main(int argc, char** argv) {
                  frontend_on ? "on" : "off");
     if (frontend_on) std::fprintf(stderr, "roverslam: front end: %s, %d OpenCV threads\n", geometry_text(parts.core.camera).c_str(), o.cv_threads);
   }
+  // The home marker, in a line of its own: whether this map's origin is the triangle, why, and what runs (the detector and the fix are on rs-map).
+  if (!o.quiet) {
+    if (slam.home() != nullptr)
+      std::fprintf(stderr,
+                   "roverslam: home marker: this map's origin IS the home marker (%s); detector %.1f frames a second at most, fix %s: N %d finds within %.2f s, "
+                   "sharp under %.2f m/s and %.0f deg/s, point read by K %d, gate min(%.2f m, %.2f + %.0f sd + %.2f per m driven)\n",
+                   home_why.c_str(), slam.home()->config().rate_hz, o.home_fix.c_str(), o.home_finds, slam.home()->config().fix.window_s,
+                   slam.home()->config().fix.max_speed_mps, slam.home()->config().fix.max_turn_rad_s * 180.0 / kPi, o.home_point_finds,
+                   slam.home()->config().fix.gate_cap_m, slam.home()->config().fix.gate_base_m, slam.home()->config().fix.gate_sigma_k,
+                   slam.home()->config().fix.gate_per_m);
+    else
+      std::fprintf(stderr, "roverslam: home marker: this map's origin is NOT the home marker (%s)%s\n", home_why.empty() ? "no map" : home_why.c_str(),
+                   home_map && home_mode == "off" ? "; slam_home_marker = off" : "");
+  }
   // The rectangles the rover keeps out of this run, as they were given (they hold whether or not the explorer is on).
   if (!off_limits_from.empty())
     std::fprintf(stderr, "roverslam: off limits: %zu rectangle%s the rover keeps out of, as the continued map %s saved them (they win over the %s)\n",
@@ -1309,6 +1385,13 @@ int main(int argc, char** argv) {
                      od.gain_l, od.gain_r, std::sqrt(std::fmax(od.pose_cov[0], od.pose_cov[4])), (od.flags & rover::slam::kFlagStuck) ? " STUCK" : "",
                      (od.flags & rover::slam::kFlagSlip) ? " SLIP" : "", (od.flags & rover::slam::kFlagVisionLost) ? " VISION_LOST" : "",
                      (od.flags & rover::slam::kFlagLost) ? " LOST" : "", (od.flags & rover::slam::kFlagUncertain) ? " UNCERTAIN" : "");
+      }
+      if (!o.quiet && slam.home() != nullptr) {
+        const HomeService::Totals ht = slam.home()->totals();
+        std::fprintf(stderr, "roverslam: home marker: detector %llu runs (%llu frames skipped late, %llu busy), %llu finds, fixes applied %llu (last %.0f mm), refused: gate %llu, disagree %llu\n",
+                     static_cast<unsigned long long>(ht.runs), static_cast<unsigned long long>(ht.skipped_late), static_cast<unsigned long long>(ht.skipped_busy),
+                     static_cast<unsigned long long>(ht.fix.finds), static_cast<unsigned long long>(ht.fix.fixes_applied), ht.fix.last_err_m * 1000.0,
+                     static_cast<unsigned long long>(ht.fix.refused_gate), static_cast<unsigned long long>(ht.fix.refused_disagree));
       }
       if (!o.quiet) {
         std::fprintf(stderr,
@@ -1489,6 +1572,14 @@ int main(int argc, char** argv) {
         }
       }
     }
+  }
+  kv.emplace_back("home_marker_map", slam.home() != nullptr ? "1" : "0");
+  if (slam.home() != nullptr) {
+    kv.emplace_back("home_fix_mode", o.home_fix);
+    for (const auto& p : slam.home()->counters()) kv.emplace_back(p.first, p.second);
+    const FixSlot::Counts fc = slam.fix_slot()->counts();
+    kv.emplace_back("home_filter_fix_applied", std::to_string(fc.applied));
+    kv.emplace_back("home_filter_fix_gated", std::to_string(fc.gated));
   }
   if (http) {
     const HttpStats& h = http->stats();

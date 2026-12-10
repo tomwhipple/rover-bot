@@ -289,6 +289,15 @@ stays: [2026-12-06-mount-calibration.md](2026-12-06-mount-calibration.md).*
 saved ones. A match places it on the old map and the session extends it; no match starts a new
 map, which is joined to the old one when a later station matches.
 
+**The home marker as a fix** (rover-bot#149, [2026-12-09-home-fix.md](2026-12-09-home-fix.md)). A map begun at home
+(`slam_home_marker`, kept in the manifest as `home 0|1`) has the yellow tape triangle at its origin, map +x toward its
+point. The detector ([2026-12-09-home-marker.md](2026-12-09-home-marker.md)) runs on frames the front end already decoded,
+3 a second at most and never on a late frame. Four sharp finds within 1.5 s that agree on the triangle's place, and whose
+implied error is inside `min(2.0, 0.15 + 3 sd + 0.08 d)` m (sd the filter's, d the path since the last fix), are a fix: a
+rigid shift of the map frame, held until the rover stands and then applied like a station's correction, with the heading
+when three finds read the point and agree within 3 degrees. The map already drawn is not redrawn: it keeps the drift it
+was drawn with.
+
 ## Exploring
 
 The explorer runs on the Pi, in `roverslam`, and holds control as an agent like any other

@@ -117,9 +117,9 @@ class HomeMarkerDetector {
         cx_(kMaxCand),
         cy_(kMaxCand),
         cl_(kMaxCand),
-        cell_n_(kHomeCells * kHomeCells),
-        cell_x_(kHomeCells * kHomeCells),
-        cell_y_(kHomeCells * kHomeCells) {}
+        cell_n_(static_cast<std::size_t>(kHomeCells) * kHomeCells),
+        cell_x_(static_cast<std::size_t>(kHomeCells) * kHomeCells),
+        cell_y_(static_cast<std::size_t>(kHomeCells) * kHomeCells) {}
 
   const HomeMarkerParams& params() const { return p_; }
   void set_params(const HomeMarkerParams& p) { p_ = p; }
@@ -166,7 +166,8 @@ class HomeMarkerDetector {
     for (int y = v0; y < h && !overflow; ++y) {
       const unsigned char* row = rgb + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 3;
       for (int x = 0; x < w; ++x) {
-        const int r = row[3 * x], g = row[3 * x + 1], b = row[3 * x + 2];
+        const unsigned char* px = row + static_cast<std::ptrdiff_t>(x) * 3;
+        const int r = px[0], g = px[1], b = px[2];
         const int yy = (77 * r + 150 * g + 29 * b) >> 8;
         if (yy < y_floor) continue;
         const int den = yy + 24;
@@ -344,7 +345,8 @@ class HomeMarkerDetector {
     for (int y = std::max(0, h - p_.ref_rows); y < h; ++y) {
       const unsigned char* row = rgb + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 3;
       for (int x = 0; x < w; x += 2) {
-        const int r = row[3 * x], g = row[3 * x + 1], b = row[3 * x + 2];
+        const unsigned char* px = row + static_cast<std::ptrdiff_t>(x) * 3;
+        const int r = px[0], g = px[1], b = px[2];
         const int yy = (77 * r + 150 * g + 29 * b) >> 8;
         const int den = yy + 24;
         ++hist_cu_[std::min(1023, std::max(0, 512 + (256 * (b - yy)) / den))];

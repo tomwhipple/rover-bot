@@ -115,6 +115,27 @@ class MapEventTap : public StateTap {
   SpscRing<MapEvent>* ring_;
 };
 
+// Who sees the events the mapper sees, on rs-map, and may ask for the MAP FRAME to move (the home marker's fix: home_service.hpp). A shift is a rigid
+// transform of the map frame, applied on top of the correction C: poses from the next event on are in the new frame, and what was drawn stays where
+// it was drawn (the map is not redrawn). The observer is told when it was applied, and when a correction changed the frame under it.
+class MapObserver {
+ public:
+  virtual ~MapObserver() = default;
+  virtual void on_state(std::int64_t t_ns, bool have_pan, double pan_deg) {
+    (void)t_ns;
+    (void)have_pan;
+    (void)pan_deg;
+  }
+  // A valid pose in the map frame as it is now (every shift included). True with *shift set: the observer asks for the frame to move by it.
+  virtual bool on_pose(const PoseIn& map_pose, FrameOrigin* shift) {
+    (void)map_pose;
+    (void)shift;
+    return false;
+  }
+  virtual void on_frame_shifted(const FrameOrigin& total) { (void)total; }  // `total` the filter's frame in the map's after the shift
+  virtual void on_frame_changed() {}                                        // a correction changed C
+};
+
 // Who is told a station is complete, on rs-map, with the mapper as it stands (the grid belongs to this thread, so a
 // handler may read it), and again when the run ends cleanly (station_keeper.hpp).
 class StationHandler {
@@ -211,10 +232,20 @@ class MapWorker : private MapSink {
           p.var_y = p.cov[4];
           p.var_h = p.cov[8];
         }
+        if (shift_.on) {  // the home marker's fixes, on top of the correction
+          shift_.apply(&p.x, &p.y, &p.heading, p.cov);
+          p.var_x = p.cov[0];
+          p.var_y = p.cov[4];
+          p.var_h = p.cov[8];
+        }
+        FrameOrigin ask;
+        const bool asked = observer_ != nullptr && p.valid && observer_->on_pose(p, &ask);
         mapper_.on_pose(p);
         if (p.valid) last_pose_ = p;
         if (det_) det_->on_pose(q);
+        if (asked) apply_shift(ask);
       } else {
+        if (observer_ != nullptr) observer_->on_state(e->t_ns, e->have_pan, static_cast<double>(e->pan_deg));
         mapper_.on_state(e->t_ns, e->have_pan, static_cast<double>(e->pan_deg), e->have_range, static_cast<double>(e->range_cm));
         if (det_) det_->on_state(e->t_ns, e->have_pan, static_cast<double>(e->pan_deg), e->have_range, static_cast<double>(e->range_cm));
       }
@@ -271,7 +302,12 @@ class MapWorker : private MapSink {
     frame_changed_ = false;
     return true;
   }
-  FrameOrigin total_frame() const { return corr_on_ ? corr_total_ : origin_; }
+  FrameOrigin total_frame() const { return corr_on_ || shift_.on ? corr_total_ : origin_; }
+  // The home marker (home_service.hpp): who sees the events and may move the frame; the shift in force (the keeper puts it on the rows of the stations
+  // it saves, so that a station made after a fix is where the grid has it).
+  void set_observer(MapObserver* o) { observer_ = o; }
+  const FrameOrigin* frame_shift() const { return &shift_; }
+  std::uint64_t shifts() const { return shifts_; }
   // A SharedFrame (live_correction.hpp) to keep up to date for the bus thread; the first value goes in at once.
   void set_frame_sink(void (*store)(void*, const FrameOrigin&, std::int64_t), void* ctx) {
     store_ = store;
@@ -293,22 +329,41 @@ class MapWorker : private MapSink {
     corr_frame_.x = cx;
     corr_frame_.y = cy;
     corr_frame_.heading = ch;
-    // C o O: the filter's frame in the corrected map's
-    const double co = std::cos(ch), so = std::sin(ch);
-    corr_total_.on = true;
-    corr_total_.x = cx + co * (origin_.on ? origin_.x : 0.0) - so * (origin_.on ? origin_.y : 0.0);
-    corr_total_.y = cy + so * (origin_.on ? origin_.x : 0.0) + co * (origin_.on ? origin_.y : 0.0);
-    corr_total_.heading = FrameOrigin::wrap(ch + (origin_.on ? origin_.heading : 0.0));
-    if (have_last_) {  // the last pose, as the corrected map has it
-      last_pose_ = last_odo_;
-      corr_frame_.apply(&last_pose_.x, &last_pose_.y, &last_pose_.heading, last_pose_.cov);
-    }
+    refresh_total();
+    if (have_last_) refresh_last_pose();
+    if (observer_ != nullptr) observer_->on_frame_changed();
     if (redrawn) {
       redraw_pending_ = true;
       newest_change_ns_ = last_event_ns_;
     }
     frame_changed_ = true;
     if (store_ != nullptr) store_(store_ctx_, corr_total_, last_event_ns_);
+  }
+
+  // shift o C o O: the filter's frame in the map's (the explorer's and the pose message's).
+  void refresh_total() {
+    FrameOrigin t = origin_.on ? origin_ : FrameOrigin();
+    t.on = true;
+    if (corr_on_) t = FrameOrigin::compose(corr_frame_, t);
+    if (shift_.on) t = FrameOrigin::compose(shift_, t);
+    corr_total_ = t;
+  }
+  // The last pose, as the map frame has it now.
+  void refresh_last_pose() {
+    last_pose_ = last_odo_;
+    if (corr_on_) corr_frame_.apply(&last_pose_.x, &last_pose_.y, &last_pose_.heading, last_pose_.cov);
+    if (shift_.on) shift_.apply(&last_pose_.x, &last_pose_.y, &last_pose_.heading, last_pose_.cov);
+  }
+  // The observer's shift: from the next pose on, the map frame is moved by `s` (after C, after everything before). Nothing drawn moves.
+  void apply_shift(const FrameOrigin& s) {
+    shift_ = shift_.on ? FrameOrigin::compose(s, shift_) : s;
+    shift_.on = true;
+    ++shifts_;
+    refresh_total();
+    if (have_last_) refresh_last_pose();
+    frame_changed_ = true;
+    if (store_ != nullptr) store_(store_ctx_, corr_total_, last_event_ns_);
+    if (observer_ != nullptr) observer_->on_frame_shifted(corr_total_);
   }
 
   // The changed tiles as a batch, when the map has changed since the last one and the ring has room.
@@ -381,9 +436,11 @@ class MapWorker : private MapSink {
   std::int64_t period_ns_;
   MapClockFn clock_ = nullptr;
   FrameOrigin origin_;
-  FrameOrigin corr_frame_, corr_total_;  // C, and C o O (live_correction.hpp); corr_on_ after the first correction
+  FrameOrigin corr_frame_, corr_total_;  // C, and shift o C o O (live_correction.hpp); corr_on_ after the first correction
+  FrameOrigin shift_;                     // the observer's moves of the frame, composed (on after the first)
+  MapObserver* observer_ = nullptr;
   bool corr_on_ = false, frame_changed_ = false, redraw_pending_ = false;
-  std::uint64_t corrections_ = 0;
+  std::uint64_t corrections_ = 0, shifts_ = 0;
   void (*store_)(void*, const FrameOrigin&, std::int64_t) = nullptr;
   void* store_ctx_ = nullptr;
   PoseIn last_odo_;

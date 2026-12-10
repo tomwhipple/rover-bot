@@ -136,6 +136,11 @@ struct RevisionInfo {
   // (has_off_limits false: the configured list is used); a saved empty list is "offlimits 1" alone, and is a list like any other.
   bool has_off_limits = false;
   std::string off_limits_text;
+  // Whether this map's ORIGIN IS THE HOME MARKER (the yellow triangle on the floor: the map was begun with the rover on it, map +x toward its point;
+  // docs/2026-12-09-home-fix.md): a "home 1" (or "home 0") line in the manifest, set when the map is made and kept by every revision. A manifest
+  // from before has none (has_home false): such a map has no home, whatever the setting says.
+  bool has_home = false;
+  bool home_marker = false;
 };
 
 // A map read back: the newest revision that checked out.
@@ -514,6 +519,7 @@ class MapDir {
     if (r.has_floors) add("floors %.9g %.9g %.9g %.9g\n", static_cast<double>(r.floors[0]), static_cast<double>(r.floors[1]), static_cast<double>(r.floors[2]), static_cast<double>(r.floors[3]));
     if (r.surface_tiles > 0 || r.stuck_tiles > 0) add("layers %u %u\n", static_cast<unsigned>(r.surface_tiles), static_cast<unsigned>(r.stuck_tiles));
     if (r.have_last_pose) add("last_pose %.17g %.17g %.17g\n", r.last_x, r.last_y, r.last_heading);
+    if (r.has_home) add("home %d\n", r.home_marker ? 1 : 0);
     if (r.has_off_limits) {  // OffLimits::to_text: its first line as it is, each rectangle's behind "offrect "
       std::size_t p = 0;
       for (bool first = true; p < r.off_limits_text.size(); first = false) {
@@ -629,6 +635,14 @@ inline bool parse_manifest(const std::vector<unsigned char>& bytes, RevisionInfo
       }
       r.surface_tiles = a;
       r.stuck_tiles = b;
+    } else if (k == "home") {
+      const int v = std::atoi(s);
+      if (v != 0 && v != 1) {
+        *why = "a home line is wrong";
+        return false;
+      }
+      r.has_home = true;
+      r.home_marker = v == 1;
     } else if (k == "offlimits") {
       if (std::atoi(s) != 1) {
         *why = "an offlimits line is wrong";

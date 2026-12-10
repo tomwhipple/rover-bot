@@ -163,6 +163,13 @@ if(_have_cv)
     target_include_directories(slam-home-marker SYSTEM PRIVATE "${_replay_dec_inc}")
     target_link_libraries(slam-home-marker PRIVATE rover_cv ${_replay_dec_libs} Threads::Threads)
 
+    # slam-home-fix: the home fix over one map's recordings in order, fix off and on (pi/slam/slam_home_fix.cpp).
+    add_executable(slam-home-fix slam_home_fix.cpp ${_replay_dec_src})
+    target_compile_definitions(slam-home-fix PRIVATE ${_replay_dec_defs})
+    target_compile_options(slam-home-fix PRIVATE ${_warn})
+    target_include_directories(slam-home-fix SYSTEM PRIVATE "${_replay_dec_inc}")
+    target_link_libraries(slam-home-fix PRIVATE rover_cv ${_replay_dec_libs} Threads::Threads)
+
     # slam-match: the station matcher over recordings, across recordings too (pi/slam/slam_match.cpp).
     add_executable(slam-match slam_match.cpp orb_describer.cpp ${_replay_dec_src})
     target_compile_definitions(slam-match PRIVATE ${_replay_dec_defs})
@@ -185,7 +192,7 @@ if(_have_cv)
 
     # The front end's tests and the replay's: synthetic image pairs, a real recording cut to a few
     # seconds (pi/slam/testdata), and the allocation count. Run by `make slam-cv-test`.
-    foreach(_t test_front_end test_front_end_alloc test_replay test_odometry_twin test_odometry_real test_moving_rule test_mapper_twin test_map_live test_floor_follower test_camera_range test_home_marker)
+    foreach(_t test_front_end test_front_end_alloc test_replay test_odometry_twin test_odometry_real test_moving_rule test_mapper_twin test_map_live test_floor_follower test_camera_range test_home_marker test_home_fix)
       add_executable(${_t} ${_t}.cpp ${_replay_dec_src})
       target_compile_definitions(${_t} PRIVATE ${_replay_dec_defs} ROVERSLAM_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata")
       target_compile_options(${_t} PRIVATE ${_warn})

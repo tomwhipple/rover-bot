@@ -23,11 +23,22 @@
 namespace rover {
 namespace slam {
 
+// What a frame in the ring is for: the camera's floor (the mapper), the home marker detector (home_service.hpp), or both. One decode serves both.
+enum FloorFrameFlag : std::uint8_t { kFrameForFloor = 1, kFrameForHome = 2 };
+
 // One frame as the frame thread hands it over.
 struct FloorJpegSlot {
   std::int64_t t_ns;
   std::uint32_t size;
+  std::uint8_t flags;
   unsigned char data[kMaxKeyJpeg];
+};
+
+// Who gets the decoded half-size RGB picture of a frame marked kFrameForHome (HomeService), on rs-map. It must copy what it keeps.
+class HomePicture {
+ public:
+  virtual ~HomePicture() = default;
+  virtual void offer(std::int64_t t_ns, const unsigned char* rgb, int w, int h) = 0;
 };
 
 struct FloorFeedStats {
@@ -62,14 +73,19 @@ class FloorFeed {
     return true;
   }
 
-  // Decodes the JPEG, makes the cells, gives them to the mapper.
-  void feed(std::int64_t t_ns, const unsigned char* jpeg, std::size_t n) {
+  // The home marker's detector (null: none): frames marked kFrameForHome are offered to it, decoded.
+  void set_home(HomePicture* h) { home_ = h; }
+
+  // Decodes the JPEG, makes the cells, gives them to the mapper (a frame for the floor), and offers the picture to the home detector (a frame for it).
+  void feed(std::int64_t t_ns, const unsigned char* jpeg, std::size_t n, std::uint8_t flags = kFrameForFloor) {
     const std::int64_t t0 = clock_ != nullptr ? clock_() : 0;
     int w = 0, h = 0;
     if (!dec_->decode_half_rgb(jpeg, n, rgb_.data(), rgb_.size(), &w, &h)) {
       ++stats_.decode_failures;
       return;
     }
+    if ((flags & kFrameForHome) != 0 && home_ != nullptr) home_->offer(t_ns, rgb_.data(), w, h);
+    if ((flags & kFrameForFloor) == 0) return;
     if (!mapper_->floor_set_image(w, h)) {
       ++stats_.no_geometry;
       return;
@@ -93,7 +109,7 @@ class FloorFeed {
     while (FloorJpegSlot* s = ring->front()) {
       any = true;
       ++stats_.seen;
-      feed(s->t_ns, s->data, s->size);
+      feed(s->t_ns, s->data, s->size, s->flags);
       ring->pop();
     }
     return any;
@@ -107,6 +123,7 @@ class FloorFeed {
   std::vector<unsigned char> rgb_;
   std::unique_ptr<FloorFeatures> feat_;
   MapClockFn clock_ = nullptr;
+  HomePicture* home_ = nullptr;
   bool have_last_ = false, have_due_ = false;
   std::int64_t last_t_ = 0, last_due_ = 0;
   FloorFeedStats stats_;
