@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -23,6 +24,7 @@
 #include "camera_stop.hpp"
 #include "floor_feed.hpp"
 #include "floor_layer.hpp"
+#include "floor_probe.hpp"
 #include "floor_replay.hpp"
 #include "map_feed.hpp"
 #include "map_service.hpp"
@@ -421,6 +423,78 @@ void bins(GreyDecoder* dec) {
   }
 }
 
+// The floor probe (floor_probe.hpp, tools/floor_model_probe.py, docs/2026-12-10-doorway.md) on a real clip: it writes the model's prototypes and a verdict per
+// cell of the nearest rows, and its verdict agrees with the layer's own: a frame the layer followed ("used") has at least mismatch_min of the bands'
+// nearest cells held by a prototype, one it refused as "model does not describe the floor" has fewer. (The probe's exposure gain is found after the
+// frame's own learning step, so a frame at the edge may differ: 95 % must agree.)
+void probe_check(GreyDecoder* dec) {
+  ReplayOptions opt;
+  opt.decoder = dec;
+  opt.threads = 2;
+  rover_conf::Conf conf = rover_conf::defaults();
+  conf["slam_cam_mount"] = "pan";
+  opt.core = core_config_from(conf);
+  MapConfig mc = map_config_from(opt.core);
+  mc.floor.enabled = true;
+  mc.floor.camera = opt.core.camera;
+  mc.floor.period_s = 0.01;
+  mc.floor.sonar_certifies = false;
+  mc.floor.start_frames = 3;
+  mc.floor.follower.expose_pct = 45;
+  Mapper mapper(mc);
+  MapFeed feed(&mapper);
+  VectorSink sink;
+  TeeSink tee(&sink, &feed);
+  opt.state_tap = &feed;
+  FloorFeed floor_feed(&mapper, dec, mc.floor.period_s);
+  Collect collect(opt.core.camera, &mapper);
+  std::FILE* out = std::tmpfile();
+  check(out != nullptr, "probe: a temporary file");
+  if (out == nullptr) return;
+  FloorProbe probe(mapper.floor(), dec, out, 0.0, 1e6, 40, &collect, nullptr);
+  FloorReplayTap tap(&floor_feed, &probe, nullptr);
+  opt.frame_tap = &tap;
+  mapper.set_floor_observer(&probe);
+  const ReplayResult r = replay_recording(std::string(ROVERSLAM_TESTDATA_DIR) + "/real-tape-leg6", opt, &tee);
+  mapper.finish();
+  check(r.ok, "probe: the clip replays");
+  std::rewind(out);
+  char line[256];
+  int frames = 0, agree = 0, judged = 0, protos = 0, rows0 = 0, in0 = 0, cells = 0;
+  bool used = false, refused = false;
+  const auto close_frame = [&]() {
+    if (frames == 0 || rows0 == 0) return;
+    const double share = static_cast<double>(in0) / rows0;
+    if (used || refused) {
+      ++judged;
+      if ((used && share >= mc.floor.mismatch_min - 1e-9) || (refused && share < mc.floor.mismatch_min + 1e-9)) ++agree;
+    }
+  };
+  while (std::fgets(line, sizeof line, out) != nullptr) {
+    if (line[0] == 'P') {
+      close_frame();
+      ++frames;
+      used = std::strstr(line, " used ") != nullptr;
+      refused = std::strstr(line, "model does not describe the floor") != nullptr;
+      rows0 = in0 = 0;
+    } else if (line[0] == 'M') {
+      ++protos;
+    } else if (line[0] == 'C') {
+      ++cells;
+      int row = -1, band = -1, y = 0, cu = 0, cv = 0, t = 0, in = 0;
+      if (std::sscanf(line, "C %d %d %d %d %d %d %d", &row, &band, &y, &cu, &cv, &t, &in) == 7 && row == 0) {
+        ++rows0;
+        in0 += in;
+      }
+    }
+  }
+  close_frame();
+  std::fclose(out);
+  check(frames >= 40, "probe: it wrote the frames the layer dealt with", frames, 40);
+  check(protos >= frames && cells >= frames * 40, "probe: prototypes and the cells of 40 rows for each frame", cells, frames * 40.0);
+  check(judged >= 30 && agree * 100 >= judged * 95, "probe: its verdict on the nearest row agrees with the layer's 'used' / 'model does not describe the floor'", agree, judged);
+}
+
 int main() {
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
   TjDecoder dec;
@@ -438,6 +512,7 @@ int main() {
   home_tape(&dec);
   rule_on_clips(&dec);
   bins(&dec);
+  probe_check(&dec);
   if (failures != 0) {
     std::fprintf(stderr, "test_camera_range: %d failures\n", failures);
     return 1;
