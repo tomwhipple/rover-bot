@@ -62,7 +62,7 @@ def result(tmp_path_factory):
     root = tmp_path_factory.mktemp("go_home")
     start = explore_run.LAB_START
     ch = console_run.Chain(root / "chain", world="lab_2026_12_07_home", start=start, roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB),
-                           jpeg=(80, False), conf_extra={"slam_home_marker": "fix", "slam_explore_return_home": "0"})
+                           jpeg=(80, False), conf_extra=dict(console_run.HOME_TWIN_CONF, slam_explore_return_home="0"))
     res = {}
     try:
         c = ch.client

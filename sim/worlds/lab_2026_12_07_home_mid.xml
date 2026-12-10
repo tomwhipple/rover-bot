@@ -1,0 +1,17 @@
+<!-- lab_2026_12_07_home.xml with the triangle moved 1.1 m east, its centroid at (-1.1, 0): the rover is started there with `--start -1.1 0 0` (the world's own
+     twin_start is the lab's -2.2 0, 0.8 m from the west wall, where the staging pose of go home, 0.85 to 1.4 m behind the triangle, is inside the wall). Here there is
+     1.9 m of floor behind it, so the staging pose at the marker's bearing is reachable, as it would be on a lab floor with room behind the home marker
+     (sim/home_runs.py --world lab_2026_12_07_home_mid; rover-bot#149). The tape: see lab_2026_12_07_home.xml.
+       centroid (-1.1, 0); the point at (-0.9268, 0); the base at x = -1.1866, from y = -0.15 to 0.15 -->
+<mujoco model="rover-lab-2026-12-07-home-mid">
+  <include file="lab_2026_12_07.xml"/>
+  <asset>
+    <material name="home_tape" rgba="0.96 0.80 0.04 1"/>
+  </asset>
+  <worldbody>
+    <geom name="home_tape_side_l" type="box" pos="-1.0567 0.075 0.0006" size="0.15 0.01 0.0004" euler="0 0 150" material="home_tape" contype="0" conaffinity="0"/>
+    <geom name="home_tape_side_r" type="box" pos="-1.0567 -0.075 0.0006" size="0.15 0.01 0.0004" euler="0 0 -150" material="home_tape" contype="0" conaffinity="0"/>
+    <geom name="home_tape_base" type="box" pos="-1.1866 0 0.0006" size="0.15 0.01 0.0004" euler="0 0 90" material="home_tape" contype="0" conaffinity="0"/>
+    <geom name="home_tape_centre" type="box" pos="-1.0567 0 0.0006" size="0.1299 0.01 0.0004" material="home_tape" contype="0" conaffinity="0"/>
+  </worldbody>
+</mujoco>

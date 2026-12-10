@@ -141,6 +141,10 @@ class HomeFixer {
   // Go home (rover-bot#149): told each time the agreement rule holds (before the gate: whether or not a fix follows), with the cluster's place,
   // spread and, when read, the point's direction, in the map frame as the fixer has it now.
   void set_sighting_sink(std::function<void(const HomeSighting&)> sink) { sighting_sink_ = std::move(sink); }
+  // A GLIMPSE: told of every find (sharp or blurred, agreeing or alone) with where the triangle is by that one frame (n 1, no spread): the detector's false
+  // alarms are 8 in 22,000 frames, so a find within a couple of metres of where the map puts the marker is a reason to stop and look at it, where
+  // the agreement rule (four sharp finds in 1.5 s) needs the rover standing to be met (docs/2026-12-10-go-home.md).
+  void set_glimpse_sink(std::function<void(const HomeSighting&)> sink) { glimpse_sink_ = std::move(sink); }
 
   // The gate's G for these inputs (also for the tests and the docs).
   double gate_m(double sd_pos, double d_since) const {
@@ -180,6 +184,18 @@ class HomeFixer {
     row.tri_x = at.x + c * res.fwd_m - s * res.left_m;
     row.tri_y = at.y + s * res.fwd_m + c * res.left_m;
     row.implied_err_m = std::hypot(row.tri_x, row.tri_y);
+    if (glimpse_sink_) {
+      HomeSighting g;
+      g.valid = true;
+      g.t_ns = at.t_ns;
+      g.x = row.tri_x;
+      g.y = row.tri_y;
+      g.sigma_m = res.sigma_m;
+      g.spread_m = 0.0;
+      g.n = 1;
+      g.point_known = false;
+      glimpse_sink_(g);
+    }
     row.speed_mps = at.v;
     row.turn_rad_s = at.w;
     row.sharp = std::fabs(at.v) <= cfg_.max_speed_mps && std::fabs(at.w) <= cfg_.max_turn_rad_s;
@@ -483,6 +499,7 @@ class HomeFixer {
   std::function<void(const HomeFindRow&)> find_sink_;
   std::function<void(const HomeFixRow&)> fix_sink_;
   std::function<void(const HomeSighting&)> sighting_sink_;
+  std::function<void(const HomeSighting&)> glimpse_sink_;
   Entry win_[kWin];
   int n_win_ = 0;
   HomeFindRow pend_rows_[kWin];

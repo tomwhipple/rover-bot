@@ -190,6 +190,8 @@ struct Run {
   bool reveal_all = true;   // the whole room is known (the map of an earlier run); off: only what the body has been near
   // the marker, as it truly lies (the stand-in's frame is the map's), and whether the finds are made
   bool marker_on = true;
+  bool glimpses = false;     // single finds are told too (home_fix.hpp's glimpse sink), from 0.62 to 1.8 m
+  bool still_only = false;   // the agreeing sightings are made only while the body stands (as the fixer's rule of sharp frames has it)
   double mk_x = 2.2, mk_y = 1.5, mk_dir = 0;
   double pose_sd = 0.08;
 
@@ -254,6 +256,17 @@ struct Run {
     const double dx = mk_x - plant.x, dy = mk_y - plant.y;
     const double d = std::hypot(dx, dy);
     const double off = std::fabs(std::atan2(std::sin(std::atan2(dy, dx) - plant.th), std::cos(std::atan2(dy, dx) - plant.th)));
+    if (glimpses && d >= 0.62 && d <= 1.8 && off <= 30.0 * kPi / 180.0) {  // a single find, sharp or not
+      HomeSighting g;
+      g.valid = true;
+      g.t_ns = now;
+      g.x = mk_x + 0.02;
+      g.y = mk_y - 0.02;
+      g.sigma_m = 0.05;
+      g.n = 1;
+      ex->on_home_glimpse(now, g);
+    }
+    if (still_only && (std::fabs(plant.last_v) > 0.02 || std::fabs(plant.last_w) > 0.05)) return;  // the agreement needs sharp frames
     if (d < 0.62 || d > 1.3 || off > 35.0 * kPi / 180.0) return;
     HomeSighting sg;
     sg.valid = true;
@@ -420,6 +433,25 @@ void home_off_test() {
   check(r.ex->stats().home_search_pivots >= 1, "off: it pivoted to find it", static_cast<double>(r.ex->stats().home_search_pivots), 1);
 }
 
+// The marker 1.5 m from the map's place, in the way of a leg (seen from 1.8 m by single finds, and agreed on only when the rover stands): the glimpse
+// stops the rover on its way and turns it to face the triangle, it stands, and the sighting makes the final leg.
+void home_glimpse_test() {
+  Run r;
+  home_cfg(&r);
+  r.mk_x = 1.5;
+  r.mk_y = 2.6;
+  r.cfg.home_y = 1.3;
+  r.glimpses = true;
+  r.still_only = true;
+  r.start();
+  r.run(700);
+  report("home, glimpse", r);
+  check(r.ex->ended() && r.ex->home_parked() && r.ex->home_seen(), "glimpse: parked, seen");
+  check(r.dist_to(r.mk_x, r.mk_y) <= 0.15, "glimpse: on the marker", r.dist_to(r.mk_x, r.mk_y), 0.15);
+  check(r.ex->stats().home_glimpses >= 1, "glimpse: single finds were told", static_cast<double>(r.ex->stats().home_glimpses), 1);
+  check(r.ex->stats().home_glimpses_acted >= 1 && r.sink.logged("a glimpse of the triangle"), "glimpse: one stopped the rover to look", static_cast<double>(r.ex->stats().home_glimpses_acted), 1);
+}
+
 void home_never_found_test() {
   Run r;
   home_cfg(&r);
@@ -431,8 +463,8 @@ void home_never_found_test() {
   check(!r.ex->home_seen(), "never: the marker was not seen");
   check(std::strstr(r.ex->reason(), "not seen") != nullptr, "never: and the reason says so");
   check(r.dist_to(2.2, 1.5) <= 0.20, "never: parked at the map's origin by the estimate", r.dist_to(2.2, 1.5), 0.2);
-  check(r.ex->stats().home_search_pivots == static_cast<std::uint64_t>(r.cfg.home_search_pivots), "never: the whole search was made",
-        static_cast<double>(r.ex->stats().home_search_pivots), r.cfg.home_search_pivots);
+  check(r.ex->stats().home_search_pivots == static_cast<std::uint64_t>(2 * r.cfg.home_search_pivots), "never: the whole search was made, here and at the staging pose",
+        static_cast<double>(r.ex->stats().home_search_pivots), 2 * r.cfg.home_search_pivots);
   check(std::fabs(r.ex->home_park_error_m() - r.pose_sd) < 0.01, "never: the error is the filter's own sd", r.ex->home_park_error_m(), r.pose_sd);
   check(r.ex->stats().home_not_seen == 1, "never: counted");
 }
@@ -442,6 +474,7 @@ void home_staging_test() {
   home_cfg(&r);
   r.mk_x = r.cfg.home_x = 1.0;  // the staging pose dead ahead (x = 0.15) is inside the wall's clearance
   r.mk_y = r.cfg.home_y = 1.5;
+  r.cfg.home_near_m = 0.1;      // (no look all round from the start place: this is the staging pose's test)
   r.start();
   r.run(600);
   report("home, staging pose out of reach", r);
@@ -530,8 +563,9 @@ void return_home_test() {
     report("explore, return home", r);
     check(r.ex->ended(), "return: ended");
     check(std::strncmp(r.ex->reason(), "time limit", 10) == 0, "return: the end is the time limit's", 0, 0);
-    check(std::strstr(r.ex->reason(), "parked on the marker") != nullptr, "return: and says it parked", 0, 0);
-    check(r.ex->stats().home_runs == 1 && r.ex->home_parked() && r.ex->home_seen(), "return: went home once, found it");
+    // (the run ended 0.3 m from the marker: nearer than the camera sees, so nothing was seen all round and it parked by the pose estimate, saying so)
+    check(std::strstr(r.ex->reason(), "parked") != nullptr, "return: and says it parked", 0, 0);
+    check(r.ex->stats().home_runs == 1 && r.ex->home_parked(), "return: went home once");
     check(r.dist_to(2.2, 1.5) <= 0.20, "return: on the marker", r.dist_to(2.2, 1.5), 0.2);
   }
   {  // a Stop does not go home
@@ -562,6 +596,7 @@ int main() {
   goto_no_way_test();
   home_found_test();
   home_off_test();
+  home_glimpse_test();
   home_never_found_test();
   home_staging_test();
   home_no_way_test();

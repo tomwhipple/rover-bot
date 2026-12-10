@@ -28,7 +28,7 @@ Read with `docs/2026-12-07-camera-range.md`, `docs/2026-12-08-camera-explore-rat
 |---|---|---|
 | widest half-width, `slam_body_half_mm` | **83 mm** | **the owner's tape measurement of 2026-12-09: 6.5 in = 165 mm at the widest, half 82.5 mm, rounded up** |
 | margin, `slam_body_margin_mm` | 17 mm | chosen: it makes the clearance 0.100 m, two 5 cm cells (see "Gaps"); the owner's 0.02 to 0.03 m aim is not reachable on a 5 cm grid without a different grid |
-| front of the body ahead of the axle, `slam_body_front_mm` | **100 mm** | the repo's figure (the twin's chassis cylinder radius in `sim/rover.xml`, "nominal, none of it measured"). **Not measured on the real rover: please measure it** |
+| front of the body ahead of the axle, `slam_body_front_mm` | **100 mm** in the code and the twin; **95 mm** on the real rover (shipped `pi/rover.conf`) | the code's figure is the twin's chassis cylinder radius in `sim/rover.xml` ("nominal, none of it measured"). **Measured on the real rover by the owner's tape, 2026-12-10: "wheel axis is about 3.75 in from front of rover" = 95 mm** |
 | lens ahead of the axle | 130 mm | `slam_cam_ahead_mm` (existing) |
 
 The twin's chassis is a cylinder of radius 0.10 m, wheels at y = +-0.09. The twin's geometry is **not changed** by this work, so **every twin run below used
@@ -305,7 +305,7 @@ A gap narrower than the body between bottom-row feet is not looked for. The 3 is
 | `slam_rest_gap_mm` / `--rest-gap` | 80 | 0 to 100; over 100 is refused (exit 2 / the conf validator) |
 | `slam_body_half_mm` / `--body-half` | 83 | the owner's tape measure of 2026-12-09 (165 mm wide), rounded up; the twin needs 100 |
 | `slam_body_margin_mm` / `--body-margin` | 17 | planner clearance and stop corridor are half + margin = 100 mm |
-| `slam_body_front_mm` / `--body-front` | 100 | not measured |
+| `slam_body_front_mm` / `--body-front` | 100 (code, twin); 95 shipped for the real rover | the owner's tape, 2026-12-10: 3.75 in from the axle to the front |
 
 In code (not conf): `CameraStopConfig::runon_s` 0.33, `hold_s` 0.4, `certify_wait_s` 0.6, `nofloor_frames` 3, `nofloor_mark_m` 0.30, `see_near_m` 0.60;
 `ExploreConfig::object_giveup` 2, `object_r_m` 0.35.
