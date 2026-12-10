@@ -83,6 +83,14 @@ struct Sink : ExploreSink {
     last_intent_t = now;
   }
   void log(const char* s) override { log_lines.push_back(s); }
+  std::vector<ExploreOffer> offers;  // the explore director's offers and decisions (rover-bot#148)
+  std::vector<std::int64_t> offer_at;
+  std::vector<ChoiceRecord> decisions;
+  void offer(const ExploreOffer& o) override {
+    offers.push_back(o);
+    offer_at.push_back(now);
+  }
+  void decided(const ChoiceRecord& r) override { decisions.push_back(r); }
   bool logged(const char* sub) const {
     for (const auto& l : log_lines)
       if (l.find(sub) != std::string::npos) return true;
@@ -451,6 +459,39 @@ int main() {
                 static_cast<unsigned long long>(with_tof.second), without.first, static_cast<unsigned long long>(without.second));
     check(without.first < 0.6 && without.second >= 1, "no camera frames, no sensor: nothing certified, the rover does not leave its start (0.5 m)", without.first, 0.6);
     check(with_tof.first > 0.5, "no camera frames, the sensor certifies the leg", with_tof.first, 0.5);
+  }
+
+  // The explore director in a time-of-flight run (rover-bot#148): it offers and takes choices exactly as a camera-only run does. A scripted director
+  // names, one second after each offer, a reachable candidate that is not the rover's own pick.
+  for (const bool tof_mode : {false, true}) {
+    Run d(tof_mode);
+    d.cfg.director = kDirectorExternal;
+    d.cfg.max_run_s = 300;
+    d.plant.poles.push_back(Seg{1.6, 0.3, 1.6, 2.7});
+    d.start();
+    std::size_t answered = 0;
+    double max_stand_cmd = 0;
+    for (int i = 0; i < 60000 && !d.ex->ended(); ++i) {
+      d.tick();
+      if (d.ex->choosing()) max_stand_cmd = std::max(max_stand_cmd, std::max(std::fabs(d.sink.lin), std::fabs(d.sink.ang)));
+      while (answered < d.sink.offers.size() && d.now >= d.sink.offer_at[answered] + 1000000000) {
+        const ExploreOffer& o = d.sink.offers[answered];
+        ChoiceIn c;
+        c.decision_id = o.decision_id;
+        std::snprintf(c.reason, sizeof c.reason, "scripted");
+        for (std::size_t k = 0; k < o.n; ++k)
+          if (o.c[k].reachable && (!o.c[k].own_choice || c.candidate_id == 0)) c.candidate_id = o.c[k].id;
+        d.ex->on_choice(d.now, c);
+        ++answered;
+      }
+    }
+    const ExploreStats& st = d.ex->stats();
+    std::printf("  director, %s: %zu offers, %llu chosen by the director, %llu decisions, %s\n", tof_mode ? "with the sensor" : "camera alone", d.sink.offers.size(),
+                static_cast<unsigned long long>(st.choice_by[kChoiceDirector]), static_cast<unsigned long long>(st.decisions), d.ex->reason());
+    check(!d.sink.offers.empty(), "director: an offer goes out", static_cast<double>(d.sink.offers.size()), 1);
+    check(st.choice_by[kChoiceDirector] >= 1, "director: a valid choice is taken", static_cast<double>(st.choice_by[kChoiceDirector]), 1);
+    check(max_stand_cmd == 0, "director: standing for the choice, the wheels are at zero", max_stand_cmd, 0);
+    check(!d.plant.touched_wall, "director: no contact");
   }
 
   // tof_range off: frames fed are ignored
