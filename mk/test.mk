@@ -160,6 +160,7 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	@build/test/test_planner_accept
 	@build/test/test_explorer
 	@build/test/test_explorer_camera
+	@build/test/test_explorer_home
 	@build/test/test_range_sensor
 	@build/test/test_tof
 	@build/test/test_explorer_tof

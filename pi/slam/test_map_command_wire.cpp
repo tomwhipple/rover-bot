@@ -380,9 +380,75 @@ void emit_director() {
   check(n > 0 && n <= mw::kMaxStatusBytes, "the largest status, with the director's fields, fits", static_cast<double>(n), mw::kMaxStatusBytes);
 }
 
+// Going home (rover-bot#149): one line per status: sg <phase hex> <park error> <seen> <state> <end> <end text hex> <hex of the message>
+void emit_home() {
+  struct K {
+    const char* phase;
+    float err;
+    bool seen;
+    std::uint32_t state, end;
+    const char* text;
+  };
+  const K ks[] = {{"", 0.0f, false, mw::kStateIdle, mw::kEndNone, ""},
+                  {"approach", 0.0f, false, mw::kStateExploring, mw::kEndNone, ""},
+                  {"search", 0.0f, false, mw::kStateExploring, mw::kEndNone, ""},
+                  {"final", 0.0f, true, mw::kStateExploring, mw::kEndNone, ""},
+                  {"parked", 0.0625f, true, mw::kStateEnded, mw::kEndDone, "parked at home: the marker was seen, about 6 cm from its centre"},
+                  {"parked", 0.4f, false, mw::kStateEnded, mw::kEndDone, "parked at the map's origin by the pose estimate: the home marker was NOT seen"},
+                  {"", 0.0f, false, mw::kStateEnded, mw::kEndBlocked, "no known way home"}};
+  unsigned char buf[mw::kMaxStatusBytes];
+  std::uint64_t seq = 1;
+  for (const K& k : ks) {
+    mw::StatusOut s;
+    mw::set_text(s.map_id, mw::kMaxMapId, "map-20261210-120000");
+    mw::set_text(s.home_phase, mw::kMaxHomePhase, k.phase);
+    s.home_park_error_m = k.err;
+    s.home_seen = k.seen;
+    s.state = k.state;
+    s.end_reason = k.end;
+    mw::set_text(s.end_text, mw::kMaxText, k.text);
+    s.reply_kind = mw::kCmdGoHome;
+    ew::Stamp st;
+    st.seq = seq++;
+    st.source_time_ns = 1765000000123456789ULL;
+    st.synced = true;
+    const std::size_t n = mw::encode_map_status(s, st, buf, sizeof buf);
+    std::printf("sg %s %a %d %u %u %s %s\n", dash(s.home_phase).c_str(), static_cast<double>(k.err), k.seen ? 1 : 0, k.state, k.end, dash(s.end_text).c_str(),
+                hex(buf, n).c_str());
+  }
+  // the largest status with the home phase at its limit still fits
+  mw::StatusOut s;
+  const std::string big(mw::kMaxHomePhase + 20, 'p');
+  mw::set_text(s.home_phase, mw::kMaxHomePhase, big.c_str());
+  const std::string text(mw::kMaxText + 20, 't');
+  mw::set_text(s.end_text, mw::kMaxText, text.c_str());
+  for (std::size_t i = 0; i < mw::kMaxRects; ++i) s.off_limits[i] = {-999.9f, -999.5f, 999.25f, 998.0f};
+  s.n_off = mw::kMaxRects;
+  for (std::size_t i = 0; i < mw::kMaxSavedMaps; ++i) {
+    const std::string nm(mw::kMaxName, 'n');
+    mw::set_text(s.saved_maps[i], mw::kMaxName, nm.c_str());
+  }
+  s.n_saved = mw::kMaxSavedMaps;
+  s.home_park_error_m = 12345.5f;
+  s.home_seen = true;
+  ew::Stamp st;
+  st.seq = 300000;
+  const std::size_t n = mw::encode_map_status(s, st, buf, sizeof buf);
+  check(n > 0 && n <= mw::kMaxStatusBytes, "the largest status, with the home fields, fits", static_cast<double>(n), mw::kMaxStatusBytes);
+  // a GO_HOME command reads: kind 7, the time limit and the speed cap, the box ignored by the reader's user (it is read like any limits)
+  const unsigned char gh[] = {0x18, 0x0b, 0x20, 0x07, 0x2a, 0x0a, 0x25, 0x00, 0x00, 0xf0, 0x42, 0x2d, 0xcd, 0xcc, 0xcc, 0x3d};
+  mw::CommandIn c;
+  check(mw::decode_map_command(gh, sizeof gh, &c), "a GO_HOME command reads");
+  check(c.request_id == 11 && c.kind == mw::kCmdGoHome && c.limits.time_limit_s == 120.0f && c.limits.speed_cap_mps == 0.1f, "its kind and limits");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc > 1 && !std::strcmp(argv[1], "--emit-home")) {
+    emit_home();
+    return failures == 0 ? 0 : 1;
+  }
   if (argc > 1 && !std::strcmp(argv[1], "--emit")) {
     emit();
     return 0;

@@ -24,7 +24,8 @@ namespace slam {
 namespace map_wire {
 
 // MapCommandKind
-constexpr std::uint32_t kCmdExplore = 1, kCmdStopExploring = 2, kCmdNewMap = 3, kCmdSaveMap = 4, kCmdSetOffLimits = 5, kCmdLoadMap = 6;
+constexpr std::uint32_t kCmdExplore = 1, kCmdStopExploring = 2, kCmdNewMap = 3, kCmdSaveMap = 4, kCmdSetOffLimits = 5, kCmdLoadMap = 6,
+                        kCmdGoHome = 7;  // go home (rover-bot#149): the limits' time limit and speed cap apply, the box does not
 // ExploreState
 constexpr std::uint32_t kStateIdle = 1, kStateExploring = 2, kStateEnded = 3;
 // ExploreActivity
@@ -43,10 +44,11 @@ constexpr std::size_t kMaxName = 256;      // ... and so many bytes at most (4 p
 constexpr std::size_t kMaxMapId = 64;
 constexpr std::size_t kMaxText = 120;      // end_text, reply_text
 constexpr std::size_t kMaxRequester = 48;
+constexpr std::size_t kMaxHomePhase = 16;  // "approach", "search", "final", "parked"
 constexpr std::size_t kMaxRects = 64;      // off-limits rectangles in a command and in the status (OffLimits::kMax)
 constexpr std::size_t kMaxSavedMaps = 16;  // names in MapStatus.saved_maps
 // The largest MapStatus (every string at its limit, 64 rectangles, 16 names of 256 bytes): test_map_command_wire checks it fits.
-constexpr std::size_t kMaxStatusBytes = 6800;  // (the director's five fields, rover-bot#148, are up to 230 bytes of it)
+constexpr std::size_t kMaxStatusBytes = 6840;  // (the director's five fields, rover-bot#148, are up to 230 bytes of it; go home's three 28)
 
 // MapRect: a rectangle in the map frame, metres (the schema says min <= max; the service checks it).
 struct RectIn {
@@ -189,6 +191,11 @@ struct StatusOut {  // NOLINT(clang-analyzer-optin.performance.Padding): one per
   char last_choice_reason[kMaxChoiceReason + 1] = {0};
   std::uint64_t last_choice_decision_id = 0;
   std::uint32_t last_choice_candidate_id = 0;
+  // Going home (rover-bot#149, MapStatus 27 to 29): the phase ("approach", "search", "final" while it goes, "parked" after a run that
+  // parked, "" otherwise), how far from the triangle's centre the rover believes it stopped, and whether the marker was seen and agreed on.
+  char home_phase[kMaxHomePhase + 1] = {0};
+  float home_park_error_m = 0;
+  bool home_seen = false;
 };
 
 inline void set_text(char* dst, std::size_t cap_without_nul, const char* src) {
@@ -245,6 +252,9 @@ inline std::size_t encode_map_status(const StatusOut& s, const explore_wire::Sta
   w.string_field(24, s.last_choice_reason, explore_wire::clip(s.last_choice_reason, kMaxChoiceReason));
   w.varint_field(25, s.last_choice_decision_id);
   w.varint_field(26, s.last_choice_candidate_id);
+  w.string_field(27, s.home_phase, explore_wire::clip(s.home_phase, kMaxHomePhase));
+  w.float_field(28, s.home_park_error_m);
+  w.bool_field(29, s.home_seen);
   return w.size();
 }
 

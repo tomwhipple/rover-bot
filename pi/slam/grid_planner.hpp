@@ -221,6 +221,66 @@ class GridPlanner {
     return build_path(best_cell) ? kOk : kTooLarge;
   }
 
+  // Plans to a PLACE instead of a frontier (go to a map pose, rover-bot#149): the same grid, the same rules, no frontier. The goal is the
+  // cell of (gx, gy) when the rover can drive to it (`*exact` true); else, with near_m > 0, the reachable cell within near_m of it with the
+  // least path cost + approach_weight per cell of distance from the goal (`*exact` false); else kNoReachable and no path. The end of the
+  // path is then (end_x, end_y) and leg() / path_size() / path_cell() are for it. A path of one cell (the rover is there) has no leg().
+  Status plan_to(const TileGrid& grid, CellRect rect, double sx, double sy, const PlanParams& p, const NoGo* nogo, std::size_t n_nogo, double gx,
+                 double gy, double near_m, bool* exact, double* end_x, double* end_y) {
+    n_path_ = 0;
+    reachable_ = 0;
+    frontiers_ = frontiers_unreachable_ = 0;
+    goal_cost_ = kInf;
+    have_goal_ = false;
+    *exact = false;
+    if (rect.empty()) return kStartOutside;
+    if (static_cast<std::uint64_t>(rect.width()) > max_w_ || static_cast<std::uint64_t>(rect.height()) > max_h_) return kTooLarge;
+    rect_ = rect;
+    w_ = static_cast<int>(rect.width());
+    h_ = static_cast<int>(rect.height());
+    cell_m_ = grid.cell_m();
+    p_ = p;
+    const int scx = TileGrid::cell_of(static_cast<float>(sx), grid.cell_m());
+    const int scy = TileGrid::cell_of(static_cast<float>(sy), grid.cell_m());
+    if (!inside(scx, scy)) return kStartOutside;
+    start_ = index(scx, scy);
+    classify(grid, nogo, n_nogo, sx, sy);
+    layer_costs();
+    distances();
+    off_zone();
+    shortest_paths();
+    const int gcx = TileGrid::cell_of(static_cast<float>(gx), grid.cell_m());
+    const int gcy = TileGrid::cell_of(static_cast<float>(gy), grid.cell_m());
+    const double near_c = near_m / cell_m_;
+    const int win = static_cast<int>(std::ceil(near_c));
+    std::int64_t best_total = -1;
+    std::int32_t best_cell = -1;
+    for (int cy = std::max(rect.min_cy, gcy - win); cy <= std::min(rect.max_cy, gcy + win); ++cy) {
+      for (int cx = std::max(rect.min_cx, gcx - win); cx <= std::min(rect.max_cx, gcx + win); ++cx) {
+        const std::int32_t c = index(cx, cy);
+        if (cost_[c] == kInf || off_depth_[c] != 0) continue;
+        const double dx = cx - gcx, dy = cy - gcy;
+        const double dist = std::sqrt(dx * dx + dy * dy);
+        if (dist > near_c + 1e-9) continue;
+        const std::int64_t total = cost_[c] + static_cast<std::int64_t>(p.approach_weight) * std::llround(dist * 10.0) / 10;
+        if (best_total < 0 || total < best_total || (total == best_total && c < best_cell)) {
+          best_total = total;
+          best_cell = c;
+        }
+      }
+    }
+    if (best_cell < 0) return kNoReachable;
+    *exact = rect.min_cx + best_cell % w_ == gcx && rect.min_cy + best_cell / w_ == gcy;
+    have_goal_ = true;
+    goal_ = best_cell;
+    goal_frontier_ = 0;
+    goal_cost_ = cost_[best_cell];
+    goal_total_ = best_total;
+    *end_x = (rect.min_cx + best_cell % w_ + 0.5) * cell_m_;
+    *end_y = (rect.min_cy + best_cell / w_ + 0.5) * cell_m_;
+    return build_path(best_cell) ? kOk : kTooLarge;
+  }
+
   // ---- the candidates of the last plan(): every frontier it found, with what a director is told (rover-bot#148) ----
   struct Candidate {
     double x_m = 0, y_m = 0;   // the frontier's middle (its centroid)

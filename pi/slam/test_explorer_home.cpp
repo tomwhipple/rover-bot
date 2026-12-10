@@ -1,0 +1,577 @@
+// Host test of going to a map pose and going home (rover-bot#149, docs/2026-12-10-go-home.md, pi/slam/explorer.hpp): the explorer on the
+// kinematic stand-in of test_explorer_camera.cpp in a 3 m room, a camera range made from the stand-in's geometry (walls and poles are feet;
+// "tapes" are feet the body drives over), and a home marker whose sightings the test makes the way the home fixer's agreement does: while the
+// marker is 0.62 to 1.3 m away and within 35 degrees of where the body points, one every 0.3 s, in the map frame (here the stand-in's). Simulated time
+// only (5 ms a tick).
+//
+// Checked: go to a pose over known free floor (arrives, turns to the heading asked); no known way (an unknown goal: it ends, it does not explore);
+// go home with the marker where the map says; with the marker 1.2 m from where the map says (found by pivoting, the staging pose planned from the
+// sighting); never found (parks at the map's origin and says the marker was not seen); a staging pose that cannot be reached (the nearest on the
+// ring); no known way home; a foot in the way on the final leg (it stops 8 cm short, tries again, ends); the triangle's own tape (not a foot on the
+// final leg, a foot when the exemption is off); the run that goes home after exploring (slam_explore_return_home), and the ends that must not.
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "camera_stop.hpp"
+#include "explorer.hpp"
+
+namespace {
+
+using namespace rover;
+using namespace rover::slam;
+namespace ew = rover::slam::explore_wire;
+
+int failures = 0;
+void check(bool ok, const char* what, double a = 0, double b = 0) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s (%.6g vs %.6g)\n", what, a, b);
+    ++failures;
+  }
+}
+
+constexpr std::int64_t kTick = 5000000;  // 5 ms
+
+struct Sink : ExploreSink {
+  int takes = 0;
+  double lin = 0, ang = 0, pan = 0;
+  std::int64_t last_intent_t = 0, now = 0;
+  int intents = 0;
+  std::vector<std::string> log_lines;
+  void take() override { ++takes; }
+  void release() override {}
+  void home() override {}
+  void intent(double l, double a, double p) override {
+    ++intents;
+    lin = l;
+    ang = a;
+    pan = p;
+    last_intent_t = now;
+  }
+  void log(const char* s) override { log_lines.push_back(s); }
+  bool logged(const char* sub) const {
+    for (const auto& l : log_lines)
+      if (l.find(sub) != std::string::npos) return true;
+    return false;
+  }
+};
+
+struct Seg {
+  double x0, y0, x1, y1;
+};
+
+struct Plant {
+  double x = 0.5, y = 1.5, th = 0.0, pan = 0;
+  double cmd_lin = 0, cmd_ang = 0, cmd_pan = 0;
+  std::int64_t cmd_t = 0;
+  double vl = 0, vr = 0, last_v = 0, last_w = 0;
+  double room_x0 = 0, room_y0 = 0, room_x1 = 3.0, room_y1 = 3.0;
+  std::vector<Seg> poles;   // block the body, the camera sees their foot, the map does not know them
+  std::vector<Seg> tapes;   // the camera sees their foot, the body goes over them
+  double gain = 0.115, deadband = 1.7, pack = 11.0, track = 0.18, body_r = 0.10;
+  std::uint32_t flags = 0;
+  double blocked_s = 0, path = 0, min_pole_gap = 1e9;
+  bool touched = false;
+
+  static double seg_dist(double px, double py, const Seg& s) {
+    const double dx = s.x1 - s.x0, dy = s.y1 - s.y0;
+    const double l2 = dx * dx + dy * dy;
+    double t = l2 > 0 ? ((px - s.x0) * dx + (py - s.y0) * dy) / l2 : 0;
+    t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    return std::hypot(px - (s.x0 + t * dx), py - (s.y0 + t * dy));
+  }
+  double wall_gap(double px, double py) const {
+    double g = std::min(std::min(px - room_x0, room_x1 - px), std::min(py - room_y0, room_y1 - py));
+    for (const Seg& s : poles) g = std::min(g, seg_dist(px, py, s));
+    return g - body_r;
+  }
+  double ray(double ox, double oy, double a) const {
+    for (double d = 0.02; d < 3.9; d += 0.01) {
+      const double px = ox + d * std::cos(a), py = oy + d * std::sin(a);
+      if (px < room_x0 || px > room_x1 || py < room_y0 || py > room_y1) return d;
+      for (const Seg& s : poles)
+        if (seg_dist(px, py, s) < 0.02) return d;
+      for (const Seg& s : tapes)
+        if (seg_dist(px, py, s) < 0.02) return d;
+    }
+    return 99;
+  }
+  double corridor_foot() const {
+    double best = 99;
+    for (const double off : {-0.16, 0.0, 0.16}) {
+      const double lx = x + 0.13 * std::cos(th) - off * std::sin(th), ly = y + 0.13 * std::sin(th) + off * std::cos(th);
+      best = std::min(best, ray(lx, ly, th));
+    }
+    return best;
+  }
+  void step(std::int64_t now, double dt) {
+    const bool timed_out = cmd_t == 0 || (now - cmd_t) > 300000000;
+    if (timed_out) {
+      vl = vr = 0;
+    } else {
+      const double l = std::max(-150.0, std::min(150.0, (cmd_lin - cmd_ang) * 150.0));
+      const double r = std::max(-150.0, std::min(150.0, (cmd_lin + cmd_ang) * 150.0));
+      auto speed = [&](double pwm) {
+        if (pwm == 0) return 0.0;
+        const double v = gain * std::max(0.0, (pack - 2.6) * std::fabs(pwm) / 255.0 - deadband);
+        return pwm > 0 ? v : -v;
+      };
+      vl = speed(l);
+      vr = speed(r);
+    }
+    const double d = cmd_pan - pan, m = 62.5 * dt;
+    pan += std::fabs(d) <= m ? d : (d > 0 ? m : -m);
+    double v = (vl + vr) / 2;
+    const double w = (vr - vl) / track;
+    const double nx = x + v * std::cos(th) * dt, ny = y + v * std::sin(th) * dt;
+    const bool blocked = v > 0 && wall_gap(nx, ny) < 0;
+    if (blocked) {
+      v = 0;
+      blocked_s += dt;
+    } else {
+      blocked_s = 0;
+    }
+    const double px = x, py = y;
+    x += v * std::cos(th) * dt;
+    y += v * std::sin(th) * dt;
+    th += w * dt;
+    while (th > kPi) th -= 2 * kPi;
+    while (th <= -kPi) th += 2 * kPi;
+    path += std::hypot(x - px, y - py);
+    last_v = v;
+    last_w = w;
+    for (const Seg& s : poles) min_pole_gap = std::min(min_pole_gap, seg_dist(x, y, s) - body_r);
+    if (wall_gap(x, y) < -0.005) touched = true;
+    const bool driving_fwd = !timed_out && cmd_lin > 0.2;
+    if (driving_fwd && blocked_s > 1.0) flags |= kFlagStuck;
+    if (!driving_fwd || std::fabs(v) > 0.02) flags &= ~static_cast<std::uint32_t>(kFlagStuck);
+  }
+};
+
+struct World {
+  TileGrid grid{0.05f, 64};
+  double reach = 1.2;
+  void reveal(const Plant& p, double reach_m) {
+    const double cell = 0.05;
+    const int x0 = static_cast<int>(std::floor((p.x - reach_m) / cell)), x1 = static_cast<int>(std::floor((p.x + reach_m) / cell));
+    const int y0 = static_cast<int>(std::floor((p.y - reach_m) / cell)), y1 = static_cast<int>(std::floor((p.y + reach_m) / cell));
+    for (int cy = y0; cy <= y1; ++cy) {
+      for (int cx = x0; cx <= x1; ++cx) {
+        const double px = (cx + 0.5) * cell, py = (cy + 0.5) * cell;
+        if (std::hypot(px - p.x, py - p.y) > reach_m) continue;
+        const bool inside = px > p.room_x0 + 0.025 && px < p.room_x1 - 0.025 && py > p.room_y0 + 0.025 && py < p.room_y1 - 0.025;
+        const bool wall = !inside && px > p.room_x0 - 0.1 && px < p.room_x1 + 0.1 && py > p.room_y0 - 0.1 && py < p.room_y1 + 0.1;
+        const int want = inside ? -30 : (wall ? 30 : 0);
+        if (want == 0) continue;
+        const int have = grid.get(cx, cy);
+        if (have != want) grid.add(cx, cy, want - have);
+      }
+    }
+  }
+};
+
+struct Run {
+  Sink sink;
+  Plant plant;
+  World world;
+  ExploreConfig cfg;
+  std::unique_ptr<Explorer> ex;
+  std::int64_t now = 1000000000;
+  bool holder_set = false;
+  std::string holder;
+  std::uint64_t cam_seq = 0;
+  std::int64_t cam_next = 0, sight_next = 0;
+  int tick_no = 0;
+  bool reveal_all = true;   // the whole room is known (the map of an earlier run); off: only what the body has been near
+  // the marker, as it truly lies (the stand-in's frame is the map's), and whether the finds are made
+  bool marker_on = true;
+  double mk_x = 2.2, mk_y = 1.5, mk_dir = 0;
+  double pose_sd = 0.08;
+
+  Run() {
+    cfg.box_x0 = -0.2;
+    cfg.box_y0 = -0.2;
+    cfg.box_x1 = 3.2;
+    cfg.box_y1 = 3.2;
+    cfg.settle_s = 0.2;
+    cfg.camera_range = true;  // the close approach, as the rover runs it
+    cfg.home_x = 2.2;
+    cfg.home_y = 1.5;
+    cfg.home_heading = 0;
+    cfg.max_run_s = 900;
+  }
+  void start() {
+    ex.reset(new Explorer(cfg, &sink));
+    if (reveal_all) {
+      Plant c;
+      c.x = 1.5;
+      c.y = 1.5;
+      world.reveal(c, 3.0);
+    }
+  }
+
+  void send_cs() {
+    ew::ControlStateIn cs;
+    std::snprintf(cs.holder_id, sizeof cs.holder_id, "%s", holder.c_str());
+    cs.holder_role = holder.empty() ? 0 : 2;
+    ex->on_control_state(now, cs);
+  }
+
+  void feed_cam() {
+    if (now < cam_next) return;
+    cam_next = cam_next == 0 ? now + 66666667 : cam_next + 66666667;
+    CameraRangeIn in;
+    in.seq = ++cam_seq;
+    in.t_ns = now;
+    in.pan_rad = plant.pan * kPi / 180.0;
+    in.status = "used";
+    const double d = plant.corridor_foot();
+    in.answered = true;
+    if (d <= 1.5) {
+      in.foot = true;
+      in.bands_foot = 3;
+      in.range_m = std::max(0.05, d);
+      in.at_bottom = d < 0.55;
+      if (d < 0.55) in.range_m = 0.55;
+    } else {
+      in.range_m = 1.5;
+      in.clear_to_m = 1.5;
+      in.bands_clear = 5;
+    }
+    ex->on_camera_range(now, in);
+  }
+
+  // The home fixer's agreement: the marker seen from 0.62 to 1.3 m, within 35 degrees of the body's heading (the head's sweep is not modelled:
+  // a pivot of the body is what the search does here).
+  void feed_sighting() {
+    if (!marker_on || now < sight_next) return;
+    sight_next = now + 300000000;
+    const double dx = mk_x - plant.x, dy = mk_y - plant.y;
+    const double d = std::hypot(dx, dy);
+    const double off = std::fabs(std::atan2(std::sin(std::atan2(dy, dx) - plant.th), std::cos(std::atan2(dy, dx) - plant.th)));
+    if (d < 0.62 || d > 1.3 || off > 35.0 * kPi / 180.0) return;
+    HomeSighting sg;
+    sg.valid = true;
+    sg.t_ns = now;
+    sg.x = mk_x + 0.02;
+    sg.y = mk_y - 0.02;
+    sg.sigma_m = 0.04;
+    sg.spread_m = 0.05;
+    sg.n = 6;
+    sg.point_known = true;
+    sg.point_dir = mk_dir;
+    sg.point_sigma = 0.05;
+    ex->on_home_sighting(now, sg);
+  }
+
+  void tick() {
+    sink.now = now;
+    const int n = tick_no++;
+    if (n % 13 == 0) {
+      ExplorePose p;
+      p.t_ns = now;
+      p.valid = true;
+      p.x = plant.x;
+      p.y = plant.y;
+      p.heading = plant.th;
+      p.v = plant.last_v;
+      p.w = plant.last_w;
+      p.gain_l = plant.gain;
+      p.gain_r = plant.gain;
+      p.deadband = plant.deadband;
+      p.flags = plant.flags;
+      p.gyro_valid = true;
+      p.sd_m = pose_sd;
+      ex->on_pose(now, p);
+    }
+    if (n % 20 == 0) {
+      BusState s;
+      s.have_pan = true;
+      s.pan_applied_deg = static_cast<float>(plant.pan);
+      s.have_range = false;
+      s.range_cm = 999;
+      s.pack_v = static_cast<float>(plant.pack);
+      ew::StateStatusIn st;
+      std::snprintf(st.mode, sizeof st.mode, "IDLE");
+      st.pack_v = static_cast<float>(plant.pack);
+      ex->on_state(now, s, st);
+      if (!reveal_all) world.reveal(plant, world.reach);
+    }
+    if (n % 100 == 0) send_cs();
+    feed_cam();
+    feed_sighting();
+    const int takes_before = sink.takes;
+    ex->tick(now, world.grid);
+    if (sink.takes > takes_before && holder.empty()) {
+      holder = cfg.controller_id;
+      send_cs();
+    }
+    if (sink.intents > 0 && sink.last_intent_t == now) {
+      plant.cmd_lin = sink.lin;
+      plant.cmd_ang = sink.ang;
+      plant.cmd_pan = sink.pan;
+      plant.cmd_t = now;
+    }
+    plant.step(now, kTick / 1e9);
+    now += kTick;
+  }
+  // Runs until the explorer ends (at most `seconds` of simulated time).
+  void run(double seconds) {
+    const int n = static_cast<int>(seconds / (kTick / 1e9));
+    for (int i = 0; i < n && !ex->ended(); ++i) tick();
+  }
+  double dist_to(double x, double y) const { return std::hypot(plant.x - x, plant.y - y); }
+  double heading_err_deg(double h) const {
+    return std::fabs(std::atan2(std::sin(plant.th - h), std::cos(plant.th - h))) * 180.0 / kPi;
+  }
+};
+
+void report(const char* name, const Run& r) {
+  const ExploreStats& st = r.ex->stats();
+  if (std::getenv("HOME_TEST_LOG") != nullptr && std::strstr(name, std::getenv("HOME_TEST_LOG")) != nullptr)
+    for (const auto& l : r.sink.log_lines) std::printf("      | %s\n", l.c_str());
+  std::printf("  %s: %.0f s, ended \"%s\", at (%.2f, %.2f) heading %.0f deg, %.1f m driven, legs %llu, final legs %llu, search pivots %llu, park error %.2f m\n", name,
+              static_cast<double>(r.now - 1000000000) / 1e9, r.ex->reason(), r.plant.x, r.plant.y, r.plant.th * 180.0 / kPi, r.plant.path,
+              static_cast<unsigned long long>(st.legs), static_cast<unsigned long long>(st.home_final_legs),
+              static_cast<unsigned long long>(st.home_search_pivots), st.home_park_err_m);
+}
+
+// ---- go to a map pose ----
+
+void goto_test() {
+  Run r;
+  r.cfg.mode = ExploreMode::kGoto;
+  r.cfg.goto_x = 2.4;
+  r.cfg.goto_y = 2.2;
+  r.cfg.goto_heading = kPi / 2;
+  r.cfg.goto_heading_set = true;
+  r.start();
+  r.run(600);
+  report("goto", r);
+  check(r.ex->ended() && r.ex->arrived(), "goto: it arrived");
+  check(std::strncmp(r.ex->reason(), "arrived", 7) == 0, "goto: the reason says so");
+  check(r.dist_to(2.4, 2.2) <= 0.15, "goto: within 15 cm of the goal", r.dist_to(2.4, 2.2), 0.15);
+  check(r.heading_err_deg(kPi / 2) <= 8, "goto: facing the heading asked", r.heading_err_deg(kPi / 2), 8);
+  check(!r.plant.touched, "goto: no contact");
+  check(r.ex->stats().goto_legs >= 2 && r.ex->stats().goto_plans >= 2, "goto: legs of a plan to a place", static_cast<double>(r.ex->stats().goto_legs), 2);
+  check(r.ex->stats().plans == 0, "goto: the frontier planner was not asked");
+}
+
+void goto_no_way_test() {
+  Run r;
+  r.reveal_all = false;  // only 1.2 m round the start is known: the goal is in the unknown
+  r.cfg.mode = ExploreMode::kGoto;
+  r.cfg.goto_x = 2.6;
+  r.cfg.goto_y = 1.5;
+  r.start();
+  r.run(300);
+  report("goto, unknown goal", r);
+  check(r.ex->ended() && !r.ex->arrived(), "no way: it ended without arriving");
+  check(std::strstr(r.ex->reason(), "no known way") != nullptr, "no way: and says so");
+  check(r.dist_to(0.5, 1.5) < 0.4, "no way: it did not go exploring", r.dist_to(0.5, 1.5), 0.4);
+  check(r.ex->stats().goto_no_way >= 1, "no way: counted");
+}
+
+// ---- go home ----
+
+void home_cfg(Run* r, double limit_s = 600) {
+  r->cfg.mode = ExploreMode::kHome;
+  r->cfg.max_run_s = limit_s;
+}
+
+void home_found_test() {
+  Run r;
+  home_cfg(&r);
+  r.start();
+  r.run(600);
+  report("home, marker where the map says", r);
+  check(r.ex->ended() && r.ex->home_parked(), "home: parked");
+  check(r.ex->home_seen(), "home: the marker was seen");
+  check(r.dist_to(2.2, 1.5) <= 0.15, "home: within 15 cm of the marker", r.dist_to(2.2, 1.5), 0.15);
+  check(r.heading_err_deg(0) <= 8, "home: heading along the point", r.heading_err_deg(0), 8);
+  const ExploreStats& st = r.ex->stats();
+  check(st.home_approach_legs >= 1 && st.home_final_legs == 1 && st.home_not_seen == 0, "home: approach legs, one final leg, found");
+  check(st.home_park_err_m > 0.03 && st.home_park_err_m < 0.20, "home: the park error is estimated from the finds", st.home_park_err_m, 0.1);
+  check(st.home_stage_bearing_deg == 0 && st.home_stage_fallbacks == 0, "home: the staging pose is dead ahead of the marker");
+  check(r.sink.logged("final leg") && r.sink.logged("staging pose") && r.sink.logged("the marker is seen"), "home: the phases are in the log");
+  check(std::strstr(r.ex->reason(), "parked on the marker") != nullptr, "home: the reason says parked", 0, 0);
+  check(!r.plant.touched, "home: no contact");
+}
+
+void home_off_test() {
+  Run r;
+  home_cfg(&r);
+  r.mk_x = 1.9;  // 1.2 m from where the map says (2.2, 1.2): found after a pivot of the body, the staging pose planned from the sighting
+  r.mk_y = 2.3;
+  r.cfg.home_y = 1.2;
+  r.start();
+  r.run(600);
+  report("home, marker 1.2 m off", r);
+  check(std::hypot(r.mk_x - r.cfg.home_x, r.mk_y - r.cfg.home_y) > 1.1, "off: the marker is 1.1 m or more from the map's place");
+  check(r.ex->ended() && r.ex->home_parked() && r.ex->home_seen(), "off: parked, seen");
+  check(r.dist_to(r.mk_x, r.mk_y) <= 0.15, "off: on the marker, not on the map's place", r.dist_to(r.mk_x, r.mk_y), 0.15);
+  check(r.dist_to(r.cfg.home_x, r.cfg.home_y) > 0.9, "off: far from the map's place", r.dist_to(r.cfg.home_x, r.cfg.home_y), 0.9);
+  check(r.heading_err_deg(0) <= 8, "off: heading along the point", r.heading_err_deg(0), 8);
+  check(r.ex->stats().home_search_pivots >= 1, "off: it pivoted to find it", static_cast<double>(r.ex->stats().home_search_pivots), 1);
+}
+
+void home_never_found_test() {
+  Run r;
+  home_cfg(&r);
+  r.marker_on = false;
+  r.start();
+  r.run(900);
+  report("home, never found", r);
+  check(r.ex->ended() && r.ex->home_parked(), "never: it ended parked");
+  check(!r.ex->home_seen(), "never: the marker was not seen");
+  check(std::strstr(r.ex->reason(), "not seen") != nullptr, "never: and the reason says so");
+  check(r.dist_to(2.2, 1.5) <= 0.20, "never: parked at the map's origin by the estimate", r.dist_to(2.2, 1.5), 0.2);
+  check(r.ex->stats().home_search_pivots == static_cast<std::uint64_t>(r.cfg.home_search_pivots), "never: the whole search was made",
+        static_cast<double>(r.ex->stats().home_search_pivots), r.cfg.home_search_pivots);
+  check(std::fabs(r.ex->home_park_error_m() - r.pose_sd) < 0.01, "never: the error is the filter's own sd", r.ex->home_park_error_m(), r.pose_sd);
+  check(r.ex->stats().home_not_seen == 1, "never: counted");
+}
+
+void home_staging_test() {
+  Run r;
+  home_cfg(&r);
+  r.mk_x = r.cfg.home_x = 1.0;  // the staging pose dead ahead (x = 0.15) is inside the wall's clearance
+  r.mk_y = r.cfg.home_y = 1.5;
+  r.start();
+  r.run(600);
+  report("home, staging pose out of reach", r);
+  check(r.ex->ended() && r.ex->home_parked() && r.ex->home_seen(), "staging: parked, seen");
+  check(r.ex->stats().home_stage_fallbacks >= 1 && r.ex->stats().home_stage_bearing_deg != 0, "staging: the nearest reachable pose on the ring", r.ex->stats().home_stage_bearing_deg, 0);
+  check(r.dist_to(1.0, 1.5) <= 0.15, "staging: on the marker", r.dist_to(1.0, 1.5), 0.15);
+  check(!r.plant.touched, "staging: no contact");
+}
+
+void home_no_way_test() {
+  Run r;
+  home_cfg(&r);
+  r.reveal_all = false;
+  r.mk_x = r.cfg.home_x = 2.7;  // the whole ring round it is in the unknown
+  r.start();
+  r.run(300);
+  report("home, no known way", r);
+  check(r.ex->ended() && !r.ex->home_parked(), "no way home: ended, not parked");
+  check(std::strstr(r.ex->reason(), "no known way home") != nullptr, "no way home: says so");
+  check(r.dist_to(0.5, 1.5) < 0.4, "no way home: it did not explore", r.dist_to(0.5, 1.5), 0.4);
+}
+
+void home_foot_test() {
+  Run r;
+  home_cfg(&r);
+  r.mk_x = 1.9;  // as in home_off_test: the marker is found from the staging pose after a pivot, 1.2 m away, and the final leg is 1.2 m
+  r.mk_y = 2.3;
+  r.cfg.home_y = 1.2;
+  // a pole across the final leg 0.45 m short of the marker: in the camera's view from the start of the leg, and not the tape (0.25 m from it)
+  r.plant.poles.push_back(Seg{1.521, 1.989, 1.879, 1.811});
+  r.start();
+  r.run(600);
+  report("home, a foot on the final leg", r);
+  check(r.ex->ended() && !r.ex->home_parked(), "foot: it did not get onto the marker");
+  check(std::strstr(r.ex->reason(), "no way onto the home marker") != nullptr, "foot: and says so");
+  check(!r.plant.touched, "foot: no contact");
+  check(r.plant.min_pole_gap >= 0.08, "foot: it stopped short of the pole (8 cm or more from the body)", r.plant.min_pole_gap, 0.08);
+  check(r.ex->stats().home_final_legs == 1, "foot: one final leg, and no second try at what stopped it", static_cast<double>(r.ex->stats().home_final_legs), 1);
+  check(r.ex->stats().range_stops_camera >= 1, "foot: a camera stop");
+}
+
+// The triangle's tape as feet the camera sees (its three sides, 0.30 m, the point to the south = toward +x here... the point is along the heading):
+void add_triangle(Plant* p, double cx, double cy) {
+  const double r = 0.1732, a = 0.15;
+  const double ax = cx + r, ay = cy;           // the point (along +x)
+  const double bx = cx - r / 2, by = cy + a;    // the base's ends
+  const double dx = cx - r / 2, dy = cy - a;
+  p->tapes.push_back(Seg{ax, ay, bx, by});
+  p->tapes.push_back(Seg{ax, ay, dx, dy});
+  p->tapes.push_back(Seg{bx, by, dx, dy});
+}
+
+void home_tape_test() {
+  for (int exempt = 1; exempt >= 0; --exempt) {
+    Run r;
+    home_cfg(&r);
+    add_triangle(&r.plant, r.mk_x, r.mk_y);
+    if (!exempt) r.cfg.home_foot_exempt_m = 0;
+    r.start();
+    r.run(600);
+    char name[64];
+    std::snprintf(name, sizeof name, "home, the tape (exemption %s)", exempt ? "on" : "off");
+    report(name, r);
+    if (exempt) {
+      check(r.ex->home_parked() && r.dist_to(r.mk_x, r.mk_y) <= 0.15, "tape: parked on the marker", r.dist_to(r.mk_x, r.mk_y), 0.15);
+      check(r.ex->stats().home_feet_exempt > 0, "tape: its foot was seen and not taken for an obstacle", static_cast<double>(r.ex->stats().home_feet_exempt), 1);
+      check(r.ex->stats().range_stops_camera == 0, "tape: nothing stopped the final leg", static_cast<double>(r.ex->stats().range_stops_camera), 0);
+    } else {
+      check(!r.ex->home_parked() || r.dist_to(r.mk_x, r.mk_y) > 0.15, "tape, no exemption: the rover does not reach the centre (the tape is a foot)");
+      check(r.ex->stats().range_stops_camera >= 1, "tape, no exemption: the camera stops the final leg", static_cast<double>(r.ex->stats().range_stops_camera), 1);
+    }
+  }
+}
+
+// ---- slam_explore_return_home ----
+
+void return_home_test() {
+  {  // an exploring run that ends on its time limit goes home first
+    Run r;
+    r.reveal_all = false;
+    r.cfg.max_run_s = 40;
+    r.cfg.return_home = true;
+    r.cfg.return_home_s = 400;
+    r.start();
+    r.run(900);
+    report("explore, return home", r);
+    check(r.ex->ended(), "return: ended");
+    check(std::strncmp(r.ex->reason(), "time limit", 10) == 0, "return: the end is the time limit's", 0, 0);
+    check(std::strstr(r.ex->reason(), "parked on the marker") != nullptr, "return: and says it parked", 0, 0);
+    check(r.ex->stats().home_runs == 1 && r.ex->home_parked() && r.ex->home_seen(), "return: went home once, found it");
+    check(r.dist_to(2.2, 1.5) <= 0.20, "return: on the marker", r.dist_to(2.2, 1.5), 0.2);
+  }
+  {  // a Stop does not go home
+    Run r;
+    r.reveal_all = false;
+    r.cfg.max_run_s = 400;
+    r.cfg.return_home = true;
+    r.start();
+    r.run(30);
+    r.ex->request_end(r.now, "stopped by the operator");
+    r.run(60);
+    check(r.ex->ended() && r.ex->stats().home_runs == 0, "return: a Stop ends the run where it is", static_cast<double>(r.ex->stats().home_runs), 0);
+  }
+  {  // off by default: the same run ends where the limit finds it
+    Run r;
+    r.reveal_all = false;
+    r.cfg.max_run_s = 40;
+    r.start();
+    r.run(200);
+    check(r.ex->ended() && r.ex->stats().home_runs == 0 && std::strcmp(r.ex->reason(), "time limit") == 0, "return: off, the run ends on its limit as it did");
+  }
+}
+
+}  // namespace
+
+int main() {
+  goto_test();
+  goto_no_way_test();
+  home_found_test();
+  home_off_test();
+  home_never_found_test();
+  home_staging_test();
+  home_no_way_test();
+  home_foot_test();
+  home_tape_test();
+  return_home_test();
+  if (failures != 0) {
+    std::fprintf(stderr, "test_explorer_home: %d failure(s)\n", failures);
+    return 1;
+  }
+  std::printf("test_explorer_home: ok\n");
+  return 0;
+}
