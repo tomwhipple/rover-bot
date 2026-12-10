@@ -69,7 +69,9 @@ bool load_grey(const char* name, Grey* g) {
   std::vector<unsigned char> jpeg;
   if (!read_file(std::string(ROVERSLAM_TESTDATA_DIR) + "/rest-check/" + name, &jpeg)) return false;
   g->px.assign(static_cast<std::size_t>(1280) * 960, 0);
-  if (!make_decoder()->decode_full_grey(jpeg.data(), jpeg.size(), g->px.data(), g->px.size(), &g->w, &g->h)) return false;
+  GreyDecoder* dec = make_decoder();
+  if (dec == nullptr) return false;
+  if (!dec->decode_full_grey(jpeg.data(), jpeg.size(), g->px.data(), g->px.size(), &g->w, &g->h)) return false;
   g->px.resize(static_cast<std::size_t>(g->w) * static_cast<std::size_t>(g->h));
   return true;
 }

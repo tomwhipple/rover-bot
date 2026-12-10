@@ -40,7 +40,7 @@ def test_a_clean_restart_continues_the_map_verified(tools, tmp_path):
         try:
             # The tour (tour_a) is over some time after 50 s (its length varies with the machine's load): wait until the pose has stood still
             # for 4 s and 3 s more, so the head has settled too, then stop roverslam as a deploy does.
-            still_since = None
+            still_since = time.monotonic()
             ref = None
             while time.monotonic() - t0 < 120.0:
                 time.sleep(0.2)
