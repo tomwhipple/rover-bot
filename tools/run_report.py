@@ -531,8 +531,8 @@ class Report:
         watched = [r for r in rows if r.get("fix") == "2"]
         refused: dict[str, int] = {}
         for r in rows:
-            if r.get("fix") == "0":
-                refused[r.get("fix_why") or "other"] = refused.get(r.get("fix_why") or "other", 0) + 1
+            if r.get("fix") == "0" and r.get("fix_why"):  # (no reason: the pose-fix gate was off, which is not a refusal)
+                refused[r["fix_why"]] = refused.get(r["fix_why"], 0) + 1
         self.p("  fixes passed the gate: %d; only watched: %d; refused: %d" % (len(applied), len(watched), sum(refused.values())))
         for why, n in sorted(refused.items(), key=lambda kv: -kv[1]):
             self.p("      refused %3d x  %s" % (n, why))

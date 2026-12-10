@@ -162,6 +162,37 @@ waits for it. What it does delay is `rs-map`'s other work (tile publishing, the 
 not measured on the Pi. The run's own `station_work_ms_max` counter
 (already in `run.txt`) is where the first real run shows the true cost: if it is over 1.5 s, set `slam_corrections = off`.
 
+### b2. The live path, run on the recordings (`make slam-live MODE=off|shadow|on`)
+
+`pi/slam/slam_live.cpp` wires the classes `roverslam` runs on `rs-map` as `Slam`'s constructor and `prepare_keep()` wire them, with the shipped settings
+(`slam_home_marker = fix`, camera as the range sensor, `slam_corrections` as given): `MapWorker` (mapper, station detector), `Keeper`, `LiveCorrector`,
+`HomeService`, `FloorFeed`, the same rings and `MapEventTap`. The producer side (frames and States from the recording, the live filter's poses from
+`odom.csv`) is the only thing not run, and it is one thread, so what it times is what `rs-map` would spend. It is not the `Slam` class itself (its sources
+are an HTTP stream and an IMU bus). All five runs (29 310 frames, 81 stations, 405 keyframes):
+
+| | off | shadow | on (not shipped) |
+|---|---|---|---|
+| station work, mean / worst | 31.7 / 37.3 ms | 134.0 / 192.1 ms | 142.6 / 198.7 ms |
+| frame shifts applied by the worker / anchors handed to the graph | 12 / 0 | 12 / 0 | 0 / 11 |
+| fixes posted to the filter | 12 | 12 | 11 |
+| map events, keyframe and floor rings dropped | 0 | 0 | 0 |
+| digest: published frame, stations, fixes to the filter, grid | `08ade906...`, `36c04ad6...`, `14ac5ebf...`, `6a527838...` | the same, all four | different (it moves the frame) |
+
+Shadow's digest is bit-identical to off's (also for runs 1 and 3 alone, and in the sanitizer build): **shadow changes nothing the service publishes**. The
+corrector costs about 100 ms a station here (so about 0.5 s mean and 1 s worst on the Pi at 5 times), in shadow it reads the run's `corr_anchors_used` =
+11 anchors for the 12 shifts (none stale; the twelfth was replaced by a newer sighting before a station was made, or was still waiting when the last run ended), and writes 546 rows of `corrections.csv`. `tools/run_report.py` prints
+them (section POSE CORRECTIONS). `corr_would_move_*` in shadow includes the anchors' moves, which are the home fix's own.
+
+What bounds a slow station: the corrector runs inside `Keeper::on_station` on `rs-map`; the frame thread and `rs-core` never wait for it. Everything they
+hand to `rs-map` is a bounded lock-free ring that drops when full and counts: the map events (2048, about 55 s; counter `map_events_dropped`), the keyframe frames
+(64; `keyframe_frames_dropped` and the ring's `dropped()`), the floor/home frames (8; and `HomeService` skips a frame when the detector is behind:
+`skipped_busy`, `skipped_late`). A 1 s station takes about 40 events and 10 frames of those, so nothing is dropped; the live-path runs above show 0 dropped
+and a keyframe ring high water of 1. What a slow station does delay is `rs-map`'s other work, by up to its length (tile publishing, the explorer's step, the floor
+layer): the run's `station_work_ms_max` shows it.
+
+`make test` runs `test_map_anchor` (the worker's routing: the handler takes the sighting or the worker shifts; no handler as on main). The sanitizer
+build of `slam-live` (`-fsanitize=address,undefined`, leak check on) ran shadow and on over runs 1 and 3 with no report.
+
 ### c. What a correction does to the map already drawn (design, not built)
 
 A correction moves the stations the solve touched (`moved`), the rows in the saved map and the stations' poses on the bus, and redraws the grid from the sonar's

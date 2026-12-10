@@ -180,6 +180,16 @@ if(_have_cv)
     target_include_directories(slam-landmarks SYSTEM PRIVATE "${_replay_dec_inc}")
     target_link_libraries(slam-landmarks PRIVATE rover_cv ${_replay_dec_libs} Threads::Threads)
 
+    # slam-live: the service's rs-map side (MapWorker, Keeper, LiveCorrector, HomeService) over recordings (pi/slam/slam_live.cpp).
+    add_executable(slam-live slam_live.cpp orb_describer.cpp ${_replay_dec_src})
+    target_compile_definitions(slam-live PRIVATE ${_replay_dec_defs})
+    target_compile_options(slam-live PRIVATE ${_warn})
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+      target_compile_options(slam-live PRIVATE -mpopcnt)
+    endif()
+    target_include_directories(slam-live SYSTEM PRIVATE "${_replay_dec_inc}")
+    target_link_libraries(slam-live PRIVATE rover_cv ${_replay_dec_libs} Threads::Threads)
+
     # slam-match: the station matcher over recordings, across recordings too (pi/slam/slam_match.cpp).
     add_executable(slam-match slam_match.cpp orb_describer.cpp ${_replay_dec_src})
     target_compile_definitions(slam-match PRIVATE ${_replay_dec_defs})
