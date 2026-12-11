@@ -414,6 +414,68 @@ class FloorModel {
     return taken;
   }
 
+  // Saving and loading what the model has learned (for a later change that keeps it with the map). All the state is n_ and the prototypes (y, cu, cv, t,
+  // the grey estimate gu, gv they were learned in, the weight w); nothing else is carried between frames. Bytes, little-endian, no padding:
+  //   u32 magic+version (0x464C4D00 | kStateVersion: "FLM", then the version)   u32 n   kFloorProtos x { i16 y, cu, cv, t, gu, gv; i32 w }  (unused slots zero)
+  // A newer version, a wrong size or an n out of range is refused (from_bytes returns false and leaves the model as it was).
+  static constexpr std::uint32_t kStateVersion = 1;
+  static constexpr std::size_t kStateBytes = 8 + static_cast<std::size_t>(kFloorProtos) * 16;
+  std::size_t to_bytes(std::uint8_t* out, std::size_t cap) const {
+    if (cap < kStateBytes) return 0;
+    std::size_t o = 0;
+    auto u32 = [&](std::uint32_t v) {
+      for (int k = 0; k < 4; ++k) out[o++] = static_cast<std::uint8_t>(v >> (8 * k));
+    };
+    auto i16 = [&](std::int16_t v) {
+      const auto u = static_cast<std::uint16_t>(v);
+      out[o++] = static_cast<std::uint8_t>(u);
+      out[o++] = static_cast<std::uint8_t>(u >> 8);
+    };
+    u32(0x464C4D00u | kStateVersion);
+    u32(static_cast<std::uint32_t>(n_));
+    for (int i = 0; i < kFloorProtos; ++i) {
+      const FloorProto q = i < n_ ? p_[i] : FloorProto();
+      i16(q.y);
+      i16(q.cu);
+      i16(q.cv);
+      i16(q.t);
+      i16(q.gu);
+      i16(q.gv);
+      u32(static_cast<std::uint32_t>(q.w));
+    }
+    return o;
+  }
+  bool from_bytes(const std::uint8_t* in, std::size_t n) {
+    if (n != kStateBytes) return false;
+    std::size_t o = 0;
+    auto u32 = [&]() {
+      std::uint32_t v = 0;
+      for (int k = 0; k < 4; ++k) v |= static_cast<std::uint32_t>(in[o++]) << (8 * k);
+      return v;
+    };
+    auto i16 = [&]() {
+      const auto u = static_cast<std::uint16_t>(in[o] | (in[o + 1] << 8));
+      o += 2;
+      return static_cast<std::int16_t>(u);
+    };
+    if (u32() != (0x464C4D00u | kStateVersion)) return false;
+    const std::uint32_t cnt = u32();
+    if (cnt > static_cast<std::uint32_t>(kFloorProtos)) return false;
+    FloorProto tmp[kFloorProtos];
+    for (int i = 0; i < kFloorProtos; ++i) {
+      tmp[i].y = i16();
+      tmp[i].cu = i16();
+      tmp[i].cv = i16();
+      tmp[i].t = i16();
+      tmp[i].gu = i16();
+      tmp[i].gv = i16();
+      tmp[i].w = static_cast<int>(u32());
+    }
+    for (int i = 0; i < kFloorProtos; ++i) p_[i] = tmp[i];
+    n_ = static_cast<int>(cnt);
+    return true;
+  }
+
  private:
   static bool fits(const FloorParams& prm, const FloorProto& q, int y, int cu, int cv, int t) {
     return std::abs(y - q.y) <= prm.learn_y && std::abs(cu - q.cu) <= prm.learn_c && std::abs(cv - q.cv) <= prm.learn_c &&

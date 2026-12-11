@@ -188,6 +188,66 @@ int main() {
   check(foreign[2][0].fl() <= 5.0, "v2: the new carpet is not called floor before it is driven over", foreign[2][0].fl(), 5);
   check(foreign[2][0].fu() >= 90.0, "v2: the new carpet reads unknown, floor-like (90 %)", foreign[2][0].fu(), 90);
   check(foreign[2][1].fl() == 0.0, "v2: the no-floor marks are not floor under the lab's model", foreign[2][1].fl(), 0);
+  // A model saved and loaded classifies the whole set identically (held, declared and foreign models; both versions of the rule).
+  {
+    auto roundtrip = [](const Model& m, Model* out) {
+      FloorModel fm;
+      std::vector<std::uint8_t> buf(FloorModel::kStateBytes);
+      // the saved form written by hand from the documented layout (floor_follower.hpp), so the layout is tested too
+      std::vector<std::uint8_t> raw(FloorModel::kStateBytes, 0);
+      raw[0] = static_cast<std::uint8_t>(FloorModel::kStateVersion);
+      raw[1] = 0x4D;  // "FLM" little-endian: bytes version, 'M', 'L', 'F'
+      raw[2] = 0x4C;
+      raw[3] = 0x46;
+      raw[4] = static_cast<std::uint8_t>(m.n);
+      for (int i = 0; i < m.n; ++i)
+        for (int k = 0; k < 6; ++k) {
+          const auto u = static_cast<std::uint16_t>(m.q[i][k]);
+          raw[8 + static_cast<std::size_t>(i) * 16 + static_cast<std::size_t>(k) * 2] = static_cast<std::uint8_t>(u & 255);
+          raw[9 + static_cast<std::size_t>(i) * 16 + static_cast<std::size_t>(k) * 2] = static_cast<std::uint8_t>(u >> 8);
+        }
+      check(fm.from_bytes(raw.data(), raw.size()), "a saved model loads");
+      check(fm.to_bytes(buf.data(), buf.size()) == buf.size() && buf == raw, "a loaded model saves the same bytes");
+      *out = Model();
+      out->n = fm.size();
+      for (int i = 0; i < fm.size(); ++i) {
+        out->q[i][0] = fm.proto(i).y;
+        out->q[i][1] = fm.proto(i).cu;
+        out->q[i][2] = fm.proto(i).cv;
+        out->q[i][3] = fm.proto(i).t;
+        out->q[i][4] = fm.proto(i).gu;
+        out->q[i][5] = fm.proto(i).gv;
+      }
+    };
+    int differ = 0;
+    for (const Patch& pt : s.p) {
+      Model a, b;
+      roundtrip(pt.held, &a);
+      roundtrip(pt.declared, &b);
+      for (int ver = 1; ver <= 2; ++ver) {
+        const FloorParams& pr = ver == 1 ? p1 : p2;
+        differ += judge(pt, a, ver, pr, pt.grey[0], pt.grey[1]) != judge(pt, pt.held, ver, pr, pt.grey[0], pt.grey[1]);
+        differ += judge(pt, b, ver, pr, pt.grey[0], pt.grey[1]) != judge(pt, pt.declared, ver, pr, pt.grey[0], pt.grey[1]);
+      }
+    }
+    check(differ == 0, "a saved and loaded model classifies the labelled set identically", differ, 0);
+    // Refused: a wrong size, a newer version, too many prototypes; the model is left as it was.
+    FloorModel fm;
+    std::vector<std::uint8_t> good(FloorModel::kStateBytes, 0);
+    good[0] = static_cast<std::uint8_t>(FloorModel::kStateVersion);
+    good[1] = 0x4D;
+    good[2] = 0x4C;
+    good[3] = 0x46;
+    good[4] = 2;
+    check(fm.from_bytes(good.data(), good.size()) && fm.size() == 2, "a two-prototype model loads");
+    std::vector<std::uint8_t> bad = good;
+    bad[0] = static_cast<std::uint8_t>(FloorModel::kStateVersion + 1);
+    check(!fm.from_bytes(bad.data(), bad.size()) && fm.size() == 2, "a newer version is refused");
+    bad = good;
+    bad[4] = static_cast<std::uint8_t>(kFloorProtos + 1);
+    check(!fm.from_bytes(bad.data(), bad.size()) && fm.size() == 2, "too many prototypes are refused");
+    check(!fm.from_bytes(good.data(), good.size() - 1) && fm.size() == 2, "a wrong size is refused");
+  }
   if (failures == 0) std::printf("test_floor_set: ok\n");
   return failures == 0 ? 0 : 1;
 }
