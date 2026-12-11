@@ -136,6 +136,7 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	@build/test/test_vl53l8cx
 	@sh pi/tof/test_vendor.sh
 	@build/test/test_spsc_ring
+	@build/test/test_trail
 	@build/test/test_odometry
 	@build/test/test_imu_witness
 	@build/test/test_pose_encode
