@@ -42,23 +42,43 @@ sketch-compile: ## compile the Arduino sketch here (needs arduino-cli and the AV
 
 # Warnings and portability findings fail. rover.ino is Arduino C++ (setup/loop, no main): cppcheck
 # is told they are used.
-cppcheck: ## whole-program cppcheck over firmware/ and pi/; warnings and portability findings fail
-	@mkdir -p build/cppcheck
-	$(CPPCHECK) --enable=warning,portability --error-exitcode=1 --inline-suppr -q --std=c++17 \
-	  --cppcheck-build-dir=build/cppcheck $(CPPCHECK_SKIP) $(CPP_DIRS)
+cppcheck: ## whole-program cppcheck over firmware/ and pi/, in parallel, its build directory kept between runs and worktrees (tools/cppcheck.sh); warnings and portability findings fail
+	@CPPCHECK='$(CPPCHECK)' CPPCHECK_JOBS='$(GATE_JOBS)' CPPCHECK_SKIP='$(CPPCHECK_SKIP)' CPPCHECK_PATHS='$(CPP_DIRS)' sh tools/cppcheck.sh
 
-# clang-tidy with the checks in .clang-tidy; roverd with the flags CMake compiled it with.
-tidy: _roverd_units $(ROVERSLAM_BIN) ## clang-tidy (.clang-tidy) over the firmware core, pi/, roverd and roverslam (not pi/slam/tj_decoder.cpp: the lab server has no turbojpeg.h; the cross-build compiles it with -Wall -Wextra -Wshadow -Wconversion -Werror)
-	$(CLANG_TIDY) -quiet firmware/rover/rover_core.cpp firmware/host/test_rover_core.cpp -- -std=c++11 -Wall -Wextra
-	$(CLANG_TIDY) -quiet pi/rover.cpp -- $(TIDY_STD)
-	$(CLANG_TIDY) -quiet pi/rovercam.cpp -- $(TIDY_STD) -pthread
-	$(CLANG_TIDY) -quiet pi/test_capture_stamps.cpp -- $(TIDY_STD)
-	$(CLANG_TIDY) -quiet pi/imu/imu_dump.cpp pi/imu/test_bno08x.cpp -- $(TIDY_STD)
-	$(CLANG_TIDY) -quiet pi/tof/tof_dump.cpp pi/tof/vl53l8cx_port.cpp pi/tof/test_vl53l8cx.cpp -checks='$(TOF_TIDY_CHECKS)' -- $(TIDY_STD) -isystem pi/tof/vendor
-	$(CLANG_TIDY) -quiet pi/slam/slam_info.cpp pi/slam/test_spsc_ring.cpp pi/slam/test_frame_source.cpp pi/slam/test_recorder.cpp pi/slam/test_geometry.cpp pi/slam/test_inputs.cpp pi/slam/test_odometry.cpp pi/slam/test_imu_witness.cpp pi/slam/test_pose_encode.cpp pi/slam/test_single_owner.cpp pi/slam/test_station.cpp pi/slam/test_keyframe.cpp pi/slam/test_view_keyframe.cpp pi/slam/test_map_dir.cpp pi/slam/test_station_publish.cpp pi/slam/test_keyframe_http.cpp -- $(TIDY_STD) -pthread
-	$(CLANG_TIDY) -quiet -p $(ROVERSLAM_BUILD) pi/slam/main.cpp
-	@if [ -n "$(_slam_cv)" ]; then $(CLANG_TIDY) -quiet -p $(ROVERSLAM_BUILD) pi/slam/slam_replay.cpp pi/slam/slam_cut.cpp pi/slam/tracker_factory.cpp pi/slam/orb_describer.cpp pi/slam/test_front_end.cpp pi/slam/test_replay.cpp; fi
-	$(CLANG_TIDY) -quiet -p $(ROVERD_BUILD) $(CPP_TIDY_ROVERD)
+# clang-tidy with the checks in .clang-tidy; roverd with the flags CMake compiled it with. One clang-tidy run for each file
+# (the same files, the same flags as ever, one per process), GATE_JOBS of them at a time: a sub-make of _tidy/<file> targets.
+# -k: every file is checked, and every finding printed, even after one fails; -Otarget: one file's output stays together.
+TIDY_FW       := firmware/rover/rover_core.cpp firmware/host/test_rover_core.cpp
+TIDY_PI       := pi/rover.cpp pi/test_capture_stamps.cpp pi/imu/imu_dump.cpp pi/imu/test_bno08x.cpp
+TIDY_PI_PTHR  := pi/rovercam.cpp
+TIDY_TOF      := pi/tof/tof_dump.cpp pi/tof/vl53l8cx_port.cpp pi/tof/test_vl53l8cx.cpp
+TIDY_SLAM     := pi/slam/slam_info.cpp pi/slam/test_spsc_ring.cpp pi/slam/test_frame_source.cpp pi/slam/test_recorder.cpp pi/slam/test_geometry.cpp pi/slam/test_inputs.cpp pi/slam/test_odometry.cpp pi/slam/test_imu_witness.cpp pi/slam/test_pose_encode.cpp pi/slam/test_single_owner.cpp pi/slam/test_station.cpp pi/slam/test_keyframe.cpp pi/slam/test_view_keyframe.cpp pi/slam/test_map_dir.cpp pi/slam/test_station_publish.cpp pi/slam/test_keyframe_http.cpp
+TIDY_SLAM_CV  := pi/slam/slam_replay.cpp pi/slam/slam_cut.cpp pi/slam/tracker_factory.cpp pi/slam/orb_describer.cpp pi/slam/test_front_end.cpp pi/slam/test_replay.cpp
+_tidy_units   :=
+_tof_checks    = -checks='$(TOF_TIDY_CHECKS)'
+_slam_db       = -p $(ROVERSLAM_BUILD)
+_roverd_db     = -p $(ROVERD_BUILD)
+# $(call tidy_unit,<file>,<options before the file>,<options after --, with the --)
+define tidy_unit
+.PHONY: _tidy/$(1)
+_tidy_units += _tidy/$(1)
+_tidy/$(1):
+	$$(CLANG_TIDY) -quiet $(2) $(1) $(3)
+endef
+$(foreach f,$(TIDY_FW),$(eval $(call tidy_unit,$(f),,-- -std=c++11 -Wall -Wextra)))
+$(foreach f,$(TIDY_PI),$(eval $(call tidy_unit,$(f),,-- $$(TIDY_STD))))
+$(foreach f,$(TIDY_PI_PTHR),$(eval $(call tidy_unit,$(f),,-- $$(TIDY_STD) -pthread)))
+$(foreach f,$(TIDY_TOF),$(eval $(call tidy_unit,$(f),$$(_tof_checks),-- $$(TIDY_STD) -isystem pi/tof/vendor)))
+$(foreach f,$(TIDY_SLAM),$(eval $(call tidy_unit,$(f),,-- $$(TIDY_STD) -pthread)))
+$(eval $(call tidy_unit,pi/slam/main.cpp,$$(_slam_db),))
+$(foreach f,$(if $(_slam_cv),$(TIDY_SLAM_CV)),$(eval $(call tidy_unit,$(f),$$(_slam_db),)))
+$(foreach f,$(CPP_TIDY_ROVERD),$(eval $(call tidy_unit,$(f),$$(_roverd_db),)))
+
+.PHONY: _tidy_all
+_tidy_all: $(_tidy_units)
+
+tidy: _roverd_units $(ROVERSLAM_BIN) ## clang-tidy (.clang-tidy) over the firmware core, pi/, roverd and roverslam, GATE_JOBS files at a time (not pi/slam/tj_decoder.cpp: the lab server has no turbojpeg.h; the cross-build compiles it with -Wall -Wextra -Wshadow -Wconversion -Werror)
+	+@$(MAKE) --no-print-directory -k -j$(GATE_JOBS) -Otarget _tidy_all
 
 # hw_check imports the console side (robo.bus, robo.controller) from the robo-control checkout: MYPYPATH.
 # Not its build/gen/py: robo_v1_pb2 stays untyped (mypy.ini), as the generated stubs do not type-check.

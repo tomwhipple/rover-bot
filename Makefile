@@ -19,7 +19,8 @@
 ## PY=path        the Python interpreter (default: robo-control's .venv): sim-test, roverd-test, mypy, hw-check
 ## CAD_PY=path    the Python for the printed parts, with build123d and mujoco (default: the robot checkout's .venv beside this one): imu-holder
 ## PYTEST_WORKERS=n  pytest-xdist workers for sim-test and roverd-test (default 8, a capped count; 0 = one process)
-## PREPUSH_SERIAL=1  prepush: run the gates one at a time, not side by side
+## GATE_JOBS=n    parallel jobs inside cppcheck, tidy and the pi-test compiles (default: a quarter of the cores, 2 to 8)
+## PREPUSH_SERIAL=1 prepush: run the gates one at a time, not side by side
 ## CROSS_OUT=dir  where cross-build and cross-opencv put what they build (default build/pi)
 ## CROSS_DL=dir  the pinned zenoh release zips for cross-build (default ~/.cache/rover-bot/cross-dl, shared by all checkouts; make cross-fetch fills it)
 ## CROSS_WERROR=0|1  cross-build: 1 builds roverd with -Werror (default 0, as deploy builds it on the Pi)
@@ -59,5 +60,8 @@ ROBO_CONTROL_DIR ?= ../robo-control
 PY               ?= $(ROBO_CONTROL_DIR)/.venv/bin/python
 CAD_PY           ?= ../robot/.venv/bin/python
 SIM              ?= 1
+# Parallel jobs inside one gate (cppcheck -j, the tidy runs, the pi-test compiles): a quarter of the cores, 2 to 8, so that the gates
+# of the pre-push hook, which run side by side, and a second hook beside it, stay within the machine (docs/gate-cost.md).
+GATE_JOBS ?= $(shell n=$$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4); j=$$((n / 4)); [ $$j -ge 2 ] || j=2; [ $$j -le 8 ] || j=8; echo $$j)
 
 include mk/run.mk mk/build.mk mk/firmware.mk mk/roverd.mk mk/slam.mk mk/pi.mk mk/opencv.mk mk/cross.mk mk/test.mk mk/check.mk mk/cad.mk mk/housekeeping.mk

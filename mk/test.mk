@@ -127,7 +127,13 @@ ifeq ($(ON_LINUX),)
 pi-test:
 	@echo "pi-test: SKIPPED: the Pi's programs are Linux-only; they are built and tested on Linux"
 else
-pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x build/test/test_vl53l8cx pi/tof/tof_dump $(SLAM_TESTS) ##pi/rover's argument and config handling and pi/rovercam's (its capture times from a stand-in camera), the vision, IMU and roverslam pieces (queues, frame source, recorder, frontiers), without hardware
+# What pi-test runs, built first, GATE_JOBS compiles at a time (a sub-make: each is a separate translation unit under ASan/UBSan, and a
+# change to a header they share rebuilds nearly all of them: that was the spread in pi-test's time).
+.PHONY: _pi_test_built
+_pi_test_built: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x build/test/test_vl53l8cx pi/tof/tof_dump $(SLAM_TESTS)
+
+pi-test: ##pi/rover's argument and config handling and pi/rovercam's (its capture times from a stand-in camera), the vision, IMU and roverslam pieces (queues, frame source, recorder, frontiers), without hardware
+	+@$(MAKE) --no-print-directory -j$(GATE_JOBS) -Otarget _pi_test_built
 	@build/test/test_capture_stamps
 	@build/test/test_mjpeg_reader
 	@build/test/test_grid
@@ -234,6 +240,7 @@ pi-test: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjp
 	@sh pi/test_cross.sh
 	@sh pi/test_deploy.sh
 	@sh tools/test_pull_maps.sh
+	@sh tools/test_cppcheck_script.sh
 	@sh pi/test_remove_build_tools.sh
 	@echo "pi/rover: ok"
 endif
