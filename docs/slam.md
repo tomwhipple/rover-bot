@@ -431,8 +431,10 @@ the legs with the same stop rules, stuck and hit handling and limits as explorin
 the run "no known way home" (it never explores to find one). Go home is that mode in three phases, each in the status (`home_phase`) and the trace's
 `home` column:
 
-- **approach**: to a staging pose 0.85 m (`slam_home_stage_mm`) from the origin on the side opposite the triangle's point (negative map x), facing +x,
-  or the reachable pose nearest that bearing (a staging pose whose legs are stopped twice is given up for the next candidate); within 2 m
+- **approach**: to a staging pose 0.85 m (`slam_home_stage_mm`) from the origin, chosen from the map: one of 24 places round the triangle (every bearing
+  equal) with a free line of sight to it, reachable over known free floor, the nearest to the rover by the straight line (the one chosen is kept while it
+  stays good; one whose legs are stopped twice is given up for the next); the rover faces the triangle there, and the final leg and the last pivot (to the
+  point's direction when it was read, else to map +x) work from whichever side that is; within 2 m
   (`slam_home_near_mm`) of the origin the rover first stands and looks all round (8 looks of 2.5 s, 45 degrees apart) before any leg, then goes on to the
   staging pose if that saw nothing. A single find while driving (a glimpse: the four sharp finds the fix needs cannot come at speed) stops the rover and
   turns it to face the triangle.

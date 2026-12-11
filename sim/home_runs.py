@@ -33,7 +33,8 @@ import explore_run  # noqa: E402
 
 
 # where the rover starts, on the triangle's centroid, heading along its point (the world's own twin_start for the first)
-WORLD_STARTS = {"lab_2026_12_07_home": (-2.2, 0.0, 0.0), "lab_2026_12_07_home_mid": (-1.1, 0.0, 0.0)}
+WORLD_STARTS = {"lab_2026_12_07_home": (-2.2, 0.0, 0.0), "lab_2026_12_07_home_mid": (-1.1, 0.0, 0.0),
+                "lab_2026_12_07_home_wall": (-2.7, 0.0, 0.0)}
 
 
 def one_seed(seed, out, args):

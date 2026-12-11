@@ -1,0 +1,18 @@
+<!-- The lab with the HOME MARKER 0.3 m from the west wall (rover-bot#149, docs/2026-12-10-go-home.md): the real lab has no free floor north of the
+     triangle ("there is no available spot north of the triangle": a wall or furniture close behind it, floor never seen there), so the staging pose
+     0.85 m behind the triangle (map -x) does not exist and every go home chooses another bearing. Here the wall's inner face is at x -3.0 and the
+     triangle's centroid at x -2.7, so the base (0.087 m behind the centroid) is 0.21 m from the wall. Start the twin ON the centroid, facing +x:
+     `--start -2.7 0 0` (sim/home_runs.py --world lab_2026_12_07_home_wall does). The tape is lab_2026_12_07_home.xml's, 3.5 m of floor ahead.
+       centroid (cx, cy) = (-2.7, 0); the point at (cx + 0.1732, cy); the base at x = cx - 0.0866, from y = cy - 0.15 to cy + 0.15 -->
+<mujoco model="rover-lab-2026-12-07-home-wall">
+  <include file="lab_2026_12_07.xml"/>
+  <asset>
+    <material name="home_tape" rgba="0.84 0.76 0.30 1"/>
+  </asset>
+  <worldbody>
+    <geom name="home_tape_side_l" type="box" pos="-2.6567 0.075 0.0006" size="0.15 0.01 0.0004" euler="0 0 150" material="home_tape" contype="0" conaffinity="0"/>
+    <geom name="home_tape_side_r" type="box" pos="-2.6567 -0.075 0.0006" size="0.15 0.01 0.0004" euler="0 0 -150" material="home_tape" contype="0" conaffinity="0"/>
+    <geom name="home_tape_base" type="box" pos="-2.7866 0 0.0006" size="0.15 0.01 0.0004" euler="0 0 90" material="home_tape" contype="0" conaffinity="0"/>
+    <geom name="home_tape_centre" type="box" pos="-2.6567 0 0.0006" size="0.1299 0.01 0.0004" material="home_tape" contype="0" conaffinity="0"/>
+  </worldbody>
+</mujoco>
