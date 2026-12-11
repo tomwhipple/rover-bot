@@ -65,6 +65,19 @@ struct FakeActions : MapActions {
     *why = std::string("no saved map called '") + name + "'";
     return false;
   }
+  int declared = 0, declared_home = 0;  // declare_pose calls (a person's word about the pose), and those with at_home
+  bool map_at_home = true;              // this map's origin is the home marker
+  std::string declared_by;
+  bool declare_pose(bool at_home, const char* who, std::string* why) override {
+    if (at_home && !map_at_home) {
+      *why = "this map's origin is not the home marker: 'at home' cannot be used on it";
+      return false;
+    }
+    ++declared;
+    if (at_home) ++declared_home;
+    declared_by = who;
+    return true;
+  }
   int off_sets = 0;
   OffLimits off;
   void set_off_limits(const OffLimits& l) override {
@@ -90,7 +103,7 @@ struct Rig {
   const char* holder = "";
   bool stopped = false, state_on = true, pose_on = true;
   std::uint32_t pose_flags = 0;
-  double px = 0, py = 0;
+  double px = 0, py = 0, pose_v = 0;
 
   explicit Rig(bool start_now = false, bool unverified = false, bool store = true) {
     parts.enabled = true;
@@ -152,6 +165,7 @@ struct Rig {
     p->pose.valid = true;
     p->pose.x = px;
     p->pose.y = py;
+    p->pose.v = pose_v;
     p->pose.flags = pose_flags;
     p->pose.gyro_valid = gyro_ok;
     svc->pose_in().publish();
@@ -368,6 +382,59 @@ void test_refusals() {
     q.command(mw::kCmdConfirmPose);
     q.run(0.1);
     check(q.st().reply_accepted && std::strstr(q.st().reply_text, "already verified") != nullptr, "confirm pose on a verified map: nothing to do");
+  }
+  {  // a LOST pose is found again by the operator's word, with the rover still (rover-bot#46)
+    Rig r(false, false);
+    r.pose_flags = kFlagLost;
+    ready(r);
+    r.command(mw::kCmdExplore);
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefPoseLost && std::strstr(r.st().reply_text, "confirm position") != nullptr, "a lost pose: Explore refused, the text says how to go on");
+    r.command(mw::kCmdConfirmPose, "", nullptr, 0, false, "tom");
+    r.run(0.1);
+    check(r.st().reply_accepted && r.actions.declared == 1 && r.actions.declared_home == 0 && r.actions.declared_by == "tom", "confirm pose on a lost pose: the filter is told (once, by whom), not at home");
+    r.pose_flags = 0;  // (the filter's flag clears with the fix: the next pose frame says so)
+    r.run(0.2);
+    r.command(mw::kCmdExplore);
+    r.run(0.1);
+    check(r.st().reply_accepted, "after the lost pose is cleared: Explore starts");
+    Rig w(false, false);  // the rover moving: refused, nothing declared
+    w.pose_flags = kFlagLost;
+    ready(w);
+    w.pose_v = 0.1;
+    w.run(0.2, true);
+    w.command(mw::kCmdConfirmPose);
+    w.run(0.1);
+    check(!w.st().reply_accepted && w.actions.declared == 0 && std::strstr(w.st().reply_text, "moving") != nullptr, "a moving rover: the word is refused, nothing declared");
+    Rig h(false, true);  // at home: on a home-marker map, for a map that is unverified and one that is lost
+    h.pose_flags = kFlagLost;
+    ready(h);
+    h.command(mw::kCmdConfirmPose, "", nullptr, 0, true, "tom");
+    h.run(0.1);
+    check(h.st().reply_accepted && h.actions.declared_home == 1 && !h.svc->map_unverified(), "confirm pose at home: declared at home, the map verified");
+    Rig v(false, false);  // at home on a verified, not lost map: the frame is still moved (the rover is on the marker)
+    ready(v);
+    v.command(mw::kCmdConfirmPose, "", nullptr, 0, true);
+    v.run(0.1);
+    check(v.st().reply_accepted && v.actions.declared_home == 1, "at home on a verified map: the pose is set to the origin all the same");
+    Rig o(false, true);  // a map whose origin is not the marker
+    o.actions.map_at_home = false;
+    ready(o);
+    o.command(mw::kCmdConfirmPose, "", nullptr, 0, true);
+    o.run(0.1);
+    check(!o.st().reply_accepted && o.svc->map_unverified() && std::strstr(o.st().reply_text, "not the home marker") != nullptr, "at home on a map that is not a marker map: refused, still unverified");
+    Rig u(false, true);  // unverified and not lost, not at home: no declaration (the pose stays as the filter has it)
+    ready(u);
+    u.command(mw::kCmdConfirmPose);
+    u.run(0.1);
+    check(u.st().reply_accepted && u.actions.declared == 0, "unverified but not lost: the word clears the refusal and the filter is not touched");
+    Rig b(true, false);  // not while a run is on
+    b.pose_flags = kFlagLost;
+    ready(b);
+    b.run(0.5);
+    b.command(mw::kCmdConfirmPose, "", nullptr, 0, true);
+    b.run(0.1);
+    check(!b.st().reply_accepted && b.actions.declared == 0, "a word during a run: refused");
   }
   {  // not while a run is on
     Rig r(true, true);

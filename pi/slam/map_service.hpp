@@ -387,6 +387,38 @@ class MapWorker : private MapSink {
   }
   std::uint64_t corrections() const { return corrections_; }
 
+  // A PERSON'S WORD about where the rover is (rover-bot#46; rs-map's thread, between two passes, the rover standing). at_home: it stands on the home
+  // marker, so the pose it has now IS the map's origin, heading +x: the map frame moves by what that takes (as a home fix moves it; nothing
+  // drawn moves, and the observer's own fix is not called: its bookkeeping starts again). Not at_home: the frame stays and only the filter's
+  // covariance is told (the caller's). False, with *why, when the worker has seen no valid pose yet.
+  bool declare_pose(bool at_home, std::string* why) {
+    if (!have_last_ || !last_pose_.valid) {
+      *why = "no valid pose has been seen yet";
+      return false;
+    }
+    if (at_home) {
+      FrameOrigin s;  // the rigid move that takes the pose now to (0, 0, 0)
+      s.on = true;
+      const double c = std::cos(last_pose_.heading), sn = std::sin(last_pose_.heading);
+      s.heading = FrameOrigin::wrap(-last_pose_.heading);
+      s.x = -(c * last_pose_.x + sn * last_pose_.y);
+      s.y = -(-sn * last_pose_.x + c * last_pose_.y);
+      apply_shift(s, false);
+      if (observer_ != nullptr) observer_->on_frame_changed();
+    }
+    return true;
+  }
+  // The readings the mapper dropped because the pose was LOST (nothing is drawn while it is), for the log of a declaration.
+  std::uint64_t skipped_while_lost() const { return mapper_.stats().skip_lost; }
+  // The map-frame pose the worker last saw (valid: have_last_), for the log of a declaration.
+  bool last_map_pose(double* x, double* y, double* h) const {
+    if (!have_last_ || !last_pose_.valid) return false;
+    *x = last_pose_.x;
+    *y = last_pose_.y;
+    *h = last_pose_.heading;
+    return true;
+  }
+
  private:
   // A station is complete: the handler's work (which may correct the stations, redraw the grid and change the frame).
   void station_done(const Station& s) {
@@ -428,7 +460,7 @@ class MapWorker : private MapSink {
     if (shift_.on) shift_.apply(&last_pose_.x, &last_pose_.y, &last_pose_.heading, last_pose_.cov);
   }
   // The observer's shift: from the next pose on, the map frame is moved by `s` (after C, after everything before). Nothing drawn moves.
-  void apply_shift(const FrameOrigin& s) {
+  void apply_shift(const FrameOrigin& s, bool tell_observer = true) {
     shift_ = shift_.on ? FrameOrigin::compose(s, shift_) : s;
     shift_.on = true;
     ++shifts_;
@@ -436,7 +468,7 @@ class MapWorker : private MapSink {
     if (have_last_) refresh_last_pose();
     frame_changed_ = true;
     if (store_ != nullptr) store_(store_ctx_, corr_total_, last_event_ns_);
-    if (observer_ != nullptr) observer_->on_frame_shifted(corr_total_);
+    if (tell_observer && observer_ != nullptr) observer_->on_frame_shifted(corr_total_);
   }
 
   // The changed tiles as a batch, when the map has changed since the last one and the ring has room.

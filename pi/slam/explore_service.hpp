@@ -91,6 +91,14 @@ class MapActions {
   virtual void set_off_limits(const OffLimits& list) { (void)list; }
   // The names of the saved maps a LOAD_MAP can use, newest saved first (a map never named is not listed; of two with one name, the newer).
   virtual std::vector<std::string> saved_map_names() const { return {}; }
+  // A person's word about the pose (CONFIRM_POSE, rs-map's thread, the rover standing): the filter's covariance is set to what the word is worth,
+  // and with at_home the map frame moves so that the pose is the map's origin (only a map whose origin is the home marker). False with *why.
+  virtual bool declare_pose(bool at_home, const char* who, std::string* why) {
+    (void)at_home;
+    (void)who;
+    *why = "this run cannot declare a pose";
+    return false;
+  }
   // Makes the next start continue the saved map called `name` (a marker the next start reads, as new_map's); false with the reason in
   // *why, and *no_such set when no saved map has that name.
   // `at_home_by`, when not empty, is who says the rover is on the home marker: the next start places the rover at that map's origin and
@@ -364,7 +372,7 @@ class ExploreService : private ExploreSink {
       case map_wire::kCmdSaveMap: return save_request(c);
       case map_wire::kCmdSetOffLimits: return off_limits_request(now, c);
       case map_wire::kCmdLoadMap: return load_request(c);
-      case map_wire::kCmdConfirmPose: return confirm_pose_request(c);
+      case map_wire::kCmdConfirmPose: return confirm_pose_request(now, c);
       default: return answer(c, false, map_wire::kRefNotSupported, "unknown command");
     }
   }
@@ -465,15 +473,32 @@ class ExploreService : private ExploreSink {
   // CONFIRM_POSE: the operator says the rover is where the map says (a continued map's pose was not checked). The pose the filter has now is
   // the one vouched for: a person may have driven the rover by hand since the map was continued (the filter tracks the pose through that), and
   // the operator's word covers it. Refused while a run is on. Logged with who sent it.
-  void confirm_pose_request(const map_wire::CommandIn& c) {
+  //
+  // A LOST pose (rover-bot#46) is found again the same way, with the rover standing still: the filter's covariance is SET (a person's word is
+  // worth an sd of 0.6 m and 17 deg: UNCERTAIN, not LOST, so a run revisits before it trusts the map) and a run may start. With at_home the
+  // rover stands on the home marker (only a map whose origin is the marker): the pose IS the map's origin (heading +x) to 5 cm and 5 deg.
+  void confirm_pose_request(std::int64_t now, const map_wire::CommandIn& c) {
     if (running_) return answer(c, false, map_wire::kRefBusy, "stop exploring first");
-    if (!map_unverified_) return answer(c, true, map_wire::kRefNone, "the pose is already verified: nothing changed");
+    const char* who = c.requester[0] != '\0' ? c.requester : "(unnamed requester)";
+    const bool lost = have_pose_ && pose_in_map_.valid && (pose_in_map_.flags & kFlagLost) != 0;
+    if (!c.at_home && !map_unverified_ && !lost) return answer(c, true, map_wire::kRefNone, "the pose is already verified: nothing changed");
+    if (c.at_home || lost) {  // the filter and the frame are changed: the rover must stand, and the pose be fresh
+      if (actions_ == nullptr) return answer(c, false, map_wire::kRefNotSupported, "this run cannot declare a pose");
+      if (!have_pose_ || !pose_in_map_.valid || static_cast<double>(now - pose_rx_) / 1e9 > parts_.config.pose_stale_s)
+        return answer(c, false, map_wire::kRefNone, "no fresh pose: wait for the rover's pose to come, with the rover still");
+      if (std::fabs(pose_in_map_.v) > 0.02 || std::fabs(pose_in_map_.w) > 0.05) return answer(c, false, map_wire::kRefBusy, "the rover is moving: let it stand still, then confirm");
+      std::string why;
+      if (!actions_->declare_pose(c.at_home, who, &why)) return answer(c, false, map_wire::kRefNone, why.c_str());
+    }
+    const bool was_unverified = map_unverified_;
     map_unverified_ = false;
     status_.map_unverified = false;
     unverified_flag_.store(false, std::memory_order_release);
-    std::fprintf(stderr, "roverslam: the continued map's pose is now verified: %s says the rover is where the map says (request %llu)\n",
-                 c.requester[0] != '\0' ? c.requester : "(unnamed requester)", static_cast<unsigned long long>(c.request_id));
-    answer(c, true, map_wire::kRefNone, "pose confirmed by the operator: exploring may start");
+    std::fprintf(stderr, "roverslam: %s says the rover is %s (request %llu)%s%s\n", who,
+                 c.at_home ? "on the home marker: the pose is the map's origin" : "where the map says",
+                 static_cast<unsigned long long>(c.request_id), lost ? "; the LOST pose is cleared" : "", was_unverified ? "; the continued map's pose is now verified" : "");
+    answer(c, true, map_wire::kRefNone,
+           c.at_home ? "pose set to the home marker by the operator: exploring may start" : lost ? "pose confirmed by the operator, the lost pose is cleared: exploring may start" : "pose confirmed by the operator: exploring may start");
   }
 
   // MapStatus.saved_maps from the maps' directory: at the start and after each save (allocates and reads files: never in the tick).
@@ -536,7 +561,7 @@ class ExploreService : private ExploreSink {
       return refuse_start(c, map_wire::kRefRobotUnfit, "the robot is not fit to drive");
     if (!have_pose_ || !pose_in_map_.valid || static_cast<double>(now - pose_rx_) / 1e9 > parts_.config.pose_stale_s)
       return refuse_start(c, map_wire::kRefRobotUnfit, "no pose from the filter");
-    if (pose_in_map_.flags & kFlagLost) return refuse_start(c, map_wire::kRefPoseLost, "the pose is lost (its drift passed the hard limit; a new map starts it again)");
+    if (pose_in_map_.flags & kFlagLost) return refuse_start(c, map_wire::kRefPoseLost, "the pose is lost (its drift passed the hard limit): with the rover still, 'confirm position' (on the home marker, with 'at home') finds it again, or start a new map");
     // The gyro: away over gyro_max_away of the driving seen in the last gyro_window_s (once gyro_min_driven_s of it was seen): the hub is too
     // far gone for the run (the run itself ends on the same share). There is no refusal code for it in the schema: "robot unfit", with the reason.
     if (parts_.config.gyro_max_away > 0 && gyro_seen_.away_share_if(parts_.config.gyro_min_driven_s) > parts_.config.gyro_max_away) {

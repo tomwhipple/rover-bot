@@ -1675,6 +1675,63 @@ void test_a_lost_pose_is_found_again_by_a_fix() {
   check(!(r.out.flags & kFlagLost), "the next frame is not LOST either");
 }
 
+// A person's word (rover-bot#46): the covariance is set, nothing gated, the pose's mean untouched, the correlations with the other states gone.
+void test_a_declared_pose_clears_lost() {
+  Rig r;
+  drift_to(&r, 1.3);
+  check(r.out.flags & kFlagLost, "the pose is LOST");
+  const Snapshot before(r.f);
+  PoseFix d;
+  d.declare_sd_pos_m = 0.6;
+  d.declare_sd_head_rad = 0.3;
+  const FixResult res = r.f.apply_fix(d);  // (no rows: they are not looked at)
+  check(res.applied && res.why == kFixApplied, "a declared pose is applied");
+  check((res.flags_before & kFlagLost) && !(res.flags_after & kFlagLost), "and LOST clears");
+  check((res.flags_after & kFlagUncertain) != 0, "at 0.6 m and 0.3 rad the pose is UNCERTAIN, not good: a run revisits before it trusts the map");
+  check(before.same_state(r.f), "the state, the pose included, is exactly as it was");
+  check(std::fabs(r.f.cov(kX, kX) - 0.36) < 1e-9 && std::fabs(r.f.cov(kY, kY) - 0.36) < 1e-9 && std::fabs(r.f.cov(kTh, kTh) - 0.09) < 1e-9, "the variances are the declared sds squared");
+  check(r.f.cov(kX, kY) == 0 && r.f.cov(kX, kV) == 0 && r.f.cov(kTh, kGL) == 0, "and the pose is uncorrelated with the others");
+  check(cov_ok(r.f), "the covariance stays symmetric and positive");
+  r.drive(1.0, 90, 90);
+  check(!(r.out.flags & kFlagLost), "the next frame is not LOST either");
+  Rig h;  // on the home marker: 5 cm and 5 deg is a good pose
+  drift_to(&h, 1.3);
+  PoseFix m;
+  m.declare_sd_pos_m = 0.05;
+  m.declare_sd_head_rad = 5.0 * 3.14159265358979323846 / 180.0;
+  const FixResult rh = h.f.apply_fix(m);
+  check(rh.applied && !(rh.flags_after & (kFlagLost | kFlagUncertain)), "a hand-placed pose on the marker: neither LOST nor UNCERTAIN");
+  check(rh.pos_sd_after < 0.0501 && rh.head_sd_after < 0.0873, "and its sds are the declared ones", rh.pos_sd_after, 0.05);
+}
+
+// A measured fix that leaves the heading LOST (its sd was never lowered): the floor brings both to what the fix is worth.
+void test_a_fix_that_leaves_the_pose_lost_gets_the_floor() {
+  Rig r;
+  drift_to(&r, 1.3);
+  r.f.apply_fix(PoseFix());  // (nothing)
+  PoseFix f = xy_fix(0.0, 0.0, 0.1 * 0.1);
+  // make the heading the lost part: a declaration cannot be used for it, so set it by a wide declaration first and then a position fix
+  PoseFix wide;
+  wide.declare_sd_pos_m = 0.05;
+  wide.declare_sd_head_rad = 0.9;
+  r.f.apply_fix(wide);
+  check(r.f.cov(kTh, kTh) > 0.25, "the heading's sd is past the hard limit");
+  const FixResult none = r.f.apply_fix(f);
+  check(none.applied && (none.flags_after & kFlagLost), "a position fix alone leaves the pose LOST (the heading is)");
+  f.lost_floor_sd_pos_m = 0.1;
+  f.lost_floor_sd_head_rad = 0.3;
+  const FixResult res = r.f.apply_fix(f);
+  check(res.applied && !(res.flags_after & kFlagLost), "with the floor, the same fix clears LOST");
+  check(std::sqrt(r.f.cov(kTh, kTh)) <= 0.3 + 1e-9, "the heading's sd is the floor's", std::sqrt(r.f.cov(kTh, kTh)), 0.3);
+  Rig g;  // a fix that is good enough on its own is not touched by the floor
+  drift_to(&g, 1.3);
+  PoseFix ok = xy_fix(0.2, -0.1, 0.05 * 0.05);
+  ok.lost_floor_sd_pos_m = 0.5;
+  ok.lost_floor_sd_head_rad = 0.5;
+  const FixResult rg = g.f.apply_fix(ok);
+  check(rg.applied && !(rg.flags_after & kFlagLost) && rg.pos_sd_after < 0.2, "a fix that clears LOST itself: the floor does nothing", rg.pos_sd_after, 0.2);
+}
+
 void test_pose_fix_costs_nothing_to_allocate() {
   Rig r;
   drift_to(&r, 0.6);
@@ -1725,6 +1782,8 @@ int main() {
   test_a_gated_fix_changes_nothing();
   test_a_fixs_heading_does_not_drag_the_gyros();
   test_a_lost_pose_is_found_again_by_a_fix();
+  test_a_declared_pose_clears_lost();
+  test_a_fix_that_leaves_the_pose_lost_gets_the_floor();
   test_pose_fix_costs_nothing_to_allocate();
   if (failures != 0) {
     std::fprintf(stderr, "test_odometry: %d failures\n", failures);

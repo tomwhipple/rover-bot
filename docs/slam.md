@@ -475,6 +475,17 @@ sightings measured the pose against it: `HomeService::set_applied_sink`, nothing
 a person may drive the rover by hand after the map was continued (the filter tracks the pose through that) and then confirm. It is refused while a run is on, logged
 with who sent it, and changes nothing on a map that is already verified.
 
+*Finding a LOST pose again without a restart (rover-bot#46, 2026-12-10).* A pose past the hard drift limit (sd over 1 m or 0.5 rad) refuses
+Explore ("the pose is lost"); before this the only way out was a restart, which began a new map. With the rover standing still
+([2026-12-10-pose-recover.md](2026-12-10-pose-recover.md) has the numbers) three things find it again, each by a `PoseFix` through the `FixSlot`:
+(a) `confirm-pose` on a LOST pose sets the filter's covariance to sd 0.6 m and 0.3 rad (UNCERTAIN, not LOST: a run revisits before it
+trusts the map); (b) `confirm-pose --at-home` (the Map tab's "on the home marker" tick) on a map whose origin is the marker moves the map
+frame so that the pose now is the origin, heading +x, and sets 5 cm and 5 degrees (a hand placement, as `load --at-home`); (c) an applied home
+fix posts its rows as before and, if they leave the pose LOST (the heading unmeasured), brings the sds down to twice the fix's sigma
+(0.1 m at least) and 0.3 rad. Nothing is drawn while a pose is LOST (the mapper drops the readings and counts them), so the map holds no
+cells from the lost stretch; the cells drawn before it (UNCERTAIN, smeared by the widened beams) stay where they were drawn, and a shifted
+frame does not move them.
+
 *The start rule (rover-bot#46, 2026-12-10).* A restart no longer throws the map away. `slam_map_start` is `verified` by default:
 
 1. The newest saved map is the candidate, and only when its newest revision was saved at a clean shutdown (`clean 1`: a kill in mid-run or a

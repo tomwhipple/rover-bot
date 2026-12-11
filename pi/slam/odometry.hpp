@@ -141,6 +141,13 @@ struct PoseFix {
   double cov_then[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
   bool have_then = false;
   std::uint32_t station = 0, other = 0;  // for the trace
+  // A DECLARED pose (rover-bot#46, a person's word that the pose is where the map says, or that the rover stands on the home marker): the pose's
+  // covariance is SET to these sds (n and the rows are not looked at, nothing is gated), its correlations with the other states cleared. This is
+  // how a LOST pose is found again without a restart. 0: not a declaration.
+  double declare_sd_pos_m = 0, declare_sd_head_rad = 0;
+  // A MEASURED fix that leaves the pose LOST (the heading's sd was never lowered by it): the larger of the two sds is then brought down to these,
+  // as a floor of what the fix is worth. 0: off.
+  double lost_floor_sd_pos_m = 0, lost_floor_sd_head_rad = 0;
 };
 
 enum FixWhy : int { kFixApplied = 0, kFixGated = 1, kFixDegenerate = 2, kFixNoRows = 3, kFixHeadingSkipped = 4 };
@@ -662,6 +669,16 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
       r.why = kFixDegenerate;
       return r;
     }
+    if (f.declare_sd_pos_m > 0 && f.declare_sd_head_rad > 0) {  // a person's word: the covariance is set, the pose's mean stays
+      set_pose_cov(f.declare_sd_pos_m, f.declare_sd_head_rad, false);
+      sd_flags();
+      r.applied = true;
+      r.why = kFixApplied;
+      r.flags_after = flags_;
+      r.pos_sd_after = std::sqrt(std::fmax(p_[kX][kX], p_[kY][kY]));
+      r.head_sd_after = std::sqrt(p_[kTh][kTh]);
+      return r;
+    }
     const bool head_ok = r.head_sd_before >= cfg_.fix_heading_min_sd_rad;
     double H[3][3], iv[3], R[3];
     int m = 0;
@@ -734,6 +751,10 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     for (int i = 0; i < kOdomN; ++i)
       if (p_[i][i] < 1e-14) p_[i][i] = 1e-14;
     sd_flags();
+    if ((flags_ & kFlagLost) && f.lost_floor_sd_pos_m > 0 && f.lost_floor_sd_head_rad > 0) {
+      set_pose_cov(f.lost_floor_sd_pos_m, f.lost_floor_sd_head_rad, true);
+      sd_flags();
+    }
     r.applied = true;
     r.why = kFixApplied;
     r.flags_after = flags_;
@@ -1327,6 +1348,17 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   // ---- the flags ----
   // LOST and UNCERTAIN are read off the covariance every frame (and after a fix): nothing in the filter latches them.
+  // The pose's variances set to these sds (x and y to the position's, the heading to the heading's), their correlations with every other state
+  // cleared. only_larger: a variance already under the sd stays (and keeps its correlations).
+  void set_pose_cov(double sd_pos, double sd_head, bool only_larger) {
+    const double want[3] = {sd_pos * sd_pos, sd_pos * sd_pos, sd_head * sd_head};
+    for (int i = 0; i < 3; ++i) {
+      if (only_larger && !(p_[i][i] > want[i])) continue;
+      for (int j = 0; j < kOdomN; ++j) p_[i][j] = p_[j][i] = 0;
+      p_[i][i] = want[i];
+    }
+  }
+
   void sd_flags() {
     const double ps = std::sqrt(std::fmax(p_[kX][kX], p_[kY][kY]));
     const double hs = std::sqrt(p_[kTh][kTh]);

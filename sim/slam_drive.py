@@ -175,6 +175,14 @@ class Controller:
             action=pb.ControlRequest.ACTION_TAKE, label="console person" if self.human else "slam_drive").SerializeToString())
         time.sleep(0.5)
 
+    def release(self):
+        """Gives control back (the explorer, which is refused while anyone holds it, can then take it)."""
+        pb = self.pb
+        self.session.put(self.prefix + "control/request", pb.ControlRequest(
+            header=self._header("control/request"), controller_id=self.cid, role=pb.ROLE_HUMAN if self.human else pb.ROLE_AGENT,
+            action=pb.ControlRequest.ACTION_RELEASE, label="console person" if self.human else "slam_drive").SerializeToString())
+        time.sleep(0.5)
+
     def intent(self, linear=0.0, angular=0.0, pan=None):
         ch = {"linear": linear, "angular": angular}
         if pan is not None:
@@ -308,6 +316,7 @@ class SlamRig:
     def __init__(self, binary, base_args, env, out, procs):
         self.binary, self.base_args, self.env, self.out, self.procs = binary, base_args, env, out, procs
         self.current: typing.Any = None
+        self.ctl: typing.Any = None  # the run's Controller (set by run_scenario)
         self.starts = 0
         self.logs = []
 
@@ -424,6 +433,7 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
         save_args = [] if any(a == "--maps-dir" for a in slam_args) else ["--no-save"]
         rig = SlamRig(roverslam, [*mode, "--url", "http://127.0.0.1:%d/mast.mjpg" % http, "--no-imu", "--bus-connect",
                                   "tcp/127.0.0.1:%d" % zport, "--status", "0", *save_args], slam_env, out, procs)
+        rig.ctl = ctl  # a `during` thread may move the rover while roverslam is down (the script has ended by then)
         rig.launch(list(slam_args))
         slam = rig.current
         time.sleep(1.0)
