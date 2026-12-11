@@ -105,7 +105,8 @@ struct Rig {
   std::uint32_t pose_flags = 0;
   double px = 0, py = 0, pose_v = 0;
 
-  explicit Rig(bool start_now = false, bool unverified = false, bool store = true) {
+  explicit Rig(bool start_now = false, bool unverified = false, bool store = true, bool home_map = false) {
+    parts.home_map = home_map;
     parts.enabled = true;
     parts.start_now = start_now;
     parts.map_unverified = unverified;
@@ -1087,7 +1088,33 @@ void test_go_home() {
   }
 }
 
+// MapStatus 31 to 37 (rover-bot#163): whether the map began on the marker, the fixes applied to it (count, age, shift) and no staging pose without a go-home run.
+void test_the_home_map() {
+  {
+    Rig r;  // a map begun elsewhere
+    r.run(0.3);
+    check(!r.st().home_map && r.st().home_fixes == 0 && r.st().home_fix_age_s == 0 && r.st().home_fix_shift_m == 0, "a map not begun at home: no home map, no fixes");
+    check(!r.st().home_stage_valid && r.st().home_stage_x_m == 0 && r.st().home_stage_y_m == 0, "no staging pose");
+  }
+  {
+    Rig r(false, false, true, true);  // begun on the marker
+    r.run(0.3);
+    check(r.st().home_map, "a map begun at home says so from the first status");
+    check(r.st().home_fixes == 0 && r.st().home_fix_age_s == 0, "no fix yet: count 0, age 0");
+    const int before = r.n.status;
+    r.svc->on_home_fix(2, r.now - 12000000000LL, 0.1875);  // what HomeService hands over when a fix was applied: the count, when, and the pose's move
+    r.run(2.5);
+    check(r.n.status > before, "a fix is a change: a status goes out at once");
+    check(r.st().home_fixes == 2 && r.st().home_fix_shift_m == 0.1875f, "the count and the shift");
+    check(r.st().home_fix_age_s >= 14.0f && r.st().home_fix_age_s <= 15.0f, "the age counts from when it was applied (12 s then, 2.5 s of the rig since)");
+    r.run(60.0);
+    check(r.st().home_fix_age_s >= 74.0f && r.st().home_fix_age_s <= 76.0f && r.st().home_fixes == 2, "and goes on counting");
+    check(r.st().home_map && !r.st().home_stage_valid, "still a home map; no staging pose with no go-home run");
+  }
+}
+
 int main() {
+  test_the_home_map();
   test_go_home();
   test_the_director();
   test_the_observer_is_told();

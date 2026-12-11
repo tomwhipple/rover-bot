@@ -1,0 +1,255 @@
+"""The home marker on the map and the path history for a late console, on the simulated twin (rover-bot#163, robo-control#148).
+
+The lab world with the home triangle on its floor (sim/worlds/lab_2026_12_07_home_mid.xml), roverslam started with the home marker on, so the
+map BEGINS ON THE MARKER (its manifest says "home 1"). A console's side (robo-control's MapControl, no window) starts an exploring run. After
+60 simulated seconds of the run a SECOND console, a bus client that was not there until now, connects and
+
+  1. asks for the trail (a query on robot/<id>/map/trail, as the map tiles are asked for): what it gets, put through the console's own MapModel,
+     is a path whose length is within 15 % of the path the first console drew from the poses it was sent all along (thinned to 5 cm apart), and
+     not under half of what the twin's TRUTH log says the body drove (the estimate itself falls a third short of the truth in this world: see the
+     comment at the assertion);
+  2. hears the mapper's status: `home_map` is set (the map began at home) and `home_fixes` is a number;
+  3. is then sent the trail without asking, within the publisher's period (10 s), and it is newer than the answer.
+
+Then the run ends on its time limit, GO_HOME is sent, and while the approach or the search is for a staging pose the status carries it:
+`home_stage_valid` with a point 0.7 to 1.0 m from the marker (docs/2026-12-10-go-home.md); the run is stopped by the console and the status says
+no staging pose after it. The exploring run before it is not repeatable (the twin runs in real time), so the bounds are the ones the task gives and
+no more. About five minutes on the CPU. Skipped, saying why, when roverslam is built without OpenCV or robo-control lacks MapTrail.
+"""
+import math
+import os
+import pathlib
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+HERE = pathlib.Path(__file__).resolve().parent
+SIM = HERE.parent
+REPO = SIM.parent
+sys.path.insert(0, str(SIM))
+
+if sys.platform != "linux":
+    pytest.skip("roverslam is a Linux program: its tests run on Linux", allow_module_level=True)
+
+pytestmark = pytest.mark.xdist_group("slam_live")
+
+ROVERD = pathlib.Path(os.environ.get("ROVERD_BIN", REPO / "build/roverd/roverd"))
+ROVERSLAM = pathlib.Path(os.environ.get("ROVERSLAM_BIN", REPO / "build/roverslam/roverslam"))
+CORE_LIB = pathlib.Path(os.environ.get("ROVER_CORE_LIB", REPO / "build/librover_core.so"))
+
+WORLD = "lab_2026_12_07_home_mid"
+LATE_AFTER_S = 60.0          # simulated seconds into the run when the second console connects
+LENGTH_TOLERANCE = 0.15
+MIN_DRIVEN_M = 1.0           # (truth; the exploring run is not repeatable: 1.4 to 2.5 m in 60 s in the runs made for this test) a run that drove less than this says nothing about a length
+
+
+def _path_length(points) -> float:
+    return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:]))
+
+
+@pytest.fixture(scope="module")
+def result(tmp_path_factory):
+    for p in (ROVERD, ROVERSLAM, CORE_LIB):
+        if not p.exists():
+            pytest.fail("%s is not built (make sim-test builds roverd, roverslam and the firmware library)" % p)
+    version = subprocess.run([str(ROVERSLAM), "--version"], check=True, capture_output=True, text=True).stdout
+    if "opencv yes" not in version:
+        pytest.skip("roverslam is built without OpenCV, so it has no camera front end: make opencv, then make roverslam")
+    if "bus yes" not in version:
+        pytest.fail("roverslam is built without the bus: %s" % version)
+    pytest.importorskip("robo.bus", reason="robo-control's Python on PYTHONPATH (make sim-test sets it)")
+    pytest.importorskip("mujoco")
+    pytest.importorskip("PIL")
+    import robo_v1_pb2 as pb
+    if not hasattr(pb, "MapTrail") or "home_stage_valid" not in pb.MapStatus.DESCRIPTOR.fields_by_name:
+        pytest.skip("robo-control without MapTrail and MapStatus.home_stage_* (robo-control#151): ROBO_CONTROL_DIR must have them")
+    pytest.importorskip("robo.mapcontrol", reason="robo-control's MapControl")
+    import console_run
+    import explore_run
+    from robo import bus as robo_bus
+    from robo.console.mapmodel import MapModel
+
+    import slam_drive
+
+    root = tmp_path_factory.mktemp("home_trail")
+    start = (-1.1, 0.0, 0.0)    # the triangle's centroid in lab_2026_12_07_home_mid, the rover on it, facing the point
+    ch = console_run.Chain(root / "chain", world=WORLD, start=start, roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB),
+                           jpeg=(80, False), twin_extra=slam_drive.REAL_MOUNT_TWIN,
+                           conf_extra=dict(console_run.HOME_TWIN_CONF, slam_explore_return_home="0", **dict(slam_drive.REAL_MOUNT_SLAM, slam_range_sensor="sonar")))
+    res: dict = {"pb": pb}
+    late = None
+    try:
+        c = ch.client
+        ch.wait(lambda: c.control.present() and c.holder() is not None and c.last_pose() is not None and ch.sim_t() > 0.5, 120,
+                "the mapper's status, the control state and a pose")
+        early_poses: list = []     # (boot_ns, x, y, yaw) of every pose the first console was sent, valid and not lost, as the trail takes them
+
+        def on_early_pose(key, m):
+            if m.state not in (pb.POSE_LOST, pb.POSE_STATE_UNSPECIFIED):
+                early_poses.append((time.clock_gettime_ns(time.CLOCK_BOOTTIME), m.map_pose.x_m, m.map_pose.y_m, m.map_pose.yaw_rad))
+        c.bus.subscribe(robo_bus.pose_key(console_run.ROBOT), on_early_pose)
+        # 1. an exploring run; 60 simulated seconds into it, a console that was not there joins
+        lim = console_run.limits_for(pb, start, time_limit_s=100.0, speed_cap=0.2)
+        cmd = c.control.explore(lim)
+        ch.wait(lambda: c.reply(cmd) is not None, 30, "the answer to the start")
+        ch.wait(lambda: c.status.explore_state == pb.EXPLORE_EXPLORING, 60, "exploring")
+        t0 = ch.sim_t()
+        ch.wait(lambda: ch.sim_t() >= t0 + LATE_AFTER_S, 300, "60 simulated seconds of the run")
+        late = robo_bus.Bus(connect=list(ch.endpoints), scouting=False, listen=[])
+        late_status: list = []
+        late_pushes: list = []
+        lock = threading.Lock()
+
+        def on_status(key, m):
+            with lock:
+                late_status.append(m)
+
+        def on_push(key, m):
+            with lock:
+                late_pushes.append((time.monotonic(), m))
+        late.subscribe(robo_bus.map_status_key(console_run.ROBOT), on_status)
+        # (a session that has only just opened has not yet heard of the rover's queryable: the console's own tab asks again every 10 s, up to six
+        # times, and so does this)
+        late.subscribe(robo_bus.map_trail_key(console_run.ROBOT), on_push)
+        answers: list = []
+        asked_boot = 0
+        for _ in range(8):
+            time.sleep(2.0)
+            asked_boot = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+            answers = late.request_all(robo_bus.map_trail_key(console_run.ROBOT), pb.MapRequest(), pb.MapTrail, 4.0)
+            if answers:
+                break
+        res["answers"] = answers
+        res["asked_boot"] = asked_boot
+        model = MapModel()
+        res["applied"] = bool(answers) and model.apply_trail(answers[-1])
+        res["model_len"] = sum(_path_length(seg.points) for seg in model.trail)     # (a segment start breaks the line: no length between segments)
+        res["model_segments"] = len(model.trail)
+        truth = explore_run.read_truth(ch.out / "truth.csv")
+        keep = truth["boot"] <= asked_boot
+        res["truth_len"] = _path_length(list(zip(truth["x"][keep], truth["y"][keep])))
+        with c.lock:   # what the console that was there all along drew: the poses as they were published (up to when the late one asked)
+            res["pose_len"] = _path_length([(x, y) for t, x, y in c.poses if t <= asked_boot])
+            res["n_poses"] = len([1 for t, x, y in c.poses if t <= asked_boot])
+            # the same poses thinned as the rover's trail keeps them: 5 cm or 5 degrees from the last kept (a reference made here, not the rover's code)
+            kept: list = []
+            for t, x, y, yaw in early_poses:
+                if t > asked_boot:
+                    break
+                turn = abs((yaw - kept[-1][2] + math.pi) % (2 * math.pi) - math.pi) if kept else 0.0
+                if not kept or math.hypot(x - kept[-1][0], y - kept[-1][1]) >= 0.05 or turn >= math.radians(5.0):
+                    kept.append((x, y, yaw))
+            res["pose_thinned_len"] = _path_length([(x, y) for x, y, _ in kept])
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline and not late_status:
+            time.sleep(0.1)
+        with lock:
+            res["late_status"] = late_status[-1] if late_status else None
+        # the publisher's own push, within its period (10 s, plus the wait for the run to change the path)
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            with lock:
+                if any(m.revision >= answers[-1].revision for _, m in late_pushes) if answers else late_pushes:
+                    break
+            time.sleep(0.2)
+        with lock:
+            res["pushes"] = [m for _, m in late_pushes]
+        # 2. the run ends on its time limit, and GO_HOME: the staging pose in the status
+        ch.wait(lambda: c.status.explore_state == pb.EXPLORE_ENDED, 400, "the exploring run's end on its time limit")
+        ch.wait(lambda: c.holder() is not None and not c.holder()[1], 30, "control released")
+        # A rover that stands within 2 m of the marker looks at it from where it is and drives straight at it: no staging pose is chosen. The
+        # exploring run is not repeatable, so up to three tries (another exploring run each time) for a go-home run that needs one.
+        res["staged"] = []
+        res["go_home_tries"] = 0
+        for attempt in range(3):
+            if attempt > 0:
+                cmd = c.control.explore(console_run.limits_for(pb, start, time_limit_s=100.0, speed_cap=0.2))
+                ch.wait(lambda: c.reply(cmd) is not None and c.status.explore_state == pb.EXPLORE_EXPLORING, 60, "another exploring run")
+                ch.wait(lambda: c.status.explore_state == pb.EXPLORE_ENDED, 400, "its end on its time limit")
+                ch.wait(lambda: c.holder() is not None and not c.holder()[1], 30, "control released")
+            res["go_home_tries"] = attempt + 1
+            n0 = len(c.statuses)
+            gh = c.control.go_home(pb.ExploreLimits(time_limit_s=240.0, speed_cap_mps=0.2))
+            ch.wait(lambda: c.reply(gh) is not None, 30, "the answer to GO_HOME")
+            ch.wait(lambda: c.status.home_stage_valid or c.status.explore_state == pb.EXPLORE_ENDED, 240, "a staging pose in the status, or the end of the run")
+            with c.lock:
+                res["staged"] = [m for _, m in c.statuses[n0:] if m.home_stage_valid]
+            if c.status.explore_state == pb.EXPLORE_EXPLORING:
+                c.control.stop_exploring()
+            ch.wait(lambda: c.status.explore_state == pb.EXPLORE_ENDED, 240, "the end of the go-home run")
+            ch.wait(lambda: c.holder() is not None and not c.holder()[1], 30, "control released")
+            if res["staged"]:
+                break
+        res["after_end"] = c.status
+        res["slam_alive"] = ch.slam.poll() is None
+    finally:
+        if late is not None:
+            late.close()
+        ch.close()
+    return res
+
+
+def test_a_console_that_joins_late_gets_a_trail_as_long_as_the_distance_driven(result):
+    answers = result["answers"]
+    assert len(answers) >= 1, "no answer to the query on map/trail"
+    m = answers[-1]
+    assert result["applied"], "the console's model did not take the trail"
+    assert m.map_id and len(m.x_mm) == len(m.y_mm) == len(m.flags) > 10
+    got = 0.0
+    xs = [v / 1000.0 for v in m.x_mm]
+    ys = [v / 1000.0 for v in m.y_mm]
+    for i in range(1, len(xs)):
+        if not m.flags[i] & result["pb"].TRAIL_SEGMENT_START:
+            got += math.hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1])
+    ratio = got / result["truth_len"]
+    starts = sum(1 for fl in m.flags if fl & result["pb"].TRAIL_SEGMENT_START)
+    print("trail: %d points (%d segment starts), %.2f m; the truth drove %.2f m: ratio %.3f; the published poses (%d) add up to %.2f m, %.2f m thinned to 5 cm; %d segments in the model"
+          % (len(xs), starts, got, result["truth_len"], ratio, result["n_poses"], result["pose_len"], result["pose_thinned_len"], result["model_segments"]))
+    # The bound is on what the rover says it drove: the poses it published, which a console that was there all along drew. The twin's TRUTH is
+    # more: in this world the estimate falls a third short of it (truth 2.1 to 2.5 m against 1.4 to 1.7 m of published poses in the three runs made
+    # for this test; the truth log shows the body's centre moving while it turns, which the pose estimate does not follow: the cause was not
+    # investigated here), so against the truth the ratio is only held above a half, and it is printed.
+    ref = result["pose_thinned_len"]
+    assert result["truth_len"] > MIN_DRIVEN_M, "the run drove only %.2f m in 60 s: it says nothing about a length" % result["truth_len"]
+    assert ref > MIN_DRIVEN_M * 0.6, "the console that was there all along drew only %.2f m" % ref
+    assert abs(got / ref - 1.0) <= LENGTH_TOLERANCE, "the trail is %.2f m, the poses the other console drew %.2f m (thinned to 5 cm)" % (got, ref)
+    assert 0.5 <= ratio <= 1.0 + LENGTH_TOLERANCE, (got, result["truth_len"], ratio)
+    # the model's own copy of it is the same path
+    model_len = result["model_len"]
+    assert abs(model_len - got) < 0.05 * got + 0.05, (model_len, got)
+
+
+def test_the_late_console_hears_that_the_map_began_at_home(result):
+    st = result["late_status"]
+    assert st is not None, "the late console heard no status in 8 s"
+    assert st.home_map is True
+    assert st.home_fixes >= 0 and st.home_fix_age_s >= 0.0
+    assert (st.home_fixes == 0) == (st.home_fix_age_s == 0.0), "the age is 0 exactly when there is no fix"
+    assert not st.home_stage_valid, "no go-home run is on: no staging pose"
+
+
+def test_the_trail_is_pushed_without_being_asked(result):
+    pushes = result["pushes"]
+    assert pushes, "no MapTrail was pushed within 30 s of the answer (the period is 10 s)"
+    answered = result["answers"][-1]
+    assert max(p.revision for p in pushes) >= answered.revision, ([p.revision for p in pushes], answered.revision)
+    assert all(p.map_id == answered.map_id and len(p.x_mm) > 10 for p in pushes)
+
+
+def test_go_home_says_where_the_staging_pose_is(result):
+    staged = result["staged"]
+    if not staged:
+        pytest.skip("in %d tries the rover always came back from its exploring run to within 2 m of the marker, saw it and drove straight at it: "
+                    "no staging pose was chosen, so none could be in the status (the wire is held by test_map_command_wire.py, the service by test_explore_service)"
+                    % result["go_home_tries"])
+    m = staged[0]
+    d = math.hypot(m.home_stage_x_m, m.home_stage_y_m)
+    print("staging pose in the status: (%.2f, %.2f) m, %.2f m from the marker; phase %r" % (m.home_stage_x_m, m.home_stage_y_m, d, m.home_phase))
+    assert 0.7 <= d <= 1.0, (m.home_stage_x_m, m.home_stage_y_m, d)
+    assert m.home_phase in ("approach", "search")
+    after = result["after_end"]
+    assert not after.home_stage_valid and after.home_stage_x_m == 0.0 and after.home_stage_y_m == 0.0, "a run that ended still has a staging pose"
+    assert result["slam_alive"]

@@ -77,6 +77,15 @@ class ZenohBus {
               if (queries_.size() < kMaxPendingQueries) queries_.push_back(q.clone());
             },
             zenoh::closures::none));
+        // The driven path (MapTrail, rover-bot#163), the tiles' way: pushed when it changed, the whole of it on a query on the same key.
+        trail_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, robo::bus::TOPIC_MAP_TRAIL));
+        trail_query_.emplace(session_->declare_queryable(
+            zenoh::KeyExpr(robo::bus::robot_key(robot_id, robo::bus::TOPIC_MAP_TRAIL)),
+            [this](zenoh::Query& q) {
+              std::lock_guard<std::mutex> lock(query_mu_);
+              if (trail_queries_.size() < kMaxPendingQueries) trail_queries_.push_back(q.clone());
+            },
+            zenoh::closures::none));
       }
       if (publish_stations) {
         stations_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, robo::bus::TOPIC_MAP_STATIONS));
@@ -162,6 +171,16 @@ class ZenohBus {
     queries_.pop_front();
     return q;
   }
+  // One MapTrail (already serialised) on robot/<id>/map/trail. From the bus thread only.
+  bool put_trail(const unsigned char* data, std::size_t len) { return put_on(trail_pub_, data, len); }
+  // The oldest query on the trail's key that has not been answered, or none (answer it with reply_map). From the bus thread only.
+  std::optional<zenoh::Query> take_trail_query() {
+    std::lock_guard<std::mutex> lock(query_mu_);
+    if (trail_queries_.empty()) return std::nullopt;
+    std::optional<zenoh::Query> q(std::move(trail_queries_.front()));
+    trail_queries_.pop_front();
+    return q;
+  }
   // The query's payload (a serialised MapRequest; empty when it has none).
   static std::string query_payload(const zenoh::Query& q) {
     const auto p = q.get_payload();
@@ -179,10 +198,13 @@ class ZenohBus {
   void close() {
     subs_.clear();
     map_query_.reset();
+    trail_query_.reset();
     {
       std::lock_guard<std::mutex> lock(query_mu_);
       queries_.clear();
+      trail_queries_.clear();
     }
+    trail_pub_.reset();
     pose_pub_.reset();
     map_pub_.reset();
     camera_view_pub_.reset();
@@ -213,9 +235,10 @@ class ZenohBus {
   std::optional<zenoh::Publisher> pose_pub_;
   std::optional<zenoh::Publisher> map_pub_;
   std::optional<zenoh::Publisher> ctl_pub_, intent_pub_, home_pub_;
-  std::optional<zenoh::Queryable<void>> map_query_;
+  std::optional<zenoh::Queryable<void>> map_query_, trail_query_;
+  std::optional<zenoh::Publisher> trail_pub_;
   std::mutex query_mu_;
-  std::deque<zenoh::Query> queries_;
+  std::deque<zenoh::Query> queries_, trail_queries_;
   std::vector<zenoh::Subscriber<void>> subs_;
 };
 

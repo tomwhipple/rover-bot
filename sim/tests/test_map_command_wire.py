@@ -211,6 +211,67 @@ def test_the_status_carries_the_directors_fields():
         assert bytes.fromhex(hexb) == got.SerializeToString(deterministic=True)
 
 
+HAS_HOME_MAP = "home_stage_valid" in pb.MapStatus.DESCRIPTOR.fields_by_name
+needs_home_map = pytest.mark.skipif(not HAS_HOME_MAP, reason="robo-control without MapStatus.home_stage_* (robo-control#148, #151): ROBO_CONTROL_DIR must have it")
+HAS_TRAIL = hasattr(pb, "MapTrail")
+needs_trail = pytest.mark.skipif(not HAS_TRAIL, reason="robo-control without MapTrail (robo-control#148, #151): ROBO_CONTROL_DIR must have it")
+
+
+@needs_home_map
+def test_the_status_carries_the_home_map_fields():
+    """MapStatus 31 to 37 (home_map, home_fixes, home_fix_age_s, home_fix_shift_m, home_stage_x_m, _y_m, home_stage_valid): the C++ bytes are the
+    library's for a message built here from the same values and the fields the C++ side always sends (the header, the map id, the phase, the limits)."""
+    out = subprocess.run([str(BIN), "--emit-homemap"], check=True, capture_output=True, text=True, timeout=60).stdout
+    rows = [line.split() for line in out.splitlines() if line.startswith("hm ")]
+    assert len(rows) == 8
+    for seq, r in enumerate(rows, start=1):
+        _, home_map, fixes, age, shift, sx, sy, valid, phase, hexb = r
+        want = pb.MapStatus(header=pb.Header(source_time_ns=1765000000123456789, synced=True, seq=seq), map_id="map-20261211-090000",
+                            home_phase=s(phase), home_map=bool(int(home_map)), home_fixes=int(fixes), home_fix_age_s=f(age),
+                            home_fix_shift_m=f(shift), home_stage_x_m=f(sx), home_stage_y_m=f(sy), home_stage_valid=bool(int(valid)))
+        want.explore_state = pb.EXPLORE_IDLE                     # (the C++ side always writes the state, what it does and why the last run ended)
+        want.activity = pb.ACTIVITY_NONE
+        want.end_reason = pb.END_NONE
+        want.limits.SetInParent()
+        assert bytes.fromhex(hexb) == want.SerializeToString(deterministic=True), r
+        got = pb.MapStatus()
+        got.ParseFromString(bytes.fromhex(hexb))
+        assert (got.home_map, got.home_fixes, got.home_stage_valid) == (bool(int(home_map)), int(fixes), bool(int(valid)))
+
+
+TRAIL_BIN = pathlib.Path(os.environ.get("TRAIL_WIRE_BIN", REPO / "build/test/test_trail_wire"))
+
+
+@needs_trail
+def test_the_trail_message_is_the_librarys():
+    """MapTrail: header, map_id, revision, spacing_m, packed x_mm / y_mm (sint32) and flags (uint32), first and last stamp and the clock:
+    built here from the values on each line, the bytes are the C++ side's (the publisher's own, with its stamps, for the first line)."""
+    if not TRAIL_BIN.exists():
+        pytest.fail("%s is not built: make build/test/test_trail_wire (make sim-test does)" % TRAIL_BIN)
+    out = subprocess.run([str(TRAIL_BIN), "--emit"], check=True, capture_output=True, text=True, timeout=60).stdout
+    rows = [line.split() for line in out.splitlines() if line.startswith("tr ")]
+    assert len(rows) == 4
+
+    def ints(tok):
+        return [] if tok == "-" else [int(v) for v in tok.split(",")]
+    sizes = []
+    for r in rows:
+        _, map_id, rev, spacing, first, last, clock, seq, time_ns, synced, xs, ys, fs, hexb = r
+        want = pb.MapTrail(header=pb.Header(source_time_ns=int(time_ns), synced=bool(int(synced)), seq=int(seq)), map_id=s(map_id), revision=int(rev),
+                           spacing_m=f(spacing), x_mm=ints(xs), y_mm=ints(ys), flags=ints(fs), first_stamp_ns=int(first), last_stamp_ns=int(last),
+                           stamp_clock=int(clock))
+        assert bytes.fromhex(hexb) == want.SerializeToString(deterministic=True), r[:10]
+        got = pb.MapTrail()
+        got.ParseFromString(bytes.fromhex(hexb))
+        assert list(got.x_mm) == ints(xs) and list(got.flags) == ints(fs)
+        sizes.append(len(hexb) // 2)
+    assert rows[0][1] == "726f6f6d2d31" and int(rows[0][6]) == pb.TIME_BASE_UTC and int(rows[1][6]) == pb.TIME_BASE_BOOT
+    first = pb.MapTrail()
+    first.ParseFromString(bytes.fromhex(rows[0][-1]))
+    assert len(first.x_mm) == 20 and first.flags[0] == pb.TRAIL_SEGMENT_START and first.flags[8] == pb.TRAIL_BY_HAND and first.flags[15] == pb.TRAIL_SEGMENT_START
+    assert 10000 < sizes[3] < 24576                              # a full trail of ordinary coordinates: about 14 KB (the limit is kMaxTrailBytes)
+
+
 HAS_GO_HOME = hasattr(pb, "MAP_COMMAND_GO_HOME")
 needs_go_home = pytest.mark.skipif(not HAS_GO_HOME, reason="robo-control without MAP_COMMAND_GO_HOME (robo-control#131, rover-bot#149)")
 

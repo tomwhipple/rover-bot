@@ -490,9 +490,76 @@ void emit_home() {
   check(c.request_id == 11 && c.kind == mw::kCmdGoHome && c.limits.time_limit_s == 120.0f && c.limits.speed_cap_mps == 0.1f, "its kind and limits");
 }
 
+// The home marker on the map (rover-bot#163, MapStatus 31 to 37): one line per status:
+//   hm <home_map> <home_fixes> <age hex> <shift hex> <stage_x hex> <stage_y hex> <stage_valid> <phase hex|-> <hex of the message>
+void emit_homemap() {
+  struct K {
+    bool home_map;
+    std::uint32_t fixes;
+    float age, shift, sx, sy;
+    bool valid;
+    const char* phase;
+  };
+  const K ks[] = {{false, 0, 0.0f, 0.0f, 0.0f, 0.0f, false, ""},                     // a map begun elsewhere: nothing on the wire but the defaults
+                  {true, 0, 0.0f, 0.0f, 0.0f, 0.0f, false, ""},                      // a home map with no fix yet
+                  {true, 1, 3.0f, 0.1875f, 0.0f, 0.0f, false, ""},                   // one fix, 3 s ago, 19 cm
+                  {true, 3, 125.0f, 0.0625f, 0.0f, 0.0f, false, ""},                 // three fixes, the last 125 s ago
+                  {true, 2, 41.0f, 0.375f, -0.85f, 0.0f, true, "approach"},          // heading for the staging pose, north of the marker
+                  {true, 2, 42.0f, 0.375f, 0.5625f, -0.640625f, true, "search"},     // a staging pose off the axes, both signs
+                  {true, 70000, 86400.0f, 1.5f, 0.0f, 0.0f, true, "final"},          // large counts; the staging pose at the origin is valid and not written
+                  {false, 0, 0.0f, 0.0f, 1.25f, 2.5f, false, ""}};                   // a stale stage that is not valid is still written as it is (the service zeroes it)
+  unsigned char buf[mw::kMaxStatusBytes];
+  std::uint64_t seq = 1;
+  for (const K& k : ks) {
+    mw::StatusOut s;
+    mw::set_text(s.map_id, mw::kMaxMapId, "map-20261211-090000");
+    mw::set_text(s.home_phase, mw::kMaxHomePhase, k.phase);
+    s.home_map = k.home_map;
+    s.home_fixes = k.fixes;
+    s.home_fix_age_s = k.age;
+    s.home_fix_shift_m = k.shift;
+    s.home_stage_x_m = k.sx;
+    s.home_stage_y_m = k.sy;
+    s.home_stage_valid = k.valid;
+    ew::Stamp st;
+    st.seq = seq++;
+    st.source_time_ns = 1765000000123456789ULL;
+    st.synced = true;
+    const std::size_t n = mw::encode_map_status(s, st, buf, sizeof buf);
+    std::printf("hm %d %u %a %a %a %a %d %s %s\n", k.home_map ? 1 : 0, k.fixes, static_cast<double>(k.age), static_cast<double>(k.shift),
+                static_cast<double>(k.sx), static_cast<double>(k.sy), k.valid ? 1 : 0, dash(k.phase).c_str(), hex(buf, n).c_str());
+  }
+  // the largest status with the home map's fields at their widest still fits
+  mw::StatusOut s;
+  const std::string text(mw::kMaxText + 20, 't');
+  mw::set_text(s.end_text, mw::kMaxText, text.c_str());
+  for (std::size_t i = 0; i < mw::kMaxRects; ++i) s.off_limits[i] = {-999.9f, -999.5f, 999.25f, 998.0f};
+  s.n_off = mw::kMaxRects;
+  for (std::size_t i = 0; i < mw::kMaxSavedMaps; ++i) {
+    const std::string nm(mw::kMaxName, 'n');
+    mw::set_text(s.saved_maps[i], mw::kMaxName, nm.c_str());
+  }
+  s.n_saved = mw::kMaxSavedMaps;
+  s.home_map = true;
+  s.home_fixes = 0xFFFFFFFFu;
+  s.home_fix_age_s = -123456.75f;
+  s.home_fix_shift_m = -9876.5f;
+  s.home_stage_x_m = -1234.5f;
+  s.home_stage_y_m = -5678.5f;
+  s.home_stage_valid = true;
+  ew::Stamp st;
+  st.seq = 300000;
+  const std::size_t n = mw::encode_map_status(s, st, buf, sizeof buf);
+  check(n > 0 && n <= mw::kMaxStatusBytes, "the largest status, with the home map's fields, fits", static_cast<double>(n), mw::kMaxStatusBytes);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc > 1 && !std::strcmp(argv[1], "--emit-homemap")) {
+    emit_homemap();
+    return failures == 0 ? 0 : 1;
+  }
   if (argc > 1 && !std::strcmp(argv[1], "--emit-home")) {
     emit_home();
     return failures == 0 ? 0 : 1;
