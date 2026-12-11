@@ -94,6 +94,20 @@ struct FloorParams {
   // expose_share_pct of the patch's cells agree on one ratio within expose_pct of 1, the frame's brightness (and texture) is divided by it.
   // A white wall in the patch has the carpet's hue only roughly and no common ratio: it is not compensated into floor.
   int expose_pct = 0, expose_share_pct = 35;
+  // MODEL v2 (rover-bot#123, docs/2026-12-11-floor-model.md; model = 1 is v1 as it always was).
+  //  * The WHITE BALANCE shift. Every frame carries the picture's own grey estimate (the median chroma of all its cells: the walls, the furniture and the
+  //    floor together, FloorFeatures::grey_u/v) and every prototype the grey estimate of the pictures it was learned from (FloorProto::gu/gv). The
+  //    difference is how far the camera's automatic white balance has moved the colours since, taken for every cell of the frame: a cell is in the
+  //    model when, with the prototype's shift taken out of its chroma (clamped to +-wb_max), it is within wb_c of the prototype (brightness and texture as
+  //    v1), as well as when it is within in_c as it stands. Brightness stays a strong cue (in_y, in_y_dark): the set the limits were measured on has
+  //    the laundry pile and the door panel at the carpet's chroma and texture, and every loosening of brightness took them as floor.
+  //  * The SOFT state, "unknown, floor-like" (the third state a creep-and-learn probe needs; floor_follower leaves the stops to the foot as it always did):
+  //    a cell that is not in the model but whose chroma (shift taken out) is within soft_c of a prototype's, whose texture is not more than soft_t rougher, and
+  //    whose brightness is between soft_lo/256 and soft_hi/256 of the prototype's and not clipped (under soft_clip): the colours and the grain of
+  //    a floor, in a light or a carpet the model has not seen. A FOOT band whose first soft_rows cells from the foot are all soft is SOFT.
+  int model = 1;
+  int wb_c = 24, wb_max = 40;
+  int soft_c = 48, soft_t = 20, soft_lo = 51, soft_hi = 1280, soft_clip = 900, soft_rows = 3;
 };
 
 // The floor's geometry for an image: the cells, their distances on the floor, the bands' bearings. Set once per
@@ -163,7 +177,43 @@ struct FloorFeatures {
   std::int16_t cu[kFloorRows][kFloorBands];
   std::int16_t cv[kFloorRows][kFloorBands];
   std::int16_t t[kFloorRows][kFloorBands];
+  std::int16_t grey_u = 0, grey_v = 0;  // the picture's grey estimate: the median chroma of all its cells (floor_grey)
 };
+
+// The picture's grey estimate: the median chroma of the cells (a histogram, 256 bins, no allocation).
+inline void floor_grey(FloorFeatures* f) {
+  int hu[256] = {}, hv[256] = {};
+  int n = 0;
+  for (int r = 0; r < f->rows; ++r)
+    for (int b = 0; b < f->bands; ++b) {
+      ++hu[std::max(-128, std::min(127, static_cast<int>(f->cu[r][b]))) + 128];
+      ++hv[std::max(-128, std::min(127, static_cast<int>(f->cv[r][b]))) + 128];
+      ++n;
+    }
+  if (n == 0) {
+    f->grey_u = f->grey_v = 0;
+    return;
+  }
+  const int half = (n + 1) / 2;
+  int acc = 0, mu = 0, mv = 0;
+  for (int i = 0; i < 256; ++i) {
+    acc += hu[i];
+    if (acc >= half) {
+      mu = i - 128;
+      break;
+    }
+  }
+  acc = 0;
+  for (int i = 0; i < 256; ++i) {
+    acc += hv[i];
+    if (acc >= half) {
+      mv = i - 128;
+      break;
+    }
+  }
+  f->grey_u = static_cast<std::int16_t>(mu);
+  f->grey_v = static_cast<std::int16_t>(mv);
+}
 
 // One cell from the sums of its 16 pixels' red, green, blue and its 14 horizontal green differences.
 inline void floor_cell_from_sums(int sr, int sg, int sb, int st, std::int16_t* y, std::int16_t* cu, std::int16_t* cv, std::int16_t* t,
@@ -201,6 +251,7 @@ inline void floor_features_reference(const unsigned char* rgb, const FloorGeomet
       floor_cell_from_sums(sr, sg, sb, st, &f->y[r][b], &f->cu[r][b], &f->cv[r][b], &f->t[r][b], g.band_w * g.cell_h, (g.band_w - 1) * g.cell_h);
     }
   }
+  floor_grey(f);
 }
 
 // Fast: per cell row, the two pixel rows are summed column by column (three channels and the green difference: loops over
@@ -245,11 +296,13 @@ inline void floor_features(const unsigned char* __restrict rgb, const FloorGeome
       floor_cell_from_sums(sr, sg, sb, st, &f->y[r][b], &f->cu[r][b], &f->cv[r][b], &f->t[r][b], g.band_w * g.cell_h, (g.band_w - 1) * g.cell_h);
     }
   }
+  floor_grey(f);
 }
 
 struct FloorProto {
   std::int16_t y = 0, cu = 0, cv = 0, t = 0;
   int w = 0;
+  std::int16_t gu = 0, gv = 0;  // the grey estimate of the pictures it was learned from (model v2's white balance shift)
 };
 
 // The cell's distance to a prototype passes the limits? (scalar form, used by the reference, the learning and the tests)
@@ -259,6 +312,22 @@ inline bool floor_in_proto(const FloorParams& p, const FloorProto& q, int y, int
   if (t - q.t > p.in_t) return false;
   const int dy = y - q.y;
   return dy >= 0 ? dy <= p.in_y : -dy <= p.in_y_dark;
+}
+
+// Model v2: how far this frame's white balance is from the one the prototype was learned in, as a chroma shift (clamped).
+inline int floor_wb_shift(int grey_now, int grey_proto, int wb_max) { return std::max(-wb_max, std::min(wb_max, grey_now - grey_proto)); }
+
+// Model v2's cell tests with the shift (ou, ov) of the prototype: in the model (as v1, or with the shift taken out of the chroma and the limit wb_c),
+// and soft (chroma within soft_c with the shift out, texture soft_t, brightness between soft_lo/256 and soft_hi/256 of the prototype's, not clipped).
+inline bool floor_in_proto_v2(const FloorParams& p, const FloorProto& q, int ou, int ov, int y, int cu, int cv, int t) {
+  if (floor_in_proto(p, q, y, cu, cv, t)) return true;
+  if (std::abs(cu - ou - q.cu) > p.wb_c || std::abs(cv - ov - q.cv) > p.wb_c || t - q.t > p.in_t) return false;
+  const int dy = y - q.y;
+  return dy >= 0 ? dy <= p.in_y : -dy <= p.in_y_dark;
+}
+inline bool floor_soft_proto(const FloorParams& p, const FloorProto& q, int ou, int ov, int y, int cu, int cv, int t) {
+  return std::abs(cu - ou - q.cu) <= p.soft_c && std::abs(cv - ov - q.cv) <= p.soft_c && t - q.t <= p.soft_t && y * 256 >= q.y * p.soft_lo &&
+         y * 256 <= q.y * p.soft_hi && y < p.soft_clip;
 }
 
 class FloorModel {
@@ -290,7 +359,7 @@ class FloorModel {
           }
         }
         if (best >= 0) {
-          update(&p_[best], prm, y, cu, cv, t);
+          update(&p_[best], prm, y, cu, cv, t, f.grey_u, f.grey_v);
           ++taken;
           continue;
         }
@@ -329,6 +398,8 @@ class FloorModel {
       q.cv = static_cast<std::int16_t>(cand[i].cv / cand[i].n);
       q.t = static_cast<std::int16_t>(cand[i].t / cand[i].n);
       q.w = std::min(cand[i].n, prm.weight_max);
+      q.gu = f.grey_u;
+      q.gv = f.grey_v;
       int slot = n_;
       if (n_ >= kFloorProtos) {  // full: the weakest one goes
         slot = 0;
@@ -348,9 +419,11 @@ class FloorModel {
     return std::abs(y - q.y) <= prm.learn_y && std::abs(cu - q.cu) <= prm.learn_c && std::abs(cv - q.cv) <= prm.learn_c &&
            t - q.t <= prm.learn_t;
   }
-  static void update(FloorProto* q, const FloorParams& prm, int y, int cu, int cv, int t) {
+  static void update(FloorProto* q, const FloorParams& prm, int y, int cu, int cv, int t, int gu, int gv) {
     if (q->w < prm.weight_max) ++q->w;
     const int k = q->w < 8 ? 8 : q->w;  // the average of what it has seen, then a running one
+    q->gu = static_cast<std::int16_t>(q->gu + (gu - q->gu) / k);
+    q->gv = static_cast<std::int16_t>(q->gv + (gv - q->gv) / k);
     q->y = static_cast<std::int16_t>(q->y + (y - q->y) / k);
     q->cu = static_cast<std::int16_t>(q->cu + (cu - q->cu) / k);
     q->cv = static_cast<std::int16_t>(q->cv + (cv - q->cv) / k);
@@ -368,7 +441,12 @@ struct FloorColumns {
   std::uint8_t state[kFloorBands];
   std::int8_t foot[kFloorBands];     // FOOT: the cell row of the first cell that is not floor (>= 0); otherwise -1
   std::int8_t reach[kFloorBands];    // the number of cell rows of floor followed (the cell rows 0 .. reach-1 are floor); CLEAR: up to the last row decided
-  int n_foot = 0, n_clear = 0, n_unknown = 0;
+  // Model v2's third state (FloorParams::soft_c): 1 on a FOOT band whose first cells beyond the foot have the colours and the grain of a floor the model does
+  // not hold (a carpet it has not seen, a light it has not met): the floor ended here as far as the model knows, and what lies beyond may be floor. The band
+  // stays a FOOT (the stops, the map and the range keep treating it as one); a creep-and-learn probe reads this to tell "unknown, floor-like" from an
+  // obstacle's foot. Always 0 for model 1.
+  std::uint8_t soft[kFloorBands];
+  int n_foot = 0, n_clear = 0, n_unknown = 0, n_soft = 0;
   int model_protos = 0;
   int near_match = 0;                // bands whose nearest cell row is in the model (0 .. bands): how well the model describes what is below
 };
@@ -377,18 +455,27 @@ struct FloorColumns {
 inline void floor_follow_reference(const FloorFeatures& f, const FloorModel& m, const FloorParams& p, FloorColumns* out) {
   out->bands = f.bands;
   out->rows = f.rows;
-  out->n_foot = out->n_clear = out->n_unknown = out->near_match = 0;
+  out->n_foot = out->n_clear = out->n_unknown = out->near_match = out->n_soft = 0;
   out->model_protos = m.size();
   const int win = p.persist_win, need = p.persist_need;
+  const bool v2 = p.model >= 2;
+  int pu[kFloorProtos] = {}, pv[kFloorProtos] = {};  // model v2: each prototype's white balance shift
+  if (v2)
+    for (int i = 0; i < m.size(); ++i) {
+      pu[i] = floor_wb_shift(f.grey_u, m.proto(i).gu, p.wb_max);
+      pv[i] = floor_wb_shift(f.grey_v, m.proto(i).gv, p.wb_max);
+    }
   for (int b = 0; b < f.bands; ++b) {
     out->state[b] = kFloorUnknown;
     out->foot[b] = -1;
     out->reach[b] = 0;
+    out->soft[b] = 0;
     if (m.empty()) {
       ++out->n_unknown;
       continue;
     }
     bool fl[kFloorRows] = {};
+    bool sf[kFloorRows] = {};
     // the prototype the band begins at: the closest to the nearest cell
     int bi = 0, bd = 1 << 30;
     for (int i = 0; i < m.size(); ++i) {
@@ -404,7 +491,13 @@ inline void floor_follow_reference(const FloorFeatures& f, const FloorModel& m, 
     for (int r = 0; r < f.rows; ++r) {
       const int y = f.y[r][b], cu = f.cu[r][b], cv = f.cv[r][b], t = f.t[r][b];
       bool in = false;
-      for (int i = 0; i < m.size() && !in; ++i) in = floor_in_proto(p, m.proto(i), y, cu, cv, t);
+      if (v2) {
+        for (int i = 0; i < m.size() && !in; ++i) in = floor_in_proto_v2(p, m.proto(i), pu[i], pv[i], y, cu, cv, t);
+        if (!in)
+          for (int i = 0; i < m.size() && !sf[r]; ++i) sf[r] = floor_soft_proto(p, m.proto(i), pu[i], pv[i], y, cu, cv, t);
+      } else {
+        for (int i = 0; i < m.size() && !in; ++i) in = floor_in_proto(p, m.proto(i), y, cu, cv, t);
+      }
       bool like = in;
       if (!like) {
         const bool chroma_ok = std::abs(cu - rcu) <= p.step_c && std::abs(cv - rcv) <= p.step_c;
@@ -436,6 +529,17 @@ inline void floor_follow_reference(const FloorFeatures& f, const FloorModel& m, 
       out->foot[b] = static_cast<std::int8_t>(foot);
       out->reach[b] = static_cast<std::int8_t>(foot);
       ++out->n_foot;
+      if (v2) {
+        int n = 0, ok = 0;
+        for (int j = 0; j < p.soft_rows && foot + j < f.rows; ++j) {
+          ++n;
+          ok += sf[foot + j] ? 1 : 0;
+        }
+        if (n > 0 && ok == n) {
+          out->soft[b] = 1;
+          ++out->n_soft;
+        }
+      }
     } else {
       out->state[b] = kFloorClear;
       out->reach[b] = static_cast<std::int8_t>(f.rows);
@@ -448,7 +552,7 @@ inline void floor_follow_reference(const FloorFeatures& f, const FloorModel& m, 
 inline void floor_follow(const FloorFeatures& f, const FloorModel& m, const FloorParams& p, FloorColumns* out) {
   out->bands = f.bands;
   out->rows = f.rows;
-  out->n_foot = out->n_clear = out->n_unknown = out->near_match = 0;
+  out->n_foot = out->n_clear = out->n_unknown = out->near_match = out->n_soft = 0;
   out->model_protos = m.size();
   const int nb = f.bands, nr = f.rows;
   if (m.empty()) {
@@ -456,6 +560,7 @@ inline void floor_follow(const FloorFeatures& f, const FloorModel& m, const Floo
       out->state[b] = kFloorUnknown;
       out->foot[b] = -1;
       out->reach[b] = 0;
+      out->soft[b] = 0;
     }
     out->n_unknown = nb;
     return;
@@ -463,6 +568,14 @@ inline void floor_follow(const FloorFeatures& f, const FloorModel& m, const Floo
   std::int16_t ry[kFloorBands], rcu[kFloorBands], rcv[kFloorBands], rt[kFloorBands];
   std::int16_t qy[kFloorBands], qcu[kFloorBands], qcv[kFloorBands], qt[kFloorBands];
   std::uint8_t fl[kFloorRows][kFloorBands];
+  const bool v2 = p.model >= 2;
+  std::uint8_t sf[kFloorRows][kFloorBands];  // model v2: the soft cells (only written and read when v2)
+  int pu[kFloorProtos] = {}, pv[kFloorProtos] = {};
+  if (v2)
+    for (int i = 0; i < m.size(); ++i) {
+      pu[i] = floor_wb_shift(f.grey_u, m.proto(i).gu, p.wb_max);
+      pv[i] = floor_wb_shift(f.grey_v, m.proto(i).gv, p.wb_max);
+    }
   // the starting prototype of each band
   for (int b = 0; b < nb; ++b) {
     int bi = 0, bd = 1 << 30;
@@ -502,6 +615,29 @@ inline void floor_follow(const FloorFeatures& f, const FloorModel& m, const Floo
         in[b] = static_cast<std::uint8_t>(in[b] | ok);
       }
     }
+    if (v2) {
+      // The white balance shift taken out of the chroma (wider than v1's limit only in that the shift is gone), and the soft cells.
+      std::uint8_t* __restrict sfr = sf[r];
+      for (int b = 0; b < nb; ++b) sfr[b] = 0;
+      for (int i = 0; i < m.size(); ++i) {
+        const int py = m.proto(i).y, pcu = m.proto(i).cu, pcv = m.proto(i).cv, pt = m.proto(i).t;
+        const int ou = pu[i], ov = pv[i];
+        for (int b = 0; b < nb; ++b) {
+          const int dy = yr[b] - py;
+          const int ay = dy >= 0 ? dy : -dy;
+          const int lim = dy >= 0 ? in_y : in_yd;
+          const int du = cur[b] - ou - pcu, dv = cvr[b] - ov - pcv;
+          const int adu = du >= 0 ? du : -du, adv = dv >= 0 ? dv : -dv;
+          const int tt = tr[b] - pt;
+          const int ok = (ay <= lim) & (adu <= p.wb_c) & (adv <= p.wb_c) & (tt <= in_t);
+          in[b] = static_cast<std::uint8_t>(in[b] | ok);
+          const int y256 = yr[b] * 256;
+          const int sft = (adu <= p.soft_c) & (adv <= p.soft_c) & (tt <= p.soft_t) & (y256 >= py * p.soft_lo) & (y256 <= py * p.soft_hi) & (yr[b] < p.soft_clip);
+          sfr[b] = static_cast<std::uint8_t>(sfr[b] | sft);
+        }
+      }
+      for (int b = 0; b < nb; ++b) sfr[b] = static_cast<std::uint8_t>(sfr[b] & (in[b] == 0));
+    }
     std::uint8_t* __restrict flr = fl[r];
     for (int b = 0; b < nb; ++b) {
       const int y = yr[b], cu = cur[b], cv = cvr[b], t = tr[b];
@@ -534,11 +670,23 @@ inline void floor_follow(const FloorFeatures& f, const FloorModel& m, const Floo
   }
   for (int b = 0; b < nb; ++b) {
     if (fl[0][b]) ++out->near_match;
+    out->soft[b] = 0;
     if (foot[b] >= 0) {
       out->state[b] = kFloorFoot;
       out->foot[b] = foot[b];
       out->reach[b] = foot[b];
       ++out->n_foot;
+      if (v2) {
+        int n = 0, ok = 0;
+        for (int j = 0; j < p.soft_rows && foot[b] + j < nr; ++j) {
+          ++n;
+          ok += sf[foot[b] + j][b] ? 1 : 0;
+        }
+        if (n > 0 && ok == n) {
+          out->soft[b] = 1;
+          ++out->n_soft;
+        }
+      }
     } else {
       out->state[b] = kFloorClear;
       out->foot[b] = -1;

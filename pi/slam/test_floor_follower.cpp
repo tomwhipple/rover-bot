@@ -7,6 +7,7 @@
 //   * a band the model cannot describe, and a model-less follower, say "unknown", never "clear";
 //   * the loops allocate nothing;
 //   * the fusion: the camera never lowers a held sonar cell, free carves a weak one, a foot only adds.
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -67,13 +68,15 @@ bool same(const FloorFeatures& a, const FloorFeatures& b, const FloorGeometry& g
   for (int r = 0; r < g.rows; ++r)
     for (int c = 0; c < g.bands; ++c)
       if (a.y[r][c] != b.y[r][c] || a.cu[r][c] != b.cu[r][c] || a.cv[r][c] != b.cv[r][c] || a.t[r][c] != b.t[r][c]) return false;
-  return true;
+  return a.grey_u == b.grey_u && a.grey_v == b.grey_v;
 }
 
 bool same(const FloorColumns& a, const FloorColumns& b) {
-  if (a.bands != b.bands || a.n_foot != b.n_foot || a.n_clear != b.n_clear || a.n_unknown != b.n_unknown || a.near_match != b.near_match) return false;
+  if (a.bands != b.bands || a.n_foot != b.n_foot || a.n_clear != b.n_clear || a.n_unknown != b.n_unknown || a.near_match != b.near_match ||
+      a.n_soft != b.n_soft)
+    return false;
   for (int c = 0; c < a.bands; ++c)
-    if (a.state[c] != b.state[c] || a.foot[c] != b.foot[c] || a.reach[c] != b.reach[c]) return false;
+    if (a.state[c] != b.state[c] || a.foot[c] != b.foot[c] || a.reach[c] != b.reach[c] || a.soft[c] != b.soft[c]) return false;
   return true;
 }
 
@@ -179,6 +182,40 @@ void loops_and_scene() {
   check(other >= 10 && other_clear_or_far * 10 >= other * 9, "the lighting gradient does not stop the floor (9 bands in 10)", other_clear_or_far, other);
   // The box's nearest rows are not "free" however it is learned: the foot is nearer than any band left clear beside it.
   check(fast->near_match * 4 >= g.bands * 3, "the model describes the nearest rows", fast->near_match, g.bands);
+
+  // Model v2: the fast loop gives the reference's columns, on this scene and on the same scene with the white balance moved (every pixel's red up, blue
+  // down: the chroma shifts about 25); allocation-free; and v2 holds the shifted floor where v1 loses it, while the box stays a foot.
+  FloorParams p2 = prm;
+  p2.model = 2;
+  floor_follow(*feat, model, p2, fast.get());
+  floor_follow_reference(*feat, model, p2, slow.get());
+  check(same(*fast, *slow), "v2 follow: the fast loop gives the reference's columns on the scene");
+  std::vector<unsigned char> warm = im;
+  for (std::size_t i = 0; i + 2 < warm.size(); i += 3) {
+    warm[i] = static_cast<unsigned char>(std::min(255, warm[i] + 26));
+    warm[i + 2] = static_cast<unsigned char>(std::max(0, warm[i + 2] - 20));
+  }
+  auto feat2 = std::make_unique<FloorFeatures>();
+  floor_features(warm.data(), g, feat2.get());
+  auto f1 = std::make_unique<FloorColumns>(), f2 = std::make_unique<FloorColumns>(), f2r = std::make_unique<FloorColumns>();
+  const std::size_t c0 = g_allocs;
+  floor_follow(*feat2, model, prm, f1.get());
+  floor_follow(*feat2, model, p2, f2.get());
+  check(g_allocs == c0, "v2 floor_follow allocates nothing", static_cast<double>(g_allocs - c0), 0);
+  floor_follow_reference(*feat2, model, p2, f2r.get());
+  check(same(*f2, *f2r), "v2 follow: the fast loop gives the reference's columns after a white balance shift");
+  int far1 = 0, far2 = 0, box2 = 0;
+  for (int b = 0; b < g.bands; ++b) {
+    const int x0 = g.x0 + b * g.band_w, x1 = x0 + g.band_w;
+    if (!(x1 <= 96 || x0 >= 152)) {
+      if (x0 >= 108 && x1 <= 140 && f2->state[b] == kFloorFoot && f2->foot[b] >= 19 && f2->foot[b] <= 23) ++box2;
+      continue;
+    }
+    if (f1->state[b] == kFloorClear || (f1->state[b] == kFloorFoot && f1->foot[b] >= 36)) ++far1;
+    if (f2->state[b] == kFloorClear || (f2->state[b] == kFloorFoot && f2->foot[b] >= 36)) ++far2;
+  }
+  check(far2 >= far1, "v2 holds at least as much floor as v1 under a white balance shift", far2, far1);
+  check(box2 >= 3, "v2 still ends the bands over the box at its foot", box2, 3);
 }
 
 void real_frames(GreyDecoder* dec) {
@@ -219,6 +256,11 @@ void real_frames(GreyDecoder* dec) {
     floor_follow(*feat, model, prm, fast.get());
     floor_follow_reference(*feat, model, prm, slow.get());
     check(same(*fast, *slow), "follow: the fast loop gives the reference's columns on a real frame");
+    FloorParams p2 = prm;
+    p2.model = 2;
+    floor_follow(*feat, model, p2, fast.get());
+    floor_follow_reference(*feat, model, p2, slow.get());
+    check(same(*fast, *slow), "v2 follow: the fast loop gives the reference's columns on a real frame");
     if (fast->n_foot + fast->n_clear > 0) ++followed;
   }
   check(followed >= 3, "the follower decides on real frames", followed, 3);

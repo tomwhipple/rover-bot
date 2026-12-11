@@ -123,6 +123,7 @@ struct FloorStats {
   std::uint64_t skip_no_pose = 0, skip_lost = 0, skip_blur = 0, skip_no_model = 0, skip_mismatch = 0, skip_geometry = 0, dropped_pending = 0;
   std::uint64_t learned_sonar = 0, learned_drive = 0, learned_start = 0, exposure_comp = 0;
   std::uint64_t bands_foot = 0, bands_clear = 0, bands_unknown = 0;
+  std::uint64_t bands_soft = 0;  // model v2: foot bands that carry the soft state (unknown, floor-like: FloorColumns::soft)
   std::uint64_t cells_free = 0, cells_foot = 0, cells_contested = 0;  // contested: camera free over a sonar cell held at hold_at or more (not lowered)
   std::uint64_t cells_changed = 0;
   std::int64_t ns_sum = 0, ns_max = 0, ns_follow_sum = 0;
@@ -229,6 +230,7 @@ class FloorLayer {
     stats_.bands_foot += static_cast<std::uint64_t>(cols_.n_foot);
     stats_.bands_clear += static_cast<std::uint64_t>(cols_.n_clear);
     stats_.bands_unknown += static_cast<std::uint64_t>(cols_.n_unknown);
+    stats_.bands_soft += static_cast<std::uint64_t>(cols_.n_soft);
     if (static_cast<double>(cols_.near_match) < cfg_.mismatch_min * static_cast<double>(cols_.bands)) {
       ++stats_.skip_mismatch;
       last_status_ = "model does not describe the floor";
@@ -274,6 +276,7 @@ class FloorLayer {
     bool live = false, used = false;
     std::int64_t order = 0;
     double x = 0, y = 0, h = 0;
+    std::int16_t grey_u = 0, grey_v = 0;  // the frame's grey estimate (model v2: the prototypes learned from the patch carry it)
     std::int16_t y4[kPatchMax][kFloorBands];  // only the patch rows
     std::int16_t cu[kPatchMax][kFloorBands];
     std::int16_t cv[kPatchMax][kFloorBands];
@@ -299,6 +302,8 @@ class FloorLayer {
     s->x = c.x;
     s->y = c.y;
     s->h = head_dir(c);  // the camera's direction: the patch lies along it
+    s->grey_u = f.grey_u;
+    s->grey_v = f.grey_v;
     const int pr = std::min(cfg_.follower.patch_rows, kPatchMax);
     for (int r = 0; r < pr; ++r)
       for (int b = 0; b < f.bands; ++b) {
@@ -350,6 +355,8 @@ class FloorLayer {
       FloorFeatures tmp;
       tmp.rows = geom_.rows;
       tmp.bands = geom_.bands;
+      tmp.grey_u = s.grey_u;
+      tmp.grey_v = s.grey_v;
       for (int r = 0; r < pr; ++r)
         for (int b = 0; b < geom_.bands; ++b) {
           tmp.y[r][b] = s.y4[r][b];

@@ -54,6 +54,15 @@ inline bool set_floor_param(FloorConfig* c, const std::string& kv) {
   else if (k == "patch_rows") p.patch_rows = i;
   else if (k == "expose_pct") p.expose_pct = i;
   else if (k == "expose_share_pct") p.expose_share_pct = i;
+  else if (k == "model") p.model = i;  // 1: v1, 2: v2 (floor_follower.hpp FloorParams)
+  else if (k == "wb_c") p.wb_c = i;
+  else if (k == "wb_max") p.wb_max = i;
+  else if (k == "soft_c") p.soft_c = i;
+  else if (k == "soft_t") p.soft_t = i;
+  else if (k == "soft_lo") p.soft_lo = i;
+  else if (k == "soft_hi") p.soft_hi = i;
+  else if (k == "soft_clip") p.soft_clip = i;
+  else if (k == "soft_rows") p.soft_rows = i;
   else if (k == "max_range_m") p.max_range_m = d;
   else if (k == "period_s") c->period_s = d;
   else if (k == "tilt_sigma_deg") c->tilt_sigma_deg = d;

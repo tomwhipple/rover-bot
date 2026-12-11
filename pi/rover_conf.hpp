@@ -101,6 +101,10 @@ inline Conf defaults() {
           //                         cell three cells from the wall, and a gap under 0.30 m between wall cells is then never driven)
           //   slam_body_front_mm    the body's front ahead of the axle: 100, the repo's figure (the twin's chassis radius), NOT measured
           {"slam_camera_stop", "near"},
+          // The camera's floor model (rover-bot#123, docs/2026-12-11-floor-model.md): "v1" as it was (brightness, chroma and texture against the prototypes);
+          // "v2" adds the white balance shift (the picture's grey estimate against the one the prototypes were learned in) and the soft state, "unknown, floor-like",
+          // a flag on foot bands that a creep-and-learn probe reads. The stops, the map and the range treat a soft band as the foot it is.
+          {"slam_floor_model", "v1"},
           {"slam_rest_gap_mm", "80"},
           {"slam_body_half_mm", "83"},
           {"slam_body_margin_mm", "17"},
@@ -255,8 +259,8 @@ inline bool is_signed_key(const std::string& key) {
 inline bool is_text_key(const std::string& key) {
   return key == "slam_stream_url" || key == "slam_imu_dev" || key == "slam_record_dir" || key == "slam_odom_profile" || key == "slam_maps_dir" ||
          key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount" || key == "slam_off_limits" ||
-         key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_camera_view" || key == "slam_home_marker" || key == "slam_corrections" ||
-         key == "slam_explore_director" ||
+         key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_floor_model" || key == "slam_camera_view" || key == "slam_home_marker" ||
+         key == "slam_corrections" || key == "slam_explore_director" ||
          key == "slam_explore_rank";
 }
 
@@ -313,6 +317,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_cam_mount") ok = val == "level" || val == "pan";
     if (ok && key == "slam_range_sensor") ok = val == "sonar" || val == "none" || val == "tof" || val == "auto";
     if (ok && key == "slam_camera_stop") ok = val == "near" || val == "far";
+    if (ok && key == "slam_floor_model") ok = val == "v1" || val == "v2";
     if (ok && key == "slam_rest_gap_mm") ok = std::stoi(val) <= 100;  // the owner's limit: at rest no more than 10 cm from the object
     if (ok && key == "slam_body_half_mm") ok = std::stoi(val) >= 30 && std::stoi(val) <= 300;
     if (ok && key == "slam_body_margin_mm") ok = std::stoi(val) <= 150;
