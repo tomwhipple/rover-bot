@@ -732,6 +732,26 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       default: return "";
     }
   }
+  // The staging pose the approach is heading for (map frame), while it is: for the status text and, once the schema has them, the map.
+  bool home_stage(double* x, double* y) const {
+    if (!home_ || !stage_valid_ || (hp_ != HomePhase::kApproach && hp_ != HomePhase::kSearch)) return false;
+    *x = stage_x_;
+    *y = stage_y_;
+    return true;
+  }
+  // Where it is heading, in words: "to a spot 0.85 m south-east of home" (the map's +x is the way the marker's point faces, south, +y is east: the owner's
+  // way of starting a map on the triangle, docs/2026-12-09-home-marker.md); empty when there is no staging pose.
+  void home_goal_text(char* out, std::size_t n) const {
+    double sx = 0, sy = 0;
+    out[0] = '\0';
+    if (!home_stage(&sx, &sy)) return;
+    const double dx = sx - cfg_.home_x, dy = sy - cfg_.home_y;
+    const double north = -dx, east = dy;
+    static const char* const kNames[8] = {"north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"};
+    const double ang = std::atan2(east, north) * 180.0 / kPi;  // from north, clockwise
+    const int k = static_cast<int>(std::lround(ang / 45.0) + 8) % 8;
+    std::snprintf(out, n, "to a spot %.2f m %s of home", std::hypot(dx, dy), kNames[k]);
+  }
   bool arrived() const { return arrived_; }  // a go-to run that got there
   bool went_home() const { return stats_.home_runs > 0; }  // the run went home (a go-home run, or an exploring one after its orderly end)
   bool going_home() const { return home_ && hp_ != HomePhase::kParked && phase_ != Phase::kEnded; }
@@ -1543,6 +1563,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     near_looked_ = false;
     near_search_ = false;
     stage_bad_ = 0;
+    stage_valid_ = false;
     stage_last_i_ = -1;
     stage_fail_ = 0;
     stage_stops_seen_ = stats_.range_stops;
@@ -1657,6 +1678,20 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
   }
 
+  // A close range reading the map explains: an occupied cell within 0.15 m (the map's and the reading's own error) of where the reading says the
+  // obstacle is, straight ahead of the body's front.
+  bool range_explained(const TileGrid& grid, double range_m) const {
+    const double d = range_m + cfg_.camera.body_front_m;
+    const double px = pose_.x + d * std::cos(pose_.heading), py = pose_.y + d * std::sin(pose_.heading);
+    const double cell = grid.cell_m();
+    const int r = static_cast<int>(std::ceil(0.15 / cell));
+    const int c0x = TileGrid::cell_of(static_cast<float>(px), grid.cell_m()), c0y = TileGrid::cell_of(static_cast<float>(py), grid.cell_m());
+    for (int iy = -r; iy <= r; ++iy)
+      for (int ix = -r; ix <= r; ++ix)
+        if (std::hypot(ix * cell, iy * cell) <= 0.15 && grid.get(c0x + ix, c0y + iy) >= cfg_.plan.occupied_min) return true;
+    return false;
+  }
+
   // A place from which the marker can be seen: no cell of the map between them is occupied (the line is sampled twice a cell).
   bool stage_sees_marker(const TileGrid& grid, double cx, double cy, double mx, double my) const {
     const double cell = grid.cell_m();
@@ -1735,11 +1770,19 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       double ex = 0, ey = 0;
       if (!plan_place(grid, cx, cy, cfg_.home_stage_tol_m, &ex, &ey)) continue;
       if (std::hypot(ex - cx, ey - cy) > cfg_.home_stage_tol_m + 0.03) continue;
-      if (i != stage_last_i_) stage_fail_ = 0;
+      if (i != stage_last_i_) {
+        stage_fail_ = 0;
+        int d0 = i * 360 / kRing;
+        if (d0 > 180) d0 -= 360;
+        note("explore: home: staging pose chosen: bearing %.0f deg round the marker (from the side opposite its point), %.2f m from it", d0, cfg_.home_stage_m);
+      }
       stage_last_i_ = i;
       int deg = i * 360 / kRing;
       if (deg > 180) deg -= 360;
       stats_.home_stage_bearing_deg = deg;
+      stage_x_ = cx;
+      stage_y_ = cy;
+      stage_valid_ = true;
       goal_x_ = cx;
       goal_y_ = cy;
       const Step s = act_on_plan(now, cx, cy, ex, ey, cfg_.home_stage_tol_m);
@@ -2664,8 +2707,9 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         note("explore: the camera could not vouch for the way ahead for %.0f cm: leg abandoned", cfg_.camera.blind_travel_m * 100.0);
         return abandon_leg(now);
       }
-    } else if (have_range && range_cm_ < stop_cm && !(final_leg_ && remaining < cfg_.home_blind_m)) {
-      // (not on the last blind metres of the final leg: a wall close behind the marker is where the rover is going, as near as the marker is to it)
+    } else if (have_range && range_cm_ < stop_cm && !(final_leg_ && remaining < cfg_.home_blind_m && range_explained(grid, range_cm_ / 100.0))) {
+      // (not on the last blind metres of the final leg when the map explains the reading: a known wall or mark behind the marker is where the rover is
+      // going, as near as the marker is to it. A reading the map does not explain, a dog on the marker, stops it as ever.)
       if (++stop_count_ >= 2) {
         ++stats_.range_stops;
         stop_by_ = "sonar";
@@ -3176,6 +3220,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   // go to a pose, go home
   std::uint32_t stage_bad_ = 0;
+  double stage_x_ = 0, stage_y_ = 0;
+  bool stage_valid_ = false;
   int park_tries_ = 0;
   int stage_last_i_ = -1, stage_fail_ = 0;
   std::uint64_t stage_stops_seen_ = 0;
