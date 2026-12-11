@@ -450,6 +450,8 @@ the flag `TILTED` (no schema number: pose flags are strings) while it holds, and
 - `off`: the watch does not run.
 
 The same handling applies to the push stop (`stall_stops`): a leg commanded forward at level 0.60 or more that has made no 2 cm of new ground for 0.8 s.
+The level is a PWM share, so the stop's level is 0.60 at 12.4 V scaled by 12.4 over the measured pack voltage (clamped to 11.0 to 12.6 V): 0.595 at
+12.5 V, 0.661 at 11.25 V (0.050 over what the highest breakaway seen needs there).
 It is active in `watch` too, as a log line only. `slam-tilt DIR...` runs the Core's IMU path over recordings and prints every trip.
 
 ### Going home (rover-bot#149, [2026-12-10-go-home.md](2026-12-10-go-home.md))

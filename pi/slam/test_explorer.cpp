@@ -1435,11 +1435,31 @@ void tilt_stop_test() {
     r.cfg.max_run_s = 120;
     r.cfg.tilt_mode = ExploreConfig::TiltMode::kStop;
     r.plant.stall_fwd = 100;  // PWM: the level 0.67 of 150
+    r.plant.pack = 12.4;      // the reference pack: the stop's level is 0.60
     r.start();
     r.run(120);
     check(r.ex->stats().stall_stops >= 1, "push stop: a leg that did not move at 0.60 was stopped", static_cast<double>(r.ex->stats().stall_stops), 1);
     check(r.sink.logged("pushing: commanded at level") && r.sink.logged("push stop 1"), "push stop: the log line names it");
     check(r.sink.max_level < 0.70, "push stop: the level never went on up the ladder", r.sink.max_level, 0.70);
+  }
+  {  // a low pack: a floor that lets go at level 0.62 (stall_fwd 93 PWM) is a legitimate start at 11.25 V (the same torque takes more level on a sagging
+     // pack) and is not stopped; the same floor on the reference pack (the stop's level 0.60) is
+    for (const double pack : {11.25, 12.4}) {
+      Run r;
+      r.cfg.max_run_s = 90;
+      r.cfg.tilt_mode = ExploreConfig::TiltMode::kStop;
+      r.plant.stall_fwd = 93;
+      r.plant.pack = pack;
+      r.start();
+      r.run(90);
+      const double level = r.cfg.stall_level * r.cfg.stall_ref_v / pack;
+      std::printf("  push stop at %.2f V: level %.3f, stall stops %llu, highest level %.3f\n", pack, level,
+                  static_cast<unsigned long long>(r.ex->stats().stall_stops), r.sink.max_level);
+      if (pack < 12.0)
+        check(r.ex->stats().stall_stops == 0, "push stop, low pack: a start that needs level 0.62 at 11.25 V is not stopped", static_cast<double>(r.ex->stats().stall_stops), 0);
+      else
+        check(r.ex->stats().stall_stops >= 1, "push stop, reference pack: the same floor is stopped at 0.60", static_cast<double>(r.ex->stats().stall_stops), 1);
+    }
   }
   {  // the same carpet with the stop off: the ladder goes on to 0.67 and the rover moves
     Run r;
