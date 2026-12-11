@@ -384,7 +384,17 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   double home_search_s = 90;           // ... and at most this long in all; then the marker "was not seen" and the rover parks by its estimate
   double home_sight_age_s = 6;         // FINAL: a sighting this old is still in hand
   double home_max_spread_m = 0.20;     // ... if its finds scatter by no more than this (a cluster that wide is not a triangle's centroid)
-  double home_blind_m = 0.60;          // the last stretch of the final leg is on odometry alone: the camera cannot see the floor nearer than 0.55 to 0.6 m
+  // The tape is in the picture all the way from the staging pose (the detector finds it from 1.3 m, the floor strip is 0.55 to 0.62 m ahead of the lens), and
+  // the floor model does not describe tape: "no floor in the picture" for 3 frames in a row at the staging pose, 0.75 m from the marker, 2026-12-11 (twin
+  // batch, seeds 1 and 2: both ended "a camera stop on the last leg" 0 and 0.17 m into it). The no-floor stop is off on the whole final leg, which is
+  // never longer than the staging distance plus its tolerance.
+  double home_nofloor_exempt_m = 1.10;
+  // And any leg of a go-home run that starts, or is, within this of the map's origin by the pose (the detector sees the tape from 1.3 m): the tape is in the
+  // picture, so "no floor" is not "blocked ahead" (twin, 2026-12-11: a rover that stood 0.4 m from the triangle after exploring had every leg to the staging pose
+  // stopped 0.00 m into it, "no leg could be driven", 0.9 m from home in 2 of 6 camera-only runs). 0: off.
+  double home_nofloor_near_m = 1.30;
+  double home_near_cert_m = 0.80;      // ... and the length of such a leg taken as clear (no frame certifies the floor under the tape)
+  double home_blind_m = 0.60;         // the last stretch of the final leg is on odometry alone: the camera cannot see the floor nearer than 0.55 to 0.6 m
   double home_heading_tol_deg = 4;     // the park pivot turns the rover to the point's direction when it is off by more than this
   // A camera foot on the final leg that is the triangle's tape, not an obstacle (home maps, final leg only, never a blanket exemption): one whose place
   // is within this of the triangle's centroid (the tape reaches 0.17 m from it; the rest is the foot's and the sighting's error); and a foot on the
@@ -393,7 +403,18 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   double home_final_max_m = 1.05;      // a sighting farther than this from the rover (a glimpse at 1.4 m): once, to the staging pose first, so that the final leg's
                                        // odometry (10 to 40 % short on the twin's flat floor) is over 0.85 m and not 1.4
   int home_final_tries = 2;           // final legs that may end short of the marker before the run says it cannot get onto it
-  double home_odo_err = 0.04;          // the odometry's error as a share of the distance driven blind (the recordings drifted 0.13 to 1.6 m in 50 m: 0.3 to 3 %)
+  // The pose's own scale, learned from the home fixes of the run (docs/2026-12-11-park-error.md): between two fixes the rover drove E by the pose, and the second fix
+  // moved the pose along that stretch by A: the stretch was E + A. The ratio over the run (true / by the pose) is what the final leg is driven by: its length is
+  // d / scale. On the twin it was 1.1 to 1.9 (a 0.47 m park error from a 1.17 m final leg); on the real rover the carpet reads 22 % long by the floor scale.
+  // A stretch counts when it is at least home_scale_min_m long, roughly straight (the path no more than 1.6 times the net) and the fix moved the pose mostly
+  // along it (across at most 0.04 + a quarter of E). 0: off (scale 1).
+  // The final leg also follows the marker's own range while its finds go on (final_servo): its end is the latest range, and the range closed over the pose's
+  // travel (at least home_servo_min_m of it) is the leg's scale. home_servo off: the leg is as long as the first sighting said, by the run's scale.
+  bool home_servo = true;
+  double home_servo_min_m = 0.15;
+  double home_scale_min_m = 0.12;
+  double home_scale_lo = 0.6, home_scale_hi = 2.2;
+  double home_odo_err = 0.04;         // the odometry's error as a share of the distance driven blind (the recordings drifted 0.13 to 1.6 m in 50 m: 0.3 to 3 %)
   // slam_explore_return_home: an exploring run that ends in order (time limit, explored, give-up: never a stuck or lost end, a Stop or a lost control)
   // goes home before it reports its end, in up to return_home_s more seconds (and return_home_path_m more of path).
   bool return_home = false;
@@ -537,7 +558,9 @@ struct ExploreStats {
   std::uint64_t home_glimpses = 0, home_glimpses_acted = 0;  // single finds of the triangle told to a go-home run; the ones it stopped to look at
   std::uint64_t home_runs = 0, home_approach_legs = 0, home_near_looks = 0, home_search_steps = 0, home_search_pivots = 0, home_sightings = 0,
                 home_sightings_dropped = 0, home_replans_after_fix = 0, home_final_legs = 0, home_feet_exempt = 0, home_stage_fallbacks = 0,
-                home_not_seen = 0, home_parked = 0, home_park_pivots = 0;
+                home_not_seen = 0, home_parked = 0, home_park_pivots = 0, home_scale_stretches = 0, home_servo_updates = 0;
+  double home_leg_scale = 1.0;         // the final leg's pose scale (the marker's range closed over the pose's travel; the run's scale before the finds say)
+  double home_scale = 1.0;            // true / by the pose, over the home fixes of the run (explorer.hpp home_scale_min_m)
   double home_approach_s = 0, home_search_total_s = 0, home_final_s = 0;  // seconds in each phase
   double home_stage_bearing_deg = 0;   // the staging pose's bearing round the marker, from the side opposite the point (180: in front of the point, looking back at it)
   double home_park_err_m = 0;          // the park error it estimated
@@ -628,13 +651,50 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       tilt_init_ = true;
       tilt_seen_ = p.tilt_trips;
     }
+    if (home_ && p.valid) note_pose_scale(p);
     pose_ = p;
     pose_rx_ = now;
     have_pose_ = true;
   }
   // The map's frame moved under the rover (a correction: live_correction.hpp; the poses from now on are in the corrected frame). A turn
   // or a leg in flight was planned in the old one: it is given up and planned again from where the rover is, in the new frame.
+  // The pose's scale from the home fixes (home_scale_min_m): the path since the last fix, and at a fix (the next pose is in the new frame, the rover stood) how far
+  // along the stretch the fix moved it.
+  void note_pose_scale(const ExplorePose& p) {
+    if (have_pose_ && pose_.valid && !fix_wait_) {
+      const double d = std::hypot(p.x - pose_.x, p.y - pose_.y);
+      if (d < 0.5) scale_path_ += d;
+    }
+    if (!fix_wait_) return;
+    fix_wait_ = false;
+    const double mx = p.x - fix_old_x_, my = p.y - fix_old_y_;
+    if (scale_ref_set_ && cfg_.home_scale_min_m > 0) {
+      const double ex = fix_old_x_ - scale_ref_x_, ey = fix_old_y_ - scale_ref_y_;
+      const double e = std::hypot(ex, ey);
+      if (e >= cfg_.home_scale_min_m && scale_path_ <= 1.6 * e + 0.1) {
+        const double along = (mx * ex + my * ey) / e;
+        const double across = (-mx * ey + my * ex) / e;
+        const double t = e + along;
+        if (std::fabs(across) <= 0.04 + 0.25 * e && t > 0.4 * e && t < 3.0 * e) {
+          scale_est_ += e;
+          scale_true_ += t;
+          stats_.home_scale = clampd(scale_true_ / scale_est_, cfg_.home_scale_lo, cfg_.home_scale_hi);
+          ++stats_.home_scale_stretches;
+          note("explore: home: the pose's scale: a stretch of %.2f m by the pose was %.2f m by the fix; over the run the pose reads x%.2f", e, t, stats_.home_scale);
+        }
+      }
+    }
+    scale_ref_x_ = p.x;
+    scale_ref_y_ = p.y;
+    scale_ref_set_ = true;
+    scale_path_ = 0;
+  }
   void on_frame_change(std::int64_t now) {
+    if (home_) {
+      fix_wait_ = true;
+      fix_old_x_ = pose_.x;
+      fix_old_y_ = pose_.y;
+    }
     ++stats_.frame_changes;
     have_glimpse_ = false;  // (its place is in the old frame)
     if (have_sight_) {  // the sighting is in the old frame (a home fix moved the pose, or a correction did): the finds that follow make a new one
@@ -728,6 +788,29 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     glimpse_rx_ = now;
     have_glimpse_ = true;
     ++stats_.home_glimpses;
+    if (final_leg_ && phase_ == Phase::kDrive && s.fwd_m > 0 && cfg_.home_servo) final_servo(now, s);
+  }
+  // The final leg's visible part (the finds go on while it drives, blurred, down to about 0.65 m from the axle): the marker's range from each is the true
+  // distance to go, whatever the pose says it travelled. The leg's end follows the latest range, and the ratio of the range closed to the pose's travel
+  // since the leg began is the pose's scale for the blind part that follows (docs/2026-12-11-park-error.md).
+  void final_servo(std::int64_t now, const HomeSighting& g) {
+    const double r = std::hypot(g.fwd_m, g.left_m);
+    const double lag = clampd(static_cast<double>(now - g.t_ns) / 1e9, 0.0, 0.5);
+    const double a = std::hypot(pose_.x - leg_sx_, pose_.y - leg_sy_) - std::max(pose_.v, 0.0) * lag;  // the pose's travel at the frame
+    if (a < 0.0 || r > 1.6) return;
+    if (a >= cfg_.home_servo_min_m && servo_r0_ - r > 0.5 * cfg_.home_servo_min_m) {
+      const double sc = clampd((servo_r0_ - r) / a, cfg_.home_scale_lo, cfg_.home_scale_hi);
+      if (std::fabs(sc - final_scale_) > 0.02) {
+        final_scale_ = sc;
+        ++stats_.home_servo_updates;
+      }
+    }
+    const double len = a + r / final_scale_;
+    if (len > 0.1 && std::fabs(len - leg_len_) > 0.005) {
+      leg_len_ = len;
+      mem_.clear_s = leg_len_ + cfg_.camera.body_front_m + 0.4;
+    }
+    stats_.home_leg_scale = final_scale_;
   }
 
   void on_control_state(std::int64_t now, const explore_wire::ControlStateIn& cs) {
@@ -1630,6 +1713,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     final_demoted_ = false;
     park_pivoted_ = false;
     park_tries_ = 0;
+    scale_ref_set_ = false;
+    fix_wait_ = false;
+    scale_path_ = scale_est_ = scale_true_ = 0;
+    stats_.home_scale = 1.0;
     home_not_seen_ = false;
     final_leg_ = false;
     ++stats_.home_runs;
@@ -1909,10 +1996,12 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   // FINAL: one straight leg from here to the triangle's centroid (the leg's last 0.6 m on odometry alone), then the park.
   void home_final(std::int64_t now) {
-    if (!sight_ok(now)) {  // the frame moved or the finds are old: look again
+    if (!sight_ok(now)) {  // the frame moved or the finds are old: look again, standing (the next agreeing finds come in a second; a pivot here would
+      // turn away from the marker and use up a search step: 2 of 12 camera-only twin runs came to "not seen" this way after a fix at the leg's start)
       set_hp(now, HomePhase::kSearch);
       sight_seen_t_ = 0;
-      return;
+      search_t0_ = now;
+      return begin_station(now, false);
     }
     const double mx = sight_.x, my = sight_.y;
     const double d = std::hypot(mx - pose_.x, my - pose_.y);
@@ -1938,9 +2027,14 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     ++stats_.home_final_legs;
     Leg leg;
     leg.heading = std::atan2(my - pose_.y, mx - pose_.x);
-    leg.length = d;
-    leg.x = mx;
-    leg.y = my;
+    // The distance to go is the camera's (the marker is where its finds put it); the pose reads the rover's travel at home_scale_ of the truth, so the leg is
+    // that much shorter by the pose (1 until two fixes have measured it).
+    const double sc = stats_.home_scale;
+    final_scale_ = sc;
+    servo_r0_ = d;
+    leg.length = d / sc;
+    leg.x = pose_.x + std::cos(leg.heading) * leg.length;
+    leg.y = pose_.y + std::sin(leg.heading) * leg.length;
     leg.last = false;
     leg_ = leg;
     leg_sx_ = pose_.x;
@@ -1950,7 +2044,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     final_leg_ = true;
     final_blind_m_ = std::min(d, cfg_.home_blind_m);
     ++stats_.legs;
-    note("explore: home: final leg %.2f m to the marker", d);
+    note("explore: home: final leg %.2f m to the marker (by the pose %.2f m, scale x%.2f)", d, leg.length, sc);
     begin_turn(now, leg.heading, After::kDrive);
   }
 
@@ -2025,6 +2119,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // A foot on the picture's bottom row (at or inside the blind strip) has no place, only a bound: it can be the tape when the triangle's near edge
   // could be that close (the lens within the blind strip plus the triangle's reach and the sighting's error of the centroid); an obstacle that is
   // nearer than that to the lens, with the triangle farther, is a foot (a final leg from the staging pose cannot tell the two apart: docs/2026-12-10-go-home.md).
+  // A go-home run within home_nofloor_near_m of the map's origin by the pose: the tape is in the picture whatever the leg is.
+  bool near_marker() const {
+    return home_ && cfg_.home_nofloor_near_m > 0 && std::hypot(cfg_.home_x - pose_.x, cfg_.home_y - pose_.y) < cfg_.home_nofloor_near_m;
+  }
   bool foot_is_marker(const CameraRangeIn& in) const {
     if (cfg_.home_foot_exempt_m <= 0) return false;
     const double lx = pose_.x + std::cos(pose_.heading) * cfg_.camera.lens_ahead_m, ly = pose_.y + std::sin(pose_.heading) * cfg_.camera.lens_ahead_m;
@@ -2557,6 +2655,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       // is the floor's certificate up to the triangle and a little past it: the last home_blind_m is driven on odometry alone.
       mem_.have_clear = true;
       mem_.clear_s = leg_len_ + cfg_.camera.body_front_m + 0.4;
+    } else if (home_ && cfg_.home_nofloor_near_m > 0 && std::hypot(cfg_.home_x - leg_sx_, cfg_.home_y - leg_sy_) < cfg_.home_nofloor_near_m) {
+      // The same near the triangle on any leg of a go-home run: the tape fills the picture, no frame certifies the floor, and the first metre of the leg is
+      // taken as clear (a foot the camera sees, the stuck and hit handling and a range sensor still stop it).
+      mem_.have_clear = true;
+      mem_.clear_s = std::min(leg_len_, cfg_.home_near_cert_m) + cfg_.camera.body_front_m + 0.4;
     }
     set_cmd(0, 0, 0);
   }
@@ -2670,6 +2773,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const double along = px * ux + py * uy;
     const double cross = ux * py - uy * px;  // left of the line is positive
     const double remaining = leg_len_ - along;
+    const double remaining_true = final_leg_ ? remaining * final_scale_ : remaining;  // (the final leg's length is by the pose: home_scale_min_m)
 
     // The creeping probe: moved freely the whole way (the floor under it is learnt by the camera layer as it drives over it), or contact.
     if (probe_active_) {
@@ -2739,7 +2843,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (since(now, corridor_t_) >= cfg_.corridor_check_s) {
       corridor_t_ = now;
       double len = std::min(remaining + 0.05, cfg_.corridor_len_m);
-      if (final_leg_) len = std::min(len, remaining - 0.35);  // (the triangle's own cells are not an obstacle: the last 0.35 m is not looked at)
+      if (final_leg_) len = std::min(len, remaining - 0.35 / final_scale_);  // (the triangle's own cells are not an obstacle: the last 0.35 m is not looked at)
       if (len > 0 && corridor_blocked(grid, pose_.x, pose_.y, leg_hdg_, len)) {
         ++stats_.map_abandons;
         note("explore: the map changed under the leg: abandoned");
@@ -2787,7 +2891,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
             const std::int64_t age_ns = now - cam_.t_ns;
             const double a_f = (cam_.t_ns > 0 && age_ns >= 0 && age_ns < 1000000000) ? along_hist_.at(cam_.t_ns) : along;
             CameraRangeIn cin = cam_;
-            if (final_leg_ && cin.foot && foot_is_marker(cin)) {
+            if ((final_leg_ || near_marker()) && cin.foot && foot_is_marker(cin)) {
               // The tape of the triangle going home is for is not an obstacle: the floor is followed clear up to it, and no foot is made of it.
               ++stats_.home_feet_exempt;
               cin.foot = false;
@@ -2815,7 +2919,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
           }
         }
         // No floor in the picture, frame after frame: something fills it (two bins at 0.4 m, 2026-12-10). Blocked ahead, whatever was certified.
-        if (!cam_stop && centred && nofloor_streak_ >= cfg_.camera.nofloor_frames && !(final_leg_ && remaining < cfg_.home_blind_m)) {
+        if (!cam_stop && centred && nofloor_streak_ >= cfg_.camera.nofloor_frames && !(final_leg_ && remaining_true < cfg_.home_nofloor_exempt_m) &&
+            !near_marker()) {
           cam_stop = true;
           by_nofloor = true;
           stop_rng = cfg_.camera.nofloor_mark_m;
@@ -2951,7 +3056,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         note("explore: the camera could not vouch for the way ahead for %.0f cm: leg abandoned", cfg_.camera.blind_travel_m * 100.0);
         return abandon_leg(now);
       }
-    } else if (have_range && range_cm_ < stop_cm && !(final_leg_ && remaining < cfg_.home_blind_m && range_explained(grid, range_cm_ / 100.0))) {
+    } else if (have_range && range_cm_ < stop_cm && !(final_leg_ && remaining_true < cfg_.home_blind_m && range_explained(grid, range_cm_ / 100.0))) {
       // (not on the last blind metres of the final leg when the map explains the reading: a known wall or mark behind the marker is where the rover is
       // going, as near as the marker is to it. A reading the map does not explain, a dog on the marker, stops it as ever.)
       if (++stop_count_ >= 2) {
@@ -3536,6 +3641,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double stage_x_ = 0, stage_y_ = 0;
   bool stage_valid_ = false;
   int park_tries_ = 0;
+  // the pose's scale from the home fixes (note_pose_scale)
+  double final_scale_ = 1.0, servo_r0_ = 0;  // the final leg: the pose's scale it is driven by, and the marker's range when it began
+  bool scale_ref_set_ = false, fix_wait_ = false;
+  double scale_ref_x_ = 0, scale_ref_y_ = 0, fix_old_x_ = 0, fix_old_y_ = 0, scale_path_ = 0, scale_est_ = 0, scale_true_ = 0;
   int stage_last_i_ = -1, stage_fail_ = 0;
   std::uint64_t stage_stops_seen_ = 0;
   bool goto_on_ = false, home_ = false, final_leg_ = false, near_looked_ = false, near_search_ = false, home_not_seen_ = false, park_pivoted_ = false, arrived_ = false;

@@ -786,6 +786,10 @@ class ExploreService : private ExploreSink {
         re.home_stage_fallbacks = hs.home_stage_fallbacks;
         re.home_not_seen = hs.home_not_seen;
         re.home_park_pivots = hs.home_park_pivots;
+        re.home_scale_stretches = hs.home_scale_stretches;
+        re.home_servo_updates = hs.home_servo_updates;
+        re.home_scale = hs.home_scale;
+        re.home_leg_scale = hs.home_leg_scale;
         re.home_approach_s = hs.home_approach_s;
         re.home_search_s = hs.home_search_total_s;
         re.home_final_s = hs.home_final_s;

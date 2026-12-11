@@ -193,9 +193,18 @@ struct Run {
   bool glimpses = false;     // single finds are told too (home_fix.hpp's glimpse sink), from 0.62 to 1.8 m
   char goal_text[64] = {0};  // the first "to a spot 0.85 m ... of home" the explorer had for the status
   bool sonar = false;       // a range sensor at the body's front: the final leg's blind metres stop for a reading the map does not explain
-  bool still_only = false;  // the agreeing sightings are made only while the body stands (as the fixer's rule of sharp frames has it)
+  bool tape_nofloor = false;  // within 1.3 m of the marker every frame says "the floor model does not describe the floor" (the tape in the picture)
+  bool still_only = false; // the agreeing sightings are made only while the body stands (as the fixer's rule of sharp frames has it)
   double mk_x = 2.2, mk_y = 1.5, mk_dir = 0;
   double pose_sd = 0.08;
+  // The pose's scale (docs/2026-12-11-park-error.md): the reported pose travels 1 / odo_scale of what the body truly drives, and a home fix (the body still for
+  // 0.6 s with the marker in view) puts it right again, moving the frame (on_frame_change). 1: the pose is the body.
+  double odo_scale = 1.0;
+  double rep_x = 0, rep_y = 0, last_tx = 0, last_ty = 0, still_s = 0;
+  bool rep_init = false;
+  int fixes = 0;
+  double rx() const { return odo_scale == 1.0 ? plant.x : rep_x; }
+  double ry() const { return odo_scale == 1.0 ? plant.y : rep_y; }
 
   Run() {
     cfg.box_x0 = -0.2;
@@ -236,6 +245,12 @@ struct Run {
     in.status = "used";
     const double d = plant.corridor_foot();
     in.answered = true;
+    if (tape_nofloor && std::hypot(mk_x - plant.x, mk_y - plant.y) < 1.3) {  // the tape fills the picture: the floor model does not describe it
+      in.status = "model does not describe the floor";
+      in.answered = false;
+      ex->on_camera_range(now, in);
+      return;
+    }
     if (d <= 1.5) {
       in.foot = true;
       in.bands_foot = 3;
@@ -262,8 +277,10 @@ struct Run {
       HomeSighting g;
       g.valid = true;
       g.t_ns = now;
-      g.x = mk_x + 0.02;
-      g.y = mk_y - 0.02;
+      g.x = rx() + (mk_x - plant.x) + 0.02;
+      g.y = ry() + (mk_y - plant.y) - 0.02;
+      g.fwd_m = std::cos(plant.th) * dx + std::sin(plant.th) * dy;   // the find's vector in the body's frame (the true one)
+      g.left_m = -std::sin(plant.th) * dx + std::cos(plant.th) * dy;
       g.sigma_m = 0.05;
       g.n = 1;
       ex->on_home_glimpse(now, g);
@@ -273,8 +290,8 @@ struct Run {
     HomeSighting sg;
     sg.valid = true;
     sg.t_ns = now;
-    sg.x = mk_x + 0.02;
-    sg.y = mk_y - 0.02;
+    sg.x = rx() + (mk_x - plant.x) + 0.02;
+    sg.y = ry() + (mk_y - plant.y) - 0.02;
     sg.sigma_m = 0.04;
     sg.spread_m = 0.05;
     sg.n = 6;
@@ -287,12 +304,37 @@ struct Run {
   void tick() {
     sink.now = now;
     const int n = tick_no++;
+    if (odo_scale != 1.0) {
+      if (!rep_init) {
+        rep_x = plant.x;
+        rep_y = plant.y;
+        last_tx = plant.x;
+        last_ty = plant.y;
+        rep_init = true;
+      }
+      rep_x += (plant.x - last_tx) / odo_scale;
+      rep_y += (plant.y - last_ty) / odo_scale;
+      last_tx = plant.x;
+      last_ty = plant.y;
+      const bool still = std::fabs(plant.last_v) < 0.02 && std::fabs(plant.last_w) < 0.05;
+      still_s = still ? still_s + kTick / 1e9 : 0;
+      const double dm = std::hypot(mk_x - plant.x, mk_y - plant.y);
+      const double bm = std::atan2(mk_y - plant.y, mk_x - plant.x);
+      const bool in_view = dm >= 0.62 && dm <= 1.3 && std::fabs(std::atan2(std::sin(bm - plant.th), std::cos(bm - plant.th))) <= 35.0 * kPi / 180.0;
+      if (still_s >= 0.6 && in_view && ex->going_home() && std::hypot(rep_x - plant.x, rep_y - plant.y) > 0.02) {  // a home fix: the pose is put right
+        rep_x = plant.x;
+        rep_y = plant.y;
+        ++fixes;
+        ex->on_frame_change(now);
+        still_s = 0;
+      }
+    }
     if (n % 13 == 0) {
       ExplorePose p;
       p.t_ns = now;
       p.valid = true;
-      p.x = plant.x;
-      p.y = plant.y;
+      p.x = rx();
+      p.y = ry();
       p.heading = plant.th;
       p.v = plant.last_v;
       p.w = plant.last_w;
@@ -520,12 +562,79 @@ void home_unexplained_sonar_test() {
   check(r.plant.min_pole_gap > 0.0, "unexplained: kept clear of the pole", r.plant.min_pole_gap, 0.0);
 }
 
+// The pose reads the body's travel 1.5 times short (the twin's pose, 1.1 to 1.9 over the recordings of the parking error): the final leg is driven by the scale the
+// home fixes measured, and the body ends on the marker; with the learning off (home_scale_min_m 0) it goes by the pose and overshoots.
+void home_scale_run(Run* r, double scale, bool learn, bool servo) {
+  home_cfg(r);
+  r->odo_scale = scale;
+  r->glimpses = servo;  // single finds go on while it drives (the servo's)
+  r->plant.x = 1.0;  // 1.2 m from the marker, facing it: a fix at once, then the move to the staging pose and a second fix
+  r->plant.y = 1.5;
+  r->cfg.home_scale_min_m = learn ? 0.12 : 0;
+  r->cfg.home_servo = servo;
+  r->start();
+  r->run(600);
+}
+void home_scale_test() {
+  // 1. the fixes' scale only (the final leg is as long as the sighting said, by that scale)
+  Run on;
+  home_scale_run(&on, 1.5, true, false);
+  report("home, the pose reads its travel 1.5 times short, scale learned from the fixes", on);
+  std::printf("  fixes %d, the pose's scale x%.2f from %llu stretches\n", on.fixes, on.ex->stats().home_scale,
+              static_cast<unsigned long long>(on.ex->stats().home_scale_stretches));
+  check(on.ex->ended() && on.ex->home_parked() && on.ex->home_seen(), "scale: parked, seen");
+  check(on.ex->stats().home_scale_stretches >= 1 && on.ex->stats().home_scale > 1.25 && on.ex->stats().home_scale < 1.75, "scale: learned from the fixes",
+        on.ex->stats().home_scale, 1.5);
+  check(on.dist_to(on.mk_x, on.mk_y) <= 0.15, "scale: on the marker", on.dist_to(on.mk_x, on.mk_y), 0.15);
+  // 2. neither: the pose's own distance, an overshoot of the scale's share of the leg
+  Run off;
+  home_scale_run(&off, 1.5, false, false);
+  report("home, the pose reads its travel 1.5 times short, scale ignored", off);
+  check(off.dist_to(off.mk_x, off.mk_y) > on.dist_to(on.mk_x, on.mk_y) + 0.05, "scale: ignoring it costs distance", off.dist_to(off.mk_x, off.mk_y), on.dist_to(on.mk_x, on.mk_y));
+  // 3. the servo alone: the marker's own range while the finds go on, and the scale they show
+  Run sv;
+  home_scale_run(&sv, 1.5, false, true);
+  report("home, the pose reads its travel 1.5 times short, final leg servoed on the marker's range", sv);
+  std::printf("  the final leg's scale x%.2f from %llu updates\n", sv.ex->stats().home_leg_scale, static_cast<unsigned long long>(sv.ex->stats().home_servo_updates));
+  check(sv.ex->stats().home_servo_updates >= 1 && sv.ex->stats().home_leg_scale > 1.3 && sv.ex->stats().home_leg_scale < 1.7, "servo: the leg's scale from the finds",
+        sv.ex->stats().home_leg_scale, 1.5);
+  check(sv.dist_to(sv.mk_x, sv.mk_y) <= 0.15, "servo: on the marker", sv.dist_to(sv.mk_x, sv.mk_y), 0.15);
+  Run one;
+  home_scale_run(&one, 1.0, true, true);
+  check(std::fabs(one.ex->stats().home_scale - 1.0) < 0.01, "scale: a true pose keeps 1", one.ex->stats().home_scale, 1.0);
+  check(one.dist_to(one.mk_x, one.mk_y) <= 0.15, "servo: a true pose, on the marker", one.dist_to(one.mk_x, one.mk_y), 0.15);
+}
+
+// The rover stands 0.45 m from the marker (inside the camera's blind strip: nothing is seen from here) and every frame within 1.3 m of the tape says "no floor": the
+// legs to the staging pose are not "blocked ahead" (home_nofloor_near_m); with the exemption off they are, and it ends 0.4 m from home.
+void home_near_nofloor_run(Run* r, double near_m) {
+  home_cfg(r);
+  r->tape_nofloor = true;
+  r->plant.x = 1.75;
+  r->plant.y = 1.5;
+  r->cfg.home_nofloor_near_m = near_m;
+  r->start();
+  r->run(600);
+}
+void home_near_nofloor_test() {
+  Run on;
+  home_near_nofloor_run(&on, 1.3);
+  report("home, from 0.45 m, the tape fills the picture, exemption on", on);
+  check(on.ex->ended() && on.ex->home_parked() && on.ex->home_seen(), "near: parked, seen");
+  check(on.dist_to(on.mk_x, on.mk_y) <= 0.15, "near: on the marker", on.dist_to(on.mk_x, on.mk_y), 0.15);
+  Run off;
+  home_near_nofloor_run(&off, 0.0);
+  report("home, from 0.45 m, the tape fills the picture, exemption off", off);
+  check(!(off.ex->home_parked() && off.dist_to(off.mk_x, off.mk_y) <= 0.15), "near: without it the legs are stopped", off.dist_to(off.mk_x, off.mk_y), 0.15);
+}
+
 void home_staging_test() {
   Run r;
   home_cfg(&r);
   r.mk_x = r.cfg.home_x = 1.0;  // the staging pose dead ahead (x = 0.15) is inside the wall's clearance
   r.mk_y = r.cfg.home_y = 1.5;
   r.cfg.home_near_m = 0.1;      // (no look all round from the start place: this is the staging pose's test)
+  r.cfg.home_nofloor_near_m = 0;  // (and the tape's exemptions near the marker are not its subject: its stops are what sends it to another bearing)
   r.start();
   r.run(600);
   report("home, staging pose out of reach", r);
@@ -700,6 +809,8 @@ int main() {
   home_staging_test();
   home_wall_sonar_test();
   home_unexplained_sonar_test();
+  home_scale_test();
+  home_near_nofloor_test();
   home_real_map_test();
   home_no_way_test();
   home_foot_test();

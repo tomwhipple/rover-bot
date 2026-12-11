@@ -193,6 +193,8 @@ class HomeFixer {
       g.sigma_m = res.sigma_m;
       g.spread_m = 0.0;
       g.n = 1;
+      g.fwd_m = res.fwd_m;
+      g.left_m = res.left_m;
       g.point_known = false;
       glimpse_sink_(g);
     }

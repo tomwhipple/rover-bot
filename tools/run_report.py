@@ -259,6 +259,9 @@ class Report:
                    "not seen %s, park pivots %s" %
                    (hk.get("sightings", "?"), hk.get("sightings_dropped", "?"), hk.get("replans_after_fix", "?"), hk.get("search_pivots", "?"),
                     hk.get("final_legs", "?"), hk.get("feet_exempt", "?"), hk.get("not_seen", "?"), hk.get("park_pivots", "?")))
+            if "scale" in hk:
+                self.p("  the pose's scale (true travel over the pose's): from the fixes x%s (%s stretches), the final leg x%s (%s updates from the marker's own range)" %
+                       (hk.get("scale", "?"), hk.get("scale_stretches", "?"), hk.get("leg_scale", "?"), hk.get("servo_updates", "?")))
         if self.run.get("end_text"):
             self.p("  ended: %s" % self.run["end_text"])
         start = 0
