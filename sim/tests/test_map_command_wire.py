@@ -248,9 +248,12 @@ def test_the_status_carries_map_unverified():
         got = pb.MapStatus()
         got.ParseFromString(bytes.fromhex(hexb))
         assert got.map_unverified == bool(int(flag))
-        want = pb.MapStatus(header=got.header, map_id=got.map_id, map_unverified=bool(int(flag)))
+        # a freshly started mapper's status: IDLE, no activity, no run ended (the schema's value 1 of each: fields 5 to 7), an empty limits (14)
+        want = pb.MapStatus(header=got.header, map_id=got.map_id, explore_state=pb.EXPLORE_IDLE, activity=pb.ACTIVITY_NONE,
+                            end_reason=pb.END_NONE, map_unverified=bool(int(flag)))
         want.limits.SetInParent()
         assert bytes.fromhex(hexb) == want.SerializeToString(deterministic=True)
+        assert hexb.endswith("f00101") == bool(int(flag)), "field 30 (tag f0 01) is on the wire exactly when set"
 
 
 @needs_at_home
