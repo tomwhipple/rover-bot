@@ -22,6 +22,9 @@ set -eu
 cd "$(dirname "$0")/.."
 
 : "${PI_HOST:?}" "${PI_DIR:?}" "${PI_PREFIX:?}" "${PI_CONF:?}"
+# pi/ carries real recordings' frames (pi/slam/testdata): the sources go only to a host on the local network or one the
+# operator approved (tools/local_host.py, docs/privacy.md).
+python3 -I tools/local_host.py "$PI_HOST" deploy || exit 2
 out=${DEPLOY_OUT:-build/pi-deploy}
 work=${DEPLOY_WORK:-build/cross/work-deploy}
 dry=${DEPLOY_DRY_RUN:-0}

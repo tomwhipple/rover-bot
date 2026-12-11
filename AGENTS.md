@@ -84,6 +84,20 @@ The rover: firmware for the aLaMode (`firmware/`), `roverd`, `rovercam` and the 
 (`pi/`), the simulated twin (`sim/`) and the description the console reads (`robo/robot.json`). The
 [README](README.md) has the layout.
 
+## Camera images stay on the local network
+
+The owner's rule, 2026-12-11: no image of a floor session leaves his local network without his approval
+([docs/privacy.md](docs/privacy.md): what is enforced, the audit of what connects where, and what is not). For anyone
+working here:
+
+- An agent whose model is in the cloud never opens a camera picture (a JPEG, a video, a frame or crop in a container such as
+  `frames.bin`, a screenshot that shows one). It works with a local model (Ollama on the lab server or the Mac), or with
+  computed measures, and reports in text. The project hook (`.claude/settings.json`, `tools/image_guard.py`) refuses the rest.
+- Every tracked picture, video or container of frames is a row of `tools/tracked_images.tsv` (`make image-guard`, in the
+  gate). An agent never adds a `camera` row, never writes the approval files
+  (`~/.config/robo-control/image-egress-approved`, `~/.config/image-egress/approved`): those are the owner's.
+- `make slam-fetch`, `pull-maps`, `deploy` and `pi-bench` refuse a `PI_HOST` that is not on the local network.
+
 ## The rover on hardware
 
 - `make deploy`, `make deployed`, `make upload`, `make firmware-deps`, `make hw-check`, `make drive-check`, `make console
@@ -115,7 +129,8 @@ renamed into place when rebuilt, and a test's scratch files are its own (README,
 The Pi's programs (`pi/`) are Linux-only: they are built and tested on Linux, and on the Mac `make pi`,
 `pi-test` and `roverslam-test` say SKIPPED. The rest runs on both.
 
-`make prepush` (`tools/prepush.sh`) first checks the common rules above (`make common-rules`), then
+`make prepush` (`tools/prepush.sh`) first checks the common rules above (`make common-rules`) and the tracked pictures
+(`make image-guard`), then
 builds and runs every check that can run off the rover: compile, tests, cppcheck, clang-tidy, mypy;
 the README's "Pre-push hook" section has the steps, the logs and the switches. `make hooks` turns on
 the pre-push hook that runs it. `ROVER_HOOK_SKIP` skips a step for one push and says so loudly: name

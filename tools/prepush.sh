@@ -1,7 +1,8 @@
 #!/bin/sh
 # Everything that can be checked off the robot: the pre-push hook's work (`make prepush`).
 #
-# First, that AGENTS.md's common rules are the ones the robot repos share (tools/check_common_rules.sh).
+# First, that AGENTS.md's common rules are the ones the robot repos share (tools/check_common_rules.sh),
+# and that every tracked picture, video or container of frames is in tools/tracked_images.tsv (`make image-guard`).
 # Then, one after another and alone, what every gate reads: `make generated` (the Pi programs, the
 # firmware core library, roverd and its unit-test binary) and the firmware core's host test binary.
 # Then the gates, which share nothing, at the same time: host, sim-test, roverd-test, roverslam-test, slam-cv-test, pi-test, opencv-test,
@@ -71,6 +72,7 @@ step() {
 }
 
 step "common rules: AGENTS.md's shared section (tools/check_common_rules.sh)" sh tools/check_common_rules.sh
+step "image guard: every tracked picture is in tools/tracked_images.tsv (docs/privacy.md)" $MAKE_CMD image-guard
 step "generated: pi/rover, pi/rovercam, firmware core host library, roverd" $MAKE_CMD generated
 step "compile: firmware core host test" $MAKE_CMD firmware-host-build
 

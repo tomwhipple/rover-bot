@@ -54,6 +54,16 @@ KEEP=1 MAP_ID=map-a sh tools/pull_maps.sh "$pi" "$lab" > "$t/out4" 2>&1 || fail 
 # nothing on the Pi was changed by any of it
 [ "$(cat "$pi/map-a/objects/kf-000000.jpg")" = jpeg0 ] && [ -d "$pi/map-a/rev-000000007" ] || fail "the source was changed"
 
+# keyframe pictures come with the maps: a source host that is not on the local network is refused before ssh is started,
+# unless the operator approved it (the approval file here is the test's own, never the real one)
+ROBO_IMAGE_EGRESS_APPROVED_FILE=$t/no-such-file
+export ROBO_IMAGE_EGRESS_APPROVED_FILE
+if sh tools/pull_maps.sh nonexistent.invalid:/var/lib/rover/maps "$t/lab2" > "$t/out5" 2>&1; then fail "a host outside the local network was accepted"; fi
+grep -q 'not on the local network' "$t/out5" && grep -q 'host nonexistent.invalid' "$t/out5" || { cat "$t/out5"; fail "no clear refusal"; }
+grep -q 'cannot list' "$t/out5" && fail "ssh was started for a refused host"
+[ ! -e "$t/lab2" ] || fail "something was made for a refused host"
+printf '# the test'"'"'s approval\nhost nonexistent.invalid\n' > "$t/approved"
+ROBO_IMAGE_EGRESS_APPROVED_FILE=$t/approved
 # a Pi that is off: a clear failure, nothing made
 if sh tools/pull_maps.sh nonexistent.invalid:/var/lib/rover/maps "$t/lab2" > "$t/out5" 2>&1; then fail "an unreachable Pi was not an error"; fi
 grep -q 'cannot list' "$t/out5" || { cat "$t/out5"; fail "no clear message for an unreachable Pi"; }

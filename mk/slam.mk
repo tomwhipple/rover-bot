@@ -428,6 +428,7 @@ slam-runs: ## the exploring runs the roverslam service recorded on PI_HOST (SLAM
 # REC=<stamp> is looked for in SLAM_RUNS_DIR first, then in ~/rover-recordings (make slam-record's place); REC=last is the newest run.
 slam-fetch: build/slam-info ## copy the recording REC (a run's stamp, last, or a slam-record name) from PI_HOST to ~/rover-data/recordings/REC (rsync, resumable) and say what it holds
 	@test -n "$(REC)" || { echo "slam-fetch: REC=<stamp> or last (make slam-runs lists the runs; make slam-list the hand recordings)"; exit 2; }
+	@python3 -I tools/local_host.py "$(PI_HOST)" slam-fetch
 	@src=$$(ssh $(PI_HOST) 'rec="$(REC)"; \
 	  if [ "$$rec" = last ]; then rec=$$(ls -1 $(SLAM_RUNS_DIR) 2>/dev/null | grep -E "^[0-9]{8}-[0-9]{6}(-[0-9]+)?$$" | tail -1); fi; \
 	  if [ -n "$$rec" ] && [ -d "$(SLAM_RUNS_DIR)/$$rec" ] && [ ! -L "$(SLAM_RUNS_DIR)/$$rec" ]; then echo "$(SLAM_RUNS_DIR)/$$rec"; \

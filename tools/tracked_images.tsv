@@ -1,0 +1,133 @@
+# Every tracked picture, video, PDF with pictures, container of frames or crops, and text carrying a base64 picture (docs/privacy.md).
+# Checked by `make image-guard` (tools/image_guard.py --check-tracked), which runs in make prepush.
+# Columns, separated by one TAB: path, sha256, kind, note.
+# kind: diagram | plot | map | screenshot-simulator | simulator | data-not-image | camera
+#   diagram, plot, map   flat colour and thin lines; the guard fails one whose content looks like a photograph
+#   screenshot-simulator a screenshot of the console on the simulated twin or the fake room
+#   simulator            twin or synthetic data
+#   data-not-image       a container with no camera frames in it (the note says what it is)
+#   camera               a frame or crop from a real floor session, or a screenshot that shows one. The note starts with
+#                        `before-rule 2026-12-11` (already public when the rule was made; what happens to it is the operator's
+#                        decision) or `approved by the operator <date>: <where the approval is recorded>`.
+# A camera image needs the operator's approval before it is committed: do not add a `camera` row yourself.
+# before-rule-commit f9bedc0ce2c61c9405b613e55f817233c6b1696c
+path	sha256	kind	note
+docs/datasheets/adafruit-1385-mp2307-datasheet.pdf	15b622c977f7c97035c51e8e606417eeaa8c8a369d7276e698b901f83c963354	diagram	third-party component datasheet; embedded drawings of the part
+docs/datasheets/pololu-d36v28fx-dimensions.pdf	8c5c6ad26a1bff4c5f4b5c4eefdcf25dafbdbe1fb583cdfa499589977cc97b73	diagram	third-party component datasheet; embedded drawings of the part
+docs/img/2026-12-07-sonar-floor-03-after.png	d470467ebe136fcd5983dc548f43f93b5f68b556952d3f332bf5e92ea3bc88f1	plot	plot drawn by code from sensor data; content measure: not photograph-like
+docs/img/2026-12-07-sonar-floor-03-before.png	2a299810d290150ad83fc5a352169fc4b75826ec31f824b48813e8e2f6d011ba	plot	plot drawn by code from sensor data; content measure: not photograph-like
+docs/img/2026-12-07-sonar-tape-leg1-after.png	dd2fdb3642b64b977cf590a816b97a2ddb66e36d86f05069f171e9c131be4f68	plot	plot drawn by code from sensor data; content measure: not photograph-like
+docs/img/2026-12-07-sonar-tape-leg1-before.png	b1737dac936ca4b1968c1f9a6f026b46ca8f81eec7d2d6a8608f51625b9e2bf7	plot	plot drawn by code from sensor data; content measure: not photograph-like
+docs/img/2026-12-07-sonar-x-leg1-after.png	0b096670da4685d9c5a937514ba7bad789b37dc81d37ce5e6aa55d641971eae0	plot	plot drawn by code from sensor data; content measure: not photograph-like
+docs/img/2026-12-07-sonar-x-leg1-before.png	f0c4f8225bfc994fa857ddb68e7bed70329f41ba44b628f2c3a03a431d9135b4	plot	plot drawn by code from sensor data; content measure: not photograph-like
+docs/img/camera-range-frames.png	42900227c0abff49a38035d579e3520c24862ea239a9c07f9a1363f363c8370d	camera	before-rule 2026-12-11; figure made from frames of floor sessions (docs/2026-12-07-camera-range.md); content measure: not photograph-like
+docs/img/camera-range-legs.png	c013de5e7714d0c437cf2dcaabf84e1e0be80a7c8ce67f44158f653422332a26	plot	plot drawn by code from sensor data; content measure: not photograph-like
+docs/img/home-marker-false-hazard-tape.jpg	ea396765574ec05a7f31db8170dd7aebf32e1486a7bf7dfd8bdc48ac6741336f	camera	before-rule 2026-12-11; frame from a floor session (docs/2026-12-09-home-marker.md)
+docs/img/home-marker-far-1p2m.jpg	f9957b7dabc3afdfa844dbc07abf5efbc27658f82772881df25210107f07779a	camera	before-rule 2026-12-11; frame from a floor session (docs/2026-12-09-home-marker.md)
+docs/img/home-marker-near-0p93m.jpg	93e75bc09540099acca8da8877466a6d69cd2f562026c29fb5d866b901b1700a	camera	before-rule 2026-12-11; frame from a floor session (docs/2026-12-09-home-marker.md)
+docs/img/imu-holder-part.png	7df2ed1302a2b3faeab26d172feb70a2ef062e271037f7eaf9bf1c8ac04c0842	diagram	CAD render of a printed part (docs/imu-holder.md); content measure: not photograph-like
+docs/img/imu-holder.png	bd274487fd1f7c5528ec595643a6a92d45287ec96fc9d354c9a55bb997850dda	diagram	CAD render of a printed part (docs/imu-holder.md); content measure: not photograph-like
+docs/img/imu-witness-dist.png	78e354be1bfe90411807f488988fa60608272b2c0579d583d0b313470d7ce536	plot	plot drawn by code from IMU data; content measure: not photograph-like
+docs/img/imu-witness-level.png	c9ed3bf4e632459c691589f3cb0eeba92233e9225cd37c0a89aa383afb117ad6	plot	plot drawn by code from IMU data; content measure: not photograph-like
+docs/img/imu-witness-psd.png	d73e4b98d358219f136bf52d7e879e1f3af01366eb4e118240d256eb89fd5f71	plot	plot drawn by code from IMU data; content measure: not photograph-like
+docs/img/imu-witness-roc.png	c396223e60bca107d74ba45543c8842ffd69420d289d964e2592005ec4958560	plot	plot drawn by code from IMU data; content measure: not photograph-like
+docs/img/imu-witness-traces.png	3714b133d26b7f8faf14fef37275a322d65cd28653a3dbb2ca76d79fe032bc4d	plot	plot drawn by code from IMU data; content measure: not photograph-like
+docs/img/lab-rehearsal-seed3-path.png	3ffe775461972f0c2924df1abdbdff84985ed8342ea31af0b7fd82731c61e640	plot	path plot of a twin run (docs/2026-12-07-lab-rehearsal.md); content measure: not photograph-like
+docs/img/lab-rehearsal-seed5-path.png	29265ab079618c5c796d7ffd9978bf04384ed3bad26814d84d40598f2c7212bd	plot	path plot of a twin run (docs/2026-12-07-lab-rehearsal.md); content measure: not photograph-like
+pi/slam/testdata/floor-set/floor_set.bin	8c243642c4beda385212b151634884be708442d6940eb6159b02c3534fd325b3	camera	before-rule 2026-12-11; JPEG patches cut from floor-session recordings (tools/floor_set_build.py)
+pi/slam/testdata/floor-set/floor_set_crops.npz	56545705ba87c014abbe77c7ef91b48a3a33d6196d3d06b44be506985340c5a7	camera	before-rule 2026-12-11; 6x32 pixel strips cut from floor-session frames (tools/floor_set_build.py)
+pi/slam/testdata/pan-sweep-3s/events.bin	20cb72841af3150be240672d3788ba5dcca7f3d7ff69f3bc4b3e0d02329aa440	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/pan-sweep-3s/frames.bin	f873add583299c50377bbf96795454f628d847554f271739442b3ef67347755d	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-bins-nofloor/bins-464.5.jpg	baf7e58219ebefab4144030f48ee639e9d30fa2dbf294fa7aa23c2ee2912d610	camera	before-rule 2026-12-11; frame from a floor session kept as a test input (docs/2026-12-09-close-approach.md)
+pi/slam/testdata/real-bins-nofloor/bins-466.7.jpg	f7e9f63ed4ce3a0fce328b3c383919fbbc685d3cbdde26413ac994fdb53f8812	camera	before-rule 2026-12-11; frame from a floor session kept as a test input (docs/2026-12-09-close-approach.md)
+pi/slam/testdata/real-bins-nofloor/bins-467.5.jpg	a32deb22c17a0a4283a27ad936cfe07a4e24f5b9c14201ab54b1f0204c11f694	camera	before-rule 2026-12-11; frame from a floor session kept as a test input (docs/2026-12-09-close-approach.md)
+pi/slam/testdata/real-bins-nofloor/bins-468.6.jpg	243ab61c4d618aa1645cda9457d375e525e0e3c01d3a8fc326686782cab98704	camera	before-rule 2026-12-11; frame from a floor session kept as a test input (docs/2026-12-09-close-approach.md)
+pi/slam/testdata/real-bins-nofloor/bins-470.4.jpg	54b33d09a2a49355faf2bf44786bac53ac5df581c4477670e71c8d3ca5edaa54	camera	before-rule 2026-12-11; frame from a floor session kept as a test input (docs/2026-12-09-close-approach.md)
+pi/slam/testdata/real-creep-accel/events.bin	efbd7362a0f93b0fc3c9cff76dc1a64c51c208ded6d23e24819c6ba1c8707672	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-creep-accel/frames.bin	abe2b61b3dab70d29dd6cbc8d1961d0d021522fcb320cebd8aacaa412cd664c1	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-cruise/events.bin	329a96671f0577a5ea77be37a795437856e65565d97c9b05cae26d488e749597	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-cruise/frames.bin	9e55a555848e354de1d6edaef1652ba22d395a3cfe9848f737b5011d4a5aaf9c	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-fast-pivots/events.bin	2d9c2e0397518774442838668048fbd12dcb3e830177468c06c516d5e34f58e1	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-fast-pivots/frames.bin	06950c728767ccd996115d6ffbe6ba43debf5e9daf12a7e2d8396a32e79501f6	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-gyro-spike/events.bin	3589350dcf4918e042f5e8befce6aabcd584142d474f704767ef962c0dfc4b87	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-gyro-spike/frames.bin	9002ff9756febe7cdffcd6192fc6e818b0b0106ef3311503627621586e4290b0	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-home-marker-far/events.bin	fc0484497fa5b01c64938489f7ecdb41054a7be5f3dcd224f2a2742705ee91cb	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-home-marker-far/frames.bin	656d649ce690ed5637d01643d9f59a904dc3a4926feb50817cd13005f381fb11	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-home-marker-near/events.bin	a61acfa66a9fc183744d98341a255d2b74a3a367632d6d46c1a9c8f005d50ef4	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-home-marker-near/frames.bin	cf8e2de3c400537c8651ef27d396268f8e002a6802309396533dbd651c2d5a7a	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-home-marker-none-box/events.bin	57b2b462208a1358394c755f63b17fec45226eb913709a1d7fc780571fdc2d08	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-home-marker-none-box/frames.bin	e2ba233b682b317fc7743ebe0fe398fc6642edcd622c4edf42b79cbf98299286	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-home-marker-none-cushion/events.bin	b53636c674503ca9e566f8f9ff73d3642e97bb73dd5da4673384c6c70e19664b	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-home-marker-none-cushion/frames.bin	361f301daa73e1a7a3fa2dd19ecad0d6f177bbde32e7f5718cf69968b23a678c	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-home-marker-none-wood/events.bin	24e970b93cb55df81ebec0c90d9ecc93f383eeef5b9fa07e509cb480a7c83383	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-home-marker-none-wood/frames.bin	6cfff21f27a10a7fef435230d6852987ea5a9fa883cc6bf06284a161f98be6bb	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-home-marker-run4/events.bin	5ba349268683ea24d971da73fa0c64c37e29868dfae604890c39ea04e3cb5bd8	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-home-marker-run4/frames.bin	6c4db466d37c2f368d5946b4d945709adb5985530bdc45a9f1fd4c62800c3e8e	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-pivots/events.bin	a4ade0bf82b6cbec2c778a7dcc441759677f83404e4e18e1ce77705ec9ca1c75	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-pivots/frames.bin	b11e92941ebdb5290b4df0ceecae70a71e464a2a85ed526a51a763e934c6f37a	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-pulses/events.bin	30f651536176652f253227682cf057b2ffa46ad7b5c9cf567af2b496947ca5cf	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-pulses/frames.bin	14057b2e663288b8bb49b9a47b5ebb6c07e7adc1b05fe03aa2cf43d66a320ffb	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-restart-pivot/events.bin	7368f132c099c78d91fe45a3b01f0573e1687c5fc660201da8a4266c47ee1118	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-restart-pivot/frames.bin	2c9d0b8c8c6cb49462adaba07604ccf28f03c4b033ba8c3a05a2299b2a5fb2c2	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-seam-doorway-b/events.bin	4099b93d6e524f2dd3bd0acb91050e56de4b048041818aa51f5b62fe60a54a20	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-seam-doorway-b/frames.bin	91c24f7837abbdf808d52423d9fb45b9beeec2e0ad4c12b03fbe3912954ce3ad	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-stall-imu/events.bin	c1fdd078796a6810b038bf3b699739519f9506eb62752786e2e4bbb40c89eb1d	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-stall-imu/frames.bin	5ba350d70ed24155a0057bf215de52e8ebd8024e6c68a22956f42425eda76917	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-stall/events.bin	1cc45646de566e1138f91828cd9574abb6f39ea1d133c649d42864abff8d3c3e	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-stall/frames.bin	460439617ffe0f345c4ab54a3a7e09bdfcd29b33bf64f7928dcbe01970b91013	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-start-035/events.bin	4c2d0dc0a246bc2623581c9b42e5cd75604c82da71fd1c7076a5044d10db4d99	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-start-035/frames.bin	e543e4e0919a490d9a89a3f96166b7f663ffb154982d2dc45e1a8626ab477354	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-starts-low/events.bin	a07e5b28157696c8fbc52937c4166b0408b51954f93f891f70eb7894350a8d27	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-starts-low/frames.bin	9f6eb522617a3feb0c71e5204ca3b9a7a60c79cd41a8d0a250f4304ccafb93c3	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-straight/events.bin	225343622e25dbd731803c84704c6477a3e145c61064a9cf45daf5f89f9e5873	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-straight/frames.bin	17ea480d481279465b0643903d59efd05fe60cd7ceccaf8bed812e62e26a7f7b	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-tape-leg3/events.bin	16792f2bb806204d7db85615b7f1e91bbe2916fd0b9d0f64893045df0b54d27f	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-tape-leg3/frames.bin	b672477bc959fea63a1053da02b09d88521a22148e451d6d806db09e95aeda55	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-tape-leg6/events.bin	242b3911f62a860f1bf49288cd1700567b74887b0582d45b9e01f7f445b862d9	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-tape-leg6/frames.bin	71bd6e47216052a70abc9d6b922b45253a7378bbe903e2b3cfd91f1d27f6e99f	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-tape-leg7/events.bin	cce83d1c917a02b9b105a02fd5659e319f31ace14c84938411b6fc903f9526c8	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-tape-leg7/frames.bin	a9f688ff9ff891846a247f78277be6da923b1437f559af204e2c20b281560e1e	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-x-a-creep/events.bin	1780a87bd8ddda96433891b21d4b5887351693e8dceef88e486852b1699de834	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-x-a-creep/frames.bin	2b33a5609a6d60bf15c2d731dfbf4ff2620059a80a8100e2dcf92024d820bade	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-x-a-pivot/events.bin	19253a663926f02cd734975a6afe0eaa1b19803fcc586fc2f2befa39d00305f8	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-x-a-pivot/frames.bin	683f31ebe288dccc0bc64d7705f1e2128b749f9f8bb3fbf1ef3c70b028ce8eec	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/real-x-leg1-chair/events.bin	e43660df931603222682a101271f18aa522dad4fea49a67637613f67bb8b411c	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/real-x-leg1-chair/frames.bin	f0092629459c12a54fc32aa4b4d6330821c9066adeb12faa15d800cf34bd8da9	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
+pi/slam/testdata/rest-check/a1.jpg	db51e395e83ebfc0c226270697ae5b1d139cf2f64098361edc835d2957665ab0	camera	before-rule 2026-12-11; frame from a floor session kept as a test input (docs/2026-12-10-continue-map.md)
+pi/slam/testdata/rest-check/a2.jpg	ec21f1204cc03be3907e70f840f0298867d26eb89feb75178d2de36210a2878c	camera	before-rule 2026-12-11; frame from a floor session kept as a test input (docs/2026-12-10-continue-map.md)
+pi/slam/testdata/rest-check/b0.jpg	4a6910a1856b4f2619f596ebb9570ddc2b29aa841b611ab3fdcd5efc1f029bc2	camera	before-rule 2026-12-11; frame from a floor session kept as a test input (docs/2026-12-10-continue-map.md)
+pi/slam/testdata/rest-check/b2.jpg	b7188a2059ead081191965e13681ce096e652079a5c71d00b2b6ca182a2e48ec	camera	before-rule 2026-12-11; frame from a floor session kept as a test input (docs/2026-12-10-continue-map.md)
+pi/slam/testdata/rest-check/m1.jpg	17b78495fe9165c16db28bb41ffebe7f294757a22eb6abd147c1331bba823e87	camera	before-rule 2026-12-11; frame from a floor session kept as a test input (docs/2026-12-10-continue-map.md)
+pi/slam/testdata/rest-check/m2.jpg	d50bbe3fa046c64cbb4daf090c2d985df246af021756c56df9b7d00ea54def42	camera	before-rule 2026-12-11; frame from a floor session kept as a test input (docs/2026-12-10-continue-map.md)
+pi/slam/testdata/rest-check/t1.jpg	7743e8a25f9310d03ad492d606920cdc2ea144aa9b2625e1e6da2430e8adc7e9	camera	before-rule 2026-12-11; frame from a floor session kept as a test input (docs/2026-12-10-continue-map.md)
+pi/slam/testdata/rest-check/t2.jpg	b2c3a1a560dfaf18cbb35f0c8110fedcb3041c6b409defef17f65350fcab4774	camera	before-rule 2026-12-11; frame from a floor session kept as a test input (docs/2026-12-10-continue-map.md)
+pi/slam/testdata/twin/corner_bare/events.bin	d4209dfd382387126bd5a40908e2f8fc0646cd7737a6d20a68e17d8c360a605f	simulator	events of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/corner_bare/frames.bin	bfa030719a1c9c50135aeebc8e7e9019c7ff84d796658b9f17c681ef5b12273b	simulator	frames of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/corner_carpet/events.bin	637101573385cb63f4d97f2fba06fad3f3349aed51502b01b4363f2f92b01d10	simulator	events of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/corner_carpet/frames.bin	5900c685090314da126ca8b89ea336ff3921f8e871d8f184d1cceca04b57c48f	simulator	frames of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/corner_hard/events.bin	1cc307903f0a5bf279eaf4bf969369f6a20b5d43742020fedd8e544918e75e38	simulator	events of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/corner_hard/frames.bin	c93e69f925976e13b5437357be57c6fba17ba488d95fc5d806b691377375fc31	simulator	frames of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/edge_cross/events.bin	26e2e14a4018ad56e2649c60fb34fdbe1e194a27043fe6cc0866ad0795ec6a18	simulator	events of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/edge_cross/frames.bin	6776c4f9741fab38640a78a8119ff4136c27f58ee2ffe8acda6055143c29ce30	simulator	frames of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/kerb/events.bin	79e125761f095e1a9089e3c1279c424b237894373ad917e2eec80a56f75b3b9e	simulator	events of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/kerb/frames.bin	ab00036a5e0b41141620a337be7a05005b566077625856f8d2ddb9473dacebe3	simulator	frames of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/line_bare/events.bin	2f6b37f00075ef8885041f76a77309e0ec290e7b6923e900b1167e78fa29422b	simulator	events of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/line_bare/frames.bin	ff2c34106a2e1c8c88f359be408a322355c040400bfbd80d18ec88ee430f4545	simulator	frames of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/line_bare_sweep/events.bin	5968fac7c196e451152a15db5cc0df3592c1b438a402d90e112df7f97171ef56	simulator	events of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/line_bare_sweep/frames.bin	5f398fc0188c5b2b71ca1c2436183a98796d02fe855ba9e40a6488723887d4bc	simulator	frames of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/line_carpet/events.bin	0459a310f81084663a7fdb712a1de8fcb8926ae6e9f1d6be05c72e2265cc518d	simulator	events of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/line_carpet/frames.bin	0860775be0f4deec71483f99f2fe2c1fcec194bb137fbf727aad97a690e79ce0	simulator	frames of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/line_carpet_sweep/events.bin	04d3b9e9181c47f9459e6753d8c15479a626b669d0bf1f93b9a6eeddd5ed573a	simulator	events of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/line_carpet_sweep/frames.bin	a9c6c1af5acd2cddaee08c1d5c91e04870aab1c8374605aaa265440890413570	simulator	frames of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/line_hard/events.bin	f482b2829220dc5914d3db40d75a7168158bdf038a9220412f048d89c0c45518	simulator	events of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/line_hard/frames.bin	fa5348e5a53668ab8fdd7dd99d22318e26492d827aff4580aa11806d42900efa	simulator	frames of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/line_hard_sweep/events.bin	bb9fb313611966fd59dac10ecf8a2008a5c27525753588041ddbb7f283f7aad7	simulator	events of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/line_hard_sweep/frames.bin	3cc9dd9a847658f315cc71e3c89dc57f17915488772e074a3d6b46c5b2b72db3	simulator	frames of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/map_a/events.bin	644c347724c2fe0750fd5080bbf5ade2128281b9c6b77f5cd051f59c0244db59	simulator	events of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/map_a/frames.bin	4da90f6b4e53c9e3ce17b594f7231fcbeb789de0da8e7f9bc9b851c9138d1b87	simulator	frames of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/map_b/events.bin	d490b8beb89a5f137d095a9351103db504ef3eaf1699a18e4063b25bf7da1da6	simulator	events of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/map_b/frames.bin	a5de3b156473e16d3eb2776d6db6f27413e8090b0335e838ee16debf925c4ee4	simulator	frames of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/mismatch_line/events.bin	a7c49b7b69f47c5c78ff79fcad797f2ae616ac8ad03c43fd0841f897b8688792	simulator	events of the simulated twin (make slam-twin-data)
+pi/slam/testdata/twin/mismatch_line/frames.bin	00922d260e0736b6d79f1fe07ba91f72c31417b718a67bb808346a2848ddad3f	simulator	frames of the simulated twin (make slam-twin-data)
+pi/slam/testdata/wheels-up-stuck/events.bin	08405c8eb6980414c811a5a1db78145c68e50257aed7d14d40c93ca8ae45e1b9	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
+pi/slam/testdata/wheels-up-stuck/frames.bin	e7f1826376e28acae43db4cb8f233158b46970488bddae6647e9f6ea6aa6fc29	camera	before-rule 2026-12-11; JPEG frames of a clip cut from a floor session (meta.txt cut_from, slam-cut)
