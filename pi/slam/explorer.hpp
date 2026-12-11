@@ -471,7 +471,12 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   int tilt_retries = 1;
   double tilt_retry_level = 0.65;
   double tilt_retry_s = 1.5;
+  // The level is a PWM share, so the same level gives less torque as the pack sags: the push stop's level is stall_level at stall_ref_v and scales by
+  // stall_ref_v over the pack voltage (clamped to stall_pack_min_v .. stall_pack_max_v): 0.595 at 12.5 V, 0.661 at 11.25 V (a start that breaks away
+  // at 0.55 on 12.5 V needs about 0.61 there). A pack reading the explorer has not had yet counts as the lowest.
   double stall_level = 0.60;
+  double stall_ref_v = 12.4;
+  double stall_pack_min_v = 11.0, stall_pack_max_v = 12.6;
   double stall_wait_s = 0.8;
   double stall_mark_m = 0.02;
 
@@ -2474,6 +2479,12 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     set_cmd(0, 0, 0);
   }
 
+  // The push stop's level now: stall_level at stall_ref_v, scaled by stall_ref_v over the pack voltage (clamped), since the same level is less torque on a sagging pack.
+  double stall_level_now() const {
+    const double v = std::min(std::max(pack_v_, cfg_.stall_pack_min_v), cfg_.stall_pack_max_v);
+    return cfg_.stall_level * cfg_.stall_ref_v / v;
+  }
+
   // The tilt watch's trip, seen on a pose (active_tick). Counted and logged whatever the explorer is doing; in kStop mode a turn or a drive is stopped and
   // handled as a contact (give_up_here): back off, mark the cell ahead, sweep, plan again.
   void tilt_check(std::int64_t now) {
@@ -2482,19 +2493,20 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     tilt_seen_ = pose_.tilt_trips;
     ++stats_.tilt_trips;
     const bool acting = cfg_.tilt_mode == ExploreConfig::TiltMode::kStop && (phase_ == Phase::kDrive || phase_ == Phase::kTurn);
-    char b[320];
-    std::snprintf(b, sizeof b,
-                  "explore: tilted: the body left level by %.1f deg (pitch %+.1f nose down, roll %+.1f right side down): climbing onto or levered by something%s",
-                  pose_.tilt_deg, pose_.tilt_pitch_down_deg, pose_.tilt_roll_right_deg,
-                  acting ? ": stopping, backing off and marking the way ahead (tilt stop %.0f)" : (cfg_.tilt_mode == ExploreConfig::TiltMode::kWatch ? " (watch only: no action)" : " (not driving: noted)"));
+    char b[360];
     if (acting) {
-      char c[360];
-      // cppcheck-suppress wrongPrintfScanfArgNum
-      std::snprintf(c, sizeof c, b, static_cast<double>(stats_.tilt_stops + 1));  // NOLINT(clang-diagnostic-format-nonliteral)
-      sink_->log(c);
+      std::snprintf(b, sizeof b,
+                    "explore: tilted: the body left level by %.1f deg (pitch %+.1f nose down, roll %+.1f right side down): climbing onto or levered by "
+                    "something: stopping, backing off and marking the way ahead (tilt stop %llu)",
+                    pose_.tilt_deg, pose_.tilt_pitch_down_deg, pose_.tilt_roll_right_deg, static_cast<unsigned long long>(stats_.tilt_stops) + 1);
     } else {
-      sink_->log(b);
+      std::snprintf(b, sizeof b,
+                    "explore: tilted: the body left level by %.1f deg (pitch %+.1f nose down, roll %+.1f right side down): climbing onto or levered by "
+                    "something%s",
+                    pose_.tilt_deg, pose_.tilt_pitch_down_deg, pose_.tilt_roll_right_deg,
+                    cfg_.tilt_mode == ExploreConfig::TiltMode::kWatch ? " (watch only: no action)" : " (not driving: noted)");
     }
+    sink_->log(b);
     if (!acting) return;
     ++stats_.tilt_stops;
     stop_by_ = "tilt";
@@ -2688,7 +2700,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         stall_mark_x_ = pose_.x;
         stall_mark_y_ = pose_.y;
         stall_mark_t_ = now;
-      } else if (out_lin_ >= cfg_.stall_level && since(now, stall_mark_t_) >= cfg_.stall_wait_s) {
+      } else if (out_lin_ >= stall_level_now() - 1e-9 && since(now, stall_mark_t_) >= cfg_.stall_wait_s) {
         if (cfg_.tilt_mode == ExploreConfig::TiltMode::kStop) {
           ++stats_.stall_stops;
           stop_by_ = "stall";

@@ -16,8 +16,10 @@ int main(int argc, char** argv) {
     std::fputs("usage: slam-tilt DIR [DIR ...]\n", stderr);
     return 2;
   }
+  // slam-tilt --pack DIR...: instead of the trips, the pack voltage of each State (boot seconds, volts), for the push stop's level against the battery.
+  const bool pack_mode = std::string(argv[1]) == "--pack";
   int bad = 0;
-  for (int a = 1; a < argc; ++a) {
+  for (int a = pack_mode ? 2 : 1; a < argc; ++a) {
     rover::RecordingReader rd;
     std::string err;
     if (!rd.open(argv[a], err)) {
@@ -38,6 +40,12 @@ int main(int argc, char** argv) {
       }
       last = it.boot_ns;
       if (it.is_frame) continue;
+      if (pack_mode) {
+        rover::slam::BusState st;
+        if (it.kind == rover::slam::kEvState && rover::slam::decode_state(it.data, it.size, &st) && st.pack_v > 5)
+          std::printf("%s %.3f %.3f\n", argv[a], static_cast<double>(it.boot_ns) / 1e9, static_cast<double>(st.pack_v));
+        continue;
+      }
       if (it.kind == rover::slam::kEvImu) {
         rover::slam::ImuMsg m;
         if (!rover::slam::decode_imu(it.boot_ns, it.data, it.size, &m) || m.kind != 0) continue;
