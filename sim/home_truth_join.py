@@ -80,40 +80,39 @@ def main():
     print("trace: t_s  home_phase / explorer phase | est(x y h)  true(x y h)  est-true(dx dy dh, along the heading, across it)  v")
     last = None
     last_print = -9.0
-    rows = list(csv.DictReader(open(rec / "explore-trace.csv")))
-    for i, r in enumerate(rows):
-        t_ns = int(float(r["t_s"]) * 1e9)
-        key = (r["home"], r["phase"])
+    rows: list[dict[str, str]] = list(csv.DictReader(open(rec / "explore-trace.csv")))
+    for row in rows:
+        t_ns = int(float(row["t_s"]) * 1e9)
+        key = (row["home"], row["phase"])
         t_s = float(np.interp(t_ns, tr["boot"], tr["sim_t"]))
         if t_s < a.from_t:
             continue
-        late = r["home"] in ("final", "blind", "park", "parked", "")
-        if key == last and not (r["home"] in ("final", "blindpark", "parked") and t_s - last_print >= 1.0):
+        if key == last and not (row["home"] in ("final", "blindpark", "parked") and t_s - last_print >= 1.0):
             continue
         last = key
         last_print = t_s
-        ex, ey, eh = float(r["x"]), float(r["y"]), math.degrees(float(r["heading"]))
+        ex, ey, eh = float(row["x"]), float(row["y"]), math.degrees(float(row["heading"]))
         tx, ty, th = true_at(tr, t_ns, a.start)
         dx, dy, dh = ex - tx, ey - ty, wrap(eh - th)
         ch, sh = math.cos(math.radians(th)), math.sin(math.radians(th))
         print("%7.1f  %-9s %-10s | est %6.3f %6.3f %6.1f  true %6.3f %6.3f %6.1f  d %6.3f %6.3f %5.1f  along %6.3f across %6.3f  v %.2f"
-              % (t_s, r["home"], r["phase"], ex, ey, eh, tx, ty, th, dx, dy, dh, dx * ch + dy * sh, -dx * sh + dy * ch, float(r["v"])))
+              % (t_s, row["home"], row["phase"], ex, ey, eh, tx, ty, th, dx, dy, dh, dx * ch + dy * sh, -dx * sh + dy * ch, float(row["v"])))
     # the distance the pose says it drove against the distance the twin says it drove, by the home phase (the pose's scale on this floor)
     print("path: home_phase  est_m  true_m  true/est   (rows of the explorer's trace, the pose filter's against the twin's truth)")
-    acc = {}
+    acc: dict[str, list[float]] = {}
     prev = None
-    for r in rows:
-        t_ns = int(float(r["t_s"]) * 1e9)
+    for row in rows:
+        t_ns = int(float(row["t_s"]) * 1e9)
         tx, ty, _ = true_at(tr, t_ns, a.start)
-        ex, ey = float(r["x"]), float(r["y"])
+        ex, ey = float(row["x"]), float(row["y"])
         if prev is not None:
-            k = r["home"] or "-"
-            e = acc.setdefault(k, [0.0, 0.0])
-            e[0] += math.hypot(ex - prev[0], ey - prev[1])
-            e[1] += math.hypot(tx - prev[2], ty - prev[3])
+            k = row["home"] or "-"
+            pair = acc.setdefault(k, [0.0, 0.0])
+            pair[0] += math.hypot(ex - prev[0], ey - prev[1])
+            pair[1] += math.hypot(tx - prev[2], ty - prev[3])
         prev = (ex, ey, tx, ty)
-    for k, (e, t) in acc.items():
-        print("  %-10s %6.2f %6.2f  %5.2f" % (k, e, t, t / e if e > 0.05 else float("nan")))
+    for k, (est_m, true_m) in acc.items():
+        print("  %-10s %6.2f %6.2f  %5.2f" % (k, est_m, true_m, true_m / est_m if est_m > 0.05 else float("nan")))
     return 0
 
 
