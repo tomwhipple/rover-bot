@@ -467,6 +467,7 @@ class Mapper {
   // The sonar's own grid (the published one is the fusion of it with the camera's): the same grid when the camera is off.
   const TileGrid& sonar_grid() const { return sonar_ ? *sonar_ : grid_; }
   void set_floor_observer(FloorObserver* o) { floor_observer_ = o; }
+  FloorObserver* floor_observer() const { return floor_observer_; }
 
   // A frame's cells (floor_features), taken at the frame's time. It is dealt with when its pose and the States around it have
   // arrived. At most kFloorPending wait; a newer frame pushes the oldest out (counted).
@@ -1272,6 +1273,20 @@ class Mapper {
         r.foot_band = cr.foot_band;
       }
       for (int b = 0; b < floor_->last_columns().bands; ++b) {
+        if (pts[b].kind == kFloorFoot && (floor_->foot_up(b) || floor_->foot_tex(b))) {
+          const double ay = std::sin(rel) * pts[b].x + std::cos(rel) * pts[b].y;
+          if (std::fabs(ay) <= cfg_.floor.corridor_half_m) {
+            if (floor_->foot_up(b)) ++r.foot_up_bands;
+            if (floor_->foot_tex(b)) ++r.foot_tex_bands;
+          }
+        }
+        if (floor_->seam_band(b) && pts[b].kind == kFloorClear && pts[b].x < 100.0f) {
+          const double ax = std::cos(rel) * pts[b].x - std::sin(rel) * pts[b].y, ay = std::sin(rel) * pts[b].x + std::cos(rel) * pts[b].y;
+          if (std::fabs(ay) <= cfg_.floor.corridor_half_m && (!r.seam || ax < r.seam_m)) {
+            r.seam = true;
+            r.seam_m = ax;
+          }
+        }
         if (pts[b].kind == kFloorFoot && pts[b].at_bottom) {
           const double ay = std::sin(rel) * pts[b].x + std::cos(rel) * pts[b].y;
           if (std::fabs(ay) <= cfg_.floor.corridor_half_m) r.at_bottom = true;

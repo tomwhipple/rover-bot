@@ -108,6 +108,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   // slam_body_front_mm; --camera-stop, --rest-gap, --body-half, --body-margin, --body-front override them.
   bool near_stop = true;
   bool floor_v2 = false;  // slam_floor_model = v2 (floor_follower.hpp FloorParams::model)
+  std::string floor_seam = "observe";  // slam_floor_seam: off | observe | cross (docs/2026-12-10-floor-seam.md)
   int rest_gap_mm = 80, body_half_mm = 83, body_margin_mm = 17, body_front_mm = 100;
   int camera_view_hz = 4;  // slam_camera_view (off: 0) and slam_camera_view_hz: the console's overlay (camera_view.hpp)
   // The home marker (docs/2026-12-09-home-fix.md): slam_home_marker / --home-marker (off, watch or fix: whether a NEW map's origin is the yellow
@@ -341,6 +342,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->range_setting = conf.at("slam_range_sensor");
   o->near_stop = conf.at("slam_camera_stop") != "far";
   o->floor_v2 = conf.at("slam_floor_model") == "v2";
+  o->floor_seam = conf.at("slam_floor_seam");
   o->rest_gap_mm = std::stoi(conf.at("slam_rest_gap_mm"));
   o->body_half_mm = std::stoi(conf.at("slam_body_half_mm"));
   o->body_margin_mm = std::stoi(conf.at("slam_body_margin_mm"));
@@ -854,6 +856,7 @@ int main(int argc, char** argv) {
       // corridor (the mapper's FloorConfig::corridor_half_m, set below); the sonar's explorer keeps the planner's own 0.10 + 0.08.
       CameraStopConfig& cs = parts.explore.config.camera;
       cs.near_approach = o.near_stop;
+      parts.explore.config.seam_probe.enabled = o.floor_seam == "cross" && o.near_stop;  // the creeping probe (seam_probe.hpp): assumes no drop can be reached
       cs.rest_gap_m = o.rest_gap_mm / 1000.0;
       cs.body_front_m = o.body_front_mm / 1000.0;
       cs.lens_ahead_m = std::stod(conf.at("slam_cam_ahead_mm")) / 1000.0;
@@ -1280,6 +1283,8 @@ int main(int argc, char** argv) {
     fc.period_s = 0.1;
     fc.far_confirm_m = 0.75;
     fc.declare_strip = true;
+    fc.seam.enabled = o.floor_seam != "off";
+    // (seam_act, the classifier's effects, stays off: the classifier flickers and is not a trigger; slam_floor_seam = cross is the creeping probe)
     // The stop's corridor: the body's width plus the margin (the same setting as the planner's clearance); the far stop keeps its 0.16 m.
     if (o.near_stop) fc.corridor_half_m = (o.body_half_mm + o.body_margin_mm) / 1000.0;
     parts.map.floor_ring = 8;

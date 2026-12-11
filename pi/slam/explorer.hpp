@@ -78,6 +78,7 @@
 #include "breakaway.hpp"
 #include "camera_stop.hpp"
 #include "explore_director.hpp"
+#include "seam_probe.hpp"
 #include "explore_wire.hpp"
 #include "frame_result.hpp"
 #include "grid_planner.hpp"
@@ -203,6 +204,11 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // The rectangles the rover must not drive over (off_limits.hpp; --off-limits, slam_off_limits): the planner, the frontiers it
   // goes for and every leg keep the planner's clearance (PlanParams: body_radius_m + margin_m) from them. Empty: none.
   OffLimits off_limits;
+
+  // The creeping probe (seam_probe.hpp, docs/2026-12-10-floor-seam.md): a leg stopped by a floor end that is wide and has no upright structure above it
+  // goes on at the creep for seam_probe.len_m, watching for contact; moved freely, the floor under it is learnt by the camera layer's driving-over rule.
+  // Off by default: it assumes no drop can be reached.
+  SeamProbeParams seam_probe;
 
   // Legs and speeds.
   double leg_max_m = 1.0;
@@ -459,7 +465,9 @@ struct ExploreStats {
   std::uint64_t hit_legs = 0;        // legs ended by the hit rule (moving, then still with the wheels driven)
   std::uint64_t blind_creep_ticks = 0;  // drive ticks at the creep because the sonar had no echo ahead (camera mode: no frame vouched)
   std::uint64_t range_stops_camera = 0;  // the share of range_stops that came from the camera (range_stops is the total)
-  std::uint64_t camera_blind_legs = 0;   // legs ended because the camera had not vouched for the way for camera.blind_travel_m
+  std::uint64_t probes = 0, probes_crossed = 0, probes_contact = 0;  // creeping probes begun, moved freely the whole way, ended by contact (or the ladder's cap)
+  std::uint64_t seam_legs = 0;          // legs ended at a seam, the end of certified floor (slam_floor_seam = cross; not an obstacle: no capsule, no give-up)
+  std::uint64_t camera_blind_legs = 0;  // legs ended because the camera had not vouched for the way for camera.blind_travel_m
   std::uint64_t camera_frames_used = 0;  // camera frames the explorer was given that the follower followed (status "used")
   std::uint64_t range_stops_tof = 0;     // the share of range_stops that came from the time-of-flight sensor (an obstacle or a drop)
   std::uint64_t tof_drop_stops = 0;      // ... of them, for a drop (the floor ends)
@@ -632,7 +640,16 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     cam_nofloor_ = in.status != nullptr && std::strcmp(in.status, "model does not describe the floor") == 0;
     cam_rx_ = now;
     have_cam_ = true;
+    if (cam_used_ && in.seam) seam_t_ = now;  // (seam_ahead(): the certified floor ends at a seam, docs/2026-12-10-floor-seam.md)
     if (cam_used_) ++stats_.camera_frames_used;
+    if (cfg_.seam_probe.enabled && cam_used_ && in.foot) {  // the last frame with a foot in the corridor decides whether its stop is worth a probe
+      probe_q_ = seam_probe_qualifies(cfg_.seam_probe, in);
+      probe_q_t_ = now;
+      probe_q_frame_ns_ = in.t_ns;
+      probe_q_bands_ = in.bands_foot;
+      probe_q_range_ = in.range_m;
+      probe_q_up_ = in.foot_up_bands;
+    }
     if (cam_used_ && in.answered) cam_answered_ever_ = true;
     // It vouches for the way when the camera saw far enough for a stop at the speed the rover really drives (camera_stop.hpp vouches()).
     cam_vouch_last_ = cam_used_ && vouches(cfg_.camera, in, effective_speed(cfg_.camera, pose_.v));
@@ -2324,7 +2341,72 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
   // A leg ended STUCK or blocked: stop, back off, mark a no-go across `heading` (and the map's stuck layer), then sweep and plan again.
+  // The creeping probe (seam_probe.hpp). It begins where a camera stop would have been, when the floor end that stopped the leg qualifies (wide, no upright
+  // structure above it), the place has not been probed, nothing remembered or marked lies on the way and the run's budget is not spent: the leg
+  // becomes one of probe.len_m more at the probe's speed with the camera's stops off. The stop is then not made, so nothing is marked and no object is counted.
+  bool begin_probe(std::int64_t now, const TileGrid& grid, double along) {
+    const SeamProbeParams& p = cfg_.seam_probe;
+    if (probe_active_ || !probe_q_ || since(now, probe_q_t_) > p.qual_age_s) return false;
+    if (stats_.probes >= static_cast<std::uint64_t>(p.max_probes) || n_probed_ >= kMaxProbes) return false;
+    for (std::size_t k = 0; k < n_probed_; ++k)
+      if (std::hypot(static_cast<double>(probed_[k].x) - pose_.x, static_cast<double>(probed_[k].y) - pose_.y) <= p.place_r_m) return false;  // one probe a place
+    if (corridor_blocked(grid, pose_.x, pose_.y, leg_hdg_, std::max(0.0, probe_q_range_ - cfg_.camera.lens_ahead_m) + p.len_m + 0.05)) return false;  // a remembered foot, a marked capsule, an occupied cell or an off-limits area ahead
+    probed_[n_probed_].x = static_cast<float>(pose_.x);
+    probed_[n_probed_].y = static_cast<float>(pose_.y);
+    ++n_probed_;
+    ++stats_.probes;
+    probe_active_ = true;
+    probe_moved_ = false;
+    probe_along0_ = probe_prog_ = along;
+    probe_prog_t_ = now;
+    // to the line (the foot's range is from the lens) and p.len_m past it
+    leg_len_ = along + std::max(0.0, probe_q_range_ - cfg_.camera.lens_ahead_m) + p.len_m;
+    mem_.reset();
+    nofloor_streak_ = 0;
+    stop_by_ = "probe";
+    char lb[300];
+    // cppcheck-suppress wrongPrintfScanfArgNum
+    std::snprintf(lb, sizeof lb,
+                  "explore: probe %.0f: a floor end that is wide (%d bands in the corridor, none clear) and has no upright structure above it (%d of them with); frame %.3f s; "
+                  "creeping %.0f cm at %.0f cm/s from (%.2f, %.2f) heading %.0f deg",
+                  static_cast<double>(stats_.probes), probe_q_bands_, probe_q_up_, static_cast<double>(probe_q_frame_ns_) / 1e9, p.len_m * 100.0, p.mps * 100.0, pose_.x,
+                  pose_.y, pose_.heading * 180.0 / kPi);
+    sink_->log(lb);
+    return true;
+  }
+
+  // The probe is over: moved freely the whole way (the no-go capsules the camera's stops left on this line are cleared: the floor was not an obstacle)
+  // or ended by contact (give_up_here marks it and backs off; the place stays in probed_, so it is not probed again).
+  void probe_ended(bool free, double along) {
+    probe_active_ = false;
+    if (!free) {
+      ++stats_.probes_contact;
+      return;
+    }
+    ++stats_.probes_crossed;
+    const double ux = std::cos(leg_hdg_), uy = std::sin(leg_hdg_);
+    const double x0 = leg_sx_ + ux * probe_along0_, y0 = leg_sy_ + uy * probe_along0_;
+    std::size_t keep = 0, cleared = 0;
+    for (std::size_t k = 0; k < n_nogo_; ++k) {
+      const NoGo& g = nogo_[k];
+      const double mx = 0.5 * (static_cast<double>(g.ax) + g.bx), my = 0.5 * (static_cast<double>(g.ay) + g.by);
+      const double s = (mx - x0) * ux + (my - y0) * uy, lat = -(mx - x0) * uy + (my - y0) * ux;
+      if (nogo_range_[k] && s > -0.2 && s < cfg_.seam_probe.len_m + 0.6 && std::fabs(lat) < 0.4) {
+        ++cleared;
+        continue;
+      }
+      nogo_[keep] = nogo_[k];
+      nogo_range_[keep] = nogo_range_[k];
+      ++keep;
+    }
+    n_nogo_ = keep;
+    // cppcheck-suppress wrongPrintfScanfArgNum
+    note("explore: probe: moved freely %.0f cm over the refused floor end: crossed, the floor under it is learnt by driving over it (%.0f no-go marks cleared)",
+         (along - probe_along0_) * 100.0, static_cast<double>(cleared));
+  }
+
   void give_up_here(std::int64_t now, double heading, bool pivot) {
+    if (probe_active_) probe_ended(false, 0);
     hold_until_ = 0;
     range_backoff_ = false;
     look_station_ = false;
@@ -2349,6 +2431,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   // ---- driving a leg ----
   void begin_drive(std::int64_t now) {
+    probe_active_ = false;
+    probe_q_ = false;  // a frame from an earlier leg says nothing of this one's stop
     phase_ = Phase::kDrive;
     t_phase_ = now;
     drive_t0_ = now;
@@ -2490,6 +2574,24 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const double cross = ux * py - uy * px;  // left of the line is positive
     const double remaining = leg_len_ - along;
 
+    // The creeping probe: moved freely the whole way (the floor under it is learnt by the camera layer as it drives over it), or contact.
+    if (probe_active_) {
+      if (remaining <= 0.03) {
+        probe_ended(true, along);
+        return leg_done(now);
+      }
+      if (along > probe_prog_ + 0.01) {
+        probe_prog_ = along;
+        probe_prog_t_ = now;
+        if (along - probe_along0_ >= 0.02) probe_moved_ = true;
+      }
+      if (probe_moved_ && cmd_lin_ > 0 && since(now, probe_prog_t_) >= cfg_.seam_probe.still_s) {
+        note("explore: probe: it moved %.0f cm and then stood still for %.1f s with the wheels driven: contact, backing off and marking it",
+             (probe_prog_ - probe_along0_) * 100.0, cfg_.seam_probe.still_s);
+        return give_up_here(now, pose_.heading, false);  // (ends the probe)
+      }
+    }
+
     // Arrived.
     if (remaining <= 0.03) return leg_done(now);
 
@@ -2528,7 +2630,9 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // The camera as the range sensor: the same stop, on two different frames in a row (not two ticks of the same frame), and its way of
     // saying "cannot vouch for the way ahead" (see the speed below).
     bool cam_trusted = false;
-    if (cfg_.camera_range) {
+    if (probe_active_) {
+      // Creeping over a refused floor end: the camera's stops are not asked (the probe's own rules above are: contact, the ladder's cap, 0.4 m).
+    } else if (cfg_.camera_range) {
       if (cam_vouch_pending_) {
         cam_vouch_pending_ = false;
         echo_t_ = now;
@@ -2596,6 +2700,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         cam_stop = stop_count_ >= 2;
       }
       camera_note_.update(now, cfg_.camera, mem_, front_s, v_eff, near ? mem_.streak : stop_count_);
+      if (cam_stop && cfg_.seam_probe.enabled && !by_nofloor && begin_probe(now, grid, along)) return;  // a floor end worth a creeping probe: not a stop
       if (cam_stop) {
         ++stats_.range_stops;
         ++stats_.range_stops_camera;
@@ -2697,6 +2802,20 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
           return;
         }
         const bool blind_end = !mem_.foot && (!mem_.have_clear || left <= near_trigger_m(cfg_.camera, v_eff));
+        if (blind_end && seam_t_ != 0 && since(now, seam_t_) < 1.5) {
+          // The certified floor ends at a seam (floor of another kind beyond): the rover rests here. Not an obstacle: no capsule, no
+          // object count, no abandoned leg (the frontier is not given up).
+          ++stats_.seam_legs;
+          note("explore: seam: the end of certified floor, %.0f cm left; the floor beyond is of another kind (not an obstacle)", left * 100.0);
+          // Until the crossing leg (the next change) the rover cannot go on from here: the third leg in a row that ends at a seam is a leg that
+          // could not be driven (so a run is never stuck re-planning the same one).
+          if (++seam_in_row_ >= 3) {
+            seam_in_row_ = 0;
+            note("explore: three legs in a row ended at the seam: leg abandoned");
+            return abandon_leg(now);
+          }
+          return leg_done(now);
+        }
         if (blind_end) {
           ++stats_.camera_blind_legs;
           note("explore: no frame has certified the floor ahead of the body (%.0f cm left): leg abandoned", left * 100.0);
@@ -2768,8 +2887,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (try_roll(now, grid, along)) return;
     }
 
-    // No progress.
-    if (since(now, drive_ref_t_) >= cfg_.no_progress_s) {
+    // No progress. (Not in a probe: the breakaway ladder takes its time to find the level that moves the rover, and its own cap ends it.)
+    if (!probe_active_ && since(now, drive_ref_t_) >= cfg_.no_progress_s) {
       if (along - drive_ref_prog_ < 0.05) {
         ++stats_.no_progress;
         note("explore: no progress: leg abandoned");
@@ -2803,8 +2922,9 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (pose_.flags & kFlagSlip) creep = true;
     if (blind_) creep = true;
     if (remaining < cfg_.creep_end_m) creep = true;
+    if (probe_active_) creep = true;
     if (creep) {
-      v = cfg_.creep_mps;
+      v = probe_active_ ? cfg_.seam_probe.mps : cfg_.creep_mps;
       ++stats_.creep_ticks;
     }
     // Heading hold: toward the line, by the pose.
@@ -3174,6 +3294,22 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int nofloor_streak_ = 0;         // such frames in a row on this leg (a frame the follower followed, or one that is blurred, does not count either way: only "used" resets)
   bool nofloor_stop_ = false;      // the stop being made is for them
   std::int64_t cam_rx_ = 0;
+  int seam_in_row_ = 0;
+  // The creeping probe.
+  bool probe_q_ = false;                 // the last frame with a foot in the corridor: seam_probe_qualifies()
+  std::int64_t probe_q_t_ = 0, probe_q_frame_ns_ = 0;
+  int probe_q_bands_ = 0, probe_q_up_ = 0;
+  double probe_q_range_ = 0;
+  bool probe_active_ = false, probe_moved_ = false;
+  double probe_along0_ = 0, probe_prog_ = 0;  // along the leg where it began; the furthest along it has been (1 cm steps)
+  std::int64_t probe_prog_t_ = 0;
+  struct ProbePlace {
+    float x = 0, y = 0;
+  };
+  static constexpr std::size_t kMaxProbes = 32;
+  ProbePlace probed_[kMaxProbes];
+  std::size_t n_probed_ = 0;
+  std::int64_t seam_t_ = 0; // when a used frame last said the corridor ends at a seam (0: never)
   std::uint64_t cam_judged_seq_ = 0;  // the frame whose range was last counted toward a stop
   // the time-of-flight sensor (cfg_.tof_range)
   TofRangeIn tof_;

@@ -1,0 +1,24 @@
+<!-- The floor-seam worlds' walls and materials (docs/2026-12-10-floor-seam.md): the lab (room A, x -3 to 0, y -2 to 2) and a hallway (room B, x 0 to 3.5)
+     joined by a doorway 0.8 m wide at y = 0 (a real doorway's width: the seam is seen as a line some 0.3 m long on the floor). The floors are in
+     the world files. carpet_dark_tex is the same speckled carpet as carpet_tex, 30 % darker: the second floor covering. -->
+<mujoco>
+  <asset>
+    <texture name="carpet_dark_tex" type="2d" builtin="flat" rgb1="0.40 0.33 0.26" rgb2="0.40 0.33 0.26" width="256" height="256" mark="random" markrgb="0.15 0.10 0.08" random="0.25"/>
+    <material name="carpet_dark" texture="carpet_dark_tex" texuniform="true" texrepeat="2 2"/>
+  </asset>
+  <custom>
+    <numeric name="twin_start" data="-2.5 0 0"/>
+    <numeric name="twin_room" data="-3.0 -2.0 -0.05 2.0"/>
+  </custom>
+  <worldbody>
+    <geom name="wall_w" type="box" pos="-3.05 0 0.3" size="0.05 2.1 0.3" material="m_wall_w"/>
+    <geom name="wall_e" type="box" pos="3.55 0 0.3" size="0.05 2.1 0.3" material="m_wall_e"/>
+    <geom name="wall_an" type="box" pos="-1.5 2.05 0.3" size="1.6 0.05 0.3" material="m_wall_an"/>
+    <geom name="wall_as" type="box" pos="-1.5 -2.05 0.3" size="1.6 0.05 0.3" material="m_wall_as"/>
+    <geom name="wall_bn" type="box" pos="1.75 2.05 0.3" size="1.85 0.05 0.3" material="m_wall_bn"/>
+    <geom name="wall_bs" type="box" pos="1.75 -2.05 0.3" size="1.85 0.05 0.3" material="m_wall_bs"/>
+    <!-- the partition at x = 0 (0.1 thick) with the doorway between y = -0.4 and 0.4 -->
+    <geom name="part_n" type="box" pos="0 1.225 0.3" size="0.05 0.825 0.3" material="m_part_n"/>
+    <geom name="part_s" type="box" pos="0 -1.225 0.3" size="0.05 0.825 0.3" material="m_part_s"/>
+  </worldbody>
+</mujoco>

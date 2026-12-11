@@ -129,6 +129,7 @@ struct Plant {
   double vl = 0, vr = 0, last_v = 0, last_w = 0;
   double coast_tau = 0, svl = 0, svr = 0;  // coast_tau > 0: the wheels' speeds lag the command by this (s)
   double room_x0 = 0, room_y0 = 0, room_x1 = 3.0, room_y1 = 3.0;
+  std::vector<Seg> seams;         // a floor end the camera sees the foot of and the body drives over (a second carpet)
   std::vector<Seg> kerbs, poles;  // the kerb: blocks, nobody sees it; the pole: blocks, the camera sees its foot, the map does not know it
   double gain = 0.115, deadband = 1.7, pack = 11.0, track = 0.18, curve = 1.0, body_r = 0.10;  // the carpet's (docs/2026-12-07-false-stuck.md)
   std::uint32_t flags = 0;
@@ -161,9 +162,12 @@ struct Plant {
     for (double d = 0.02; d < 3.9; d += 0.01) {
       const double px = ox + d * std::cos(a), py = oy + d * std::sin(a);
       if (px < room_x0 || px > room_x1 || py < room_y0 || py > room_y1) return d;
-      if (poles_too)
+      if (poles_too) {
         for (const Seg& s : poles)
           if (seg_dist(px, py, s) < 0.02) return d;
+        for (const Seg& s : seams)
+          if (seg_dist(px, py, s) < 0.02) return d;
+      }
     }
     return 99;
   }
@@ -274,6 +278,7 @@ struct Run {
   bool holder_set = false;
   std::string holder;
   CamMode cam = CamMode::kGeometry;
+  bool wide_foot = false;    // the foot spans the corridor (8 bands, textured above, no upright structure)
   bool feed_camera = true;   // the owner calls on_camera_range (camera_range or not)
   bool reveal = true;        // the stand-in draws the room into the map (off: the map stays empty, as with no camera evidence yet)
   bool sonar_on = false;    // the sonar reports the plant's range (sonar mode); off: no range at all
@@ -333,6 +338,10 @@ struct Run {
       if (d <= 1.5) {
         in.foot = true;
         in.bands_foot = 3;
+        if (wide_foot && plant.corridor_foot(false) > d + 0.015) {  // (the room's walls are not it) the whole corridor is foot, textured, with no upright structure: what seam_probe_qualifies() asks for
+          in.bands_foot = 8;
+          in.foot_tex_bands = 8;
+        }
         // (the foot's error: cam_noise flat, or with noise_scaled the lens-model's, growing with the square of the range: cam_noise at 1 m)
         const double sd = noise_scaled ? cam_noise * d * d : cam_noise;
         in.range_m = std::max(0.05, d + sd * uniform());
@@ -803,6 +812,95 @@ void kerb_test() {
   check(st.hit_legs + st.stucks >= 1, "kerb: the hit rule or STUCK ended the leg", static_cast<double>(st.hit_legs + st.stucks), 1);
 }
 
+// ---- the creeping probe (seam_probe.hpp): a leg the camera would stop at a wide floor end goes on at the creep for 0.4 m ----
+
+void probe_decision_test() {
+  SeamProbeParams p;
+  CameraRangeIn in;
+  in.foot = true;
+  in.bands_foot = 8;
+  in.foot_tex_bands = 8;
+  check(seam_probe_qualifies(p, in), "probe: a wide textured foot with nothing upright qualifies");
+  in.bands_foot = 3;
+  in.foot_tex_bands = 3;
+  check(!seam_probe_qualifies(p, in), "probe: a narrow foot (a leg, a cable) does not");
+  in.bands_foot = 8;
+  in.foot_tex_bands = 8;
+  in.bands_clear = 2;
+  check(!seam_probe_qualifies(p, in), "probe: a foot with clear floor beside it in the corridor does not");
+  in.bands_clear = 0;
+  in.foot_up_bands = 4;
+  check(!seam_probe_qualifies(p, in), "probe: upright structure above the foot (a bin, a door) does not");
+  in.foot_up_bands = 0;
+  in.foot_tex_bands = 2;
+  check(!seam_probe_qualifies(p, in), "probe: plain paint above the foot (a wall) does not");
+}
+
+void probe_run_test() {
+  // A second carpet: the camera sees a wide foot at 1.6 m, nothing blocks.
+  Run f;
+  f.cfg.first_leg_m = 2.0;
+  f.cfg.first_leg_heading_rad = 0;
+  f.cfg.seam_probe.enabled = true;
+  f.cfg.camera.near_approach = true;
+  f.cfg.max_run_s = 200;
+  f.wide_foot = true;
+  f.plant.seams.push_back(Seg{1.6, 1.0, 1.6, 2.2});
+  f.start();
+  for (int i = 0; i < 24000 && !f.ex->ended() && f.plant.x < 2.2; ++i) f.tick();
+  const ExploreStats& sf = f.ex->stats();
+  std::printf("  probe, second carpet: %llu probes, %llu crossed, %llu contact, x %.2f m, %llu camera stops\n", static_cast<unsigned long long>(sf.probes),
+              static_cast<unsigned long long>(sf.probes_crossed), static_cast<unsigned long long>(sf.probes_contact), f.plant.x,
+              static_cast<unsigned long long>(sf.range_stops_camera));
+  for (const std::string& l : f.sink.log_lines)
+    if (l.find("probe") != std::string::npos) std::printf("    %s\n", l.c_str());
+  // (a second probe may follow along the line when the body turns down it: the stand-in's line is one long segment)
+  check(sf.probes >= 1 && sf.probes_crossed == sf.probes && sf.probes_contact == 0, "probe, second carpet: every probe moved freely", static_cast<double>(sf.probes_crossed), 1);
+  check(f.plant.x > 1.7, "probe, second carpet: the body went over the line", f.plant.x, 1.7);
+  check(!f.plant.touched_wall, "probe, second carpet: no contact");
+
+  // The same foot with a solid thing under it (a low carpet-coloured box): contact, backed off, marked, no second probe at the place.
+  Run s;
+  s.cfg.first_leg_m = 2.0;
+  s.cfg.first_leg_heading_rad = 0;
+  s.cfg.seam_probe.enabled = true;
+  s.cfg.camera.near_approach = true;
+  s.cfg.max_run_s = 300;
+  s.wide_foot = true;
+  s.plant.poles.push_back(Seg{1.6, 1.0, 1.6, 2.2});
+  s.start();
+  for (int i = 0; i < 40000 && !s.ex->ended(); ++i) s.tick();
+  const ExploreStats& ss = s.ex->stats();
+  std::printf("  probe, box: %llu probes, %llu crossed, %llu contact, x max %.2f m, %llu stucks, %llu hit legs\n", static_cast<unsigned long long>(ss.probes),
+              static_cast<unsigned long long>(ss.probes_crossed), static_cast<unsigned long long>(ss.probes_contact), s.plant.x, static_cast<unsigned long long>(ss.stucks),
+              static_cast<unsigned long long>(ss.hit_legs));
+  check(ss.probes_contact >= 1, "probe, box: a probe ended by contact (the body stopped on it, backed off, marked it)", static_cast<double>(ss.probes_contact), 1);
+  // never twice at one place: every probe began more than 0.30 m from every other
+  std::vector<std::pair<double, double>> starts;
+  for (const std::string& l : s.sink.log_lines) {
+    const std::size_t at = l.find(" from (");
+    double px = 0, py = 0;
+    if (l.find("explore: probe ") == 0 && at != std::string::npos && std::sscanf(l.c_str() + at, " from (%lf, %lf)", &px, &py) == 2) starts.emplace_back(px, py);
+  }
+  bool apart = starts.size() == ss.probes;
+  for (std::size_t i = 0; i < starts.size(); ++i)
+    for (std::size_t j = i + 1; j < starts.size(); ++j)
+      if (std::hypot(starts[i].first - starts[j].first, starts[i].second - starts[j].second) <= 0.30) apart = false;
+  check(apart, "probe, box: no place probed twice", static_cast<double>(starts.size()), static_cast<double>(ss.probes));
+
+  // A narrow foot (three bands): never probed.
+  Run n;
+  n.cfg.first_leg_m = 2.0;
+  n.cfg.first_leg_heading_rad = 0;
+  n.cfg.seam_probe.enabled = true;
+  n.cfg.camera.near_approach = true;
+  n.cfg.max_run_s = 100;
+  n.plant.poles.push_back(Seg{1.6, 0.0, 1.6, 3.0});
+  n.start();
+  for (int i = 0; i < 20000 && !n.ex->ended(); ++i) n.tick();
+  check(n.ex->stats().probes == 0 && !n.plant.touched_wall, "probe, narrow foot: never probed, no contact", static_cast<double>(n.ex->stats().probes), 0);
+}
+
 // ---- no camera evidence yet: an empty map is not an explored room ----
 
 void no_evidence_test() {
@@ -1270,6 +1368,8 @@ int main() {
   look_giveup_test();
   silent_test();
   kerb_test();
+  probe_decision_test();
+  probe_run_test();
   no_evidence_test();
   sonar_unchanged_test();
   if (failures != 0) {
