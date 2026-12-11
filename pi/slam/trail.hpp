@@ -72,10 +72,7 @@ class Trail {
 
     bool keep = false;
     bool segment = false;
-    if (size_ == 0 || break_pending_) {  // a.
-      keep = true;
-      segment = true;
-    } else if (step_m > jump_m_) {  // b.
+    if (size_ == 0 || break_pending_ || step_m > jump_m_) {  // a. (empty, or after break_segment()) and b. (a step over jump_m): both start a segment
       keep = true;
       segment = true;
     } else {
@@ -162,11 +159,11 @@ class Trail {
 
   // The heading difference wrapped into (-pi, pi]: a difference of exactly pi stays pi.
   static float wrap_pi(float a) {
-    const float kTwoPi = 6.2831855f;  // 2 pi, as a float
-    const float kPi = 3.1415927f;     // pi, as a float
-    float w = std::fmod(a, kTwoPi);
-    if (w > kPi) w -= kTwoPi;
-    if (w <= -kPi) w += kTwoPi;
+    const float two_pi = 6.2831855f;  // 2 pi, as a float (not kPi/kTwoPi: camera_model.hpp has a global kPi, and -Wshadow is an error)
+    const float pi = 3.1415927f;      // pi, as a float
+    float w = std::fmod(a, two_pi);
+    if (w > pi) w -= two_pi;
+    if (w <= -pi) w += two_pi;
     return w;
   }
 

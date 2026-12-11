@@ -53,6 +53,12 @@ build/test/test_trail: pi/slam/test_trail.cpp pi/slam/trail.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
+# The driven path on its way to the bus (pi/slam/trail_feed.hpp, trail_wire.hpp): the snapshot, the publisher, the bytes. `--emit` is what
+# sim/tests/test_map_command_wire.py checks against robo-control's MapTrail. Needs a thread library (the snapshot is shared between two).
+build/test/test_trail_wire: pi/slam/test_trail_wire.cpp pi/slam/trail_feed.hpp pi/slam/trail_wire.hpp pi/slam/trail.hpp pi/slam/pb_encode.hpp pi/slam/explore_wire.hpp pi/slam/map_command_wire.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -pthread -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
 build/test/test_frame_source: pi/slam/test_frame_source.cpp $(SLAM_HEADERS)
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
@@ -223,7 +229,7 @@ build/test/test_explorer_sonar: pi/slam/test_explorer_sonar.cpp pi/slam/test_son
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_map_anchor build/test/test_landmark_eval build/test/test_corrector_anchor build/test/test_live_shadow build/test/test_camera_view build/test/test_explorer_home build/test/test_tof build/test/test_explorer_tof build/test/test_range_sensor build/test/test_explorer_camera build/test/test_map_command_wire build/test/test_explore_service build/test/test_attitude build/test/test_corrector build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_explorer_lopsided build/test/test_explorer_sonar build/test/test_rehearsal_real build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_trail build/test/test_frame_source build/test/test_recorder build/test/test_run_recording build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_imu_witness build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_view_gain build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_view_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_pan_mount_accept build/test/test_pan_mount_fit_accept build/test/test_breakaway build/test/test_breakaway_accept build/test/test_off_limits_accept build/test/test_places_accept
+SLAM_TESTS := build/test/test_map_anchor build/test/test_map_trail build/test/test_landmark_eval build/test/test_corrector_anchor build/test/test_live_shadow build/test/test_camera_view build/test/test_explorer_home build/test/test_tof build/test/test_explorer_tof build/test/test_range_sensor build/test/test_explorer_camera build/test/test_map_command_wire build/test/test_explore_service build/test/test_attitude build/test/test_corrector build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_explorer_lopsided build/test/test_explorer_sonar build/test/test_rehearsal_real build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_trail build/test/test_trail_wire build/test/test_frame_source build/test/test_recorder build/test/test_run_recording build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_imu_witness build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_view_gain build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_view_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_pan_mount_accept build/test/test_pan_mount_fit_accept build/test/test_breakaway build/test/test_breakaway_accept build/test/test_off_limits_accept build/test/test_places_accept
 # The explorer with the camera as its only range sensor (slam_range_sensor = none, rover-bot#123): the stop rule's numbers and the explorer on
 # the kinematic stand-in with a sonar that says nothing and a camera range made from the plant's geometry; simulated time only.
 build/test/test_explorer_camera: pi/slam/test_explorer_camera.cpp pi/slam/testdata/real-bins-nofloor/status.inc pi/slam/camera_stop.hpp pi/slam/camera_range.hpp pi/slam/explorer.hpp pi/slam/gyro_watch.hpp pi/slam/explore_wire.hpp pi/slam/grid_planner.hpp pi/slam/frontier.hpp pi/vision/grid.hpp
@@ -265,7 +271,7 @@ build/test/test_explore_service: pi/slam/test_explore_service.cpp pi/slam/explor
 # Stations (the rule), keyframes (the choice), the saved map's directory (a kill test inside), the station and keyframe
 # messages (`--emit` is what sim/tests/test_station_wire.py checks against robo-control's classes: sim-test builds it first)
 # and the keyframes' HTTP endpoint over loopback. No protobuf, zenoh or OpenCV.
-build/test/test_station build/test/test_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_view_keyframe build/test/test_live_shadow build/test/test_map_anchor: build/test/%: pi/slam/%.cpp $(SLAM_HEADERS)
+build/test/test_station build/test/test_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_view_keyframe build/test/test_live_shadow build/test/test_map_anchor build/test/test_map_trail: build/test/%: pi/slam/%.cpp $(SLAM_HEADERS)
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 

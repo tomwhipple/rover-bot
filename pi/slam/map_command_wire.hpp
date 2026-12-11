@@ -49,7 +49,7 @@ constexpr std::size_t kMaxHomePhase = 16;  // "approach", "search", "final", "pa
 constexpr std::size_t kMaxRects = 64;      // off-limits rectangles in a command and in the status (OffLimits::kMax)
 constexpr std::size_t kMaxSavedMaps = 16;  // names in MapStatus.saved_maps
 // The largest MapStatus (every string at its limit, 64 rectangles, 16 names of 256 bytes): test_map_command_wire checks it fits.
-constexpr std::size_t kMaxStatusBytes = 6840;  // (the director's five fields, rover-bot#148, are up to 230 bytes of it; go home's three 28)
+constexpr std::size_t kMaxStatusBytes = 6880;  // (the director's five fields, rover-bot#148, are up to 230 bytes of it; go home's three 28; the home map's seven 31)
 
 // MapRect: a rectangle in the map frame, metres (the schema says min <= max; the service checks it).
 struct RectIn {
@@ -202,6 +202,13 @@ struct StatusOut {  // NOLINT(clang-analyzer-optin.performance.Padding): one per
   // A continued map whose pose nobody has checked yet (MapStatus 30, rover-bot#46): a start is refused until the check, a home fix or the
   // operator's CONFIRM_POSE ends it. The console offers "confirm position" only while this is set.
   bool map_unverified = false;
+  // The home marker on the map (MapStatus 31 to 37, rover-bot#163 and robo-control#148): the map began on the marker (its manifest says "home 1"),
+  // the fixes applied to it, how long ago the last was and how far it moved the pose, and the staging pose of a go-home run while it heads there.
+  bool home_map = false;
+  std::uint32_t home_fixes = 0;
+  float home_fix_age_s = 0, home_fix_shift_m = 0;
+  float home_stage_x_m = 0, home_stage_y_m = 0;
+  bool home_stage_valid = false;
 };
 
 inline void set_text(char* dst, std::size_t cap_without_nul, const char* src) {
@@ -262,6 +269,13 @@ inline std::size_t encode_map_status(const StatusOut& s, const explore_wire::Sta
   w.float_field(28, s.home_park_error_m);
   w.bool_field(29, s.home_seen);
   w.bool_field(30, s.map_unverified);
+  w.bool_field(31, s.home_map);
+  w.varint_field(32, s.home_fixes);
+  w.float_field(33, s.home_fix_age_s);
+  w.float_field(34, s.home_fix_shift_m);
+  w.float_field(35, s.home_stage_x_m);
+  w.float_field(36, s.home_stage_y_m);
+  w.bool_field(37, s.home_stage_valid);
   return w.size();
 }
 

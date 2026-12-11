@@ -68,7 +68,8 @@ struct ExploreParts {
   bool start_now = false;       // --explore: the first run begins with the service
   bool exit_when_done = false;  // roverslam ends when a run does (a run for a test or a one-shot)
   bool map_unverified = false;  // the map was continued without a check of where the robot is: a start from the console is refused
-  bool have_store = false;      // there is a maps' directory: save and new map can work
+  bool home_map = false;        // this map began on the home marker (its manifest says "home 1"): MapStatus.home_map
+  bool have_store = false;     // there is a maps' directory: save and new map can work
   std::string map_id;           // what MapStatus says the map is
   ExploreConfig config;         // the defaults of a run (the command line's options)
   std::string trace_path;
@@ -122,6 +123,7 @@ class ExploreService : private ExploreSink {
     std::snprintf(label_, sizeof label_, "%s", parts.config.label);
     map_wire::set_text(status_.map_id, map_wire::kMaxMapId, parts.map_id.c_str());
     status_.map_unverified = parts.map_unverified;
+    status_.home_map = parts.home_map;
     describe_limits(parts.config);
     describe_off_limits();
     if (!parts.trace_path.empty()) {
@@ -209,6 +211,16 @@ class ExploreService : private ExploreSink {
     status_.map_unverified = false;
     unverified_flag_.store(false, std::memory_order_release);
     std::fprintf(stderr, "roverslam: the continued map's pose is now verified: %s\n", how);
+  }
+
+  // A home fix was applied to this map's frame (rs-map's thread, as this is stepped; the numbers are HomeService's, read under its lock): the
+  // count of the fixes on this map, when the last was applied (the boot clock) and how far it moved the pose. MapStatus 32 to 34; the age is
+  // made at each status.
+  void on_home_fix(std::uint64_t fixes, std::int64_t applied_boot_ns, double shift_m) {
+    status_.home_fixes = static_cast<std::uint32_t>(fixes);
+    home_fix_ns_ = applied_boot_ns;
+    status_.home_fix_shift_m = static_cast<float>(shift_m);
+    have_home_fix_ = fixes > 0;
   }
 
   // The last run's Explorer (null when there was none), once the map thread has ended.
@@ -868,6 +880,11 @@ class ExploreService : private ExploreSink {
     }
     status_.home_seen = ex_->home_seen();
     status_.home_park_error_m = ex_->home_parked() ? static_cast<float>(ex_->home_park_error_m()) : 0.0f;
+    // The staging pose, while the approach or the search is for it (MapStatus 35 to 37: the console draws it).
+    double sx = 0, sy = 0;
+    status_.home_stage_valid = running_ && !ex_->ended() && ex_->going_home() && ex_->home_stage(&sx, &sy);
+    status_.home_stage_x_m = status_.home_stage_valid ? static_cast<float>(sx) : 0.0f;
+    status_.home_stage_y_m = status_.home_stage_valid ? static_cast<float>(sy) : 0.0f;
   }
 
   void fill_progress(std::int64_t now) {
@@ -901,6 +918,13 @@ class ExploreService : private ExploreSink {
       note_shown_ = false;
       std::memcpy(status_.end_text, saved_end_text_, sizeof status_.end_text);
     }
+    if (!running_) {  // (the run that ended no longer heads anywhere)
+      status_.home_stage_valid = false;
+      status_.home_stage_x_m = 0.0f;
+      status_.home_stage_y_m = 0.0f;
+    }
+    // How long ago the last home fix was applied: a whole second at most, so that it does not make every status "changed".
+    status_.home_fix_age_s = have_home_fix_ && now >= home_fix_ns_ ? static_cast<float>(std::floor(static_cast<double>(now - home_fix_ns_) / 1e9)) : 0.0f;
     if (actions_ != nullptr) {
       status_.saved_revision = actions_->saved_revision();
       map_wire::set_text(status_.map_name, map_wire::kMaxName, actions_->map_name());
@@ -929,7 +953,9 @@ class ExploreService : private ExploreSink {
            a.speed_cap_mps != b.speed_cap_mps || a.box_min_x != b.box_min_x || a.box_max_x != b.box_max_x || a.director != b.director ||
            a.last_choice_decision_id != b.last_choice_decision_id || a.last_choice_source != b.last_choice_source ||
            std::strcmp(a.home_phase, b.home_phase) != 0 || std::strcmp(a.last_choice_reason, b.last_choice_reason) != 0 || a.home_seen != b.home_seen ||
-           a.home_park_error_m != b.home_park_error_m || a.map_unverified != b.map_unverified;
+           a.home_park_error_m != b.home_park_error_m || a.map_unverified != b.map_unverified || a.home_fixes != b.home_fixes ||
+           a.home_fix_shift_m != b.home_fix_shift_m || a.home_stage_valid != b.home_stage_valid || a.home_stage_x_m != b.home_stage_x_m ||
+           a.home_stage_y_m != b.home_stage_y_m;  // (the age goes out with the next status: each second in a run, each 2 s otherwise)
   }
 
   // ---- the Explorer's wishes, encoded for the bus thread ----
@@ -1029,6 +1055,8 @@ class ExploreService : private ExploreSink {
   std::unique_ptr<Explorer> ex_;
   const char* range_sensor_ = "sonar";  // the run's (static text): in the run's recording and its summary
   bool running_ = false, stopping_ = false, shutdown_ = false, granted_ = false;
+  bool have_home_fix_ = false;
+  std::int64_t home_fix_ns_ = 0;  // when the last home fix was applied (boot clock)
   bool start_pending_ = false;
   ClockFn clock_ = nullptr;
   MapActions* actions_ = nullptr;

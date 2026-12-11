@@ -169,6 +169,12 @@ class HomeService : public MapObserver, public HomePicture, public RunExtras {
     f.lost_floor_sd_head_rad = 0.3;
     if (slot_ != nullptr && cfg_.fix.act) slot_->post(f);
     fixer_.on_applied();
+    if (cfg_.fix.act) {  // (what MapStatus says of the home fixes on this map: another thread reads it, so it is kept under the lock)
+      std::lock_guard<std::mutex> g(mu_);
+      ++applied_.n;
+      applied_.boot_ns = clock_ != nullptr ? clock_() : 0;
+      applied_.shift_m = std::sqrt(dxm * dxm + dym * dym);
+    }
     if (applied_sink_ && cfg_.fix.act) applied_sink_();
     snapshot();
     std::fprintf(stderr, "roverslam: home fix: the map frame moved by (%.3f, %.3f) m, the pose %.3f m, turn %.1f deg%s (%d finds agree, sigma %.3f m, gate %.2f m); the map is not redrawn\n", dxm, dym,
@@ -189,6 +195,17 @@ class HomeService : public MapObserver, public HomePicture, public RunExtras {
   void set_sighting_sink(std::function<void(const HomeSighting&)> sink) { fixer_.set_sighting_sink(std::move(sink)); }
   void set_glimpse_sink(std::function<void(const HomeSighting&)> sink) { fixer_.set_glimpse_sink(std::move(sink)); }
 
+  // The fixes applied to this map's frame since the process began (a map is a process): how many, when the last was (the boot clock; 0 with
+  // none) and how far it moved the pose, in metres. Any thread.
+  struct Applied {
+    std::uint64_t n = 0;
+    std::int64_t boot_ns = 0;
+    double shift_m = 0;
+  };
+  Applied applied() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return applied_;
+  }
   // Told, on rs-map, each time a fix was applied to the map frame (the pose is then measured against the triangle: a continued map's
   // "unverified" ends, rover-bot#46). Not told in watch mode (nothing is applied).
   void set_applied_sink(std::function<void()> sink) { applied_sink_ = std::move(sink); }
@@ -385,6 +402,7 @@ class HomeService : public MapObserver, public HomePicture, public RunExtras {
   Totals run_start_;
   mutable std::mutex mu_;
   HomeFixStats snap_;
+  Applied applied_;
   std::atomic<std::int64_t> cost_ema_ns_{0}, detect_ns_{0}, detect_ns_max_{0};
   std::atomic<std::uint64_t> offered_{0}, skipped_late_{0}, skipped_busy_{0}, no_pose_{0}, no_pan_{0}, runs_{0}, found_{0};
 };

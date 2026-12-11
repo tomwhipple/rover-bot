@@ -47,6 +47,7 @@
 #include "slam_app.hpp"
 #include "slam_config.hpp"
 #include "summary.hpp"
+#include "trail_wire.hpp"
 
 #if defined(ROVERSLAM_HAVE_OPENCV)
 #include "orb_describer.hpp"
@@ -1124,6 +1125,7 @@ int main(int argc, char** argv) {
   }
   o.home_fix = home_mode;  // off: no detector even on a home map; watch: judged and recorded, nothing applied; fix: applied when the rover stands
   parts.home.map_at_home = home_map;
+  parts.explore.home_map = home_map;  // MapStatus.home_map: this map's manifest says "home 1" (a continued map's own)
   parts.home.enabled = home_map && home_mode != "off";
   {
     HomeServiceConfig& hc = parts.home.cfg;
@@ -1404,6 +1406,9 @@ int main(int argc, char** argv) {
         // the surface and stuck layers go out beside occupancy (docs/2026-12-07-layers-on-the-bus.md)
         if (parts.map.config.surface_layers) map_pub->set_layers(kAllLayers, parts.map.config.gain_lo, parts.map.config.gain_hi);
       }
+      // The driven path (MapTrail, rover-bot#163): off the mapper's thread, which only offers poses and copies a snapshot now and then.
+      std::unique_ptr<trail_wire::TrailPublisher> trail_pub;
+      if (map_on && slam.trail() != nullptr) trail_pub.reset(new trail_wire::TrailPublisher(o.map_id));
       pose.set_origin(origin, have_loaded);
       if (map_on) pose.set_shared_frame(slam.shared_frame());  // the same origin to begin with; a correction changes it
       CameraViewPublisher cam_view_pub;  // (the rover's camera is "mast" in Info.cameras)
@@ -1469,6 +1474,11 @@ int main(int argc, char** argv) {
                             wall_ns());
           }
           pose.set_map_revision(map_pub->revision());
+          if (trail_pub) {
+            trail_pub->poll(*slam.trail(), [&](const unsigned char* d, std::size_t n) { return bus.put_trail(d, n); }, synced, now, wall_ns());
+            while (std::optional<zenoh::Query> q = bus.take_trail_query())
+              trail_pub->answer(*slam.trail(), [&](const unsigned char* d, std::size_t n) { return ZenohBus::reply_map(*q, d, n); }, synced, now, wall_ns());
+          }
         }
         if (have_loaded && slam.explore() != nullptr) pose.set_unverified(slam.explore()->map_unverified_any());  // ends with a home fix or the operator's word
         if (stn_pub) {
@@ -1492,6 +1502,13 @@ int main(int argc, char** argv) {
                      static_cast<unsigned long long>(cv.published), static_cast<unsigned long long>(cv.bytes_sum / cv.published),
                      static_cast<unsigned long long>(cv.bytes_max), static_cast<double>(cv.encode_ns_sum) / 1e3 / static_cast<double>(cv.published),
                      static_cast<unsigned long long>(cv.skipped));
+      }
+      if (trail_pub && (trail_pub->stats().published > 0 || trail_pub->stats().answered > 0)) {
+        const trail_wire::TrailPublisher::Stats& ts = trail_pub->stats();
+        const std::uint64_t not_sent = ts.put_failures + ts.encode_failures;
+        std::fprintf(stderr, "roverslam: trail: %llu pushed, %llu answered, %llu not sent, largest %llu bytes\n", static_cast<unsigned long long>(ts.published),
+                     static_cast<unsigned long long>(ts.answered), static_cast<unsigned long long>(not_sent),
+                     static_cast<unsigned long long>(ts.bytes_max));
       }
       if (stn_pub) {
         stn_pub_stats = stn_pub->stats();

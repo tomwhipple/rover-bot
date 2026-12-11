@@ -47,6 +47,7 @@
 #include "slam_lib.hpp"
 #include "spsc_ring.hpp"
 #include "station.hpp"
+#include "trail_feed.hpp"
 #include "view_keyframe.hpp"
 
 namespace rover {
@@ -231,7 +232,13 @@ class MapWorker : private MapSink {
   // Before the thread starts: the map this run goes on with (its tiles), where the filter's frame is in it (FrameOrigin),
   // and the station detector with the one that is told of each station (null: no stations). The detector sees the poses
   // and States the mapper sees, in the same order, so stations are a function of the events alone.
-  bool load_map(const TileGrid& g) { return mapper_.load_grid(g); }
+  bool load_map(const TileGrid& g) {
+    trail_.clear();  // the path so far was not this map's
+    return mapper_.load_grid(g);
+  }
+  // The driven path (trail_feed.hpp, rover-bot#163): rs-map adds to it; the bus thread takes snapshots of it.
+  TrailFeed* trail() { return &trail_; }
+  const TrailFeed* trail() const { return &trail_; }
   void set_origin(const FrameOrigin& o) { origin_ = o; }
   void enable_stations(const StationConfig& cfg, std::uint32_t first_id, bool have_last, double lx, double ly, double lh, StationHandler* h) {
     det_.reset(new StationDetector(cfg, first_id));
@@ -245,6 +252,7 @@ class MapWorker : private MapSink {
   // set_free() on rs-map's thread before each step (the explore service says whether a run is on).
   void enable_views(const ViewConfig& cfg) { view_.reset(new ViewKeyframer(cfg)); }
   void set_free_driving(bool free) {
+    free_driving_ = free;
     if (view_) view_->set_free(free);
   }
   const ViewKeyframer* views() const { return view_.get(); }
@@ -288,6 +296,7 @@ class MapWorker : private MapSink {
         FrameOrigin ask;
         const bool asked = observer_ != nullptr && p.valid && observer_->on_pose(p, &ask);
         mapper_.on_pose(p);
+        if (p.valid && (p.flags & kFlagLost) == 0) trail_.add(p.x, p.y, p.heading, p.t_ns, free_driving_);  // (nothing while the pose is LOST)
         if (p.valid) last_pose_ = p;
         if (view_ && p.valid) view_->on_pose(p);
         if (det_) det_->on_pose(q);
@@ -327,6 +336,7 @@ class MapWorker : private MapSink {
       if (dt > stats_.step_ns_max) stats_.step_ns_max = dt;
     }
     if (publish_on && (!have_published_ || now_ns - last_publish_ns_ >= period_ns_)) any = publish_if_changed(now_ns) || any;
+    if (publish_on) trail_.refresh(now_ns);  // the snapshot the bus thread takes (a copy at most once a second, and only when the path changed)
     return any;
   }
 
@@ -396,6 +406,7 @@ class MapWorker : private MapSink {
       *why = "no valid pose has been seen yet";
       return false;
     }
+    trail_.break_segment();  // a person's word about the pose: whatever it moves, the path is not drawn across it
     if (at_home) {
       FrameOrigin s;  // the rigid move that takes the pose now to (0, 0, 0)
       s.on = true;
@@ -429,6 +440,7 @@ class MapWorker : private MapSink {
     bool redrawn = false;
     if (!handler_->take_correction(&cx, &cy, &ch, &redrawn)) return;
     ++corrections_;
+    trail_.break_segment();  // the pose jumps by what the correction moved the frame: not a drive
     corr_on_ = true;
     corr_frame_.on = true;
     corr_frame_.x = cx;
@@ -464,6 +476,7 @@ class MapWorker : private MapSink {
     shift_ = shift_.on ? FrameOrigin::compose(s, shift_) : s;
     shift_.on = true;
     ++shifts_;
+    trail_.break_segment();  // a home fix (or a declared pose) moves the pose: the jump is not a drive
     refresh_total();
     if (have_last_) refresh_last_pose();
     frame_changed_ = true;
@@ -561,6 +574,8 @@ class MapWorker : private MapSink {
   std::uint32_t batch_tiles_ = 0;
   std::uint64_t cur_rev_ = 0;
   MapWorkerStats stats_;
+  TrailFeed trail_;
+  bool free_driving_ = false;  // no run is on (set before each pass): a person drives, and the trail's points say so
 };
 
 // Every tile the grid holds, to a sink (a debugging dump: slam-replay's tile files), with the map's revision.

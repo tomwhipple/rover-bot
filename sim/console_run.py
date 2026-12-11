@@ -181,7 +181,8 @@ class Chain:
             with socket.socket() as s2:
                 s2.bind(("127.0.0.1", 0))
                 sport = s2.getsockname()[1]
-            self.client = Client(ns, ["tcp/127.0.0.1:%d" % zport])
+            self.ns, self.endpoints = ns, ["tcp/127.0.0.1:%d" % zport]   # (for a second console that joins later: test_home_trail_twin.py)
+            self.client = Client(ns, self.endpoints)
             slam_env = dict(env, ROBO_ZENOH_LISTEN="tcp/127.0.0.1:%d" % sport)
             conf_path = self.out / "slam.conf"
             conf = dict(slam_drive.TWIN_CAMERA, **slam_drive.FAST_HEAD)

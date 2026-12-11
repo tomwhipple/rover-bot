@@ -317,7 +317,13 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         home_.reset(new HomeService(parts.home.cfg, &fix_slot_));
         floor_feed_->set_home(home_.get());
         map_->set_observer(home_.get());
-        if (explore_) home_->set_applied_sink([e = explore_.get()]() { e->on_pose_measured("the home marker's fix was applied: the pose is measured"); });
+        if (explore_) {
+          home_->set_applied_sink([e = explore_.get(), h = home_.get()]() {
+            e->on_pose_measured("the home marker's fix was applied: the pose is measured");
+            const HomeService::Applied a = h->applied();  // (under HomeService's lock: the count, when, and how far it moved the pose)
+            e->on_home_fix(a.n, a.boot_ns, a.shift_m);
+          });
+        }
         if (explore_) {  // (both on rs-map: go home's sightings, and its glimpses: single finds)
           home_->set_sighting_sink([e = explore_.get()](const HomeSighting& s) { e->on_home_sighting(s); });
           home_->set_glimpse_sink([e = explore_.get()](const HomeSighting& s) { e->on_home_glimpse(s); });
@@ -540,6 +546,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // The map's batches of changed tiles, for the bus thread's MapPublisher (one consumer: that thread), or null
   // when the run has no map. Only batches the mapper made with Parts::map.publish.
   SpscRing<MapTileMsg>* map_tiles() { return map_ ? &map_->tiles() : nullptr; }
+  // The driven path's snapshots for the bus thread's TrailPublisher (trail_feed.hpp; one consumer: that thread), or null with no map.
+  const TrailFeed* trail() const { return map_ ? map_->trail() : nullptr; }
   // The mapper, to read once stop() has returned (its thread has ended).
   const MapWorker* map_worker() const { return map_.get(); }
   const FloorFeed* floor_feed() const { return floor_feed_.get(); }  // after stop()
