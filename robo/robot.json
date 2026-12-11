@@ -34,8 +34,38 @@
     "pan_zero_deg": 0
   },
   "model": "sim/rover.xml",
+  "mapper": true,
   "launch": {
     "sim": [
+      {
+        "name": "twin",
+        "cmd": ["{python}", "{repo}/sim/rover_twin.py", "--pty-link", "{run_dir}/rover-tty",
+                "--http-port", "{port:camera}", "--http-host", "{bind}", "--dump-pose-file", "{run_dir}/pose.json",
+                "--world", "lab_2026_12_07_home", "--start", "-2.2", "0", "0",
+                "--cam-height-m", "0.165", "--cam-tilt-up-deg", "4.7", "--pan-kp", "5.0",
+                "--jpeg-quality", "80", "--wheel-mismatch", "0.0", "--sim-sensors", "{run_dir}/sim_sensors.bin"],
+        "ready_file": ["{run_dir}/rover-tty", "{run_dir}/sim_sensors.bin"]
+      },
+      {
+        "name": "adapter",
+        "bus": "listen",
+        "env": {"ROVER_CONF": "/dev/null"},
+        "cmd": ["{build}/roverd/roverd", "--serial", "{run_dir}/rover-tty", "--robot-id", "{robot_id}",
+                "--simulated", "--description-commit", "{commit}", "--home", "pan={home:pan}",
+                "--camera", "mast=http://127.0.0.1:{port:camera}/mast.mjpg",
+                "--camera", "overview=http://127.0.0.1:{port:camera}/overview.mjpg"]
+      },
+      {
+        "name": "mapper",
+        "env": {"ROVER_CONF": "{repo}/sim/slam_twin.conf"},
+        "mkdir": ["{run_dir}/maps"],
+        "ready_log": "bus on",
+        "cmd": ["{build}/roverslam/roverslam", "--robot-id", "{robot_id}", "--no-record", "--require-bus", "--no-imu",
+                "--sim-sensors", "{run_dir}/sim_sensors.bin", "--url", "http://127.0.0.1:{port:camera}/mast.mjpg",
+                "--maps-dir", "{run_dir}/maps", "--no-keyframes", "--status", "0"]
+      }
+    ],
+    "sim_core": [
       {
         "name": "twin",
         "cmd": ["{python}", "{repo}/sim/rover_twin.py", "--pty-link", "{run_dir}/rover-tty",

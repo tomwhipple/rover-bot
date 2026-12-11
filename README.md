@@ -32,7 +32,12 @@ twin's tests, but has not run on the board: a bench check with a meter, and the 
   description's `home`).
 - `sim/` is the simulated twin: a MuJoCo rover in a room, running `rover_core` as its firmware behind
   a pseudo serial port, so `roverd` drives it unchanged. See [sim/README.md](sim/README.md).
-- `robo/robot.json` describes the rover to the robo-control console.
+- `robo/robot.json` describes the rover to the robo-control console. Its `launch.sim` starts the whole simulated rover for a
+  console (New Connection, `make console`, the lab server's simulator service; robo-control#153): the twin in the lab world with the
+  home triangle (`sim/worlds/lab_2026_12_07_home.xml`, rendering its mast and overview cameras), `roverd --simulated`, and `roverslam`
+  with the twin's settings (`sim/slam_twin.conf`, the gyro the twin simulates) and a maps directory in the run's directory; so the
+  console has the camera pictures, the pose, the map, Explore and Go home as for the real rover. `launch.sim_core` is the twin in
+  its plain room and `roverd` alone, for the tests of robo-control's bus and control (`robo.launch --core`).
 - `cad/` holds the printed parts, in build123d: `imu_holder.py` is the BNO085's holder on the top
   deck ([docs/imu-holder.md](docs/imu-holder.md)). `make imu-holder` builds it into `build/cad/`.
 - `pi/rover.cpp` is the earlier SSH command-line tool. It speaks the previous serial protocol and does
