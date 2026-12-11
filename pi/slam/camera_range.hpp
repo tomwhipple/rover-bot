@@ -125,7 +125,8 @@ struct CameraRangeIn {
   bool at_bottom = false;       // the nearest foot is in the picture's bottom row: something at or inside the blind strip
   double foot_bearing_rad = 0;  // the nearest foot's bearing from the lens, from the body's heading (to the left): atan2(its lateral place, range_m)
   int foot_band = -1;           // the image band it is in (-1: none)
-  int foot_tex_bands = 0;       // of bands_foot: those with textured ground above the foot (a carpet beyond a line; not paint)
+  int foot_soft_bands = 0;      // of bands_foot: those the floor model v2 calls "unknown, floor-like" (FloorColumns::soft); 0 under v1
+  int foot_tex_bands = 0;      // of bands_foot: those with textured ground above the foot (a carpet beyond a line; not paint)
   int foot_up_bands = 0;      // of bands_foot: those with vertical structure above the foot (FloorConfig::up_t), for the creeping probe's test
   bool seam = false;           // the corridor's clear bands end at a seam (floor of another kind beyond: docs/2026-12-10-floor-seam.md), not at an obstacle
   double seam_m = 0;            // the nearest seam's distance from the lens along the heading (0: none)

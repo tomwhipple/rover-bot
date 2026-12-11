@@ -9,6 +9,17 @@ and 16 of 16 qualifying frames sampled away from the doorway were real obstacles
 things (a bin, a chair base, a wall) and there is a dog in this house. The shipped default is `observe`. The trigger is to be replaced by the floor
 model's state "unknown, floor-like" (branch `feat/123-floor-model`) when that lands; see "Next".
 
+**The v2 trigger and the vision models (2026-12-11).** Under `slam_floor_model = v2` the probe qualifies only where the floor model says "unknown,
+floor-like" (`FloorColumns::soft`) on every foot band across the body's corridor, with the width test (6 bands, none clear) kept; under v1 the rule below.
+Replayed with `--floor-param model=2` over the same 44 recordings (59 255 followed frames, 38 030 with a foot in the corridor within 1 m): **the v2
+trigger qualifies 2 732 of them (7.2 %)**, against 23.6 % for the v1 rule on the same replay. The labelled set `pi/slam/testdata/floor-set` is
+patches, not corridor frames, so it cannot give a frame rate; its patch figures (docs/2026-12-11-floor-model.md: about half of the foot patches are soft
+per band) are why the all-bands-across-the-corridor rule is needed. I looked at 12 v2-qualifying frames away from the doorway (20261210-223003, -210038,
+20261209-233118, -225023): a stool, a chair base and legs, a wall with skirting and cables, books and boxes, **a sleeping dog**. **12 of 12 were
+real obstacles or walls.** The doorway runs do qualify (20261210-191927, the run that starts in the hallway: 63 % of its corridor frames), but so do
+the obstacles, at a lower rate. v2 is better than v1 and still not a seam test. No vision model met the bar: the Mac's qwen4 called 3 of 83 held-out obstacle
+frames floor (all the clear bin and the tray), mira's best 14.5 %. So the time-of-flight sensor decides; `cross` stays off.
+
 ## What it is
 
 The seam classifier (PR A) flickers and cannot separate the doorway from a plywood panel or a wall skirting, so it is not the trigger.

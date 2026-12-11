@@ -1272,10 +1272,11 @@ class Mapper {
         r.foot_bearing_rad = std::atan2(cr.foot_ay, cr.range_m);
         r.foot_band = cr.foot_band;
       }
-      for (int b = 0; b < floor_->last_columns().bands; ++b) {
-        if (pts[b].kind == kFloorFoot && (floor_->foot_up(b) || floor_->foot_tex(b))) {
+      for (int b = 0; b < floor_->last_columns().bands && b < kFloorBands; ++b) {
+        if (pts[b].kind == kFloorFoot && (floor_->foot_up(b) || floor_->foot_tex(b) || pts[b].soft)) {
           const double ay = std::sin(rel) * pts[b].x + std::cos(rel) * pts[b].y;
           if (std::fabs(ay) <= cfg_.floor.corridor_half_m) {
+            if (pts[b].soft) ++r.foot_soft_bands;
             if (floor_->foot_up(b)) ++r.foot_up_bands;
             if (floor_->foot_tex(b)) ++r.foot_tex_bands;
           }

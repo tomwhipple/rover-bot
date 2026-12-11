@@ -856,6 +856,7 @@ int main(int argc, char** argv) {
       // corridor (the mapper's FloorConfig::corridor_half_m, set below); the sonar's explorer keeps the planner's own 0.10 + 0.08.
       CameraStopConfig& cs = parts.explore.config.camera;
       cs.near_approach = o.near_stop;
+      parts.explore.config.seam_probe.floor_v2 = o.floor_v2;
       parts.explore.config.seam_probe.enabled = o.floor_seam == "cross" && o.near_stop;  // the creeping probe (seam_probe.hpp): assumes no drop can be reached
       cs.rest_gap_m = o.rest_gap_mm / 1000.0;
       cs.body_front_m = o.body_front_mm / 1000.0;

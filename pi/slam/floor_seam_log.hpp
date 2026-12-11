@@ -47,9 +47,10 @@ class SeamLog : public FloorObserver {
       if (corr_seam_m == 0 || ax < corr_seam_m) corr_seam_m = ax;
     }
     // The creeping probe's test on this frame (seam_probe.hpp): the corridor's feet, its clear bands, the feet with upright structure above, and the verdict.
-    int up = 0, tex = 0;
+    int up = 0, tex = 0, soft = 0;
     for (int b = 0; b < cols->bands; ++b) {
       if (pts[b].kind != kFloorFoot || std::fabs(sn * pts[b].x + c * pts[b].y) > half) continue;
+      if (pts[b].soft) ++soft;
       if (layer_->foot_up(b)) ++up;
       if (layer_->foot_tex(b)) ++tex;
     }
@@ -59,11 +60,15 @@ class SeamLog : public FloorObserver {
     in.bands_clear = cr.bands_clear;
     in.foot_up_bands = up;
     in.foot_tex_bands = tex;
+    in.foot_soft_bands = soft;
     const bool qual = seam_probe_qualifies(SeamProbeParams(), in);
+    SeamProbeParams p2;
+    p2.floor_v2 = true;
+    const bool qual2 = seam_probe_qualifies(p2, in);  // the v2 trigger (meaningful when the replay ran --floor-param model=2)
     const long long ms = static_cast<long long>(t_ns / 1000000);
-    std::fprintf(out_, "F,%lld,%s,%.4f,%.4f,%.5f,%.5f,%d,%d,%d,%.3f,%d,%d,%d,%.3f,%.3f,%d,%d,%d,%d,%d\n", ms, status, ctx_.x, ctx_.y, ctx_.heading, ctx_.pan_rad, cols->n_foot,
+    std::fprintf(out_, "F,%lld,%s,%.4f,%.4f,%.5f,%.5f,%d,%d,%d,%.3f,%d,%d,%d,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%d\n", ms, status, ctx_.x, ctx_.y, ctx_.heading, ctx_.pan_rad, cols->n_foot,
                  s.n, s.n_seam_bands, cr.foot ? cr.range_m : 0.0, cr.foot_band, cr.foot && cr.foot_band >= 0 && s.seam[cr.foot_band] ? 1 : 0, corr_seam,
-                 s.seam_range_m, corr_seam_m, cr.bands_foot, cr.bands_clear, up, qual ? 1 : 0, tex);
+                 s.seam_range_m, corr_seam_m, cr.bands_foot, cr.bands_clear, up, qual ? 1 : 0, tex, soft, qual2 ? 1 : 0);
     for (int i = 0; i < s.n; ++i) {
       const SeamCand& k = s.cand[i];
       std::fprintf(out_, "C,%lld,%d,%d,%d,%d,%d,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d,%.3f,%d,%d,%d,%u,%d,%d\n", ms, i, k.b0, k.b1, k.n_in, k.n_cand, k.a, k.b,

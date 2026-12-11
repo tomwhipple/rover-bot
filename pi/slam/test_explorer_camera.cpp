@@ -834,6 +834,33 @@ void probe_decision_test() {
   in.foot_up_bands = 0;
   in.foot_tex_bands = 2;
   check(!seam_probe_qualifies(p, in), "probe: plain paint above the foot (a wall) does not");
+
+  // Floor model v2: the trigger is the model's soft state on every foot band across the corridor (and the width), nothing else.
+  SeamProbeParams v;
+  v.floor_v2 = true;
+  CameraRangeIn s;
+  s.foot = true;
+  s.bands_foot = 8;
+  s.foot_soft_bands = 8;
+  check(seam_probe_qualifies(v, s), "probe v2: every foot band in the corridor soft, wide: qualifies");
+  s.foot_up_bands = 5;
+  s.foot_tex_bands = 0;
+  check(seam_probe_qualifies(v, s), "probe v2: the v1 cues (upright, texture) are not asked");
+  s.foot_soft_bands = 7;
+  check(!seam_probe_qualifies(v, s), "probe v2: one band not soft: does not");
+  s.foot_soft_bands = 5;
+  s.bands_foot = 5;
+  check(!seam_probe_qualifies(v, s), "probe v2: narrow (5 bands, all soft): does not");
+  s.bands_foot = 8;
+  s.foot_soft_bands = 8;
+  s.bands_clear = 1;
+  check(!seam_probe_qualifies(v, s), "probe v2: clear floor beside it in the corridor: does not");
+  CameraRangeIn u;
+  u.foot = true;
+  u.bands_foot = 8;
+  u.foot_tex_bands = 8;
+  check(!seam_probe_qualifies(v, u), "probe v2: v1's cues without the soft state: does not");
+  check(seam_probe_qualifies(p, u), "probe v1: the same frame qualifies under the v1 rule");
 }
 
 void probe_run_test() {
