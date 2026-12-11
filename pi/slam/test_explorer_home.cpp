@@ -410,7 +410,7 @@ void home_found_test() {
   const ExploreStats& st = r.ex->stats();
   check(st.home_approach_legs >= 1 && st.home_final_legs == 1 && st.home_not_seen == 0, "home: approach legs, one final leg, found");
   check(st.home_park_err_m > 0.03 && st.home_park_err_m < 0.20, "home: the park error is estimated from the finds", st.home_park_err_m, 0.1);
-  check(st.home_stage_bearing_deg == 0 && st.home_stage_fallbacks == 0, "home: the staging pose is dead ahead of the marker");
+  check(st.home_stage_fallbacks == 0, "home: no staging pose was given up");
   check(r.sink.logged("final leg") && r.sink.logged("staging pose") && r.sink.logged("the marker is seen"), "home: the phases are in the log");
   check(std::strstr(r.ex->reason(), "parked on the marker") != nullptr, "home: the reason says parked", 0, 0);
   check(!r.plant.touched, "home: no contact");
@@ -481,9 +481,56 @@ void home_staging_test() {
   r.run(600);
   report("home, staging pose out of reach", r);
   check(r.ex->ended() && r.ex->home_parked() && r.ex->home_seen(), "staging: parked, seen");
-  check(r.ex->stats().home_stage_fallbacks >= 1 && r.ex->stats().home_stage_bearing_deg != 0, "staging: the nearest reachable pose on the ring", r.ex->stats().home_stage_bearing_deg, 0);
+  check(r.ex->stats().home_stage_bearing_deg != 0, "staging: a reachable pose on the ring (not the one inside the wall's clearance)", r.ex->stats().home_stage_bearing_deg, 0);
   check(r.dist_to(1.0, 1.5) <= 0.15, "staging: on the marker", r.dist_to(1.0, 1.5), 0.15);
   check(!r.plant.touched, "staging: no contact");
+}
+
+// The real map of 2026-12-10 16:04 (map-20261210-222933, the rover's own grid: pi/slam/testdata/export_map_cells.py): the rover at (1.2, 2.2), the marker at the
+// map's origin 2.5 m away, and the owner's word that the floor behind the marker is not there. The first staging pose chosen must be a reachable one on the
+// rover's side of the marker (the one that reads as going home), and the legs must lead toward it, not away (the first real run went 100 to 120 degrees round
+// and moved from (1.21, 2.20) to (1.45, 2.11), farther from home).
+void home_real_map_test() {
+  std::FILE* f = std::fopen("pi/slam/testdata/map-20261210-222933.cells", "r");
+  if (f == nullptr) f = std::fopen("testdata/map-20261210-222933.cells", "r");
+  if (f == nullptr) {
+    std::printf("  home, the real map: SKIPPED (pi/slam/testdata/map-20261210-222933.cells not found from here)\n");
+    return;
+  }
+  Run r;
+  home_cfg(&r);
+  r.reveal_all = false;
+  r.cfg.box_x0 = -10;
+  r.cfg.box_y0 = -10;
+  r.cfg.box_x1 = 10;
+  r.cfg.box_y1 = 10;
+  r.cfg.home_x = r.mk_x = 0;
+  r.cfg.home_y = r.mk_y = 0;
+  r.cfg.home_near_m = 0.1;  // (the staging choice is the test: no look all round first)
+  r.plant.room_x0 = r.plant.room_y0 = -10;
+  r.plant.room_x1 = r.plant.room_y1 = 10;
+  r.plant.x = 1.2;
+  r.plant.y = 2.2;
+  r.plant.th = -0.34;
+  char line[128];
+  int n = 0;
+  if (std::fgets(line, sizeof line, f) == nullptr) return;
+  int cx = 0, cy = 0, v = 0;
+  while (std::fgets(line, sizeof line, f) != nullptr) {
+    if (std::sscanf(line, "%d %d %d", &cx, &cy, &v) == 3) {
+      r.world.grid.add(cx, cy, v);
+      ++n;
+    }
+  }
+  std::fclose(f);
+  r.start();
+  r.run(40);
+  std::printf("  home, the real map: %d cells; from (1.20, 2.20): now at (%.2f, %.2f), staging bearing %d deg, %.0f plans\n", n, r.plant.x, r.plant.y,
+              static_cast<int>(r.ex->stats().home_stage_bearing_deg), static_cast<double>(r.ex->stats().goto_plans));
+  if (std::getenv("HOME_TEST_LOG") != nullptr)
+    for (const auto& l : r.sink.log_lines) std::printf("      | %s\n", l.c_str());
+  check(r.sink.logged("staging pose") || r.ex->stats().goto_plans > 0, "real map: a staging pose was planned", 0, 0);
+  check(std::hypot(r.plant.x, r.plant.y) < std::hypot(1.2, 2.2) - 0.15, "real map: the rover is nearer the marker after 40 s", std::hypot(r.plant.x, r.plant.y), std::hypot(1.2, 2.2));
 }
 
 void home_no_way_test() {
@@ -602,6 +649,7 @@ int main() {
   home_glimpse_test();
   home_never_found_test();
   home_staging_test();
+  home_real_map_test();
   home_no_way_test();
   home_foot_test();
   home_tape_test();

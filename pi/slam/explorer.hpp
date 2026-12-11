@@ -495,7 +495,7 @@ struct ExploreStats {
                 home_sightings_dropped = 0, home_replans_after_fix = 0, home_final_legs = 0, home_feet_exempt = 0, home_stage_fallbacks = 0,
                 home_not_seen = 0, home_parked = 0, home_park_pivots = 0;
   double home_approach_s = 0, home_search_total_s = 0, home_final_s = 0;  // seconds in each phase
-  double home_stage_bearing_deg = 0;   // the staging pose's bearing from the marker (0: the point side's opposite, as wanted)
+  double home_stage_bearing_deg = 0;   // the staging pose's bearing round the marker, from the side opposite the point (180: in front of the point, looking back at it)
   double home_park_err_m = 0;          // the park error it estimated
   bool home_seen = false;              // the marker was seen and agreed on during this run's homing
 };
@@ -1550,6 +1550,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     final_tries_ = 0;
     final_demoted_ = false;
     park_pivoted_ = false;
+    park_tries_ = 0;
     home_not_seen_ = false;
     final_leg_ = false;
     ++stats_.home_runs;
@@ -1656,8 +1657,21 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
   }
 
-  // APPROACH: to the staging pose, `home_stage_m` from the triangle on the line of its point, facing it, so that the last leg ends on the heading the
-  // park wants without a pivot on top of the marker; if that place cannot be reached, the reachable one on the ring around the triangle nearest that bearing.
+  // A place from which the marker can be seen: no cell of the map between them is occupied (the line is sampled twice a cell).
+  bool stage_sees_marker(const TileGrid& grid, double cx, double cy, double mx, double my) const {
+    const double cell = grid.cell_m();
+    const double len = std::hypot(mx - cx, my - cy);
+    const int n = std::max(1, static_cast<int>(len / (cell * 0.5)));
+    for (int k = 0; k <= n; ++k) {
+      const double f = static_cast<double>(k) / n;
+      const double x = cx + (mx - cx) * f, y = cy + (my - cy) * f;
+      if (grid.get(TileGrid::cell_of(static_cast<float>(x), grid.cell_m()), TileGrid::cell_of(static_cast<float>(y), grid.cell_m())) >= cfg_.plan.occupied_min) return false;
+    }
+    return true;
+  }
+
+  // APPROACH: to a staging pose `home_stage_m` from the triangle (see the ring below), from which the triangle is in the camera's view; the last pivot
+  // and the final leg work from whichever side that is.
   void home_approach(std::int64_t now, const TileGrid& grid) {
     const double mx = marker_x(), my = marker_y(), dir = marker_dir();
     if (!near_looked_ && std::hypot(pose_.x - mx, pose_.y - my) <= cfg_.home_near_m) {
@@ -1675,7 +1689,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       note("explore: home: within %.1f m of the marker's place: standing to look all round", cfg_.home_near_m);
       return begin_station(now, false);
     }
-    static const int kOffsDeg[] = {0, 20, -20, 40, -40, 60, -60, 80, -80, 100, -100, 120, -120, 140, -140, 160, -160, 180};
+    // The staging pose is chosen from the MAP, every bearing round the marker equal (24 of them, 15 deg apart): a place on the ring `home_stage_m` from
+    // the marker with a free line of sight to it (no occupied cell between), that the planner can reach through known free floor; the nearest to the rover
+    // by the straight line wins (the shortest drive), and the one chosen before is kept while it stays good (no dithering between two equals). The bearing
+    // is reported as the angle round from the side opposite the point (0: dead ahead of the point, 180: in front of it, looking back at it).
+    constexpr int kRing = 24;
     // A staging pose whose legs keep being stopped by something the rover sees (a range stop each time, the same pose chosen again) is given up for this
     // run, and the next one on the ring is tried: the twin's batch of 2026-12-10 ended "no leg could be driven" after six stops at one wall.
     if (stats_.range_stops != stage_stops_seen_) {
@@ -1683,23 +1701,43 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (stage_last_i_ >= 0 && ++stage_fail_ >= 2) {
         stage_bad_ |= 1u << stage_last_i_;
         stage_fail_ = 0;
-        note("explore: home: the legs to the staging pose %.0f deg round are stopped again and again: trying another", static_cast<double>(kOffsDeg[stage_last_i_]));
+        note("explore: home: the legs to the staging pose %.0f deg round are stopped again and again: trying another", static_cast<double>(stage_last_i_ * 360 / kRing));
+        ++stats_.home_stage_fallbacks;
       }
     }
-    for (std::size_t i = 0; i < sizeof kOffsDeg / sizeof kOffsDeg[0]; ++i) {
+    // The ring's places in the order to try: the kept one, then by straight distance from the rover.
+    int order[kRing];
+    double cxs[kRing], cys[kRing];
+    int n_ord = 0;
+    for (int i = 0; i < kRing; ++i) {
       if ((stage_bad_ >> i) & 1u) continue;
-      const double a = dir + kOffsDeg[i] * kPi / 180.0;
-      const double cx = mx - cfg_.home_stage_m * std::cos(a), cy = my - cfg_.home_stage_m * std::sin(a);
+      const double a = dir + i * 2.0 * kPi / kRing;
+      cxs[i] = mx - cfg_.home_stage_m * std::cos(a);
+      cys[i] = my - cfg_.home_stage_m * std::sin(a);
+      if (!stage_sees_marker(grid, cxs[i], cys[i], mx, my)) continue;
+      order[n_ord++] = i;
+    }
+    const auto dist_to = [&](int i) { return i == stage_last_i_ ? -1.0 : std::hypot(cxs[i] - pose_.x, cys[i] - pose_.y); };
+    for (int a = 1; a < n_ord; ++a) {  // (insertion sort: 24 at most)
+      const int v = order[a];
+      int b = a - 1;
+      while (b >= 0 && dist_to(order[b]) > dist_to(v)) {
+        order[b + 1] = order[b];
+        --b;
+      }
+      order[b + 1] = v;
+    }
+    for (int k = 0; k < n_ord; ++k) {
+      const int i = order[k];
+      const double cx = cxs[i], cy = cys[i];
       double ex = 0, ey = 0;
       if (!plan_place(grid, cx, cy, cfg_.home_stage_tol_m, &ex, &ey)) continue;
       if (std::hypot(ex - cx, ey - cy) > cfg_.home_stage_tol_m + 0.03) continue;
-      if (static_cast<int>(i) != stage_last_i_) stage_fail_ = 0;
-      stage_last_i_ = static_cast<int>(i);
-      if (i > 0) {
-        ++stats_.home_stage_fallbacks;
-        note("explore: home: the staging pose at the marker's bearing is out of reach: staging %.0f deg round from it", kOffsDeg[i], 0, 0);
-      }
-      stats_.home_stage_bearing_deg = kOffsDeg[i];
+      if (i != stage_last_i_) stage_fail_ = 0;
+      stage_last_i_ = i;
+      int deg = i * 360 / kRing;
+      if (deg > 180) deg -= 360;
+      stats_.home_stage_bearing_deg = deg;
       goal_x_ = cx;
       goal_y_ = cy;
       const Step s = act_on_plan(now, cx, cy, ex, ey, cfg_.home_stage_tol_m);
@@ -1817,6 +1855,9 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void home_blind_park(std::int64_t now, const TileGrid& grid) {
     goal_x_ = cfg_.home_x;
     goal_y_ = cfg_.home_y;
+    // Within a quarter of a metre of the origin by the estimate, whose own sd is that or more by now, the legs left are shorter than the estimate is good
+    // for (and next to a wall they are the ones the close approach refuses): parked.
+    if (std::hypot(cfg_.home_x - pose_.x, cfg_.home_y - pose_.y) <= 0.25) return finish_park(now);
     const Step s = step_to(now, grid, cfg_.home_x, cfg_.home_y, cfg_.goto_near_m, cfg_.goto_tol_m);
     if (s == Step::kNoWay) return begin_finish(now, "no known way home");
     if (s == Step::kStuck) return abandon_leg(now);
@@ -1838,8 +1879,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const bool point_read = !home_not_seen_ && have_sight_ && sight_.point_known;
     const bool want = home_not_seen_ || have_sight_;
     const double target = point_read ? sight_.point_dir : cfg_.home_heading;
-    if (want && !park_pivoted_ && std::fabs(wrap(target - pose_.heading)) * 180.0 / kPi > cfg_.home_heading_tol_deg) {
-      park_pivoted_ = true;
+    note("explore: home: park: heading %.0f deg, to turn to %.0f deg (1: the point as read, 0: the map's +x: %.0f)", pose_.heading * 180.0 / kPi, target * 180.0 / kPi,
+         point_read ? 1.0 : 0.0);
+    // (a pivot cut short, by a lost view of the floor and its sweep, leaves the heading off: up to three tries)
+    if (want && park_tries_ < 3 && std::fabs(wrap(target - pose_.heading)) * 180.0 / kPi > cfg_.home_heading_tol_deg) {
+      ++park_tries_;
       ++stats_.home_park_pivots;
       return begin_turn(now, target, After::kPark);
     }
@@ -2618,7 +2662,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         note("explore: the camera could not vouch for the way ahead for %.0f cm: leg abandoned", cfg_.camera.blind_travel_m * 100.0);
         return abandon_leg(now);
       }
-    } else if (have_range && range_cm_ < stop_cm) {
+    } else if (have_range && range_cm_ < stop_cm && !(final_leg_ && remaining < cfg_.home_blind_m)) {
+      // (not on the last blind metres of the final leg: a wall close behind the marker is where the rover is going, as near as the marker is to it)
       if (++stop_count_ >= 2) {
         ++stats_.range_stops;
         stop_by_ = "sonar";
@@ -3129,6 +3174,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   // go to a pose, go home
   std::uint32_t stage_bad_ = 0;
+  int park_tries_ = 0;
   int stage_last_i_ = -1, stage_fail_ = 0;
   std::uint64_t stage_stops_seen_ = 0;
   bool goto_on_ = false, home_ = false, final_leg_ = false, near_looked_ = false, near_search_ = false, home_not_seen_ = false, park_pivoted_ = false, arrived_ = false;

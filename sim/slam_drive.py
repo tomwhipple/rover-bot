@@ -140,7 +140,9 @@ REAL_MOUNT_TWIN = ("--cam-height-m", "0.165", "--cam-tilt-up-deg", "4.7")
 # slam_twin_floor_scale_permille: the front end reads this twin's floor (and the filter its legs) 1.4 to 1.6 times too SHORT at the real mount (truth path over
 # the pose's, measured over the legs of 16 go-home runs); 1650 puts the legs of a go-home run within about 10 % of the truth. A calibration of the twin's camera like
 # TWIN_CAMERA's 267 mm, not the real rover's factor (slam_floor_scale_permille, 1150).
-REAL_MOUNT_SLAM = {"slam_cam_height_mm": "165", "slam_cam_tilt_decideg": "-47", "slam_twin_floor_scale_permille": "1650"}
+# slam_range_sensor none: the real rover has no sonar (burned 2026-12-07); the twin's default simulated sonar would stop it 0.35 m short of a wall, which
+# the camera-only rover does not do.
+REAL_MOUNT_SLAM = {"slam_cam_height_mm": "165", "slam_cam_tilt_decideg": "-47", "slam_twin_floor_scale_permille": "1650", "slam_range_sensor": "none"}
 
 TWIN_CAMERA = {"slam_cam_height_mm": "267", "slam_cam_mount": "level", "slam_cam_calibrated": "1", "slam_pan_lag_ms": "10", "slam_pan_tau_ms": "190", "slam_odom_profile": "twin"}
 
