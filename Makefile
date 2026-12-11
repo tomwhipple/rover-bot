@@ -62,6 +62,6 @@ CAD_PY           ?= ../robot/.venv/bin/python
 SIM              ?= 1
 # Parallel jobs inside one gate (cppcheck -j, the tidy runs, the pi-test compiles): a quarter of the cores, 2 to 8, so that the gates
 # of the pre-push hook, which run side by side, and a second hook beside it, stay within the machine (docs/gate-cost.md).
-GATE_JOBS ?= $(shell n=$$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4); j=$$((n / 4)); [ $$j -ge 2 ] || j=2; [ $$j -le 8 ] || j=8; echo $$j)
+GATE_JOBS ?= $(shell n=$$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4); j=$$((n / 4)); [ $$j -ge 2 ] || j=2; [ $$j -le 8 ] || j=8; echo $$j)
 
 include mk/run.mk mk/build.mk mk/firmware.mk mk/roverd.mk mk/slam.mk mk/pi.mk mk/opencv.mk mk/cross.mk mk/test.mk mk/check.mk mk/cad.mk mk/housekeeping.mk

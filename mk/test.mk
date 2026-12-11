@@ -8,7 +8,7 @@
 # the test) takes about 0.12 of a core (the real-time twin mostly waits), and the whole sim-test with 8 workers averaged 0.8 cores
 # and peaked at 2.7 (4 GB), so two gates fit in 32 with the analysis gates' bursts on top; more workers shorten nothing, as
 # the longest group, one run of the twin in real time (sim/tests/slam_live_split.py), sets the time.
-PYTEST_WORKERS ?= $(shell n=$$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4); w=$$((n / 4)); [ $$w -ge 2 ] || w=2; [ $$w -le 8 ] || w=8; echo $$w)
+PYTEST_WORKERS ?= $(shell n=$$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4); w=$$((n / 4)); [ $$w -ge 2 ] || w=2; [ $$w -le 8 ] || w=8; echo $$w)
 PYTEST_PAR = $(if $(filter 0,$(PYTEST_WORKERS)),-p no:xdist,-n $(PYTEST_WORKERS) --dist loadgroup)
 
 # $(call run_pytest,<env assignments>,<pytest arguments>)
