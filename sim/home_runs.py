@@ -20,6 +20,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import sys
 import time
 
@@ -95,6 +96,12 @@ def one_seed(seed, out, args):
         row["error"] = str(e)[:300]
     finally:
         ch.close()
+    # which staging bearings the run used (degrees round the marker, from the side opposite its point), in the order they were chosen
+    try:
+        text = (pathlib.Path(out) / "roverslam.log").read_text(errors="replace")
+        row["stage_bearings"] = [int(float(m)) for m in re.findall(r"staging pose chosen: bearing (-?\d+) deg", text)]
+    except OSError:
+        row["stage_bearings"] = []
     return row
 
 
@@ -123,11 +130,12 @@ def main():
         row["wall_s"] = round(time.monotonic() - t0)
         rows.append(row)
         print(json.dumps(row), flush=True)
-    lines = ["seed  true_err_m  heading_err_deg  marker_seen  reported_err_m  home_s  end"]
+    lines = ["seed  true_err_m  heading_err_deg  marker_seen  reported_err_m  home_s  end  staging_bearings_deg"]
     for r in rows:
         if r.get("ok"):
-            lines.append("%4d  %10.3f  %15.1f  %11s  %14.3f  %6s  %s" % (r["seed"], r["true_err_m"], r["true_heading_err_deg"], "yes" if r["seen"] else "no",
-                                                                        r["reported_err_m"], "" if r["home_s"] is None else r["home_s"], r["end"]))
+            lines.append("%4d  %10.3f  %15.1f  %11s  %14.3f  %6s  %s  %s" % (r["seed"], r["true_err_m"], r["true_heading_err_deg"], "yes" if r["seen"] else "no",
+                                                                            r["reported_err_m"], "" if r["home_s"] is None else r["home_s"], r["end"],
+                                                                            ",".join(str(b) for b in r.get("stage_bearings", []))))
         else:
             lines.append("%4d  FAILED: %s" % (r["seed"], r.get("error", "")))
     table = "\n".join(lines) + "\n"

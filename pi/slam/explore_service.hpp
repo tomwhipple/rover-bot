@@ -860,6 +860,12 @@ class ExploreService : private ExploreSink {
     const char* ph = ex_->home_phase_name();
     if (!running_ || ex_->ended()) ph = ex_->home_parked() ? "parked" : "";
     map_wire::set_text(status_.home_phase, map_wire::kMaxHomePhase, ph);
+    // Where it is heading, in words, in the status's reason text (a go-home run has no director's choices to put there): "to a spot 0.85 m south-east of home".
+    if (running_ && !ex_->ended() && ex_->going_home()) {
+      char goal[64];
+      ex_->home_goal_text(goal, sizeof goal);
+      if (goal[0] != '\0') map_wire::set_text(status_.last_choice_reason, kMaxChoiceReason, goal);
+    }
     status_.home_seen = ex_->home_seen();
     status_.home_park_error_m = ex_->home_parked() ? static_cast<float>(ex_->home_park_error_m()) : 0.0f;
   }
@@ -922,8 +928,8 @@ class ExploreService : private ExploreSink {
            std::strcmp(a.end_text, b.end_text) != 0 || std::strcmp(a.reply_text, b.reply_text) != 0 || a.time_limit_s != b.time_limit_s ||
            a.speed_cap_mps != b.speed_cap_mps || a.box_min_x != b.box_min_x || a.box_max_x != b.box_max_x || a.director != b.director ||
            a.last_choice_decision_id != b.last_choice_decision_id || a.last_choice_source != b.last_choice_source ||
-           std::strcmp(a.home_phase, b.home_phase) != 0 || a.home_seen != b.home_seen || a.home_park_error_m != b.home_park_error_m ||
-           a.map_unverified != b.map_unverified;
+           std::strcmp(a.home_phase, b.home_phase) != 0 || std::strcmp(a.last_choice_reason, b.last_choice_reason) != 0 || a.home_seen != b.home_seen ||
+           a.home_park_error_m != b.home_park_error_m || a.map_unverified != b.map_unverified;
   }
 
   // ---- the Explorer's wishes, encoded for the bus thread ----

@@ -191,7 +191,9 @@ struct Run {
   // the marker, as it truly lies (the stand-in's frame is the map's), and whether the finds are made
   bool marker_on = true;
   bool glimpses = false;     // single finds are told too (home_fix.hpp's glimpse sink), from 0.62 to 1.8 m
-  bool still_only = false;   // the agreeing sightings are made only while the body stands (as the fixer's rule of sharp frames has it)
+  char goal_text[64] = {0};  // the first "to a spot 0.85 m ... of home" the explorer had for the status
+  bool sonar = false;       // a range sensor at the body's front: the final leg's blind metres stop for a reading the map does not explain
+  bool still_only = false;  // the agreeing sightings are made only while the body stands (as the fixer's rule of sharp frames has it)
   double mk_x = 2.2, mk_y = 1.5, mk_dir = 0;
   double pose_sd = 0.08;
 
@@ -306,8 +308,19 @@ struct Run {
       BusState s;
       s.have_pan = true;
       s.pan_applied_deg = static_cast<float>(plant.pan);
-      s.have_range = false;
+      s.have_range = sonar;
       s.range_cm = 999;
+      if (sonar) {  // a range sensor at the front looking along the heading (walls and poles, the tape is flat)
+        double best = 99;
+        const double fx = plant.x + 0.095 * std::cos(plant.th), fy = plant.y + 0.095 * std::sin(plant.th);
+        for (double d = 0.02; d < 3.9 && best == 99; d += 0.01) {
+          const double px = fx + d * std::cos(plant.th), py = fy + d * std::sin(plant.th);
+          if (px < plant.room_x0 || px > plant.room_x1 || py < plant.room_y0 || py > plant.room_y1) best = d;
+          for (const Seg& sg : plant.poles)
+            if (Plant::seg_dist(px, py, sg) < 0.02) best = d;
+        }
+        s.range_cm = static_cast<float>(std::min(999.0, best * 100.0));
+      }
       s.pack_v = static_cast<float>(plant.pack);
       ew::StateStatusIn st;
       std::snprintf(st.mode, sizeof st.mode, "IDLE");
@@ -320,6 +333,7 @@ struct Run {
     feed_sighting();
     const int takes_before = sink.takes;
     ex->tick(now, world.grid);
+    if (goal_text[0] == '\0') ex->home_goal_text(goal_text, sizeof goal_text);
     if (sink.takes > takes_before && holder.empty()) {
       holder = cfg.controller_id;
       send_cs();
@@ -469,6 +483,41 @@ void home_never_found_test() {
         static_cast<double>(r.ex->stats().home_search_pivots), 2 * r.cfg.home_search_pivots);
   check(std::fabs(r.ex->home_park_error_m() - r.pose_sd) < 0.01, "never: the error is the filter's own sd", r.ex->home_park_error_m(), r.pose_sd);
   check(r.ex->stats().home_not_seen == 1, "never: counted");
+}
+
+// A range sensor, the marker 0.3 m from the wall the map knows: the reading of the wall on the final leg's blind metres is explained, the rover parks on it.
+void home_wall_sonar_test() {
+  Run r;
+  home_cfg(&r);
+  r.sonar = true;
+  r.cfg.camera_range = false;  // (the camera's close approach and a range sensor are one or the other)
+  r.mk_x = r.cfg.home_x = 2.7;
+  r.mk_y = r.cfg.home_y = 1.5;
+  r.start();
+  r.run(600);
+  report("home, wall behind the marker, range sensor", r);
+  check(r.ex->ended() && r.ex->home_parked() && r.ex->home_seen(), "wall: parked, seen");
+  check(r.dist_to(2.7, 1.5) <= 0.15, "wall: on the marker", r.dist_to(2.7, 1.5), 0.15);
+  std::printf("  the status text while it approached: \"%s\"\n", r.goal_text);
+  check(std::strstr(r.goal_text, "to a spot 0.") != nullptr && std::strstr(r.goal_text, " of home") != nullptr, "the status says where it is heading", 0, 0);
+  check(!r.plant.touched, "wall: no contact");
+}
+
+// The same, a pole the map does not know right behind the marker (a dog on it): the reading is not explained and the final leg stops short of it.
+void home_unexplained_sonar_test() {
+  Run r;
+  home_cfg(&r);
+  r.sonar = true;
+  r.cfg.camera_range = false;
+  r.mk_x = r.cfg.home_x = 2.0;
+  r.mk_y = r.cfg.home_y = 1.5;
+  r.plant.poles.push_back(Seg{2.15, 1.2, 2.15, 1.8});
+  r.start();
+  r.run(600);
+  report("home, an unknown thing behind the marker, range sensor", r);
+  check(!r.plant.touched, "unexplained: no contact");
+  check(r.ex->stats().range_stops >= 1 || r.dist_to(2.0, 1.5) > 0.15, "unexplained: the reading stopped the final leg", static_cast<double>(r.ex->stats().range_stops), 1);
+  check(r.plant.min_pole_gap > 0.0, "unexplained: kept clear of the pole", r.plant.min_pole_gap, 0.0);
 }
 
 void home_staging_test() {
@@ -649,6 +698,8 @@ int main() {
   home_glimpse_test();
   home_never_found_test();
   home_staging_test();
+  home_wall_sonar_test();
+  home_unexplained_sonar_test();
   home_real_map_test();
   home_no_way_test();
   home_foot_test();
