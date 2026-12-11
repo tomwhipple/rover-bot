@@ -368,6 +368,25 @@ void test_origin() {
   check(n1 <= kMaxPoseBytes, "it fits the buffer");
 }
 
+// The tilt watch's flag (tilt_watch.hpp): a TILTED body is a flag of the pose, the state stays TRACKING (the pose is fine), and a pose with every flag fits.
+void test_tilted_flag() {
+  Case k = cases()[1];
+  unsigned char plain[kMaxPoseBytes], tilted[kMaxPoseBytes], all[kMaxPoseBytes];
+  k.odom.flags = 0;
+  const std::size_t n0 = encode_pose(k.odom, k.stamp, plain, sizeof plain);
+  k.odom.flags = kFlagTilted;
+  const std::size_t n1 = encode_pose(k.odom, k.stamp, tilted, sizeof tilted);
+  const std::string s0(reinterpret_cast<const char*>(plain), n0), s1(reinterpret_cast<const char*>(tilted), n1);
+  check(s1.find("TILTED") != std::string::npos && s0.find("TILTED") == std::string::npos, "TILTED is in the flags only when the body is");
+  check(pose_state_of(kFlagTilted) == pose_wire::kStateTracking, "a tilted body alone leaves the state TRACKING");
+  check(pose_state_of(kFlagTilted | kFlagStuck) == pose_wire::kStateStuck, "and does not hide STUCK");
+  k.odom.flags = kFlagStuck | kFlagSlip | kFlagVisionLost | kFlagLost | kFlagUncertain | kFlagTilted;
+  k.stamp.unverified = true;
+  k.stamp.corrected = true;
+  const std::size_t n2 = encode_pose(k.odom, k.stamp, all, sizeof all);
+  check(n2 > 0 && n2 <= kMaxPoseBytes, "with every flag it still fits", static_cast<double>(n2), static_cast<double>(kMaxPoseBytes));
+}
+
 // Time per encode, for the record (the Pi's number is measured by roverslam itself on the Pi).
 void time_encode() {
   const Case c = cases()[1];
@@ -399,6 +418,7 @@ int main(int argc, char** argv) {
   test_long_submessage();
   test_publisher();
   test_origin();
+  test_tilted_flag();
   time_encode();
   if (failures != 0) {
     std::fprintf(stderr, "test_pose_encode: %d failure(s)\n", failures);

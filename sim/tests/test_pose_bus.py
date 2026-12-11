@@ -190,7 +190,7 @@ def check_message_basics(run):
         assert len(m.covariance) == 9 and m.covariance[0] > 0 and m.covariance[4] > 0 and m.covariance[8] > 0
         assert m.map_pose == m.odom_pose
         assert set(m.surface_gains) == {"gain_left", "gain_right", "deadband_v"}
-        assert all(f in ("STUCK", "SLIP", "VISION_LOST", "LOST", "UNCERTAIN") for f in m.flags)
+        assert all(f in ("STUCK", "SLIP", "VISION_LOST", "LOST", "UNCERTAIN") for f in m.flags if f != "TILTED")
         assert set(m.sources) <= {"wheels", "camera", "imu", "sonar"}
     # a frame's time is the truth's frame time on the other clock: the two clocks agree to within a millisecond
     assert max(abs(e) for e in run.stamp_err_ns) < 2e6, "stamp_ns does not land on the truth's frame time"

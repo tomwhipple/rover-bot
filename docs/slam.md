@@ -431,6 +431,27 @@ rover's own, the wait's sum, mean and longest) and `tools/run_report.py` puts th
 frontier, within `slam_gain_range_mm` = 750, the camera's certifying range). Details, the twin comparison and what it does and does not show are in
 `docs/2026-12-09-explore-director-rover.md`.
 
+### The tilt backstop and the push stop (rover-bot#123, [2026-12-11-tilt-stop.md](2026-12-11-tilt-stop.md))
+
+What the camera cannot see (a low edge a wheel climbs, a thin leg the body is levered up on) leaves the body tilted, and the IMU has it. `TiltWatch`
+(`tilt_watch.hpp`, header only, in the Core) takes the accelerometer, the game rotation vector and the gyro, each against its own level reference, and trips
+when both leave level by 6 degrees in the same direction for 0.2 s (a time, whatever the IMU rate). The reference is taken at rest, follows a floor that
+really slopes slowly (1 s while the gyro is quiet, 30 s always) and is re-taken when a forward drive begins; it is frozen while tilted. The pose carries
+the flag `TILTED` (no schema number: pose flags are strings) while it holds, and `roverslam` logs each trip whoever is driving.
+
+`slam_tilt_stop = off | watch | stop` (`pi/rover.conf`; the rover's default is `stop`):
+
+- `stop`: in an exploring or go-home turn or drive a trip stops the rover at once and is handled like a STUCK: back off, mark the cell ahead as found by
+  contact (the no-go capsule and the map's stuck layer), sweep, plan. It is counted in `run.txt` as `tilt_stops` (apart from `stucks`; both count toward
+  `max_stucks`), and logged as `explore: tilted: the body left level by N deg ...: climbing onto or levered by something`. If the body is still tilted when
+  the back-off ends it waits 1 s, backs off once more, harder (level 0.65 for 1.5 s: `tilt_retries`), and then ends the run ("still tilted after backing off
+  twice ... a person is needed").
+- `watch`: trips are counted (`tilt_trips`) and logged and the flag is on the pose; nothing is done. A person driving always gets this, whatever the setting.
+- `off`: the watch does not run.
+
+The same handling applies to the push stop (`stall_stops`): a leg commanded forward at level 0.60 or more that has made no 2 cm of new ground for 0.8 s.
+It is active in `watch` too, as a log line only. `slam-tilt DIR...` runs the Core's IMU path over recordings and prints every trip.
+
 ### Going home (rover-bot#149, [2026-12-10-go-home.md](2026-12-10-go-home.md))
 
 `MAP_COMMAND_GO_HOME` (robo-control#131) starts the explorer in its go-to mode: plan with the grid planner over cells known free to a map pose, drive

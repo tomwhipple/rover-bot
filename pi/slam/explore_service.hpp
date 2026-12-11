@@ -807,6 +807,10 @@ class ExploreService : private ExploreSink {
       re.range_stops_camera = es.range_stops_camera;
       re.camera_blind_legs = es.camera_blind_legs;
       re.camera_nofloor_stops = es.camera_nofloor_stops;
+      re.tilt_trips = es.tilt_trips;
+      re.tilt_stops = es.tilt_stops;
+      re.tilt_retries = es.tilt_retries;
+      re.stall_stops = es.stall_stops;
       re.range_sensor = range_sensor_;
       re.plans = es.plans;
       re.director = status_.director == kDirectorExternal ? "external" : "onboard";

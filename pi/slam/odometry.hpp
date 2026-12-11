@@ -100,7 +100,8 @@ constexpr int kOdomN = 9;  // the state's size: OdometryFilter::OdomIndex names 
 // Flags in OdomOut::flags, and the events (the same bits, `begin` and `end` of each) in OdomOut::events.
 // kFlagUncertain: the position's or the heading's sd has passed the soft limit (the dead reckoning has drifted as far as it is allowed to without
 // a witness, and the map is being drawn a little smeared: the beams are widened by that sd); kFlagLost: the hard limit (nothing drawn, no run starts).
-enum OdomFlag : std::uint32_t { kFlagStuck = 1, kFlagSlip = 2, kFlagVisionLost = 4, kFlagLost = 8, kFlagUncertain = 16 };
+// kFlagTilted: the body has left level (tilt_watch.hpp): set on the results by the core, never by the filter, and no event of its own.
+enum OdomFlag : std::uint32_t { kFlagStuck = 1, kFlagSlip = 2, kFlagVisionLost = 4, kFlagLost = 8, kFlagUncertain = 16, kFlagTilted = 32 };
 enum OdomEvent : std::uint32_t {
   kEventStuckBegin = 1,
   kEventStuckEnd = 2,

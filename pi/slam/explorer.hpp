@@ -148,6 +148,10 @@ struct ExplorePose {
   std::uint32_t flags = 0;
   bool gyro_valid = true;  // this frame's interval had gyro data (false: the hub was away; the filter turned on the camera and the motors)
   double sd_m = 0;         // the filter's own position sd at this frame (the larger of x and y): what going home says of a park by the estimate alone
+  // The tilt watch (tilt_watch.hpp): `flags` carries kFlagTilted while the body is over the limit; `tilt_trips` counts the times it was set (a new one
+  // is a new event, whatever the flag does after), and the trip's numbers are those of the last one.
+  std::uint64_t tilt_trips = 0;
+  double tilt_deg = 0, tilt_pitch_down_deg = 0, tilt_roll_right_deg = 0;
 };
 
 inline ExplorePose explore_pose_from(const FrameResult& r) {
@@ -165,6 +169,10 @@ inline ExplorePose explore_pose_from(const FrameResult& r) {
   p.flags = r.odom.flags;
   p.gyro_valid = r.gyro_valid || r.prev_t_ns == 0;  // the first frame has no interval: not an absence
   p.sd_m = std::sqrt(std::max(std::max(r.odom.pose_cov[0], r.odom.pose_cov[4]), 0.0));
+  p.tilt_trips = r.tilt.trips;
+  p.tilt_deg = r.tilt.trip_deg;
+  p.tilt_pitch_down_deg = r.tilt.trip_pitch_down_deg;
+  p.tilt_roll_right_deg = r.tilt.trip_roll_right_deg;
   return p;
 }
 
@@ -448,6 +456,25 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   int move_frames = 2;           // pose frames in a row (about 0.13 s at 15 a second): one noisy frame neither starts nor stops a count
   double stuck_backstop_s = 4.0; // the filter's STUCK this long ends a leg whatever the level (it cannot be at the cap and unseen forever)
 
+  // THE TILT BACKSTOP AND THE PUSH STOP (rover-bot#123, docs/2026-12-11-tilt-stop.md; slam_tilt_stop = off | watch | stop). What the camera cannot see
+  // (a low edge a wheel climbs, a thin leg the body levers up on) leaves the body tilted (tilt_watch.hpp: over 6 degrees for 0.2 s, by the accelerometer
+  // and the game rotation vector both). In `kStop` a trip in a turn or a drive stops it at once and is handled like a STUCK: back off, mark the cell
+  // ahead as found by contact (the no-go capsule and the map's stuck layer), sweep, plan; it is counted as tilt_stops and named in the log. If the body is
+  // still tilted when the back-off ends it waits tilt_settle_s for the unit to clear, backs off once more, harder (tilt_retries times at
+  // tilt_retry_level for tilt_retry_s), and then ends the run ("tilted: not recovering": a person is needed). The PUSH STOP is the same handling for a
+  // leg that is commanded forward at a level of stall_level or more and has not made stall_mark_m of new ground for stall_wait_s (over the whole of the
+  // 2026-12-09 to 12-11 recordings the highest level at which a leg broke away was 0.55 and no start went 0.8 s without 2 cm over 0.60 but a real stall).
+  // `kWatch`: the trips are counted and logged, nothing is done. `kOff`: not even that.
+  enum class TiltMode : std::uint8_t { kOff, kWatch, kStop };
+  TiltMode tilt_mode = TiltMode::kOff;  // off here: a run's settings turn it on (main.cpp: slam_tilt_stop; the twin and the tests' own)
+  double tilt_settle_s = 1.0;
+  int tilt_retries = 1;
+  double tilt_retry_level = 0.65;
+  double tilt_retry_s = 1.5;
+  double stall_level = 0.60;
+  double stall_wait_s = 0.8;
+  double stall_mark_m = 0.02;
+
   PlanParams plan;
 };
 
@@ -482,6 +509,10 @@ struct ExploreStats {
   std::uint64_t uncertified_ends = 0;  // runs that ended with open floor the camera could not certify (not "explored")
   std::uint64_t camera_stops_not_aborted = 0;  // camera stops that did not count toward "no leg could be driven"
   std::uint64_t camera_nofloor_stops = 0;  // stops for frames with no floor in them (camera.nofloor_frames in a row): "blocked ahead"
+  std::uint64_t tilt_trips = 0;      // times the tilt watch tripped while the explorer ran (whatever it was doing, and in watch mode)
+  std::uint64_t tilt_stops = 0;      // legs and pivots ended by a trip (ExploreConfig::tilt_mode = kStop): handled like a STUCK, counted apart
+  std::uint64_t tilt_retries = 0;    // second, harder back-offs after the first left the body tilted
+  std::uint64_t stall_stops = 0;     // legs ended by the push stop: commanded at stall_level or more and no new ground for stall_wait_s
   std::uint64_t camera_start_stops = 0;  // camera stops with under start_stop_m travelled: no back-off, a quick station (ExploreConfig::fast_start_stops)
   std::uint64_t quick_stations = 0;      // ... the stations they made (settle, post, plan: the head did not sweep)
   std::uint64_t object_giveups = 0;      // frontiers given up because the camera had stopped legs at the same object before (ExploreConfig::object_giveup)
@@ -588,6 +619,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (!(p.valid && std::fabs(p.v) < cfg_.move_v_mps)) still_t_ = 0;
     else if (still_t_ == 0) still_t_ = now;
     track_gyro(p);
+    if (!tilt_init_) {  // trips before this run began are not this run's
+      tilt_init_ = true;
+      tilt_seen_ = p.tilt_trips;
+    }
     pose_ = p;
     pose_rx_ = now;
     have_pose_ = true;
@@ -1114,6 +1149,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       begin_station(now, true);
       return;
     }
+    tilt_check(now);  // the IMU says the body has left level (tilt_watch.hpp): in a turn or a drive it is a contact, handled like a STUCK
 
     switch (phase_) {
       case Phase::kSettle: settle(now); break;
@@ -2419,19 +2455,52 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
          (along - probe_along0_) * 100.0, static_cast<double>(cleared));
   }
 
-  void give_up_here(std::int64_t now, double heading, bool pivot) {
+  // `tilt`: the stop is the tilt watch's or the push stop's (counted by the caller, in tilt_stops or stall_stops, and in the run's cap on stucks with the STUCK ones).
+  void give_up_here(std::int64_t now, double heading, bool pivot, bool contact = false) {
     if (probe_active_) probe_ended(false, 0);
     hold_until_ = 0;
     range_backoff_ = false;
     look_station_ = false;
-    ++stats_.stucks;
+    if (!contact) ++stats_.stucks;
     count_stop();
     mark_stuck(heading);
     sink_->stuck_mark(pose_.x, pose_.y, heading, pivot);
-    if (stats_.stucks > static_cast<std::uint64_t>(cfg_.max_stucks)) return begin_finish(now, "stuck too often");
+    if (stats_.stucks + stats_.tilt_stops + stats_.stall_stops > static_cast<std::uint64_t>(cfg_.max_stucks)) return begin_finish(now, "stuck too often");
     phase_ = Phase::kBackoff;
     t_phase_ = now;
+    bo_level_ = bo_len_s_ = 0;  // (0: the configured back-off)
+    tilt_tries_ = 0;
+    tilt_wait_t_ = 0;
     set_cmd(0, 0, 0);
+  }
+
+  // The tilt watch's trip, seen on a pose (active_tick). Counted and logged whatever the explorer is doing; in kStop mode a turn or a drive is stopped and
+  // handled as a contact (give_up_here): back off, mark the cell ahead, sweep, plan again.
+  void tilt_check(std::int64_t now) {
+    if (cfg_.tilt_mode == ExploreConfig::TiltMode::kOff || !have_pose_) return;
+    if (pose_.tilt_trips <= tilt_seen_) return;
+    tilt_seen_ = pose_.tilt_trips;
+    ++stats_.tilt_trips;
+    const bool acting = cfg_.tilt_mode == ExploreConfig::TiltMode::kStop && (phase_ == Phase::kDrive || phase_ == Phase::kTurn);
+    char b[320];
+    std::snprintf(b, sizeof b,
+                  "explore: tilted: the body left level by %.1f deg (pitch %+.1f nose down, roll %+.1f right side down): climbing onto or levered by something%s",
+                  pose_.tilt_deg, pose_.tilt_pitch_down_deg, pose_.tilt_roll_right_deg,
+                  acting ? ": stopping, backing off and marking the way ahead (tilt stop %.0f)" : (cfg_.tilt_mode == ExploreConfig::TiltMode::kWatch ? " (watch only: no action)" : " (not driving: noted)"));
+    if (acting) {
+      char c[360];
+      // cppcheck-suppress wrongPrintfScanfArgNum
+      std::snprintf(c, sizeof c, b, static_cast<double>(stats_.tilt_stops + 1));  // NOLINT(clang-diagnostic-format-nonliteral)
+      sink_->log(c);
+    } else {
+      sink_->log(b);
+    }
+    if (!acting) return;
+    ++stats_.tilt_stops;
+    stop_by_ = "tilt";
+    const bool pivot = phase_ == Phase::kTurn;
+    give_up_here(now, pose_.heading, pivot, true);
+    tilt_pending_ = phase_ == Phase::kBackoff;  // (not when the run ended on the cap)
   }
 
   void turned(std::int64_t now) {
@@ -2450,6 +2519,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     phase_ = Phase::kDrive;
     t_phase_ = now;
     drive_t0_ = now;
+    stall_mark_t_ = 0;
+    stall_noted_ = false;
     fast_t_ = 0;
     fast_run_ = 0;
     still_t_ = 0;
@@ -2608,6 +2679,34 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
     // Arrived.
     if (remaining <= 0.03) return leg_done(now);
+
+    // The push stop: the leg is commanded at stall_level or more (the breakaway ladder has raised it that far) and has made no stall_mark_m of new
+    // ground for stall_wait_s. On these floors a start has broken away by 0.55 at the highest; what is still not moving at 0.60 is against something,
+    // and the ladder's next steps (to 0.80) are what drove the rover up and over on 2026-12-11. A contact like a hit or a tilt stop.
+    if (cfg_.tilt_mode != ExploreConfig::TiltMode::kOff && !probe_active_) {
+      if (stall_mark_t_ == 0 || !(cmd_lin_ > 0) || std::hypot(pose_.x - stall_mark_x_, pose_.y - stall_mark_y_) >= cfg_.stall_mark_m) {
+        stall_mark_x_ = pose_.x;
+        stall_mark_y_ = pose_.y;
+        stall_mark_t_ = now;
+      } else if (out_lin_ >= cfg_.stall_level && since(now, stall_mark_t_) >= cfg_.stall_wait_s) {
+        if (cfg_.tilt_mode == ExploreConfig::TiltMode::kStop) {
+          ++stats_.stall_stops;
+          stop_by_ = "stall";
+          char b[260];
+          std::snprintf(b, sizeof b,
+                        "explore: pushing: commanded at level %.2f and no %.0f cm of new ground for %.1f s: against something the camera did not see: stopping, backing off and "
+                        "marking the way ahead (push stop %.0f)",
+                        out_lin_, cfg_.stall_mark_m * 100.0, since(now, stall_mark_t_), static_cast<double>(stats_.stall_stops));
+          sink_->log(b);
+          stall_mark_t_ = 0;
+          return give_up_here(now, pose_.heading, false, true);
+        }
+        if (!stall_noted_) {
+          stall_noted_ = true;
+          note("explore: pushing: commanded at level %.2f and no new ground for %.1f s (watch only: no action)", out_lin_, since(now, stall_mark_t_));
+        }
+      }
+    }
 
     // Hit something the sonar did not see: it was moving, and the wheels are driven and it is not.
     if (cfg_.hit_still_s > 0 && fast_t_ != 0 && still_t_ != 0 && still_t_ - fast_t_ <= static_cast<std::int64_t>(cfg_.hit_recent_s * 1e9) &&
@@ -3157,9 +3256,51 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     const double herr = wrap(bo_hdg_ - pose_.heading);
     const double omega = clampd(cfg_.kp_heading * herr - cfg_.kd_heading * pose_.w, -cfg_.max_turn_rate, cfg_.max_turn_rate);
-    set_cmd(-cfg_.backoff_level, rate_level(omega) + trim_ * (-cfg_.backoff_level), 0);
-    if (since(now, t_phase_) >= cfg_.backoff_s) {
+    // The level of the back-off: backoff_level, or the harder one of a second try after a tilt (bo_level_, bo_len_s_, set by give_up_here / tilt_retry).
+    if (tilt_wait_t_ != 0) {  // the first back-off of a tilt stop is over: the body is given tilt_settle_s to come back to level (the unit clears after 0.5 s under 3 degrees)
       set_cmd(0, 0, 0);
+      if (!(pose_.flags & kFlagTilted)) {
+        note("explore: tilted: back near level after the back-off (%.0f)", static_cast<double>(tilt_tries_));
+        tilt_wait_t_ = 0;
+        tilt_pending_ = false;
+      } else if (since(now, tilt_wait_t_) >= cfg_.tilt_settle_s) {
+        tilt_wait_t_ = 0;
+        if (tilt_tries_ < cfg_.tilt_retries) {
+          ++tilt_tries_;
+          ++stats_.tilt_retries;
+          bo_level_ = cfg_.tilt_retry_level;
+          bo_len_s_ = cfg_.tilt_retry_s;
+          t_phase_ = now;
+          bo_t_ = 0;
+          note("explore: tilted: still tilted after the back-off: backing off once more, harder (level %.2f)", bo_level_);
+        } else {
+          tilt_pending_ = false;
+          return begin_finish(now, "tilted: the body is still tilted after backing off twice: it is on something it cannot leave, a person is needed");
+        }
+      }
+      if (tilt_wait_t_ != 0) return;
+      if (!tilt_pending_) return after_backoff(now);
+    }
+    const double level = bo_level_ > 0 ? bo_level_ : cfg_.backoff_level;
+    set_cmd(-level, rate_level(omega) + trim_ * (-level), 0);
+    if (since(now, t_phase_) >= (bo_len_s_ > 0 ? bo_len_s_ : cfg_.backoff_s)) {
+      set_cmd(0, 0, 0);
+      if (tilt_pending_ && (pose_.flags & kFlagTilted)) {  // (a retry that is over: wait again for the unit to clear)
+        tilt_wait_t_ = now;
+        return;
+      }
+      tilt_pending_ = false;
+      return after_backoff(now);
+    }
+  }
+
+  // The back-off is over (and, after a tilt, the body is back near level): the old tail of backoff().
+  void after_backoff(std::int64_t now) {
+    bo_level_ = bo_len_s_ = 0;
+    tilt_tries_ = 0;
+    tilt_wait_t_ = 0;
+    tilt_pending_ = false;
+    {
       if (backing_from_lost_) {  // not a leg that failed: look again from here
         backing_from_lost_ = false;
         return begin_station(now, true);
@@ -3274,6 +3415,16 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool have_station_ = false;
   // The last stop's reading (the trace and the log: docs/2026-12-09-camera-stops-real.md): which sensor, what it said, the stop distance in force.
   const char* stop_by_ = "";
+  // the tilt backstop and the push stop
+  std::uint64_t tilt_seen_ = 0;       // the watch's trips already dealt with
+  bool tilt_init_ = false;
+  bool tilt_pending_ = false;         // a tilt stop's back-off is in progress and the body may still be tilted
+  int tilt_tries_ = 0;                // the harder back-offs made after this stop
+  std::int64_t tilt_wait_t_ = 0;      // when the first back-off ended with the body still tilted (0: not waiting)
+  double bo_level_ = 0, bo_len_s_ = 0;  // this back-off's own level and length (0: the configured)
+  double stall_mark_x_ = 0, stall_mark_y_ = 0;  // the push stop: where the rover was when it last made stall_mark_m of new ground
+  std::int64_t stall_mark_t_ = 0;               // ... and when (0: the leg has not begun)
+  bool stall_noted_ = false;
   double stop_cam_m_ = 0, stop_bearing_deg_ = 0, stop_need_m_ = 0, stop_along_m_ = 0, stop_v_ = 0;
   std::int64_t stop_frame_ns_ = 0;
   int stop_frames_ = 0;

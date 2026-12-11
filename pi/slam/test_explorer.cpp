@@ -272,6 +272,7 @@ struct Run {
   bool pose_on = true, state_on = true;
   std::uint32_t force_flags = 0;
   bool gyro_ok = true;        // the pose frames say the gyro is there
+  std::uint64_t tilt_trips = 0;  // what the tilt watch says (tilt_watch.hpp): the trips so far; force_flags carries kFlagTilted while it holds
   bool holder_free = true;
   std::string holder = "";
   bool granted = false;
@@ -312,6 +313,9 @@ struct Run {
       p.deadband = plant.deadband;
       p.flags = plant.flags | force_flags;
       p.gyro_valid = gyro_ok;
+      p.tilt_trips = tilt_trips;
+      p.tilt_deg = tilt_trips != 0 ? 14.0 : 0.0;
+      p.tilt_roll_right_deg = p.tilt_deg;
       ex->on_pose(now, p);
     }
     if (state_on && tick_no % 20 == 0) {  // every 100 ms
@@ -1338,8 +1342,118 @@ void director_test() {
   }
 }
 
+// ---- the tilt backstop and the push stop (rover-bot#123, docs/2026-12-11-tilt-stop.md) ----
+
+// Runs on from where the clock is (Run::run counts its ticks from 0, which skips the State feed after an odd number of ticks).
+void run_on(Run& r, double seconds) {
+  const int count = static_cast<int>(seconds * 1e9 / kTick);
+  int n = static_cast<int>(r.now / kTick);
+  for (int i = 0; i < count && !r.ex->ended(); ++i) r.tick(n++);
+}
+
+// Runs until the explorer is driving a leg at speed; true when it got there.
+bool run_to_drive(Run& r, double max_s) {
+  const std::int64_t end = r.now + static_cast<std::int64_t>(max_s * 1e9);
+  int n = 0;
+  while (!r.ex->ended() && r.now < end) {
+    r.tick(n++);
+    if (r.ex->phase() == Explorer::Phase::kDrive && r.plant.last_v > 0.05 && r.plant.path > 0.3) return true;
+  }
+  return false;
+}
+
+void tilt_stop_test() {
+  {  // a trip in a drive: stopped at once, backed off, marked, counted apart from STUCK, named in the log; a body that comes back is not retried
+    Run r;
+    r.cfg.max_run_s = 200;
+    r.cfg.tilt_mode = ExploreConfig::TiltMode::kStop;
+    r.start();
+    check(run_to_drive(r, 120), "tilt: the rover drove a leg");
+    const std::uint64_t marks0 = static_cast<std::uint64_t>(r.sink.stuck_marks);
+    r.tilt_trips = 1;
+    r.force_flags |= kFlagTilted;
+    int n = 100000;
+    const std::int64_t t0 = r.now;
+    std::int64_t stopped_at = 0, backed_at = 0;
+    while (r.now < t0 + static_cast<std::int64_t>(3e9)) {
+      r.tick(n++);
+      if (stopped_at == 0 && r.sink.lin <= 0) stopped_at = r.now;
+      if (backed_at == 0 && r.sink.lin < 0) backed_at = r.now;
+      if (r.ex->phase() == Explorer::Phase::kBackoff && r.now > t0 + static_cast<std::int64_t>(0.5e9)) r.force_flags &= ~kFlagTilted;  // it comes back
+    }
+    check(stopped_at != 0 && stopped_at - t0 <= 150000000, "tilt: the drive stopped within 0.15 s of the pose that said so", static_cast<double>(stopped_at - t0) / 1e6, 150);
+    check(backed_at != 0, "tilt: and it backed off (a reverse Intent)");
+    check(r.ex->stats().tilt_stops == 1 && r.ex->stats().tilt_trips == 1, "tilt: one stop, one trip counted", static_cast<double>(r.ex->stats().tilt_stops), 1);
+    check(r.ex->stats().stucks == 0, "tilt: counted apart from STUCK", static_cast<double>(r.ex->stats().stucks), 0);
+    check(static_cast<std::uint64_t>(r.sink.stuck_marks) == marks0 + 1, "tilt: the cell ahead was marked as found by contact (the map's stuck layer)");
+    check(r.ex->nogo_count() >= 1, "tilt: and the planner has a no-go there", static_cast<double>(r.ex->nogo_count()), 1);
+    check(r.sink.logged("tilted: the body left level by") && r.sink.logged("climbing onto or levered by something") && r.sink.logged("tilt stop 1"),
+          "tilt: the log line names it");
+    check(std::strcmp(r.ex->stop_by(), "tilt") == 0, "tilt: stop_by says tilt");
+    check(r.ex->stats().tilt_retries == 0, "tilt: it came back, so no harder back-off", static_cast<double>(r.ex->stats().tilt_retries), 0);
+    run_on(r, 60);
+    check(!r.ex->ended() || std::strstr(r.ex->reason(), "tilted") == nullptr, "tilt: and the run went on");
+    check(r.ex->stats().legs >= 2, "tilt: with more legs after it");
+  }
+  {  // a body that stays tilted: one harder back-off, then the run ends and says why
+    Run r;
+    r.cfg.max_run_s = 200;
+    r.cfg.tilt_mode = ExploreConfig::TiltMode::kStop;
+    r.start();
+    check(run_to_drive(r, 120), "tilt (stuck on it): the rover drove a leg");
+    r.tilt_trips = 1;
+    r.force_flags |= kFlagTilted;
+    run_on(r, 20);
+    check(r.ex->stats().tilt_retries == 1, "tilt (stuck on it): one harder back-off", static_cast<double>(r.ex->stats().tilt_retries), 1);
+    check(r.ex->ended() && std::strstr(r.ex->reason(), "still tilted after backing off twice") != nullptr, "tilt (stuck on it): the run ends and says why");
+    check(r.sink.max_level >= 0.64, "tilt (stuck on it): the second back-off was the harder one", r.sink.max_level, 0.65);
+  }
+  {  // watch: counted and logged, nothing done
+    Run r;
+    r.cfg.max_run_s = 200;
+    r.cfg.tilt_mode = ExploreConfig::TiltMode::kWatch;
+    r.start();
+    check(run_to_drive(r, 120), "tilt (watch): the rover drove a leg");
+    r.tilt_trips = 1;
+    r.force_flags |= kFlagTilted;
+    run_on(r, 1.0);
+    check(r.ex->stats().tilt_trips == 1 && r.ex->stats().tilt_stops == 0 && r.sink.stuck_marks == 0, "tilt (watch): counted, not acted on");
+    check(r.sink.logged("watch only"), "tilt (watch): and said so");
+    check(r.plant.last_v > 0.0 || r.ex->phase() == Explorer::Phase::kDrive, "tilt (watch): the leg went on");
+  }
+  {  // off: not even counted; a trip that was there before the run is not the run's
+    Run r;
+    r.cfg.max_run_s = 60;
+    r.tilt_trips = 5;  // from earlier
+    r.cfg.tilt_mode = ExploreConfig::TiltMode::kStop;
+    r.start();
+    r.run(60);
+    check(r.ex->stats().tilt_trips == 0 && r.ex->stats().tilt_stops == 0, "tilt: trips from before the run are not counted");
+  }
+  {  // the push stop: a carpet that does not let go until level 0.67 (stall_fwd): the ladder is stopped at 0.60 and 0.8 s of no ground
+    Run r;
+    r.cfg.max_run_s = 120;
+    r.cfg.tilt_mode = ExploreConfig::TiltMode::kStop;
+    r.plant.stall_fwd = 100;  // PWM: the level 0.67 of 150
+    r.start();
+    r.run(120);
+    check(r.ex->stats().stall_stops >= 1, "push stop: a leg that did not move at 0.60 was stopped", static_cast<double>(r.ex->stats().stall_stops), 1);
+    check(r.sink.logged("pushing: commanded at level") && r.sink.logged("push stop 1"), "push stop: the log line names it");
+    check(r.sink.max_level < 0.70, "push stop: the level never went on up the ladder", r.sink.max_level, 0.70);
+  }
+  {  // the same carpet with the stop off: the ladder goes on to 0.67 and the rover moves
+    Run r;
+    r.cfg.max_run_s = 60;
+    r.plant.stall_fwd = 100;
+    r.start();
+    r.run(60);
+    check(r.ex->stats().stall_stops == 0 && r.sink.max_level > 0.62, "push stop off: the ladder went on past the stall level", r.sink.max_level, 0.62);
+  }
+}
+
 int main() {
   protocol_tests();
+  tilt_stop_test();
   director_test();
   explore_room("a room, no mismatch", 0.0, 0, 0, true);
   explore_room("a room, 8 % mismatch and a curve right", 0.08, 0, 0, true);
