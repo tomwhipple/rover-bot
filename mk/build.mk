@@ -5,7 +5,7 @@
 generated: robo-control pi _roverd_units ## everything the tests build from: the firmware core library, roverd, pi/rover and pi/rovercam
 
 # The contract with the robo-control repo (its docs/interfaces.md section 3): what its console needs.
-robo-control: rover-core-lib roverd ## what the robo-control console needs: the twin's firmware library and roverd
+robo-control: rover-core-lib roverd roverslam ## what the robo-control console needs: the twin's firmware library, roverd and roverslam (the simulated rover's mapper: robo/robot.json launch.sim)
 
 ifeq ($(ON_LINUX),)
 pi:

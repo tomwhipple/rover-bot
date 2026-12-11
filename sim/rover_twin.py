@@ -405,7 +405,10 @@ def set_mast_camera(model, height_m, tilt_up_deg):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--pty-link", help="symlink to create/replace, pointing at the pty slave")
-    ap.add_argument("--http-port", type=int, default=0, help="MJPEG port on 127.0.0.1 (0 = free port)")
+    ap.add_argument("--http-port", type=int, default=0, help="MJPEG port (0 = free port)")
+    ap.add_argument("--http-host", default="127.0.0.1", metavar="ADDR",
+                    help="the address the MJPEG server listens on (default 127.0.0.1; 0.0.0.0 for a console on another machine, "
+                         "which the lab simulator service's simulators are, robo-control#153)")
     ap.add_argument("--pack-mv", type=int, default=11800)
     ap.add_argument("--rail-mv", type=int, default=5000,
                     help="the board's 5 V rail, as the firmware measures it and reports in T's last field (mV; "
@@ -660,7 +663,7 @@ def main():
     renderer = None
     encoder: Encoder | None = None
     if not args.no_render:
-        server = Server(("127.0.0.1", args.http_port), make_handler(streams, stop))
+        server = Server((args.http_host, args.http_port), make_handler(streams, stop))
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
         renderer = mujoco.Renderer(model, render_h, render_w)
