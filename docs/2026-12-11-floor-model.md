@@ -103,6 +103,22 @@ Cost on the host (20261210-004214, per frame taken, mean): the follower alone 25
 - "Model does not describe the floor" triggers (3 sharp head-centred frames in a row): 340 to 324; frames refused 8918 to 8307 of 47386 (7 % fewer). Biggest changes: 20261210-184015 from 2 to 0 triggers, 20261210-212102 from 20 to 16.
 - The bins frame of 2026-12-09 (20261210-004214, 466.6 to 470.4 s) still reads "model does not describe the floor", identically under v1 and v2.
 
+## What the extra foot acceptance of v2 is worth
+
+Since about 20 % of the foot labels are doubtful, I looked at every foot or no-floor patch that v2 accepts as floor and v1 refuses (model as held): 11 patches, in `build/sheets/diff_g24.png` (the file name is from an earlier candidate; the sheet is v2). Result by eye: 0 clear feet. 9 are plain carpet (a patch in front of a table leg, a desk, a cable run), and 2 are carpet right at the base of a backpack, where a cautious reader might still call it a foot. So most of v2's "2.6 against 0.9" is label noise, and the true added false acceptance is between 0 and 2 patches of 740, about 0.3 % at most. This was a look at 11 pictures by one reader, not a measurement; the declared-model difference (about 12 patches) was not sheeted separately.
+
+## What the set lacks for the sun case (to collect on purpose)
+
+Next floor session, recorded, by hand drive (`started_by "hand drive (no run)"`), slow, camera level as always:
+
+1. One slow hand drive through the bedroom doorway into the sun stripes and back, twice: once in the morning sun, once with the sun off the floor (shade). Gives driven-over sunlit bedroom carpet and the same carpet in shade.
+2. A drive across a single sun stripe in the lab or hallway, from shade into sun and out, at creep speed. Gives the brightness ratio at the edge, and the shadow edge that has no height (needed for candidate c).
+3. The hallway, end to end and into the lab, past the first 1.5 m that the set has (driven-over hallway beyond the doorway; both directions).
+4. One drive past a laundry pile and a door panel in sun, stopping at each (they are labelled by the stop), so the not-floor class has sunlit negatives (it has 19, all from one run).
+5. The same carpet under automatic white balance swings: a drive that passes a window and a dark corner.
+
+Without 1 and 2 there is no driven-over sunlit floor and no bedroom carpet, so the 80 % bar for the sun case cannot be judged on the bedroom.
+
 ## The default
 
 v1. The bar was "not-floor false acceptance no worse than today's". v2 is slightly worse on the foot class (0.9 to 2.6 % declared, 0.0 to 1.5 % after learning; part of that is label noise, but we cannot say how much), and it costs 4 right stops in replay for 2 gained. It helps what it was built for: wb-shifted floor 61 to 93 %, and the new carpet reads unknown instead of an obstacle. But that gain only matters once something reads the soft flag (the seam probe), and the sunlit bedroom is not fixed. Turn v2 on (`slam_floor_model = v2`) when the seam probe lands and has been tried on the real rover. Nothing was run on the real rover.
