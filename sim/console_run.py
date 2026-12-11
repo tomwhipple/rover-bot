@@ -245,6 +245,23 @@ class Chain:
                 p.kill()
 
 
+def explore_when_fit(ch, lim, tries=6):
+    """A start the rover is asked for again while it answers REFUSAL_ROBOT_UNFIT. That refusal says the twin's state is not fresh enough to
+    drive on; on a machine busy with other gates the twin's stream is late for a moment, and the run to be tested has not begun. Any other answer
+    (accepted, or refused for another reason) is returned as it is, and so is the last one when the robot stays unfit: the caller's checks judge it."""
+    c = ch.client
+    pb = c.pb
+    cmd = c.control.explore(lim)
+    for _ in range(tries):
+        ch.wait(lambda: c.reply(cmd) is not None, 10, "the answer to a start")
+        ok, refusal, _text = c.reply(cmd)
+        if ok or refusal != pb.REFUSAL_ROBOT_UNFIT:
+            break
+        time.sleep(2.0)
+        cmd = c.control.explore(lim)
+    return cmd
+
+
 def limits_for(pb, start, time_limit_s=600.0, speed_cap=0.0):
     bx = explore_run.box_in_start_frame(start)
     return pb.ExploreLimits(has_box=True, box_min_x_m=bx[0], box_min_y_m=bx[1], box_max_x_m=bx[2], box_max_y_m=bx[3],
@@ -317,7 +334,7 @@ def run_short(outdir, roverd, roverslam, lib, quiet=True):
         # 2. a start: exploring, the map grows, the pose moves; then a stop request
         rev0 = c.map_revision()
         p0 = c.last_pose()
-        cmd = c.control.explore(lim)
+        cmd = explore_when_fit(ch, lim)
         ch.wait(lambda: c.reply(cmd) is not None, 10, "the answer to the start")
         res["start"] = dict(zip(("accepted", "refusal", "text"), c.reply(cmd)))
         ch.wait(lambda: c.status.explore_state == pb.EXPLORE_EXPLORING and c.holder()[1] == "roverslam-explore", 30, "exploring, holding control")
@@ -339,7 +356,7 @@ def run_short(outdir, roverd, roverslam, lib, quiet=True):
         res["released_after_stop"] = True
 
         # 3. a person's TAKE while exploring: it ends at once and does not resume
-        cmd = c.control.explore(lim)
+        cmd = explore_when_fit(ch, lim)
         ch.wait(lambda: c.reply(cmd) is not None and c.reply(cmd)[0], 10, "the second start is accepted")
         ch.driving_and_moving("the second run")
         t_take = c.take("person", True)
@@ -356,7 +373,7 @@ def run_short(outdir, roverd, roverslam, lib, quiet=True):
                               free_for_s=(c.now() - t_free) / 1e9)
 
         # 4. the console's ordinary Stop (cmd/stop): the same; and the latch refuses the next start until a person takes control
-        cmd = c.control.explore(lim)
+        cmd = explore_when_fit(ch, lim)
         ch.wait(lambda: c.reply(cmd) is not None and c.reply(cmd)[0], 10, "the third start is accepted")
         ch.driving_and_moving("the third run")
         t_press = c.stop("console")

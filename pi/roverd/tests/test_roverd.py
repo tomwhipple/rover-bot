@@ -696,6 +696,9 @@ def test_lease_expiry(rig):
     last = time.monotonic()
     ev = bus.wait_event("CONTROL_EXPIRED", since=last, timeout=5)
     assert "console" in ev.text
+    # (the event is published as the lease lapses and the stop line goes to the serial port a moment later; on a loaded machine the test
+    # looked before it arrived. Its arrival time, not the time of looking, is what the bound below is on.)
+    fake.wait_received("S", since=last, timeout=5)
     s_at = fake.received_timed("S", last)[0][0] - last
     assert 2.9 < s_at < 3.4, s_at
     cs = bus.wait("control/state", lambda m: m.holder_id == "", since=last)

@@ -105,7 +105,13 @@ gate() {
 
 run_gate() {   # leaves <gate>.log, <gate>.secs and (last) <gate>.rc
   t0=$(date +%s)
-  $MAKE_CMD "$1" > "$dir/$1.log" 2>&1
+  # The tests that run the twin and the bus in real time have deadlines in milliseconds (a state not fresh, a pose later than 450 ms):
+  # the other gates (compiles, analysis: they are throughput, not latency) run at nice 10, so that their bursts, which are parallel
+  # now (rover-bot#183), take what the twin's tests leave (a loaded machine failed them: "the robot is not fit to drive").
+  case "$1" in
+    sim-test | roverd-test | roverslam-test) $MAKE_CMD "$1" > "$dir/$1.log" 2>&1 ;;
+    *) nice -n 10 $MAKE_CMD "$1" > "$dir/$1.log" 2>&1 ;;
+  esac
   r=$?
   echo $(( $(date +%s) - t0 )) > "$dir/$1.secs"
   echo $r > "$dir/$1.rc.tmp"
