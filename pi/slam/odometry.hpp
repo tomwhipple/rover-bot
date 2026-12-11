@@ -184,7 +184,7 @@ struct OdomConfig {
   // prior (sigma). The left pivot's extra is a constant, not a state: the data have one carpet and one pack voltage.
   double deadband0 = 1.7, deadband_sigma0 = 0.2;
   double left_pivot_extra_v = 0.6;                 // added to both wheels' deadband while the wheels pivot to the left
-  double bias_sigma0 = 0.005;                       // rad/s (0.3 deg/s: a BNO085 after a restart, before it has calibrated)
+  double bias_sigma0 = 0.005;                      // rad/s (0.3 deg/s: a BNO085 after a restart, before it has calibrated)
   double v_sigma0 = 0.05, w_sigma0 = 0.1;
   double gain_min = 0.005, gain_max = 0.2, deadband_max = 2.6;
   // The gains are learned on a straight steady drive only, slowly, inside a band round the prior (the floor profile's, rover.conf
@@ -369,9 +369,16 @@ struct OdomConfig {
   // The simulated twin's values where they are not the real rover's (sim/rover.xml): its motors' deadband is 0.8 V and has no
   // left-pivot extra, and its floor fit is exact, so the head's turn comes through whole (gain 1, no forward response) with the
   // camera 0.05 m ahead of the pan axis. Selected by `slam_odom_profile = twin` and by the twin's tests.
+  // The twin's motors, from its own truth log (docs/2026-12-11-twin-drive-scale.md: speed 0.273 and 0.138 m/s at 3.97 and 2.43 V): a gain of
+  // 0.0877 m/s per V and a deadband of 0.86 V. The priors were 0.07 and 0.8 V and, with the learner on in every frame, the pivots (the
+  // wheels turn at 0.57 of a straight's speed in one, from the caster's scrub) took the gain to 0.047 in the first one and the deadband to
+  // its clamp by the fourth: the estimate's straight legs ran at 0.6 to 0.8 of the truth.
   static OdomConfig twin() {
     OdomConfig c;
-    c.deadband0 = 0.8;
+    c.gain0 = 0.0877;
+    c.gain_sigma0 = 0.02;  // the prior is the twin's own value, not a guess: with the rules on the gains learn only in a steady straight, and the
+                           // surface layer (mapper.hpp surface_max_sigma_gain 0.03) stamps only from a frame whose gains' sd is under 0.03
+    c.deadband0 = 0.86;
     c.deadband_sigma0 = 0.3;
     c.deadband_max = 1.3;
     c.left_pivot_extra_v = 0.0;
@@ -380,15 +387,32 @@ struct OdomConfig {
     c.pan_turn_gain = 1.0;
     c.pan_lever_fwd_m = 0.0;
     c.pan_lever_left_m = 0.05;
-    // The twin's floor fit is exact and its pivots are not the straights' (the gains learned in a pivot make the model's turn right
-    // where the gyro is absent): the rules that make the filter safe with the real carpet's noisy fit are the rover profile's.
-    c.gain_rules = false;
-    c.gain_turn_diff_only = false;
+    // The twin's pivots are not the straights' (the wheels turn slower in one): the gains must not learn in a pivot, nor from a turn
+    // measurement's sum (the rover profile's rules). The floor fit is exact where the floor has texture, but the twin's carpet had none
+    // and the few fits it gave read 2.3 to 3.6 times the truth.
+    c.gain_rules = true;
+    c.gain_turn_diff_only = true;
     c.gain_sigma_max = 0;
     c.fwd_min_inliers = 0;
     c.slip_min_inliers = 0;
     c.imu_rest_rms = 0.0;  // the twin's gyro has no vibration: a moving twin would read quiet
     c.stuck_imu_veto_rms = 0.0;
+    return c;
+  }
+
+  // The twin's settings as twin() was before rover-bot#46: the gain rules off, the old priors (gain 0.07, deadband 0.8 V). For the host
+  // tests' twin clips recorded WITHOUT the gyro (pi/slam/testdata/twin: imu_status=off), which test the learner where the wheels and the
+  // camera are the only source of the heading. The gain rules assume the gyro carries the heading: a pivot then teaches the motor model
+  // nothing, and a model that turns 1/0.57 too fast in a pivot (the twin's caster scrub; the model has no pivot scale) is corrected by the
+  // gyro. Without the gyro the model's turn is the heading, and only a learner that learns in a pivot gets it right (corner clips: 0.07
+  // and 2.7 degrees of end heading with it, 4.85 and 5.74 without). The live twin has the gyro and uses twin(), with the rules on.
+  static OdomConfig twin_gyroless() {
+    OdomConfig c = twin();
+    c.gain0 = 0.07;
+    c.gain_sigma0 = 0.04;
+    c.deadband0 = 0.8;
+    c.gain_rules = false;
+    c.gain_turn_diff_only = false;
     return c;
   }
 };

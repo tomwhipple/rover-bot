@@ -101,7 +101,10 @@ bool run_clip(GreyDecoder* dec, const std::string& dir, bool twin, std::vector<F
   opt.decoder = dec;
   opt.threads = 2;
   if (twin) {
-    opt.core.odom = OdomConfig::twin();
+    // These clips were recorded without the gyro (imu_status=off in each meta.txt), so the profile is the gyro-less one: the twin's settings
+    // with the gain rules off (OdomConfig::twin_gyroless). The bounds below are those of the filter as it was; the live twin, which has the gyro,
+    // runs OdomConfig::twin() with the rules on (test_odometry.cpp: a pivot does not move the gains).
+    opt.core.odom = OdomConfig::twin_gyroless();
     opt.core.twin_profile = true;  // (no head pitch, no rolling shutter in the twin's gyro and frames)
     opt.core.odom.drop_floor_on_pan = drop_floor_on_pan;
     // The sweeping clips were made with a pan servo of gain 5 (sim/rover_twin.py --pan-kp): the image shows the pan
