@@ -12,7 +12,8 @@
 //   forward_mps, turn_radps      the filter's speeds
 //   surface_gains gain_left, gain_right (m/s per volt), deadband_v
 //   state         the worst flag: LOST, else STUCK, else SLIPPING, else TRACKING
-//   flags         "STUCK", "SLIP", "VISION_LOST", "LOST"
+//   flags         "STUCK", "SLIP", "VISION_LOST", "LOST", "UNCERTAIN", "TILTED" (the IMU says the body has left level: tilt_watch.hpp; the state
+//                 stays TRACKING: the pose is fine, the body is not), "MAP_UNVERIFIED", "MAP_CORRECTED"
 //   sources       what contributed this frame: "camera" (a floor, far-field or no-motion measurement was used),
 //                 "imu" (the gyro), "sonar", "wheels" (the wheels were driven: the motor model moved the pose)
 //
@@ -132,7 +133,7 @@ inline std::size_t encode_pose(const OdomOut& o, const PoseStamp& st, unsigned c
     std::uint32_t bit;
     const char* name;
   } flag_names[] = {{kFlagStuck, "STUCK"}, {kFlagSlip, "SLIP"}, {kFlagVisionLost, "VISION_LOST"}, {kFlagLost, "LOST"},
-                {kFlagUncertain, "UNCERTAIN"}};
+                {kFlagUncertain, "UNCERTAIN"}, {kFlagTilted, "TILTED"}};
   for (const auto& f : flag_names) {
     if (o.flags & f.bit) w.string_always(kPoseFlags, f.name, std::strlen(f.name));
   }

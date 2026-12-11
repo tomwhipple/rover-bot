@@ -89,6 +89,17 @@ class ImageTracker {
 
 // The library's output for one frame: the tracker's, and what the body was doing meanwhile. Complete
 // when the data it interpolates have arrived (slam_lib.hpp, Core).
+// The tilt watch's state when the result was made (tilt_watch.hpp): the IMU's own verdict that the body has left level.
+struct TiltOut {
+  bool on = false;        // the unit is running (slam_tilt_stop is not off) and has a verdict to give (both measures fresh)
+  bool tilted = false;    // set at a trip, cleared when the body is back near level
+  std::uint64_t trips = 0;  // how many trips this run of the core has seen
+  double now_deg = 0;       // the departure from the reference now (the quaternion's), degrees
+  double peak_deg = 0;      // while tilted: the largest departure since the trip
+  std::int64_t trip_t_ns = 0;     // the last trip's time (the IMU sample's, boot clock)
+  double trip_deg = 0, trip_pitch_down_deg = 0, trip_roll_right_deg = 0;  // and what it measured then
+};
+
 struct FrameResult {  // NOLINT(clang-analyzer-optin.performance.Padding): grouped by meaning, one per frame
   std::int64_t t_ns = 0;
   std::uint64_t index = 0;
@@ -120,8 +131,9 @@ struct FrameResult {  // NOLINT(clang-analyzer-optin.performance.Padding): group
   // The uncalibrated geometry flag: the floor numbers depend on a height and tilt not yet measured.
   bool floor_calibrated = false;
 
-  // The odometry filter's estimate at this frame (odometry.hpp), with what it used and its flags.
+  // The odometry filter's estimate at this frame (odometry.hpp), with what it used and its flags (kFlagTilted is the tilt watch's, below).
   OdomOut odom;
+  TiltOut tilt;
 };
 
 class ResultSink {
@@ -153,6 +165,8 @@ struct CoreConfig {
   // slam_odom_profile = twin: the simulated rover (a camera that is true by construction, a gyro with no head pitch and no rolling shutter): the
   // front end does not take the head's rotation out of its floor fit there (FrontEndParams::derotate).
   bool twin_profile = false;
+  // The tilt watch (tilt_watch.hpp, slam_tilt_stop): false = it does not run (no flag, no verdict).
+  bool tilt_on = true;
 };
 
 }  // namespace slam

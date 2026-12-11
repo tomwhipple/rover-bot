@@ -118,6 +118,11 @@ endif()
 add_executable(slam-cut slam_cut.cpp)
 target_compile_options(slam-cut PRIVATE ${_warn})
 
+# slam-tilt: the tilt watch over recordings (docs/2026-12-11-tilt-stop.md). Plain C++.
+add_executable(slam-tilt slam_tilt.cpp)
+target_compile_options(slam-tilt PRIVATE ${_warn})
+target_include_directories(slam-tilt PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+
 if(_have_cv)
   # A JPEG decoder for the replay: libturbojpeg's where there is one (the Pi's cross-build), else
   # libjpeg's own API (libjpeg-turbo's jpeglib.h, which the lab server has). Never both: their symbols clash.

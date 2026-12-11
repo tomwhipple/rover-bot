@@ -30,6 +30,9 @@ struct RunEnd {
   double elapsed_s = 0, path_m = 0;
   std::uint64_t legs = 0, legs_done = 0, stations = 0, stucks = 0, range_stops = 0, plans = 0;
   std::uint64_t range_stops_camera = 0, camera_blind_legs = 0, camera_nofloor_stops = 0;  // (range_stops is the total)
+  // The tilt backstop and the push stop (explorer.hpp, tilt_watch.hpp): trips of the IMU's tilt watch during the run, the legs and pivots they stopped,
+  // the harder second back-offs, and the legs the push stop ended. (A STUCK is `stucks`: these are counted apart.)
+  std::uint64_t tilt_trips = 0, tilt_stops = 0, tilt_retries = 0, stall_stops = 0;
   const char* range_sensor = "sonar";
   // Where next, and who said (rover-bot#148): the run's director and rank, the decisions made, by ChoiceSource (index 1 on-board, 2 director,
   // 3 late, 4 invalid, 5 none heard), those the director answered differently from the rule's own pick, and the seconds the rover stood waiting.

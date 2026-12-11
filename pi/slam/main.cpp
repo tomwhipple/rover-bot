@@ -110,6 +110,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   bool near_stop = true;
   bool floor_v2 = false;  // slam_floor_model = v2 (floor_follower.hpp FloorParams::model)
   std::string floor_seam = "observe";  // slam_floor_seam: off | observe | cross (docs/2026-12-10-floor-seam.md)
+  std::string tilt_mode = "stop";      // slam_tilt_stop: off | watch | stop (tilt_watch.hpp, docs/2026-12-11-tilt-stop.md)
   int rest_gap_mm = 80, body_half_mm = 83, body_margin_mm = 17, body_front_mm = 100;
   int camera_view_hz = 4;  // slam_camera_view (off: 0) and slam_camera_view_hz: the console's overlay (camera_view.hpp)
   // The home marker (docs/2026-12-09-home-fix.md): slam_home_marker / --home-marker (off, watch or fix: whether a NEW map's origin is the yellow
@@ -344,6 +345,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->near_stop = conf.at("slam_camera_stop") != "far";
   o->floor_v2 = conf.at("slam_floor_model") == "v2";
   o->floor_seam = conf.at("slam_floor_seam");
+  o->tilt_mode = conf.at("slam_tilt_stop");
   o->rest_gap_mm = std::stoi(conf.at("slam_rest_gap_mm"));
   o->body_half_mm = std::stoi(conf.at("slam_body_half_mm"));
   o->body_margin_mm = std::stoi(conf.at("slam_body_margin_mm"));
@@ -824,6 +826,7 @@ int main(int argc, char** argv) {
   }
   if (o.rehearse_real) core_conf["slam_floor_scale_permille"] = std::to_string(o.rehearse_floor_scale_permille);
   parts.core = core_config_from(core_conf);
+  parts.core.tilt_on = o.tilt_mode != "off";  // the tilt watch (tilt_watch.hpp, slam_tilt_stop)
   parts.sim_sensors = o.sim_sensors;
   parts.sim_tof = o.sim_tof;
   parts.core.sim_true_pose = o.sim_true_pose;
@@ -850,6 +853,8 @@ int main(int argc, char** argv) {
     parts.explore.exit_when_done = o.explore_exit;
     parts.explore.config = o.explore_cfg;
     parts.explore.config.track_m = parts.core.odom.track_m;
+    parts.explore.config.tilt_mode = o.tilt_mode == "stop" ? ExploreConfig::TiltMode::kStop
+                                     : o.tilt_mode == "watch" ? ExploreConfig::TiltMode::kWatch : ExploreConfig::TiltMode::kOff;  // the tilt backstop and the push stop
     parts.explore.config.camera_range = o.range_none;  // the camera is the range sensor (camera_stop.hpp)
     parts.explore.config.tof_range = o.tof;            // ... with the time-of-flight sensor's rules beside it (tof_stop.hpp)
     if (o.range_none) {
@@ -1536,11 +1541,22 @@ int main(int argc, char** argv) {
   }
   rover::slam::FrameResult last_result;
   bool have_result = false;
+  std::uint64_t tilt_trips_logged = 0;
+  bool tilt_was_tilted = false;
   const auto drain_results = [&] {
     rover::slam::FrameResult r;
     while (slam.pop_result(&r)) {
       if (odom_file != nullptr) rover::slam::odom_csv_row(odom_file, r);
       if (run_recorder) run_recorder->odom_row(r);  // (into a run's recording while it is on)
+      // The tilt watch (tilt_watch.hpp): every trip is said here, whoever is driving (a person's drive is flagged and logged, never acted on; the explorer
+      // says what it does about one in its own line).
+      if (r.tilt.trips > tilt_trips_logged) {
+        tilt_trips_logged = r.tilt.trips;
+        std::fprintf(stderr, "roverslam: tilted: the body left level by %.1f deg (pitch %+.1f nose down, roll %+.1f right side down), the pose says TILTED (slam_tilt_stop = %s)\n",
+                     r.tilt.trip_deg, r.tilt.trip_pitch_down_deg, r.tilt.trip_roll_right_deg, o.tilt_mode.c_str());
+      }
+      if (tilt_was_tilted && !r.tilt.tilted) std::fputs("roverslam: tilted: the body is back near level\n", stderr);
+      tilt_was_tilted = r.tilt.tilted;
       last_result = r;
       have_result = true;
     }

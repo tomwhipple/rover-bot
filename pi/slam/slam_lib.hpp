@@ -33,6 +33,7 @@
 #include "imu_witness.hpp"
 #include "messages.hpp"
 #include "state_decode.hpp"
+#include "tilt_watch.hpp"
 
 namespace rover {
 namespace slam {
@@ -266,6 +267,11 @@ class Core {
     if (s.report_id == 0x01 && attitude_ != nullptr) {
       attitude_->add_accel(s.t_ns, static_cast<double>(s.v[0]), static_cast<double>(s.v[1]), static_cast<double>(s.v[2]));
     }
+    if (cfg_.tilt_on) {  // the tilt watch (tilt_watch.hpp): the accelerometer, the game rotation vector and (below, before the despike) the gyro
+      if (s.report_id == 0x01) tilt_.add_accel(s.t_ns, static_cast<double>(s.v[0]), static_cast<double>(s.v[1]), static_cast<double>(s.v[2]));
+      else if (s.report_id == 0x08) tilt_.add_grv(s.t_ns, static_cast<double>(s.v[0]), static_cast<double>(s.v[1]), static_cast<double>(s.v[2]), static_cast<double>(s.v[3]));
+      else if (s.report_id == 0x02) tilt_.add_gyro(s.t_ns, static_cast<double>(s.v[0]), static_cast<double>(s.v[1]), static_cast<double>(s.v[2]));
+    }
     if (s.report_id == 0x02) {
       if (despike_on_ && !despike_.accept(s.t_ns, static_cast<double>(s.v[0]), static_cast<double>(s.v[1]), static_cast<double>(s.v[2]))) {
         ++r_.gyro_spikes;  // a flipped bit that stayed inside the sensor's range: integrated, 18 degrees of heading from one sample
@@ -302,8 +308,12 @@ class Core {
       }
     } else if (m.kind == kEvIntent) {
       BusIntent in;
-      if (decode_intent(m.bytes, m.len, &in)) bus_.add_intent(m.t_ns, in);
-      else ++r_.bus_undecoded;
+      if (decode_intent(m.bytes, m.len, &in)) {
+        bus_.add_intent(m.t_ns, in);
+        if (cfg_.tilt_on && in.have_linear) tilt_.on_command(m.t_ns, static_cast<double>(in.linear));  // a forward command after a gap begins a leg: its level is the reference
+      } else {
+        ++r_.bus_undecoded;
+      }
     }
     advance(m.t_ns);
   }
@@ -321,6 +331,7 @@ class Core {
 
   const Report& report() const { return r_; }
   const CoreConfig& config() const { return cfg_; }
+  const TiltWatch& tilt() const { return tilt_; }
 
  private:
   static constexpr std::size_t kMaxPending = 8;
@@ -410,6 +421,20 @@ class Core {
       r.cmd_angular = static_cast<double>(in.angular);
     }
     run_odometry(&r);
+    if (cfg_.tilt_on) {  // what the tilt watch says as of the newest IMU sample taken in (the frame's own time is a camera frame older at most)
+      TiltOut& t = r.tilt;
+      t.on = tilt_.ready(latest_ns_);
+      t.tilted = tilt_.tilted();
+      t.trips = tilt_.trips();
+      t.now_deg = tilt_.departure_deg();
+      t.peak_deg = tilt_.peak_deg();
+      const TiltTrip& tr = tilt_.last_trip();
+      t.trip_t_ns = tr.t_ns;
+      t.trip_deg = tr.tilt_deg;
+      t.trip_pitch_down_deg = tr.pitch_down_deg;
+      t.trip_roll_right_deg = tr.roll_right_deg;
+      if (t.tilted) r.odom.flags |= kFlagTilted;
+    }
     ++fe.results;
     if (sink_ != nullptr) {
       if (r.odom.events != 0) sink_->on_odom_event(r, r.odom.events);
@@ -550,6 +575,7 @@ class Core {
   ClockFn clock_ = nullptr;
   StateTap* state_tap_ = nullptr;
   AttitudeTrack* attitude_ = nullptr;
+  TiltWatch tilt_;
   FixSlot* fix_slot_ = nullptr;
   bool prev_range_valid_ = false;
   double prev_range_cm_ = 0;
