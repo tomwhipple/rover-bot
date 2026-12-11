@@ -252,7 +252,10 @@ def check_schema_rules(run):
     assert all(b > a for a, b in zip(seqs, seqs[1:])), "Header.seq does not increase"
     # (the answers to queries take sequence numbers too, and go to the asker alone)
     answered = int(log_value(run.log, "map_answers") or 0)
-    assert sum(b - a - 1 for a, b in zip(seqs, seqs[1:])) <= answered, "messages missing from the sequence"
+    # (an answer is a whole map, in as many parts as the broadcast full map has at that time, and every part takes a number: with the surface
+    # layer on the map is over seven tiles and an answer is two parts, so the allowance is the answers times the most parts a full map had)
+    answer_parts = max([m.parts or 1 for m in msgs if m.full] or [1])
+    assert sum(b - a - 1 for a, b in zip(seqs, seqs[1:])) <= answered * answer_parts, "messages missing from the sequence"
     # at most one revision a second
     inc = [(p[0].header.source_time_ns, rev) for rev, base, full, p in sets if not full]
     gaps = [(b - a) / 1e9 for (a, _), (b, _) in zip(inc, inc[1:])]

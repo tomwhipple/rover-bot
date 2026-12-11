@@ -133,8 +133,10 @@ struct Rig {
   int floor_inliers = 60;
   double floor_quality = 0.9, floor_rms = 0.0, fwd_bias = 0.0;
 
-  // The plant here is the twin's (deadband 0.8 V, no left-pivot extra), so the default config is OdomConfig::twin().
-  explicit Rig(const OdomConfig& c = OdomConfig::twin()) : f(c) {}
+  // The plant here is the twin's (deadband 0.8 V, no left-pivot extra), so the default config is the twin's settings with the learner as these
+  // tests were written for it (OdomConfig::twin_gyroless(): the gain rules off, the old priors; twin() has the rules on since rover-bot#46,
+  // and a test that needs them says so: test_the_twin_profile_does_not_learn_in_a_pivot, the rover_rules() tests).
+  explicit Rig(const OdomConfig& c = OdomConfig::twin_gyroless()) : f(c) {}
 
   OdomIn input(double pl, double pr) {
     OdomIn in;
@@ -563,7 +565,7 @@ void test_gating_and_reacquiring() {
   }
   // With the gains held (nothing to adapt), a measurement that keeps failing its gate is let in with raised
   // noise on the fourth refusal.
-  OdomConfig fixed = OdomConfig::twin();
+  OdomConfig fixed = OdomConfig::twin_gyroless();  // (the learner as this test was written for it: see Rig's default)
   fixed.q_gain = 1e-6;
   fixed.q_v = 0.05;
   Rig q(fixed);
@@ -839,6 +841,32 @@ void test_gains_do_not_learn_in_a_pivot() {
   const double with_rules = pivot_gain_move(true), without = pivot_gain_move(false);
   check(with_rules < 1e-9, "the gains do not move in a pivot, at its end or just after it", with_rules, 0);
   check(without > 0.003, "(without the rules the same pivot moves them)", without, 0.003);
+}
+
+// The twin's profile WITH the gyro (rover-bot#46, docs/2026-12-11-twin-drive-scale.md). The twin's wheels turn at 0.57 of a straight's speed
+// in a pivot (the caster's scrub), the model's gains say 1: before the rules were on in the twin's profile the first pivot cut both gains by a
+// third and the deadband rose to its clamp by the fourth, and the estimate's straights ran at 0.6 to 0.8 of the truth. A plant whose wheels
+// run at 0.57 in a pivot: a straight drive, a pivot (the gyro and the camera report the slow turn), a stop; the gains must not move.
+double twin_pivot_gain_move(const OdomConfig& c) {
+  Rig r(c);
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(2.0, 90, 90);
+  const double gl0 = r.out.gain_l, gr0 = r.out.gain_r;
+  r.p.gl = r.p.gr = 0.09 * 0.57;
+  r.drive(1.8, -67, 67);
+  r.p.gl = r.p.gr = 0.09;
+  r.drive(0.8, 0, 0);
+  return std::fmax(std::fabs(r.out.gain_l - gl0), std::fabs(r.out.gain_r - gr0));
+}
+
+void test_the_twin_profile_does_not_learn_in_a_pivot() {
+  const double rules = twin_pivot_gain_move(OdomConfig::twin()), gyroless = twin_pivot_gain_move(OdomConfig::twin_gyroless());
+  check(rules < 1e-9, "the twin's profile (the rules on): a slow pivot does not move the gains", rules, 0);
+  check(gyroless > 0.003, "(the gyro-less profile, the rules off: the same pivot moves them)", gyroless, 0.003);
+  check(OdomConfig::twin().gain_rules && OdomConfig::twin().gain_turn_diff_only, "the twin's profile has the gain rules on", 0, 1);
+  check(!OdomConfig::twin_gyroless().gain_rules, "the gyro-less profile has them off", 0, 1);
 }
 
 void test_gains_stay_in_their_band_and_learn_slowly() {
@@ -1766,6 +1794,7 @@ int main() {
   test_stuck_needs_all_conditions();
   test_slip();
   test_gains_do_not_learn_in_a_pivot();
+  test_the_twin_profile_does_not_learn_in_a_pivot();
   test_gains_stay_in_their_band_and_learn_slowly();
   test_forward_measurement_rules();
   test_the_gate_does_not_open_on_uncertainty();
