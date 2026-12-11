@@ -43,11 +43,50 @@ CORE_LIB = pathlib.Path(os.environ.get("ROVER_CORE_LIB", REPO / "build/librover_
 WORLD = "lab_2026_12_07_home_mid"
 LATE_AFTER_S = 60.0          # simulated seconds into the run when the second console connects
 LENGTH_TOLERANCE = 0.15
+JUMP_M = 0.25                # the trail's own definition of a corrected estimate (Trail's jump_m, pi/slam/trail.hpp): a step over it is not a move
 MIN_DRIVEN_M = 1.0           # (truth; the exploring run is not repeatable: 1.4 to 2.5 m in 60 s in the runs made for this test) a run that drove less than this says nothing about a length
 
 
 def _path_length(points) -> float:
     return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:]))
+
+
+def _thinned_length(early_poses, upto_boot_ns) -> float:
+    """The length of the poses the first console was sent up to `upto_boot_ns`, thinned as the rover's trail keeps them: 5 cm or 5 degrees
+    from the last kept (a reference made here, not the rover's code)."""
+    # A step of more than JUMP_M between two consecutive poses is a corrected estimate, not a move (pi/slam/trail.hpp: it starts a new segment of the
+    # trail, and the line is not drawn, nor counted, across it): it is no distance driven, so the reference does not count it either. (Without this a
+    # run with one correction of 0.2 to 0.3 m came out 15 to 20 percent short against the bound, with the machine idle.)
+    kept: list = []
+    length = 0.0
+    prev = None
+    for t, x, y, yaw in list(early_poses):
+        if t > upto_boot_ns:
+            break
+        jumped = prev is not None and math.hypot(x - prev[0], y - prev[1]) > JUMP_M
+        prev = (x, y)
+        if jumped:
+            kept = []
+        turn = abs((yaw - kept[-1][2] + math.pi) % (2 * math.pi) - math.pi) if kept else 0.0
+        if not kept or math.hypot(x - kept[-1][0], y - kept[-1][1]) >= 0.05 or turn >= math.radians(5.0):
+            if kept:
+                length += math.hypot(x - kept[-1][0], y - kept[-1][1])
+            kept.append((x, y, yaw))
+    return length
+
+
+def _trail_length(m, segment_start) -> float:
+    xs = [v / 1000.0 for v in m.x_mm]
+    ys = [v / 1000.0 for v in m.y_mm]
+    return sum(math.hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1]) for i in range(1, len(xs)) if not m.flags[i] & segment_start)
+
+
+def _caught_up(m, early_poses, asked_boot, pb) -> bool:
+    """Whether the trail the rover answered is the length of the poses it had published when it was asked (within the test's tolerance). On a
+    loaded machine the answer can be a snapshot taken before the poses of the last second or two reached the trail: that is a moment, not a
+    fault, and the query is made again; the test then holds the answer to the same tolerance as ever."""
+    ref = _thinned_length(early_poses, asked_boot)
+    return ref > 0 and abs(_trail_length(m, pb.TRAIL_SEGMENT_START) / ref - 1.0) <= LENGTH_TOLERANCE
 
 
 @pytest.fixture(scope="module")
@@ -93,7 +132,7 @@ def result(tmp_path_factory):
         c.bus.subscribe(robo_bus.pose_key(console_run.ROBOT), on_early_pose)
         # 1. an exploring run; 60 simulated seconds into it, a console that was not there joins
         lim = console_run.limits_for(pb, start, time_limit_s=100.0, speed_cap=0.2)
-        cmd = c.control.explore(lim)
+        cmd = console_run.explore_when_fit(ch, lim)
         ch.wait(lambda: c.reply(cmd) is not None, 30, "the answer to the start")
         ch.wait(lambda: c.status.explore_state == pb.EXPLORE_EXPLORING, 60, "exploring")
         t0 = ch.sim_t()
@@ -120,8 +159,8 @@ def result(tmp_path_factory):
             time.sleep(2.0)
             asked_boot = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
             answers = late.request_all(robo_bus.map_trail_key(console_run.ROBOT), pb.MapRequest(), pb.MapTrail, 4.0)
-            if answers:
-                break
+            if answers and _caught_up(answers[-1], early_poses, asked_boot, pb):
+                break   # (else asked again, up to eight times: the last answer is the one the test judges, against the poses up to its own question)
         res["answers"] = answers
         res["asked_boot"] = asked_boot
         model = MapModel()
@@ -135,14 +174,7 @@ def result(tmp_path_factory):
             res["pose_len"] = _path_length([(x, y) for t, x, y in c.poses if t <= asked_boot])
             res["n_poses"] = len([1 for t, x, y in c.poses if t <= asked_boot])
             # the same poses thinned as the rover's trail keeps them: 5 cm or 5 degrees from the last kept (a reference made here, not the rover's code)
-            kept: list = []
-            for t, x, y, yaw in early_poses:
-                if t > asked_boot:
-                    break
-                turn = abs((yaw - kept[-1][2] + math.pi) % (2 * math.pi) - math.pi) if kept else 0.0
-                if not kept or math.hypot(x - kept[-1][0], y - kept[-1][1]) >= 0.05 or turn >= math.radians(5.0):
-                    kept.append((x, y, yaw))
-            res["pose_thinned_len"] = _path_length([(x, y) for x, y, _ in kept])
+            res["pose_thinned_len"] = _thinned_length(early_poses, asked_boot)
         deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline and not late_status:
             time.sleep(0.1)
@@ -166,7 +198,7 @@ def result(tmp_path_factory):
         res["go_home_tries"] = 0
         for attempt in range(3):
             if attempt > 0:
-                cmd = c.control.explore(console_run.limits_for(pb, start, time_limit_s=100.0, speed_cap=0.2))
+                cmd = console_run.explore_when_fit(ch, console_run.limits_for(pb, start, time_limit_s=100.0, speed_cap=0.2))
                 ch.wait(lambda: c.reply(cmd) is not None and c.status.explore_state == pb.EXPLORE_EXPLORING, 60, "another exploring run")
                 ch.wait(lambda: c.status.explore_state == pb.EXPLORE_ENDED, 400, "its end on its time limit")
                 ch.wait(lambda: c.holder() is not None and not c.holder()[1], 30, "control released")

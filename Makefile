@@ -18,7 +18,7 @@
 ## ROBO_CONTROL_BUILD=dir  where roverd builds for that checkout (default build): dir/roverd; robo-control passes one of its own
 ## PY=path        the Python interpreter (default: robo-control's .venv): sim-test, roverd-test, mypy, hw-check
 ## CAD_PY=path    the Python for the printed parts, with build123d and mujoco (default: the robot checkout's .venv beside this one): imu-holder
-## PYTEST_WORKERS=n  pytest-xdist workers for sim-test and roverd-test (default 8, a capped count; 0 = one process)
+## PYTEST_WORKERS=n  pytest-xdist workers for sim-test and roverd-test (default: a quarter of the cores, 2 to 8, never `-n auto`; 0 = one process)
 ## GATE_JOBS=n    parallel jobs inside cppcheck, tidy and the pi-test compiles (default: a quarter of the cores, 2 to 8)
 ## PREPUSH_SERIAL=1 prepush: run the gates one at a time, not side by side
 ## CROSS_OUT=dir  where cross-build and cross-opencv put what they build (default build/pi)

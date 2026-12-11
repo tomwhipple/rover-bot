@@ -125,7 +125,8 @@ class Twin:
         end = self.sim_s + seconds
         ceiling = time.monotonic() + WALL_CEILING_S + 20 * seconds
         while self.sim_s < end:
-            assert time.monotonic() < ceiling, "the twin's clock stopped at %.1f s (waiting for %.1f)" % (self.sim_s, end)
+            assert time.monotonic() < ceiling, "the twin's clock stopped at %.1f s (waiting for %.1f); the twin process is %s" % (
+                self.sim_s, end, "running" if self.proc.poll() is None else "gone, status %s: %s" % (self.proc.returncode, self.proc.stderr.read()[-2000:]))
             time.sleep(0.005)
 
     def wait_until(self, cond, what, wall_s=WALL_CEILING_S):
