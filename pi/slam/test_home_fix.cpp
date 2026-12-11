@@ -398,6 +398,10 @@ void applied_sink() {
     total.on = true;
     svc.on_frame_shifted(total);
     check(told == (act ? 1 : 0), act ? "an applied fix tells the sink" : "watch mode applies nothing: the sink is not told", told, act ? 1 : 0);
+    // (rover-bot#46) the fix carries the floor that finds a LOST pose again; in watch mode nothing is posted
+    PoseFix f;
+    check(slot.take(&f) == act, "the fix is posted when it acts only");
+    if (act) check(f.lost_floor_sd_pos_m >= 0.1 && f.lost_floor_sd_head_rad > 0 && f.lost_floor_sd_head_rad < 0.5, "and carries the floor that clears LOST (UNCERTAIN, not LOST)", f.lost_floor_sd_pos_m, 0.1);
   }
 }
 

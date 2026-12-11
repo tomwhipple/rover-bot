@@ -1117,6 +1117,7 @@ int main(int argc, char** argv) {
     }
   }
   o.home_fix = home_mode;  // off: no detector even on a home map; watch: judged and recorded, nothing applied; fix: applied when the rover stands
+  parts.home.map_at_home = home_map;
   parts.home.enabled = home_map && home_mode != "off";
   {
     HomeServiceConfig& hc = parts.home.cfg;

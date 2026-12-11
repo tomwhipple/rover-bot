@@ -162,6 +162,11 @@ class HomeService : public MapObserver, public HomePicture, public RunExtras {
       f.rows[f.n].var = asked_row_.sigma_turn * asked_row_.sigma_turn;
       ++f.n;
     }
+    // A LOST pose is found again by it (rover-bot#46): the fix measured where the rover is against the triangle, so if the rows leave the pose LOST
+    // (the heading was not measured: its sd stays past the hard limit) the sds are brought to what a position fix and a heading unmeasured are
+    // worth: twice the fix's sigma (0.1 m at least) and 0.3 rad, which is UNCERTAIN, not LOST.
+    f.lost_floor_sd_pos_m = std::max(2.0 * asked_row_.sigma_m, 0.1);
+    f.lost_floor_sd_head_rad = 0.3;
     if (slot_ != nullptr && cfg_.fix.act) slot_->post(f);
     fixer_.on_applied();
     if (applied_sink_ && cfg_.fix.act) applied_sink_();

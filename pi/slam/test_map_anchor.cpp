@@ -118,6 +118,38 @@ int main() {
     w.step(2000000000LL, false);
     check(w.shifts() == 1 && w.anchors() == 0 && w.frame_shift()->on, "no handler: the worker shifts the frame");
   }
+  {  // a person's word that the rover is on the home marker (rover-bot#46): the pose now is the map's origin; the observer's own fix is not called
+    MapWorker w(cfg, 256, 1000000000);
+    Asker obs;
+    obs.asked = true;  // (it asks for nothing)
+    w.set_observer(&obs);
+    std::string why;
+    check(!w.declare_pose(true, &why) && !why.empty(), "no pose seen yet: the word is refused, with a reason");
+    for (int k = 0; k < 5; ++k) {
+      MapEvent* e = w.events().claim();
+      e->t_ns = 1000000000LL + k * 66000000LL;
+      e->is_pose = true;
+      e->pose = PoseIn();
+      e->pose.t_ns = e->t_ns;
+      e->pose.valid = true;
+      e->pose.x = 1.0;
+      e->pose.y = 2.0;
+      e->pose.heading = 0.5;
+      e->pose.var_x = e->pose.var_y = e->pose.var_h = 1e-8;
+      w.events().publish();
+    }
+    w.step(2000000000LL, false);
+    double x = 0, y = 0, h = 0;
+    check(w.last_map_pose(&x, &y, &h) && std::fabs(x - 1.0) < 1e-12 && std::fabs(h - 0.5) < 1e-12, "the worker has the pose it was given");
+    check(w.declare_pose(false, &why) && !w.frame_shift()->on, "a word without 'home': the frame is not moved");
+    check(w.declare_pose(true, &why) && w.frame_shift()->on && w.shifts() == 1, "on the marker: the frame is moved");
+    check(w.last_map_pose(&x, &y, &h) && std::fabs(x) < 1e-9 && std::fabs(y) < 1e-9 && std::fabs(h) < 1e-9, "and the pose now is the origin (0, 0, 0)", x, 0);
+    double fx = 1.0, fy = 2.0, fh = 0.5;  // the filter's pose through the frame the worker keeps for the explorer and the pose message
+    w.total_frame().apply(&fx, &fy, &fh, nullptr);
+    check(std::fabs(fx) < 1e-9 && std::fabs(fy) < 1e-9 && std::fabs(fh) < 1e-9, "the shared frame carries the filter's pose to the origin too", fx, 0);
+    check(obs.shifted == 0, "the observer's on_frame_shifted (which would post a fix of its own) was not called", obs.shifted, 0);
+    check(w.skipped_while_lost() == 0, "nothing was dropped as LOST in this run", static_cast<double>(w.skipped_while_lost()), 0);
+  }
   if (failures == 0) std::puts("test_map_anchor: all passed");
   return failures == 0 ? 0 : 1;
 }

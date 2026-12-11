@@ -254,6 +254,7 @@ struct KeepParts {
 
 // The home marker (home_service.hpp): the detector and the fix, for a map whose origin is the home marker. Needs the map and the camera's floor decoder.
 struct HomeParts {
+  bool map_at_home = false;  // this map's origin is the home marker (whatever the detector's mode): `confirm-pose --at-home` is allowed on it
   bool enabled = false;
   HomeServiceConfig cfg;
 };
@@ -361,7 +362,33 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // request to end roverslam, which the service manager starts again: no map is swapped under the threads that hold it.
   class Actions : public MapActions {
    public:
-    Actions(MapWorker* m, Keeper* k, std::string root) : map_(m), keeper_(k), root_(std::move(root)) {}
+    Actions(MapWorker* m, Keeper* k, std::string root, FixSlot* fixes, bool map_at_home) : map_(m), keeper_(k), root_(std::move(root)), fixes_(fixes), map_at_home_(map_at_home) {}
+    // A person's word about the pose (explore_service.hpp MapActions::declare_pose): the frame moves (at_home), and the filter is sent the
+    // covariance the word is worth (odometry.hpp PoseFix::declare_*): 5 cm and 5 deg on the marker (a hand placement, as `load --at-home`),
+    // otherwise 0.6 m and 0.3 rad: past the soft limit, so UNCERTAIN, not LOST, and a run revisits before it trusts the map.
+    bool declare_pose(bool at_home, const char* who, std::string* why) override {
+      if (at_home && !map_at_home_) {
+        *why = "this map's origin is not the home marker: 'at home' cannot be used on it";
+        return false;
+      }
+      if (fixes_ == nullptr) {
+        *why = "this run has no pose filter to tell";
+        return false;
+      }
+      double x = 0, y = 0, h = 0;
+      const bool seen = map_->last_map_pose(&x, &y, &h);
+      const std::uint64_t skipped = map_->skipped_while_lost();
+      if (!map_->declare_pose(at_home, why)) return false;
+      PoseFix f;
+      f.declare_sd_pos_m = at_home ? 0.05 : 0.6;
+      f.declare_sd_head_rad = at_home ? 5.0 * 3.14159265358979323846 / 180.0 : 0.3;
+      fixes_->post(f);
+      std::fprintf(stderr,
+                   "roverslam: pose declared by %s%s: it was (%.2f, %.2f, %.0f deg) in the map%s; the filter's sd is set to %.2f m and %.0f deg; %llu readings were dropped while the pose was LOST (nothing is drawn while it is: the map holds no cells from the lost stretch)\n",
+                   who, at_home ? " (on the home marker)" : "", x, y, h * 180.0 / 3.14159265358979323846, at_home && seen ? ", and is now the origin (0, 0, 0)" : "",
+                   f.declare_sd_pos_m, f.declare_sd_head_rad * 180.0 / 3.14159265358979323846, static_cast<unsigned long long>(skipped));
+      return true;
+    }
     bool save(const char* name, std::string* why) override { return map_->save_now(name, why); }
     bool new_map(std::string* why) override {
       if (keeper_ == nullptr || root_.empty()) {
@@ -425,6 +452,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     MapWorker* map_;
     Keeper* keeper_;
     std::string root_;
+    FixSlot* fixes_;
+    bool map_at_home_;
   };
 
   // Before start(): opens the saved map's directory, loads the saved map into the mapper and arms the station
@@ -448,7 +477,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     shared_frame_.store(parts_.keep.origin, 0);
     map_->set_frame_sink([](void* c, const FrameOrigin& f, std::int64_t t) { static_cast<SharedFrame*>(c)->store(f, t); }, &shared_frame_);
     if (explore_) {
-      actions_.reset(new Actions(map_.get(), keeper_.get(), parts_.keep.keeper.root));
+      actions_.reset(new Actions(map_.get(), keeper_.get(), parts_.keep.keeper.root, &fix_slot_, parts_.home.map_at_home));
       explore_->set_actions(actions_.get());
     }
     if (!keeper_) return true;
@@ -927,7 +956,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     Core core(parts_.core, parts_.tracker, &results);
     core.set_clock(&boot_ns);  // the filter's cost per frame
     if (map_) core.set_state_tap(&map_tap);
-    if (keeper_ || home_) core.set_fix_slot(&fix_slot_);  // (the station corrector's fixes, and the home marker's)
+    if (keeper_ || home_ || actions_) core.set_fix_slot(&fix_slot_);  // (the station corrector's fixes, the home marker's, and a person's word about the pose)
     for (;;) {
       const bool done = producers_done_.load(std::memory_order_acquire);
       bool any = false;
