@@ -14,6 +14,7 @@ import pathlib
 import signal
 import sys
 import time
+import typing
 
 import pytest
 
@@ -38,14 +39,15 @@ class ConsoleTap(Tap):
     def __init__(self):
         super().__init__()
         self.statuses = []
-        self.control = None
+        self.control: typing.Any = None
 
     def start(self, ns, endpoints, listen=None):
         super().start(ns, endpoints, listen)
         from robo import bus as robo_bus
         from robo import mapcontrol
-        self.control = mapcontrol.MapControl(lambda c: self.bus.publish(robo_bus.map_command_key(ROBOT), c), requester="test_continue_map")
-        self.bus.subscribe(robo_bus.map_status_key(ROBOT), self._on_status)
+        bus: typing.Any = self.bus
+        self.control = mapcontrol.MapControl(lambda c: bus.publish(robo_bus.map_command_key(ROBOT), c), requester="test_continue_map")
+        bus.subscribe(robo_bus.map_status_key(ROBOT), self._on_status)
 
     def _on_status(self, key, msg):
         with self.lock:
