@@ -1,0 +1,35 @@
+# 2026-12-11: where Go home's parking error comes from (rover-bot#149)
+
+Trigger: `sim/tests/test_go_home_twin.py` failed once on main with "parked on the marker, error 0.08 m" reported and 0.470 m by the twin's truth.
+
+## The reference is not the cause
+
+The test's start pose is the marker's centre in `lab_2026_12_07_home_mid` (and `_wall`); the rover starts there and the map origin is there. Passing and failing runs differ in what the rover did, not in the reference. The test fails when a run's last leg is wrong, which is a rover effect (below).
+
+## Numbers from the twin's truth (`sim/home_truth_join.py RUN RECORD`)
+
+1. Marker sightings: forward bias about +3.5 cm (the find reads the triangle slightly farther than it is), lateral about 0 cm, spread 3 to 6 cm. Not the cause. The real rover's 0.2 m east bias is NOT reproduced by the twin (lateral about 0 here); it must be a pan zero or camera yaw on the real mount, to be measured on the floor.
+2. The fix: moves the pose by 2 to 22 cm per fix in the runs; estimate-minus-truth after a fix is within the sightings' 5 cm. Not the cause.
+3. The final leg: the cause. The pose filter reads travel short on the twin at the real camera mount: truth over estimate 1.1 to 1.9, varying run to run (the floor-scale setting 1650 does not hold it within 10 % any more; its effect is noisy). The last 0.6 to 1.2 m is driven by that pose, so the rover stops short (by 0.1 to 0.5 m) while it reports the finds' spread (0.08 m). On the real rover the same scale reads about 22 % long: about 15 cm over a 0.75 m leg, in the other direction.
+   Also found: the tape in the picture triggers the "no floor" camera stop and the uncertified-floor rule on legs near the triangle and on the final leg from the staging pose, which ended runs "blocked" or sent the rover round the marker.
+4. The reference: see above.
+
+## Changes (each shown over 6 seeds, camera only, 100 s of exploring)
+
+- The final leg is scaled by the pose's travel scale learned from the home fixes (`home_scale`), and servoed on the marker's own range from the glimpses while it drives (`home_servo`): the leg length is re-set from the range left to the triangle.
+- Within `home_nofloor_near_m` (1.3 m) of the origin the no-floor stop is off, the floor certificate runs to `home_near_cert_m`, and the tape is not a foot (as on the final leg).
+- A fix that moves the frame at the start of the final leg now stands and looks again instead of pivoting (it used up search steps and ended runs "not seen").
+
+## Results (true park error m / heading deg)
+
+Before (earlier camera-only runs): open seeds 1 and 2 BLOCKED at the final leg.
+Last batch before the final two edits (`build/pe/i1`, `i2`): open 0.047, 0.130, 0.456 (blocked), 0.123, 0.432, 1.112 (blocked); wall 0.314, 0.228, 0.033, 0.176, 0.087, 0.250.
+Final batch (`j1`, `j2`): open 0.382, (seed 2 harness timeout, not a rover result), 0.350 not seen, 0.885 not seen, 0.116, 0.184 blocked; wall 0.112, 0.246, 0.072, 0.132, 0.189, 0.030 (headings 0.2 to 2.4 deg, all seen).
+
+Within 0.15 m: wall 3 of 6, open 1 of 5. The 0.15 m target is NOT met; the open world is noisy (runs vary seed to seed and batch to batch), and its remaining misses are "marker not seen" and blocked ends, not the final leg's scale. What the design can promise in the twin: heading within a few degrees when the marker is seen, position 0.03 to 0.25 m in the wall world.
+
+## Owed
+
+- Open-world misses (not seen, blocked) not diagnosed further.
+- The real floor: the scale error has the opposite sign there; the servo uses the marker's range so should cope, to be verified. The 0.2 m east bias needs the pan zero / camera yaw measured.
+- `docs/slam.md` and `2026-12-10-go-home.md` say 1650 brings legs within 10 %: no longer true.

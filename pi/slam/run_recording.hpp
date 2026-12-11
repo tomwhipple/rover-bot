@@ -718,6 +718,10 @@ class RunRecorder : public RunObserver {
       put("home_run_feet_exempt", n(e.home_feet_exempt));
       put("home_run_not_seen", n(e.home_not_seen));
       put("home_run_park_pivots", n(e.home_park_pivots));
+      put("home_run_scale_stretches", n(e.home_scale_stretches));
+      put("home_run_servo_updates", n(e.home_servo_updates));
+      put("home_run_scale", num(e.home_scale));
+      put("home_run_leg_scale", num(e.home_leg_scale));
     }
     if (extras_ != nullptr)
       for (const auto& kv : extras_->extras_end()) put(kv.first.c_str(), kv.second);

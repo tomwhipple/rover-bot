@@ -22,6 +22,7 @@ struct HomeSighting {
   bool point_known = false;  // at least K of them read the point and the reads agree
   double point_dir = 0;     // the point's direction in the map frame, radians (0 when the map frame is the home frame and the pose has no error in heading)
   double point_sigma = 0;   // radians
+  double fwd_m = 0, left_m = 0;  // a glimpse only: the find's vector from the rover (its axle) in the rover's frame at the frame (the final leg's marker range)
 };
 
 }  // namespace slam

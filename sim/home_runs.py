@@ -50,6 +50,8 @@ def one_seed(seed, out, args):
     if args.camera == "real":  # the real rover's mount: 0.165 m up, 4.7 degrees up (slam_drive.REAL_MOUNT_*)
         twin_extra += list(slam_drive.REAL_MOUNT_TWIN)
         conf.update(slam_drive.REAL_MOUNT_SLAM)
+    if args.sonar:  # as sim/tests/test_go_home_twin.py runs it (the real rover has none)
+        conf["slam_range_sensor"] = "sonar"
     if args.floor_preset:
         twin_extra += ["--floor-preset", args.floor_preset]
     if args.twin_floor_scale:
@@ -119,6 +121,7 @@ def main():
     ap.add_argument("--stage-mm", type=int, default=0, help="slam_home_stage_mm (0: the shipped default)")
     ap.add_argument("--time-limit", type=float, default=300.0, help="GO_HOME's time limit, s")
     ap.add_argument("--speed", type=float, default=0.2, help="speed cap, m/s")
+    ap.add_argument("--sonar", action="store_true", help="the twin's simulated sonar on (slam_range_sensor = sonar: sim/tests/test_go_home_twin.py's setting; the real rover has none)")
     ap.add_argument("--return-home", action="store_true", help="the exploring run goes home itself (slam_explore_return_home = 1)")
     args = ap.parse_args()
     out = pathlib.Path(args.outdir)
