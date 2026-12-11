@@ -1661,9 +1661,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool stage_sees_marker(const TileGrid& grid, double cx, double cy, double mx, double my) const {
     const double cell = grid.cell_m();
     const double len = std::hypot(mx - cx, my - cy);
-    const int n = std::max(1, static_cast<int>(len / (cell * 0.5)));
+    // (not the last quarter metre: a mark made near the marker, by a stop in an earlier pass, would otherwise blind every place on the ring at once)
+    const double seen_len = std::max(0.0, len - 0.25);
+    const int n = std::max(1, static_cast<int>(seen_len / (cell * 0.5)));
     for (int k = 0; k <= n; ++k) {
-      const double f = static_cast<double>(k) / n;
+      const double f = seen_len / len * static_cast<double>(k) / n;
       const double x = cx + (mx - cx) * f, y = cy + (my - cy) * f;
       if (grid.get(TileGrid::cell_of(static_cast<float>(x), grid.cell_m()), TileGrid::cell_of(static_cast<float>(y), grid.cell_m())) >= cfg_.plan.occupied_min) return false;
     }
@@ -1701,7 +1703,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (stage_last_i_ >= 0 && ++stage_fail_ >= 2) {
         stage_bad_ |= 1u << stage_last_i_;
         stage_fail_ = 0;
-        note("explore: home: the legs to the staging pose %.0f deg round are stopped again and again: trying another", static_cast<double>(stage_last_i_ * 360 / kRing));
+        note("explore: home: the legs to the staging pose %.0f deg round are stopped again and again: trying another", static_cast<double>(stage_last_i_) * 360.0 / kRing);
         ++stats_.home_stage_fallbacks;
       }
     }

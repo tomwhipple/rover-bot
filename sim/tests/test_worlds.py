@@ -143,7 +143,7 @@ def test_the_home_triangle_is_on_the_lab_floor_at_the_start(world, centroid_x):
     assert c[1] == pytest.approx(start[1], abs=0.002)
     assert 0.0 < c[2] < 0.001  # on the floor, not in it
     mat = m.material("home_tape")
-    assert m.mat_rgba[mat.id][0] > 0.8 and m.mat_rgba[mat.id][1] > 0.6 and m.mat_rgba[mat.id][2] < 0.2  # yellow
+    assert m.mat_rgba[mat.id][0] > 0.8 and m.mat_rgba[mat.id][1] > 0.7 and m.mat_rgba[mat.id][2] < 0.35  # pale yellow: the chroma window of the detector (docs/2026-12-10-go-home.md)
 
 
 def fetch_frames(twin, name, n):
