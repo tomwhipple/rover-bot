@@ -298,7 +298,8 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
 `make hooks` once per clone turns on `.githooks/pre-push` (`git config core.hooksPath .githooks`; it
 holds in every worktree). Before a push goes out it runs `make prepush` (`tools/prepush.sh`), which
 checks that [AGENTS.md](AGENTS.md)'s common rules are the ones the robot repos share (`make
-common-rules`), builds step 1 one after another, then runs the gates of steps 2 and 3 side by side, each with its
+common-rules`) and that every tracked picture is listed in `tools/tracked_images.tsv` (`make image-guard`,
+[docs/privacy.md](docs/privacy.md)), builds step 1 one after another, then runs the gates of steps 2 and 3 side by side, each with its
 log in `build/prepush-logs/<stamp>-<pid>/` (`PREPUSH_SERIAL=1`: one at a time), and fails the push if
 any failed:
 

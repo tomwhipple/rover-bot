@@ -31,6 +31,12 @@ case $keep in ''|*[!0-9]*) echo "pull_maps: KEEP must be a number" >&2; exit 2 ;
 [ "$keep" -ge 1 ] || { echo "pull_maps: KEEP must be at least 1" >&2; exit 2; }
 case $src in */) ;; *) src=$src/ ;; esac
 
+# Keyframe pictures come with the maps: a remote source must be on the local network or approved by the operator
+# (tools/local_host.py, docs/privacy.md), whatever PI_HOST or SRC says.
+case $src in
+  *:*) python3 -I "$(dirname "$0")/local_host.py" "${src%%:*}" pull-maps || exit 2 ;;
+esac
+
 # ssh as the repo's other targets do it, and no password prompts: a Pi that is off must fail, not wait.
 rsh="ssh -o BatchMode=yes -o ConnectTimeout=8"
 case $src in

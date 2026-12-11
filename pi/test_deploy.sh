@@ -511,16 +511,23 @@ fi
 # --- pi/deploy-send.sh as a dry run: the order of the steps, and the refusals before anything is sent ---
 send() {
   rc=0
-  env DEPLOY_DRY_RUN=1 PI_HOST=rover.test PI_DIR=rover-cam PI_PREFIX=/usr/local PI_CONF=/etc/rover.conf \
+  env DEPLOY_DRY_RUN=1 PI_HOST=rover.local PI_DIR=rover-cam PI_PREFIX=/usr/local PI_CONF=/etc/rover.conf \
+    ROBO_IMAGE_EGRESS_APPROVED_FILE="$t/no-approvals" \
     DEPLOY_OUT="$t/sendout" ROBO_CONTROL_DIR="$t/none" "$@" sh pi/deploy-send.sh > "$t/out" 2>&1 || rc=$?
 }
+# pi/ carries real recordings' frames: a host that is not on the local network gets nothing (docs/privacy.md)
+send PI_HOST=pictures.example.com
+expect_rc 2 "deploy-send to a host outside the local network"
+has "not on the local network" "deploy-send says why"
+has "host pictures.example.com" "deploy-send says the line the operator would add"
+lacks "rsync" "deploy-send ran nothing for a refused host"
 send
 expect_rc 0 "deploy-send dry run"
 n_verify=$(grep -n 'cross.sh verify' "$t/out" | head -n 1 | cut -d: -f1)
 n_build=$(grep -n 'cross.sh build' "$t/out" | head -n 1 | cut -d: -f1)
 n_prog=$(grep -n 'rsync -c .*/rover .*deploy-in/' "$t/out" | head -n 1 | cut -d: -f1)
 n_man=$(grep -n 'rsync -c .*/manifest ' "$t/out" | head -n 1 | cut -d: -f1)
-n_ssh=$(grep -n '^+ ssh rover.test "PI_DIR=' "$t/out" | head -n 1 | cut -d: -f1)
+n_ssh=$(grep -n '^+ ssh rover.local "PI_DIR=' "$t/out" | head -n 1 | cut -d: -f1)
 [ -n "$n_verify" ] && [ -n "$n_build" ] && [ -n "$n_prog" ] && [ -n "$n_man" ] && [ -n "$n_ssh" ] || fail "deploy-send: a step is missing from the dry run"
 [ "$n_verify" -lt "$n_build" ] && [ "$n_build" -lt "$n_prog" ] && [ "$n_prog" -lt "$n_man" ] && [ "$n_man" -lt "$n_ssh" ] || fail "deploy-send: the steps are not in the order verify, build, programs, manifest, install"
 has "CROSS_VISION=1" "deploy-send builds with the vision set on"

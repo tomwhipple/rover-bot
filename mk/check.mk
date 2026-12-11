@@ -18,7 +18,7 @@ CPP_TIDY_ROVERD := pi/roverd/src/clock_map.cpp pi/roverd/src/main.cpp pi/roverd/
                    pi/roverd/src/roverd.cpp pi/roverd/src/serial_port.cpp pi/roverd/tests/test_units.cpp
 PY_CHECKED    := sim pi/roverd/tests tools/hw_check.py tools/drive_check.py tools/check_common.py tools/board_truth.py tools/match_real_truth.py tools/run_report.py $(wildcard firmware/pan_cal/*.py)
 
-.PHONY: hooks prepush common-rules lint cppcheck tidy mypy sketch-compile
+.PHONY: hooks prepush common-rules image-guard lint cppcheck tidy mypy sketch-compile
 
 # core.hooksPath is relative, so it holds in every worktree of the clone.
 hooks: ## enable the pre-push hook for every worktree of this clone (git config core.hooksPath .githooks)
@@ -33,6 +33,9 @@ prepush: ## every gate the pre-push hook runs, in its order: common-rules, compi
 
 common-rules: ## AGENTS.md's common rules are the ones all three robot repos share (tools/check_common_rules.sh)
 	@sh tools/check_common_rules.sh
+
+image-guard: ## every tracked picture, video or container of frames is in tools/tracked_images.tsv with its kind and checksum; no camera image is added without the operator's approval (docs/privacy.md)
+	@$(PY) -I tools/image_guard.py --check-tracked
 
 lint: cppcheck tidy mypy ## all static analysis: cppcheck, tidy and mypy
 

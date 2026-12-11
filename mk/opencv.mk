@@ -44,6 +44,7 @@ bench: _vision ## build and run the tracking benchmark here on BENCH_A and BENCH
 ##@ On the Pi, for OpenCV: acts on PI_HOST over ssh; nothing is compiled there (#56)
 pi-bench: ## run the cross-built tracking benchmark (CROSS_OUT/bench, from make cross-opencv then make cross-build) on PI_HOST against BENCH_A and BENCH_B (JPEGs, decoded by libturbojpeg); copies the binary and frames to ~/PI_DIR/build/bench, installs nothing
 	@test -x $(CROSS_OUT)/bench || { echo "pi-bench: no cross-built bench in $(CROSS_OUT): run make cross-opencv, then make cross-build"; exit 1; }
+	@python3 -I tools/local_host.py "$(PI_HOST)" pi-bench
 	ssh $(PI_HOST) mkdir -p $(PI_DIR)/build/bench
 	scp -q $(CROSS_OUT)/bench $(BENCH_A) $(BENCH_B) $(PI_HOST):$(PI_DIR)/build/bench/
 	ssh $(PI_HOST) 'cd $(PI_DIR)/build/bench && ./bench $(notdir $(BENCH_A)) $(notdir $(BENCH_B)) $(BENCH_ITERS)'
