@@ -1,0 +1,14 @@
+<!-- The same carpet everywhere, with a dark mat (0.8 m square, 4 mm thick: a floor marking the body drives over) on the lab floor in front of the start, and
+     the hallway's carpet the lab's. The mat's edges are a straight line on the floor with floor-like texture beyond them: what the seam classifier must
+     not take for a seam that the explorer should cross (it is a mat, and the same floor) and what a camera-only rover meets as a "foot".
+     docs/2026-12-10-floor-seam.md. -->
+<mujoco model="rover-seam-mat">
+  <include file="parts/base.xml"/>
+  <include file="parts/rover.xml"/>
+  <include file="parts/seam_walls.xml"/>
+  <worldbody>
+    <geom name="floor_a" type="plane" pos="-1.5 0 0" size="1.5 2.0 0.1" material="carpet" friction="0.05 0.005 0.0001"/>
+    <geom name="floor_b" type="plane" pos="1.75 0 0" size="1.75 2.0 0.1" material="carpet" friction="0.05 0.005 0.0001"/>
+    <geom name="mat" type="box" pos="-1.3 0 0.002" size="0.4 0.4 0.002" material="carpet_dark" friction="0.05 0.005 0.0001"/>
+  </worldbody>
+</mujoco>

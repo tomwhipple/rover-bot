@@ -47,7 +47,7 @@ def make_twin(lib, tmp_path):
 
 
 def test_the_worlds_are_there():
-    assert WORLDS == ["doorway", "doorway_lived", "floor_clutter", "home", "kerb", "lab_2026_12_07", "lab_2026_12_07_home", "lab_2026_12_07_home_mid", "lab_2026_12_07_home_wall", "lab_2026_12_07_panel", "patches", "patches_lived", "softpanel", "surfaces_lived"]
+    assert WORLDS == ["doorway", "doorway_lived", "floor_clutter", "home", "kerb", "lab_2026_12_07", "lab_2026_12_07_home", "lab_2026_12_07_home_mid", "lab_2026_12_07_home_wall", "lab_2026_12_07_panel", "patches", "patches_lived", "seam_carpets", "seam_mat", "seam_step", "softpanel", "surfaces_lived"]
 
 
 def _canon(el, drop=()):

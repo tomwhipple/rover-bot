@@ -25,6 +25,8 @@
 #include "floor_probe.hpp"
 #include "floor_range_study.hpp"
 #include "floor_replay.hpp"
+#include "floor_seam_log.hpp"
+#include "seam_dump.hpp"
 #include "station_feed.hpp"
 #include "keyframe_probe.hpp"  // (after map_feed.hpp: map_score.hpp declares its own kPi, which must come before camera_model.hpp's)
 #include "orb_describer.hpp"
@@ -76,6 +78,10 @@ const char* const kUsage =
     "                  floor model's prototypes and its verdict on the cells of the nearest rows (pi/slam/floor_probe.hpp; tools/floor_model_probe.py)\n"
     "  --floor-dump FILE N  with --floor: a binary record of every N-th frame the layer dealt with (cells, model, pose, ground points; pi/slam/floor_dump.hpp;\n"
     "                  tools/floor_set_build.py reads it)\n"
+    "  --seam-dump FILE  with --floor: every followed frame's cells, columns, model and pose in one binary file (pi/slam/seam_dump.hpp;\n"
+    "                  tools/seam_study.py reads it)\n"
+    "  --seam-log FILE  with --floor and --floor-param seam=1: what the seam classifier said of every followed frame, as a CSV\n"
+    "                  (pi/slam/floor_seam_log.hpp; tools/seam_study.py, tools/probe_study.py read it)\n"
     "  --stations     find the stations (pi/slam/station.hpp: a stop with a wide sweep of the head) and list them in the summary\n"
     "  --keyframes     with --stations: choose the keyframes of each station as roverslam would, decode them full size, find their ORB features\n"
     "                  and print their sizes and this machine's costs (nothing is written)\n"
@@ -279,7 +285,7 @@ int main(int argc, char** argv) {
   }
   std::string dir = argv[1], csv, odom_csv, summary, conf_path, decoder_name, map_dir, truth_path, world_path;
   bool true_pose = false, stations_on = false, keyframes_on = false, floor_on = false;
-  std::string floor_overlay_dir, range_csv, probe_path, dump_path;
+  std::string floor_overlay_dir, range_csv, probe_path, dump_path, seam_path, seam_dump_path;
   double probe_from = 0, probe_to = 0;
   int dump_every = 1;
   int floor_every = 1;
@@ -355,6 +361,13 @@ int main(int argc, char** argv) {
       }
       dump_path = v;
       dump_every = static_cast<int>(e);
+    } else if (a == "--seam-log" || a == "--seam-dump") {
+      v = val();
+      if (v == nullptr || *v == '\0') {
+        std::fputs(kUsage, stderr);
+        return 2;
+      }
+      (a == "--seam-log" ? seam_path : seam_dump_path) = v;
     } else if (a == "--floor-every") {
       v = val();
       double d = 0;
@@ -558,6 +571,14 @@ int main(int argc, char** argv) {
   std::unique_ptr<rover::slam::FloorProbe> floor_probe;
   std::unique_ptr<rover::slam::FloorDump> floor_dump;
   std::FILE* dump_file = nullptr;
+  std::FILE* seam_file = nullptr;
+  std::FILE* seam_dump_file = nullptr;
+  std::unique_ptr<rover::slam::SeamLog> seam_log;
+  std::unique_ptr<rover::slam::SeamDump> seam_dump;
+  if ((!seam_path.empty() || !seam_dump_path.empty()) && !floor_on) {
+    std::fputs("slam-replay: --seam-log and --seam-dump go with --map --floor\n", stderr);
+    return 2;
+  }
   if (!dump_path.empty() && !floor_on) {
     std::fputs("slam-replay: --floor-dump goes with --map --floor\n", stderr);
     return 2;
@@ -616,6 +637,24 @@ int main(int argc, char** argv) {
       mapper->set_floor_observer(floor_dump.get());
       opt.frame_tap = floor_dump.get();
     }
+    if (!seam_dump_path.empty()) {
+      seam_dump_file = std::fopen(seam_dump_path.c_str(), "wb");
+      if (seam_dump_file == nullptr) {
+        std::perror(seam_dump_path.c_str());
+        return 1;
+      }
+      seam_dump = std::make_unique<rover::slam::SeamDump>(mapper->floor(), seam_dump_file, mapper->floor_observer());
+      mapper->set_floor_observer(seam_dump.get());
+    }
+    if (!seam_path.empty()) {
+      seam_file = std::fopen(seam_path.c_str(), "w");
+      if (seam_file == nullptr) {
+        std::perror(seam_path.c_str());
+        return 1;
+      }
+      seam_log = std::make_unique<rover::slam::SeamLog>(mapper->floor(), seam_file, mapper->floor_observer());
+      mapper->set_floor_observer(seam_log.get());
+    }
     floor_tap = std::make_unique<FloorReplayTap>(floor_feed.get(), opt.frame_tap, overlays.get());
     opt.frame_tap = floor_tap.get();
   } else if (!floor_params.empty()) {
@@ -627,6 +666,8 @@ int main(int argc, char** argv) {
   if (mapper) mapper->finish();
   if (probe_file != nullptr) std::fclose(probe_file);
   if (dump_file != nullptr) std::fclose(dump_file);
+  if (seam_file != nullptr) std::fclose(seam_file);
+  if (seam_dump_file != nullptr) std::fclose(seam_dump_file);
   if (stations) stations->finish();
   if (csv_file != nullptr && csv_file != stdout) std::fclose(csv_file);
   if (odom_file != nullptr && odom_file != stdout) std::fclose(odom_file);
