@@ -21,6 +21,7 @@ namespace slam {
 
 struct SeamProbeParams {
   bool enabled = false;       // slam_floor_seam = cross
+  bool floor_v2 = false;      // slam_floor_model = v2: the trigger is the floor model's soft state (below), not the v1 rule
   int wide_bands = 6;         // (a) at least this many feet in the corridor, and no clear band in it
   int up_pct = 20;            // (b) at most this share of them with upright detail above
   int tex_pct = 70;           // (c) at least this share with textured ground above (a plain wall's paint is not a floor to creep onto)
@@ -35,6 +36,9 @@ struct SeamProbeParams {
 // True when the frame's corridor passes (a) and (b). `in` is a frame with a foot in the corridor.
 inline bool seam_probe_qualifies(const SeamProbeParams& p, const CameraRangeIn& in) {
   if (!in.foot || in.bands_clear > 0 || in.bands_foot < p.wide_bands) return false;
+  // Floor model v2 (slam_floor_model = v2, docs/2026-12-11-floor-model.md): the floor model's own state "unknown, floor-like" on every foot band
+  // across the corridor, and nothing else (the width test above is kept). Under v1 the rule below.
+  if (p.floor_v2) return in.foot_soft_bands >= in.bands_foot;
   return in.foot_up_bands * 100 <= p.up_pct * in.bands_foot && in.foot_tex_bands * 100 >= p.tex_pct * in.bands_foot;
 }
 

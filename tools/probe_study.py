@@ -19,7 +19,8 @@ def frames(path):
             if row[0] != "F" or len(row) < 20:
                 continue
             out.append(dict(ms=int(row[1]), status=row[2], x=float(row[3]), y=float(row[4]), h=float(row[5]), foot_m=float(row[10]),
-                            bf=int(row[16]), bc=int(row[17]), up=int(row[18]), qual=int(row[19]), tex=int(row[20]) if len(row) > 20 else 0))
+                            bf=int(row[16]), bc=int(row[17]), up=int(row[18]), qual=int(row[19]), tex=int(row[20]) if len(row) > 20 else 0,
+                            soft=int(row[21]) if len(row) > 21 else 0, qual2=int(row[22]) if len(row) > 22 else 0))
     return frames_used(out)
 
 
@@ -38,7 +39,7 @@ def t0_of(name, fr):
 def main():
     out, cmd = sys.argv[1], sys.argv[2]
     if cmd == "summary":
-        tot = [0, 0, 0]
+        tot = [0, 0, 0, 0]
         for name in sorted(os.listdir(out)):
             p = os.path.join(out, name, "seam.csv")
             if not os.path.exists(p):
@@ -46,11 +47,15 @@ def main():
             fr = frames(p)
             foot = [f for f in fr if 0 < f["foot_m"] <= 1.0]
             q = [f for f in foot if f["qual"]]
-            print("%-16s used %5d  foot in corridor within 1 m %5d  qualifying %4d  (%.1f %%)" % (name, len(fr), len(foot), len(q), 100.0 * len(q) / max(1, len(foot))))
+            q2 = [f for f in foot if f["qual2"]]
+            print("%-16s used %5d  foot in corridor within 1 m %5d  v1 rule %4d (%.1f %%)  v2 soft rule %4d (%.1f %%)" % (
+                name, len(fr), len(foot), len(q), 100.0 * len(q) / max(1, len(foot)), len(q2), 100.0 * len(q2) / max(1, len(foot))))
             tot[0] += len(fr)
             tot[1] += len(foot)
             tot[2] += len(q)
-        print("%-16s used %5d  foot in corridor within 1 m %5d  qualifying %4d  (%.1f %%)" % ("TOTAL", tot[0], tot[1], tot[2], 100.0 * tot[2] / max(1, tot[1])))
+            tot[3] += len(q2)
+        print("%-16s used %5d  foot in corridor within 1 m %5d  v1 rule %4d (%.1f %%)  v2 soft rule %4d (%.1f %%)" % (
+            "TOTAL", tot[0], tot[1], tot[2], 100.0 * tot[2] / max(1, tot[1]), tot[3], 100.0 * tot[3] / max(1, tot[1])))
     elif cmd == "list":
         name = sys.argv[3]
         near = float(sys.argv[sys.argv.index("--near") + 1]) if "--near" in sys.argv else 1.0
@@ -58,7 +63,7 @@ def main():
         t0 = t0_of(name, fr)
         last = -9.0
         for f in fr:
-            if not f["qual"] or not (0 < f["foot_m"] <= near):
+            if not f["qual2" if "--v2" in sys.argv else "qual"] or not (0 < f["foot_m"] <= near):
                 continue
             t = (f["ms"] - t0) / 1000.0
             if t - last < 0.5:
