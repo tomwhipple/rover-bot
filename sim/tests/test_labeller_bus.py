@@ -126,6 +126,8 @@ class OllamaStub:
                 if self.path == "/api/generate":
                     stub.unloads.append(body)
                     return self._send({"done": True})
+                if self.path == "/api/show":    # robo-control's picture guard asks whether the model is served here (privacy.md)
+                    return self._send({"details": {}, "model_info": {}})
                 jpeg = base64.b64decode(body["messages"][0]["images"][0])
                 r = stub.replies[len(stub.images) % len(stub.replies)]
                 stub.images.append(hashlib.sha256(jpeg).hexdigest())

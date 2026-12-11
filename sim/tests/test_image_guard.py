@@ -23,6 +23,15 @@ from PIL import Image, ImageDraw  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent.parent
 GUARD = ROOT / "tools" / "image_guard.py"
 LOCAL_HOST = ROOT / "tools" / "local_host.py"
+
+
+def load_guard(name: str, path: Path):
+    """The guard's file as a module of its own (so a test can hide Pillow from it)."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 CLEAN_ENV = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "ANTHROPIC_", "CLAUDE"))}
 SENTENCE = "A camera image needs the operator's approval before it is committed: do not add a `camera` row yourself."
 
@@ -216,9 +225,7 @@ def test_without_pillow_a_diagram_row_cannot_be_checked(repo, monkeypatch):
     p = diagram(repo / "fig.png")
     manifest(repo, [row(p, "fig.png", "diagram", "a drawing")])
     git(repo, "add", "-A")
-    spec = importlib.util.spec_from_file_location("image_guard_nopil", repo / "tools" / "image_guard.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    mod = load_guard("image_guard_nopil", repo / "tools" / "image_guard.py")
     monkeypatch.setitem(sys.modules, "PIL", None)                 # `import PIL` now raises ImportError
     import io
     out = io.StringIO()
@@ -345,11 +352,9 @@ def test_hook_git_push_of_commits_that_add_a_camera_image(home, tmp_path):
 
 def test_hook_without_pillow_a_raster_that_is_not_in_a_camera_store_is_refused(home, tmp_path):
     fig = diagram(tmp_path / "c.png")
-    spec = importlib.util.spec_from_file_location("image_guard_hook_nopil", GUARD)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    mod = load_guard("image_guard_hook_nopil", GUARD)
     saved = sys.modules.get("PIL")
-    sys.modules["PIL"] = None
+    sys.modules["PIL"] = None  # type: ignore[assignment]
     try:
         with pytest.raises(SystemExit):
             mod.check(str(fig), str(tmp_path), "read")
