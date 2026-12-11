@@ -28,6 +28,10 @@ struct BandPoint {
   float x = 0, y = 0;
   std::uint8_t kind = kFloorUnknown;
   bool at_bottom = false;  // a foot in the nearest cell row: the floor is blocked at or inside the nearest the picture shows
+  // The third state (model v2, FloorColumns::soft): the foot is where the floor the model knows ends, and what lies beyond has the colours and the grain of a
+  // floor it does not know (a new carpet, a light it has not met): "unknown, floor-like", not an obstacle's foot by appearance. The point is still a foot
+  // (kind, x, y, the stops and the map treat it as before); a creep-and-learn probe reads this to creep up to it.
+  bool soft = false;
 };
 
 // The bands' places for the camera model `cam` (at its current pose: CameraModel::set_pan was called for a mounted one). `out` has
@@ -41,6 +45,7 @@ inline void camera_band_points(const FloorColumns& cols, const FloorGeometry& g,
     if (row8 < 0) continue;
     const int row = static_cast<unsigned char>(row8);
     p.at_bottom = cols.state[b] == kFloorFoot && row == 0;
+    p.soft = cols.state[b] == kFloorFoot && cols.soft[b] != 0;
     double x = 0, y = 0;
     const double v = static_cast<double>(g.h - g.cell_h * row);
     if (!cam.pixel_to_floor(g.u_centre[b], v, &x, &y, 1e6)) {

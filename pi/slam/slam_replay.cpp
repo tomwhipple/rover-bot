@@ -21,6 +21,7 @@
 
 #include "map_feed.hpp"
 #include "replay.hpp"
+#include "floor_dump.hpp"
 #include "floor_probe.hpp"
 #include "floor_range_study.hpp"
 #include "floor_replay.hpp"
@@ -73,6 +74,8 @@ const char* const kUsage =
     "  --floor-param K=V  a camera-layer setting (floor_replay.hpp set_floor_param); may repeat\n"
     "  --floor-probe FILE S0 S1  with --floor: for every frame the layer dealt with between S0 and S1 seconds from the first frame, write the\n"
     "                  floor model's prototypes and its verdict on the cells of the nearest rows (pi/slam/floor_probe.hpp; tools/floor_model_probe.py)\n"
+    "  --floor-dump FILE N  with --floor: a binary record of every N-th frame the layer dealt with (cells, model, pose, ground points; pi/slam/floor_dump.hpp;\n"
+    "                  tools/floor_set_build.py reads it)\n"
     "  --stations     find the stations (pi/slam/station.hpp: a stop with a wide sweep of the head) and list them in the summary\n"
     "  --keyframes     with --stations: choose the keyframes of each station as roverslam would, decode them full size, find their ORB features\n"
     "                  and print their sizes and this machine's costs (nothing is written)\n"
@@ -276,8 +279,9 @@ int main(int argc, char** argv) {
   }
   std::string dir = argv[1], csv, odom_csv, summary, conf_path, decoder_name, map_dir, truth_path, world_path;
   bool true_pose = false, stations_on = false, keyframes_on = false, floor_on = false;
-  std::string floor_overlay_dir, range_csv, probe_path;
+  std::string floor_overlay_dir, range_csv, probe_path, dump_path;
   double probe_from = 0, probe_to = 0;
+  int dump_every = 1;
   int floor_every = 1;
   std::vector<std::string> map_params, station_params, floor_params, odom_params;
   bool timing = false;
@@ -341,6 +345,16 @@ int main(int argc, char** argv) {
         return 2;
       }
       probe_path = v;
+    } else if (a == "--floor-dump") {
+      v = val();
+      const char* ev = val();
+      double e = 0;
+      if (v == nullptr || *v == '\0' || ev == nullptr || !to_double(ev, &e) || e < 1) {
+        std::fputs(kUsage, stderr);
+        return 2;
+      }
+      dump_path = v;
+      dump_every = static_cast<int>(e);
     } else if (a == "--floor-every") {
       v = val();
       double d = 0;
@@ -542,6 +556,12 @@ int main(int argc, char** argv) {
   std::FILE* range_file = nullptr;
   std::FILE* probe_file = nullptr;
   std::unique_ptr<rover::slam::FloorProbe> floor_probe;
+  std::unique_ptr<rover::slam::FloorDump> floor_dump;
+  std::FILE* dump_file = nullptr;
+  if (!dump_path.empty() && !floor_on) {
+    std::fputs("slam-replay: --floor-dump goes with --map --floor\n", stderr);
+    return 2;
+  }
   if (!probe_path.empty() && !floor_on) {
     std::fputs("slam-replay: --floor-probe goes with --map --floor\n", stderr);
     return 2;
@@ -583,6 +603,19 @@ int main(int argc, char** argv) {
       mapper->set_floor_observer(floor_probe.get());
       opt.frame_tap = floor_probe.get();
     }
+    if (!dump_path.empty()) {
+      dump_file = std::fopen(dump_path.c_str(), "wb");
+      if (dump_file == nullptr) {
+        std::perror(dump_path.c_str());
+        return 1;
+      }
+      rover::slam::FloorObserver* prev = floor_probe ? static_cast<rover::slam::FloorObserver*>(floor_probe.get())
+                                                     : range_study ? static_cast<rover::slam::FloorObserver*>(range_study.get())
+                                                                   : static_cast<rover::slam::FloorObserver*>(overlays.get());
+      floor_dump = std::make_unique<rover::slam::FloorDump>(mapper->floor(), dec, dump_file, dump_every, prev, opt.frame_tap);
+      mapper->set_floor_observer(floor_dump.get());
+      opt.frame_tap = floor_dump.get();
+    }
     floor_tap = std::make_unique<FloorReplayTap>(floor_feed.get(), opt.frame_tap, overlays.get());
     opt.frame_tap = floor_tap.get();
   } else if (!floor_params.empty()) {
@@ -593,6 +626,7 @@ int main(int argc, char** argv) {
   const ReplayResult r = replay_recording(dir, opt, head);
   if (mapper) mapper->finish();
   if (probe_file != nullptr) std::fclose(probe_file);
+  if (dump_file != nullptr) std::fclose(dump_file);
   if (stations) stations->finish();
   if (csv_file != nullptr && csv_file != stdout) std::fclose(csv_file);
   if (odom_file != nullptr && odom_file != stdout) std::fclose(odom_file);
