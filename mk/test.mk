@@ -7,7 +7,7 @@
 # Default: a quarter of the cores, 2 to 8 (32 cores: 8). Measured (docs/gate-cost.md): a live stack (twin, roverd, roverslam and
 # the test) takes about 0.12 of a core (the real-time twin mostly waits), and the whole sim-test with 8 workers averaged 0.8 cores
 # and peaked at 2.7 (4 GB), so two gates fit in 32 with the analysis gates' bursts on top; more workers shorten nothing, as
-# the longest group, one run of the twin in real time (sim/tests/conftest.py), sets the time.
+# the longest group, one run of the twin in real time (sim/tests/slam_live_split.py), sets the time.
 PYTEST_WORKERS ?= $(shell n=$$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4); w=$$((n / 4)); [ $$w -ge 2 ] || w=2; [ $$w -le 8 ] || w=8; echo $$w)
 PYTEST_PAR = $(if $(filter 0,$(PYTEST_WORKERS)),-p no:xdist,-n $(PYTEST_WORKERS) --dist loadgroup)
 
@@ -32,7 +32,7 @@ host: $(CORE_BUILD)/.host.ok ## the firmware core's host test, under ASan/UBSan
 # the encoder's test binary first. roverslam needs OpenCV (`make opencv`) for the live test, which says so and skips without.
 _sim_pose_deps = $(if $(ON_LINUX),$(ROVERD_BIN) $(ROVERSLAM_BIN) $(ROVERSLAM_BUILD)/.replay.stamp build/slam-info build/test/test_pose_encode build/test/test_camera_view build/test/test_map_publish build/test/test_explore_wire build/test/test_map_command_wire build/test/test_trail_wire build/test/test_station_publish)
 sim-test: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(_sim_pose_deps) ## the simulated twin's tests, in parallel workers (ROVER_CORE_LIB=path picks another firmware library; the generated robo_v1_pb2 is for the twin's pose on the bus); includes roverslam's pose on the bus against the twin's truth
-	$(call run_pytest,PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)),sim/tests)
+	$(call run_pytest,PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)):$(abspath sim/tests) PYTHONDONTWRITEBYTECODE=1 ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)),-p slam_live_split sim/tests)
 
 # Opt-in, by hand, not part of `make test`: the explorer's long runs on the twin (rover-bot#46), real time, 3 to 8 minutes
 # each, written under build/explore-runs/ with a path picture and a result.json per run (docs/2026-12-06-explorer-twin.md).

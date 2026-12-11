@@ -1,4 +1,6 @@
-"""Which tests share a pytest-xdist worker (--dist loadgroup), and how many real-time stacks run at once.
+"""A pytest plugin (`make sim-test` loads it: -p slam_live_split): which tests share a pytest-xdist worker (--dist loadgroup).
+(Not a conftest.py: mypy checks sim/ and pi/roverd/tests together and would find two modules named conftest. Without the plugin,
+`pytest sim/tests` still passes, with every slam_live test on one worker as before.)
 
 Every module that drives the live chain (twin, roverd, roverslam on a loopback bus) marks itself `xdist_group("slam_live")`.
 That one name put all of them on ONE worker: about 17 of the gate's 17 to 25 minutes, one stack after another, while the

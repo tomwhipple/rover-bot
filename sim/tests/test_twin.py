@@ -257,7 +257,11 @@ def make_twin(lib, tmp_path):
     made = []
 
     def make(*extra):
-        t = Twin(lib, tmp_path, *extra)
+        # (a directory for each: two twins in one wrote the same pose.json.tmp, and the one whose file the other had just renamed died with
+        # FileNotFoundError: test_rail_field_and_flag failed about 1 run in 10 with "the twin's clock stopped")
+        d = tmp_path / ("twin%d" % len(made))
+        d.mkdir()
+        t = Twin(lib, d, *extra)
         t.wait_pose()
         made.append(t)
         return t
