@@ -26,7 +26,7 @@ def floor_ranges(model, data, cam="mast"):
     cid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, cam)
     pos, mat = data.cam_xpos[cid].copy(), data.cam_xmat[cid].reshape(3, 3)
     half = math.tan(math.radians(float(model.cam_fovy[cid])) / 2.0)
-    out = []
+    out: list[float | None] = []
     for row_y in (-half, half):
         d = mat @ np.array([0.0, row_y, -1.0])
         d /= np.linalg.norm(d)
