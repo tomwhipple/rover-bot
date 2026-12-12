@@ -37,6 +37,7 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
   CoreConfig c;
   c.twin_profile = conf.at("slam_odom_profile") == "twin";
   if (c.twin_profile) c.odom = OdomConfig::twin();
+  c.odom.drive_scale.enabled = conf.at("slam_drive_scale") == "on";  // each straight drive's own camera speed (drive_scale.hpp)
   c.camera.focal_px_full = std::stod(conf.at("slam_cam_focal_px"));
   c.camera.full_width = std::stoi(conf.at("stream_width"));
   c.camera.height_m = std::stod(conf.at("slam_cam_height_mm")) / 1000.0;

@@ -46,6 +46,8 @@ inline Conf defaults() {
                                              // (station matching's estimate, docs/2026-12-06-station-matching.md; not used by the floor fit)
           {"slam_cam_calibrated", "0"},      // 1 when the two above are measured
           {"slam_twin_floor_scale_permille", "1000"},  // the twin's profile only (slam_odom_profile = twin; the rover never sets it): the factor on its floor fit
+          {"slam_drive_scale", "off"},       // "on": each straight drive's own camera speed (pi/slam/drive_scale.hpp) is the forward measurement on the frames
+                                             // whose fit the filter did not use; "off": the filter as it was (docs/2026-12-12-drive-scale.md)
           {"slam_floor_scale_permille", "1150"},  // an overall factor on the floor fit's metres, in thousandths (1000 = none): the real rover's
                                                   // with the measured camera (slam_cam_mount = pan), fitted to the taped drives of 2026-12-07,
                                                   // +-100 (docs/2026-12-09-measured-camera-adopted.md; the front end alone reads the tape at 0.98,
@@ -300,7 +302,7 @@ inline bool is_text_key(const std::string& key) {
   return key == "slam_stream_url" || key == "slam_imu_dev" || key == "slam_record_dir" || key == "slam_odom_profile" || key == "slam_maps_dir" ||
          key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount" || key == "slam_off_limits" ||
          key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_floor_model" || key == "slam_camera_view" || key == "slam_floor_seam" || key == "slam_tilt_stop" ||
-         key == "slam_home_marker" || key == "slam_corrections" || key == "slam_explore_director" ||
+         key == "slam_home_marker" || key == "slam_corrections" || key == "slam_explore_director" || key == "slam_drive_scale" ||
          key == "slam_explore_rank" || key == "slam_explore_box";
 }
 
@@ -368,6 +370,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_camera_view") ok = val == "on" || val == "off";
     if (ok && key == "slam_camera_view_hz") ok = std::stoi(val) >= 1 && std::stoi(val) <= 10;
     if (ok && key == "slam_home_marker") ok = val == "off" || val == "watch" || val == "fix" || val == "auto";
+    if (ok && key == "slam_drive_scale") ok = val == "off" || val == "on";
     if (ok && key == "slam_corrections") ok = val == "off" || val == "shadow" || val == "on" || val == "auto";
     if (ok && key == "slam_home_rate_decihz") ok = std::stoi(val) >= 1 && std::stoi(val) <= 100;
     if (ok && key == "slam_home_finds") ok = std::stoi(val) >= 2 && std::stoi(val) <= 40;
