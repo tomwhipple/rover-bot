@@ -92,6 +92,8 @@
 #include <cstdint>
 #include <utility>
 
+#include "drive_scale.hpp"
+
 namespace rover {
 namespace slam {
 
@@ -121,6 +123,7 @@ enum OdomMeasurement : std::uint32_t {
   kMeasSonar = 32,
   kMeasNoMotion = 64,
   kMeasReacquired = 128,  // some measurement was let in with its noise raised after four refusals
+  kMeasDriveScale = 256,  // the drive's own camera speed (drive_scale.hpp) was used (used) or refused by the gate (gated) in the place of a forward fit
 };
 
 // A POSE FIX (docs/2026-12-08-pose-corrections.md): what an accepted station match says about where the rover is, as up to three scalar rows on the
@@ -350,6 +353,8 @@ struct OdomConfig {
   double slip_settle_s = 0.5;        // the model's target must have held this long (the lag of speeding up is not slip)
   double slip_min_quality = 0.5, slip_max_rms_px = 0.45;
   int vision_lost_frames = 8;
+  // The drive's own camera speed as a forward measurement where the regular one is missing (drive_scale.hpp, rover.conf slam_drive_scale). Off by default.
+  DriveScaleConfig drive_scale;
   // The counts of the rules that keep a poor floor fit from wrecking the filter (grouped here for the struct's padding; see the header's doc).
   int fwd_min_inliers = 20;          // a floor forward measurement needs a fit this good (0 = any)
   int fwd_strong_inliers = 35;       // a fit this good is believed whatever its sign
@@ -488,6 +493,9 @@ struct OdomOut {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::uint32_t flags = 0, events = 0, used = 0, gated = 0;
   bool driven = false;
   bool imu_stuck = false;   // the STUCK flag was raised by the IMU's witness (and is held by it)
+  double ds_speed = 0;      // the drive's own camera speed, m/s (drive_scale.hpp; 0 when the switch is off or the drive has none yet)
+  double ds_quality = 0;    // its quality figure, 0 to 1 (the ring's fill times how far under the error limit it is)
+  bool ds_good = false;     // the drive's speed is good enough to be used
 };
 
 class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
@@ -523,6 +531,7 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     strong_frames_ = loud_frames_ = 0;
     strong_motion_ = imu_stuck_ = false;
     for (int i = 0; i < kMeasCount; ++i) refused_[i] = 0;
+    ds_.reset();
     learn_s_ = 0;
     pivot_s_ = 1e9;
     pivoting_ = learn_ok_ = false;
@@ -667,6 +676,7 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
       zero_update(kW, cfg_.zero_w_sigma, hold);
       used_ |= kMeasNoMotion;
       camera_used = true;
+      ds_.reset();
       if (in.gyro_valid) {
         if (bias_ok_) rest_bias_update(in, dt);  // at rest the gyro's whole reading is its bias (the body's turn is nil: the zero update above)
         else gyro_update(in, dt);
@@ -674,6 +684,7 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     } else {
       if (in.gyro_valid) gyro_update(in, dt);
       if (in.have_prev) camera_used = camera_updates(in, dt);
+      if (cfg_.drive_scale.enabled && in.have_prev) drive_scale_step(in, dt);
       sonar_update(in, dt);
       // STUCK says the body is not moving, whatever the (panning, coarse) floor fit makes of this frame.
       if (flags_ & kFlagStuck) {
@@ -1107,6 +1118,30 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     else gated_ |= static_cast<std::uint32_t>(bit);
   }
 
+  // The drive's own camera speed (drive_scale.hpp): this frame's fit goes to the ring if it passes the weak gate, and on a frame of a good straight drive
+  // on which the regular forward measurement was not applied the drive's speed is the forward measurement (its sd at least sigma_rel of itself).
+  void drive_scale_step(const OdomIn& in, double dt) {
+    const DriveScaleConfig& c = cfg_.drive_scale;
+    const double pc = in.pan_valid ? in.pan_change_rad : 0.0;
+    const double dth = dt * 0.5 * (w_prev_ + x_[kW]);
+    const double body_turn = in.gyro_valid ? in.gyro_turn_rad - x_[kBias] * dt : dth;
+    const bool straight = driven_ && !pivoting_ && std::fabs(body_turn) <= cfg_.fwd_max_turn_rad && std::fabs(pc) < cfg_.pan_still_rad &&
+                          (flags_ & kFlagStuck) == 0;
+    ds_.frame(c, straight, pivoting_, dt, in.floor_valid, in.floor_inliers, in.floor_quality, in.floor_rms_px, in.floor_fwd_m - cfg_.pan_lever_fwd_m * pc,
+              in.floor_left_m);
+    if (!straight || (used_ & kMeasFloorFwd) != 0 || !ds_.good(c)) return;
+    const double pan = in.pan_valid ? in.pan_rad : 0.0;
+    const double s = dt * 0.5 * (v_prev_ + x_[kV]);
+    const CamMotion m = cam_motion(s, dth, pan);
+    double h[kOdomN] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    h[kV] = m.dfwd_ds * 0.5 * dt;
+    h[kW] = m.dfwd_dth * 0.5 * dt;
+    const double r = sq(ds_.sigma(c) * dt) + 0.25 * dt * dt * pv_prev_;
+    const bool ok = update(h, ds_.speed() * dt - m.fwd, r, -1, true, false);
+    if (ok) used_ |= kMeasDriveScale;
+    else gated_ |= kMeasDriveScale;
+  }
+
   bool camera_updates(const OdomIn& in, double dt) {
     bool used_any = false;
     const double pan = in.pan_valid ? in.pan_rad : 0.0;
@@ -1505,6 +1540,11 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     o->model_v = model_v_;
     o->pred_v = pred_v_;
     o->meas_v = meas_v_;
+    if (cfg_.drive_scale.enabled) {
+      o->ds_good = ds_.good(cfg_.drive_scale);
+      o->ds_speed = o->ds_good ? ds_.speed() : 0.0;
+      o->ds_quality = ds_.quality(cfg_.drive_scale);
+    }
     o->slip_ratio = ratio_;
     o->stuck_s = stuck_s_;
     o->far_dev_rad = far_dev_;
@@ -1550,6 +1590,7 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int strong_frames_ = 0, loud_frames_ = 0;
   bool strong_motion_ = false, imu_stuck_ = false;
   int refused_[kMeasCount];
+  DriveScale ds_;
   std::uint64_t resets_ = 0;
   // The gains' learning rule and STUCK's evidence.
   double dt_ = 0;                      // this frame's interval

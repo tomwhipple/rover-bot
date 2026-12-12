@@ -217,6 +217,7 @@ pi-test: ##pi/rover's argument and config handling and pi/rovercam's (its captur
 	@build/test/test_map_anchor
 	@build/test/test_places_accept
 	@build/test/test_tilt_watch
+	@build/test/test_drive_scale
 	@./pi/rover >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: no args should exit 2"; exit 1; }
 	@./pi/rover bogus >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: unknown command should exit 2"; exit 1; }
 	@./pi/rover 2>&1 | grep -q '^usage: rover' || { echo "FAIL: usage text missing"; exit 1; }

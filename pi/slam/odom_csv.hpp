@@ -20,6 +20,8 @@
 //                 sideways check, 4 floor turn, 8 far-field turn, 16 gyro, 32 sonar, 64 no motion,
 //                 128 (used only) one was let in with raised noise after repeated refusals
 //   driven        1 when the wheels are driven above the model's deadband
+//   ds_v_mps, ds_q   the drive's own camera speed and its quality, 0 to 1 (drive_scale.hpp; both 0 when slam_drive_scale is off or the drive has none);
+//                 a frame on which it was applied has bit 256 in `used`, one on which the filter's gate refused it in `gated`
 //   imu_rms       the gyro's 1.5 to 6 Hz band rms over the half second to the frame, rad/s (0 when the window was not whole)
 //   imu_quiet_s   how long that has been under imu_rest_rms with the wheels driven     imu_stuck  1 when the IMU's witness raised and holds STUCK
 #ifndef ROVER_SLAM_ODOM_CSV_HPP
@@ -38,7 +40,7 @@ inline void odom_csv_header(std::FILE* f) {
   std::fputs(
       "t_ns,index,dt_ms,x_mm,y_mm,heading_deg,sd_x_mm,sd_y_mm,sd_heading_deg,cov_xy_mm2,v_mps,w_dps,sd_v_mps,sd_w_dps,"
       "gain_l,gain_r,deadband_v,sd_gain_l,sd_gain_r,bias_dps,model_v_mps,pred_v_mps,meas_v_mps,slip_ratio,stuck_s,"
-      "flags,events,used,gated,driven,imu_rms,imu_quiet_s,imu_stuck,gap_src\n",
+      "flags,events,used,gated,driven,imu_rms,imu_quiet_s,imu_stuck,gap_src,ds_v_mps,ds_q\n",
       f);
 }
 
@@ -46,12 +48,12 @@ inline void odom_csv_row(std::FILE* f, const FrameResult& r) {
   const OdomOut& o = r.odom;
   const double d = 180.0 / kPi;
   const double dt_ms = r.prev_t_ns != 0 ? static_cast<double>(r.t_ns - r.prev_t_ns) / 1e6 : 0.0;
-  std::fprintf(f, "%lld,%llu,%.3f,%.3f,%.3f,%.4f,%.3f,%.3f,%.4f,%.3f,%.5f,%.4f,%.5f,%.4f,%.5f,%.5f,%.4f,%.5f,%.5f,%.5f,%.4f,%.4f,%.4f,%.3f,%.3f,%u,%u,%u,%u,%d,%.5f,%.2f,%d,%d\n",
+  std::fprintf(f, "%lld,%llu,%.3f,%.3f,%.3f,%.4f,%.3f,%.3f,%.4f,%.3f,%.5f,%.4f,%.5f,%.4f,%.5f,%.5f,%.4f,%.5f,%.5f,%.5f,%.4f,%.4f,%.4f,%.3f,%.3f,%u,%u,%u,%u,%d,%.5f,%.2f,%d,%d,%.4f,%.3f\n",
                static_cast<long long>(r.t_ns), static_cast<unsigned long long>(r.index), dt_ms, o.x * 1000.0, o.y * 1000.0,
                o.heading * d, std::sqrt(o.pose_cov[0]) * 1000.0, std::sqrt(o.pose_cov[4]) * 1000.0,
                std::sqrt(o.pose_cov[8]) * d, o.pose_cov[1] * 1e6, o.v, o.w * d, o.sigma_v, o.sigma_w * d, o.gain_l, o.gain_r,
                o.deadband, o.sigma_gain_l, o.sigma_gain_r, o.gyro_bias * d, o.model_v, o.pred_v, o.meas_v, o.slip_ratio,
-               o.stuck_s, o.flags, o.events, o.used, o.gated, o.driven ? 1 : 0, o.imu_rms, o.imu_quiet_s, o.imu_stuck ? 1 : 0, o.gap_source);
+               o.stuck_s, o.flags, o.events, o.used, o.gated, o.driven ? 1 : 0, o.imu_rms, o.imu_quiet_s, o.imu_stuck ? 1 : 0, o.gap_source, o.ds_speed, o.ds_quality);
 }
 
 }  // namespace slam

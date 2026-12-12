@@ -249,6 +249,11 @@ build/test/test_explorer_sonar: pi/slam/test_explorer_sonar.cpp pi/slam/test_son
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
 SLAM_TESTS := build/test/test_retrace build/test/test_map_anchor build/test/test_map_trail build/test/test_landmark_eval build/test/test_corrector_anchor build/test/test_live_shadow build/test/test_camera_view build/test/test_explorer_home build/test/test_tof build/test/test_explorer_tof build/test/test_range_sensor build/test/test_explorer_camera build/test/test_map_command_wire build/test/test_explore_service build/test/test_attitude build/test/test_corrector build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_explorer_lopsided build/test/test_explorer_sonar build/test/test_rehearsal_real build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_trail build/test/test_trail_wire build/test/test_frame_source build/test/test_recorder build/test/test_run_recording build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_imu_witness build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_view_gain build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_view_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_pan_mount_accept build/test/test_pan_mount_fit_accept build/test/test_breakaway build/test/test_breakaway_accept build/test/test_off_limits_accept build/test/test_places_accept build/test/test_tilt_watch
+# The drive's own camera speed (pi/slam/drive_scale.hpp, docs/2026-12-12-drive-scale.md): synthetic speeds, no OpenCV.
+SLAM_TESTS += build/test/test_drive_scale
+build/test/test_drive_scale: pi/slam/test_drive_scale.cpp pi/slam/drive_scale.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 # The tilt watch (pi/slam/tilt_watch.hpp, rover-bot#123, docs/2026-12-11-tilt-stop.md): synthetic IMU streams, no OpenCV. `--bench` prints its cost per sample.
 build/test/test_tilt_watch: pi/slam/test_tilt_watch.cpp pi/slam/tilt_watch.hpp
 	@mkdir -p $(@D)
@@ -390,6 +395,11 @@ SWEEP_ARGS ?=
 .PHONY: drive-scale-sweep
 drive-scale-sweep: $(ROVERSLAM_BUILD)/.replay.stamp ## the taped legs replayed with settings changed, floor scale 1000: SWEEP_ARGS="OUT_DIR TAG KEY=VALUE ..."
 	@sh tools/drive_scale_sweep.sh $(SWEEP_ARGS)
+
+WITNESS_ARGS ?=
+.PHONY: home-witness
+home-witness: $(ROVERSLAM_BUILD)/.replay.stamp ## the real recordings with home fixes replayed through the filter with settings changed: WITNESS_ARGS="OUT_DIR TAG KEY=VALUE ..."
+	@sh tools/home_witness.sh $(WITNESS_ARGS)
 
 .PHONY: twin-geom
 twin-geom: ## where the twin's mast camera is once the model has settled (height, optical axis elevation, body pitch): make twin-geom GEOM_ARGS="--cam-height-m 0.165 --cam-tilt-up-deg 4.7"

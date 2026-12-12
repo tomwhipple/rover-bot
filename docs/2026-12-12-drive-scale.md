@@ -119,7 +119,49 @@ the end pose is 0.23 to 0.40 m (path 11 m) and the run to run spread of the driv
 
 ## 5. What the camera measure does, and what is not done
 
-(Added by the step 4 branch, feat/46-drive-scale-camera.)
+What was built (pi/slam/drive_scale.hpp, odometry.hpp, rover.conf `slam_drive_scale = off|on`, default off): a ring of the last 12 forward speeds of the frames whose fit passes a weak gate
+(12 inliers, quality 0.3, residual 0.7 px, sideways motion under 0.7 of the forward), a Hampel test against the others (four rejected in a row start a new level), the median as the
+drive's speed and its relative standard error with the ring's fill as the quality figure (`ds_q`, odom.csv columns `ds_v_mps`, `ds_q`). On a frame of a straight drive on which the regular
+forward measurement was not applied, and the drive is `good` (at least 6 speeds, error at most 0.30, speed at least 0.03 m/s), the drive's speed times dt is one more forward-displacement measurement
+with a standard deviation of at least a quarter of itself (bit 256 of `used`/`gated`). Otherwise nothing is said and the wheel model stands: the fallback. The ring ends when the wheels are still for 0.4 s or
+a pivot begins. The gains learn from it through the filter's existing rules (a steady straight drive). The 1150 constant was not removed: step 2 found no camera cause for it, so there is nothing to derive it from;
+it stays what it was, a fit to the taped legs that makes up for the frames the gate refuses.
+
+Taped legs, error against the tape (ratio to the tape, fused; `odom:drive_scale=1` of `make drive-scale-sweep`):
+
+| leg | tape mm | off, scale 1.00 | on, scale 1.00 | off, scale 1.15 | on, scale 1.15 |
+|---|---|---|---|---|---|
+| 2 | 368 | 0.92 | 0.92 | 0.95 | 0.95 |
+| 3 | 356 | 0.91 | 0.91 | 0.93 | 0.93 |
+| 5 | 432 | 0.78 | 0.73 | 0.84 | 0.82 |
+| 6 | 800 | 0.94 | 0.99 | 1.01 | 1.09 |
+| 7 | 343 | 1.02 | 1.01 | 1.11 | 1.13 |
+| all | 2299 | 0.91 | 0.92 | 0.97 | 1.00 |
+
+Legs 2 and 3 are too short for the ring (no good drive speed before they end), 5 gets worse, 6 and 7 move by the fill: in total the camera measure adds 1 to 3 % at the cost of
+the 1.15 factor now being too much on leg 6 (1.09). The legs cannot separate the two.
+
+Benchmark in the twin, resolvable carpet, floor scale 760, 5 seeds per world, off (section 4) and on (`--set slam_drive_scale=on`); means, min to max for the drive scale:
+
+| world | setting | end pos mm | max pos mm per m | drive scale | map raw median / p95 mm | loop: late pairs median mm | home fixes applied (max in a run) |
+|---|---|---|---|---|---|---|---|
+| lab_home | off | 396 | 44 | 1.003 (0.939 to 1.055) | 51 / 325 | 229 | 1 |
+| lab_home | on | 231 | 41 | 1.031 (0.863 to 1.115) | 80 / 311 | 326 | 2 |
+| doorway_home | off | 227 | 35 | 1.059 (0.997 to 1.120) | 75 / 261 | 219 | 0 |
+| doorway_home | on | 317 | 56 | 1.088 (1.041 to 1.113) | 175 / 445 | 328 | 0 |
+
+No improvement that can be told from the seeds' own scatter: the lab world's end error is lower, its map and loop closure worse, the doorway world is worse on every line, and the spread of the drive scale
+did not narrow (lab 0.12 to 0.25 wide against 0.12 wide). The runs are real-time with the explorer in the loop, so the paths differ between off and on: five seeds do not resolve differences of this size.
+The twin's own fit reads 1.3 times the truth (section 4), which makes the camera's speed the larger error here and not the smaller: this measure is only as good as the camera, and the twin's camera is not honest yet.
+
+Home-fix witness, real recordings with home fixes of 12-10 to 12-12 (1024 sightings, including the recordings of 12-12 evening), the replay's pose at each sighting with no fix applied, `sim/home_witness.py`:
+the median size of the implied fix is 1.540 m off and 1.478 m on (4 % smaller), the share over 0.2 m 95.7 % and 95.8 %. The absolute level (1.5 m) shows that this construction is not the live
+fixer's (the live fixes are 0.3 to 0.7 m: the replay drifts without the fixes of the live run); only the change is of any use, and it is small.
+
+Frame cost (host bench, `build/test/test_drive_scale --bench`, g++ -O2): the ring, its median and its spread are 63 ns per frame, 0.0001 of a 15 fps frame's 66.7 ms; no per-pixel loop (so no NEON) and no allocation (std::array of 16).
+
+Recommended defaults for the real rover: leave `slam_drive_scale = off` and `slam_floor_scale_permille = 1150`. The evidence does not show the measure helping, and the taped legs are too short to show
+it helping on drives of metres. What would settle it is a taped drive of 2 m or more (a few of them) on the real rover, replayed with `odom:drive_scale=1`.
 
 ## What is not done
 
