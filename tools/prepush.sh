@@ -13,6 +13,7 @@
 # log and its path. Every gate runs whatever another did; exit status 1 if any failed.
 #
 #   PREPUSH_SERIAL=1                                  run the gates one at a time
+#   PREPUSH_ALL=1                                     run every gate even when the push changes only documents (tools/gate_plan.py)
 #   ROVER_HOOK_SKIP=cppcheck,clang-tidy,mypy,arduino,cross  skip those steps (printed loudly)
 #   ROVER_CHECK_WRAP='cmd args'   run the whole check as `cmd args tools/prepush.sh` (a sandbox, a lock)
 #   ROBO_CONTROL_DIR, PY, PYTEST_WORKERS   as in the Makefile; passed through
@@ -145,6 +146,18 @@ gate opencv-test   # builds pi/vision against the mira OpenCV build when there i
 gate cppcheck cppcheck cppcheck "brew install cppcheck  (apt install cppcheck)"
 gate tidy clang-tidy "$CLANG_TIDY" "brew install llvm, then put \$(brew --prefix llvm)/bin on PATH  (apt install clang-tidy)"
 gate mypy mypy "${PY:-${ROBO_CONTROL_DIR:-../robo-control}/.venv/bin/python}" "set up the robo-control venv (README), then pip install mypy"
+
+# What this push can reach (tools/gate_plan.py): a push that changes only documents skips the gates that build or run code (and says
+# which and why); anything else, a diff it cannot read, a missing python3, or PREPUSH_ALL=1 runs every gate. The steps above (common
+# rules, image guard, generated, the firmware host build) and host, opencv-test, cppcheck, tidy and mypy always run.
+if [ "${PREPUSH_ALL:-0}" != 0 ]; then
+  printf '\nrule: full: PREPUSH_ALL=1\n'
+elif plan_out=$(python3 -I tools/gate_plan.py --base "${PREPUSH_BASE:-origin/main}" $gates 2> "$dir/plan.txt") && [ -n "$plan_out" ]; then
+  echo; cat "$dir/plan.txt"
+  gates=" $plan_out"
+else
+  printf '\nrule: full: tools/gate_plan.py did not answer\n'
+fi
 
 printf '\n== gates:%s%s ==\n' "$gates" "$([ "${PREPUSH_SERIAL:-0}" != 0 ] && echo ' (one at a time)')"
 trap 'kill $(jobs -p) 2>/dev/null; exit 130' INT TERM
