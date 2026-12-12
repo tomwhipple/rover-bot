@@ -123,6 +123,8 @@ int main(int argc, char** argv) {
   hc.fix.window_s = static_cast<double>(std::stoi(conf.at("slam_home_window_ms"))) / 1000.0;
   hc.fix.min_point_finds = std::stoi(conf.at("slam_home_point_finds"));
   hc.fix.gate_cap_m = static_cast<double>(std::stoi(conf.at("slam_home_gate_cap_mm"))) / 1000.0;
+  hc.fix.guard_base_m = static_cast<double>(std::stoi(conf.at("slam_home_guard_base_mm"))) / 1000.0;
+  hc.fix.guard_per_m = static_cast<double>(std::stoi(conf.at("slam_home_guard_per_m_mm"))) / 1000.0;
   hc.fix.max_speed_mps = static_cast<double>(std::stoi(conf.at("slam_home_max_speed_mmps"))) / 1000.0;
   hc.fix.max_turn_rad_s = static_cast<double>(std::stoi(conf.at("slam_home_max_turn_dps"))) * kPi / 180.0;
 

@@ -212,6 +212,21 @@ void outside_the_gate() {
   s3.sd = 0.4;
   feed(&f3, s3, 6, 0);
   check(f3.pending() && f3.stats().fixes_accepted >= 1, "the same cluster inside a larger gate is accepted");
+  // The guard (off by default) refuses the same 1 m cluster of an unsure filter that the gate lets in: 0.08 + 0.10 x 0 m = 0.08 m.
+  HomeFixConfig gc;
+  gc.guard_base_m = 0.08;
+  gc.guard_per_m = 0.10;
+  HomeFixer f3g(gc);
+  Scene s3g{1.0, 0.5, 0.0, 1.0, 0.0};
+  s3g.sd = 0.4;
+  feed(&f3g, s3g, 6, 0);
+  check(!f3g.pending() && f3g.stats().fixes_accepted == 0 && f3g.stats().refused_gate >= 1, "the guard refuses a fix larger than its base with no path driven");
+  // and lets a small one through: a cluster 0.05 m from the pose is inside 0.08 m.
+  HomeFixer f3h(gc);
+  Scene s3h{1.0, 0.5, 0.0, 0.05, 0.0};
+  s3h.sd = 0.4;
+  feed(&f3h, s3h, 6, 0);
+  check(f3h.stats().refused_gate == 0, "the guard does not refuse a fix inside its base");
   // Distance driven since the last fix widens it too: 0.15 + 3 x 0.1 + 0.08 x 10 = 1.25 m.
   HomeFixer f4;
   Scene s4{1.0, 0.5, 0.0, 1.0, 0.0};

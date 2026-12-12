@@ -142,6 +142,8 @@ inline Conf defaults() {
           {"slam_home_window_ms", "1500"},      // T: within this long
           {"slam_home_point_finds", "3"},       // K: finds that read the point direction, agreeing, for the fix to carry a heading
           {"slam_home_gate_cap_mm", "2000"},    // no fix moves the pose by more than this, whatever the filter's uncertainty (the lab is small)
+          {"slam_home_guard_base_mm", "0"},      // the fix guard: refuse a fix larger than base + per_m * (metres driven since the last fix); 0 and 0 = off
+          {"slam_home_guard_per_m_mm", "0"},    // (docs/2026-12-12-home-fix-guard.md; the gate above stays)
           {"slam_home_max_speed_mmps", "100"},  // a frame is sharp enough for a find under this speed ...
           {"slam_home_max_turn_dps", "20"},     // ... and this turn rate
           // Mapping while a person drives (rover-bot#46, docs/2026-12-10-mapping-while-driven.md): with no run on, a single-view keyframe is kept and
@@ -372,6 +374,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_home_window_ms") ok = std::stoi(val) >= 300 && std::stoi(val) <= 5000;
     if (ok && key == "slam_home_point_finds") ok = std::stoi(val) >= 1 && std::stoi(val) <= 40;
     if (ok && key == "slam_home_gate_cap_mm") ok = std::stoi(val) >= 100 && std::stoi(val) <= 5000;
+    if (ok && (key == "slam_home_guard_base_mm" || key == "slam_home_guard_per_m_mm")) ok = std::stoi(val) >= 0 && std::stoi(val) <= 2000;
     if (ok && key == "slam_home_max_speed_mmps") ok = std::stoi(val) >= 5 && std::stoi(val) <= 300;
     if (ok && key == "slam_home_max_turn_dps") ok = std::stoi(val) >= 1 && std::stoi(val) <= 90;
     if (ok && key == "slam_view_keyframes") ok = val == "0" || val == "1";
