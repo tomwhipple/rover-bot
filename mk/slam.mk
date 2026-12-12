@@ -1,5 +1,5 @@
 ##@ roverslam (docs/slam.md): the recorder runs on the Pi, slam-info on recordings here; slam-record, slam-fetch and slam-list act on PI_HOST over ssh
-.PHONY: roverslam roverslam-test slam-cv-test slam-twin-data slam-rehearse slam-replay slam-home-marker slam-home-fix slam-landmarks-truth slam-landmarks-triangle slam-live range-study slam-info slam-record slam-fetch slam-list _roverslam_force
+.PHONY: roverslam roverslam-test slam-cv-test slam-twin-data slam-rehearse map-accuracy slam-replay slam-home-marker slam-home-fix slam-landmarks-truth slam-landmarks-triangle slam-live range-study slam-info slam-record slam-fetch slam-list _roverslam_force
 
 # roverslam is built like roverd: CMake, against robo-control's core/ (the bus session) and zenoh-cpp.
 # Here, where there is no turbojpeg.h, it builds without the JPEG decode; the cross-build (make
@@ -336,6 +336,22 @@ REHEARSE_RUN ?= lab_rehearsal
 REHEARSE_OUT ?= build/rehearse-out
 # REHEARSE_ARGS: more arguments for roverslam, e.g. "--range-sensor none" (the camera as the only range sensor, rover-bot#123)
 REHEARSE_ARGS ?=
+# map-accuracy: the map-accuracy benchmark (sim/map_accuracy.py, docs/2026-12-12-map-accuracy.md): exploring runs of roverslam in the twin scored
+# against the twin's truth. make map-accuracy MA_WORLD=lab_home|lab_home_mid|doorway_home MA_SEEDS="1 2 3 4 5" MA_OUT=build/map-accuracy/baseline
+# [MA_SECONDS=420] [MA_ARGS="--set slam_corrections=on --twin-arg ..."]. Real time, 7 to 12 minutes a run, one run at a time: count the twins first.
+MA_WORLD ?= lab_home
+MA_SEEDS ?= 1 2 3 4 5
+MA_OUT ?= build/map-accuracy/run
+MA_SECONDS ?=
+MA_ARGS ?=
+map-accuracy: $(ROVERSLAM_BIN) $(ROVERD_BIN) rover-core-lib $(_roverd_py)/robo_v1_pb2.py ## map-accuracy benchmark in the twin, scored against truth: MA_WORLD=lab_home|lab_home_mid|doorway_home MA_SEEDS="1 2 3 4 5" MA_OUT=dir MA_SECONDS=n MA_ARGS="--set KEY=VALUE" (docs/2026-12-12-map-accuracy.md)
+	@mkdir -p $(MA_OUT)
+	MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 \
+	  nice -n 10 $(PY) sim/map_accuracy.py run --world $(MA_WORLD) --seeds $(MA_SEEDS) --out $(MA_OUT) $(if $(MA_SECONDS),--sim-limit $(MA_SECONDS)) $(MA_ARGS)
+
+map-accuracy-test: $(_roverd_py)/robo_v1_pb2.py ## the benchmark's scorer on a run made up by hand (no simulator; it is part of sim-test too)
+	$(call run_pytest,PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1,sim/tests/test_map_accuracy.py)
+
 slam-rehearse: $(ROVERSLAM_BIN) $(ROVERD_BIN) rover-core-lib $(_roverd_py)/robo_v1_pb2.py ## the real odometry profile in closed loop on the twin in the lab world: REHEARSE_SEED=1 REHEARSE_SECONDS=420 REHEARSE_RUN=lab_rehearsal|lab_panel REHEARSE_OUT=dir (docs/2026-12-07-lab-rehearsal.md)
 	@mkdir -p $(REHEARSE_OUT)/seed$(REHEARSE_SEED)
 	MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONPATH=$(abspath $(_roverd_py)) PYTHONDONTWRITEBYTECODE=1 \
