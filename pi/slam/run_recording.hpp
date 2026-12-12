@@ -618,7 +618,7 @@ class RunRecorder : public RunObserver {
       put("asked_time_limit_s", num(b.time_asked_s));
       put("asked_speed_cap_mps", num(b.speed_asked_mps));
     }
-    put("box", num(b.box[0]) + " " + num(b.box[1]) + " " + num(b.box[2]) + " " + num(b.box[3]));
+    put("box", b.has_box ? num(b.box[0]) + " " + num(b.box[1]) + " " + num(b.box[2]) + " " + num(b.box[3]) : std::string("none"));
     put("time_limit_s", num(b.time_limit_s));
     put("cruise_mps", num(b.cruise_mps));
     put("creep_mps", num(b.creep_mps));

@@ -3,6 +3,7 @@
 #ifndef ROVER_CONF_HPP
 #define ROVER_CONF_HPP
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -169,8 +170,10 @@ inline Conf defaults() {
           // triangle, facing its point (750 to 900); slam_home_near_mm: within this of where the map says the marker is, the rover stands once and looks;
           // slam_home_search_pivots / slam_home_search_s: the search's bounds (pivots of 45 degrees after the first look, each look standing 2.5 s; seconds per search, at the rover's own place and again at the staging pose).
           {"slam_explore_return_home", "0"},
-          // The explore box of a run that is asked for none (rover-bot#148): the default 6 m square around the origin, widened to hold the robot and
-          // the known map, each with this margin (500 to 10000 mm). A run that is given a box keeps it exactly.
+          // The explore box of a run that is asked for none (rover-bot#193): "none" (the default) = no box, the run covers the whole map; or
+          // "x0,y0,x1,y1" (metres, the map frame, each side 1 to 10 m, as --explore-box), the box such a run gets, widened to hold the robot and
+          // the known map, each with slam_explore_box_margin_mm (rover-bot#148; 500 to 10000 mm). A run that is given a box keeps it exactly.
+          {"slam_explore_box", "none"},
           {"slam_explore_box_margin_mm", "3000"},
           {"slam_home_return_s", "180"},
           {"slam_home_stage_mm", "850"},
@@ -251,6 +254,24 @@ inline bool range_sensor_is_none(const std::string& setting, const std::string& 
   return true;
 }
 
+// slam_explore_box (rover-bot#193): the default explore box of a run that is asked for none. "none" (the default): no box, the run covers the
+// whole map. Otherwise "x0,y0,x1,y1" in metres in the map frame (the same text as --explore-box: each side 1 to 10 m, no number past 50 m),
+// which is then widened by slam_explore_box_margin_mm as before. Returns 0 when the text is neither, 1 for "none", 2 for a box (written to b).
+inline int explore_box_setting(const std::string& s, double b[4]) {
+  if (s == "none") return 1;
+  const char* p = s.c_str();
+  char* end = nullptr;
+  double v[4];
+  for (int k = 0; k < 4; ++k) {
+    v[k] = std::strtod(p, &end);
+    if (end == p || (k < 3 && *end != ',') || (k == 3 && *end != '\0') || !(std::fabs(v[k]) <= 50)) return 0;
+    p = end + 1;
+  }
+  if (!(v[2] - v[0] >= 1.0 && v[3] - v[1] >= 1.0 && v[2] - v[0] <= 10.0 && v[3] - v[1] <= 10.0)) return 0;
+  for (int k = 0; k < 4; ++k) b[k] = v[k];
+  return 2;
+}
+
 // Whether roverslam runs with the time-of-flight sensor (rover-bot#143, docs/2026-12-09-tof-slam-side.md) beside the camera: an explicit flag or
 // setting "tof" says so; "auto" says so when the sensor's reader reports a source (`source_present`: the twin's --sim-tof file, or on the rover
 // the driver's); "none" and "sonar" say no. The real rover's default stays the camera alone until the part is fitted and proven: no reader, no tof.
@@ -273,7 +294,7 @@ inline bool is_text_key(const std::string& key) {
          key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount" || key == "slam_off_limits" ||
          key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_floor_model" || key == "slam_camera_view" || key == "slam_floor_seam" || key == "slam_tilt_stop" ||
          key == "slam_home_marker" || key == "slam_corrections" || key == "slam_explore_director" ||
-         key == "slam_explore_rank";
+         key == "slam_explore_rank" || key == "slam_explore_box";
 }
 
 inline std::string trim(const std::string& s) {
@@ -355,6 +376,10 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_explore_director") ok = val == "onboard" || val == "external";
     if (ok && key == "slam_explore_rank") ok = val == "nearest" || val == "gain";
     if (ok && key == "slam_explore_return_home") ok = val == "0" || val == "1";
+    if (ok && key == "slam_explore_box") {
+      double unused[4];
+      ok = explore_box_setting(val, unused) != 0;
+    }
     if (ok && key == "slam_explore_box_margin_mm") ok = std::stoi(val) >= 500 && std::stoi(val) <= 10000;
     if (ok && key == "slam_home_return_s") ok = std::stoi(val) >= 30 && std::stoi(val) <= 1800;
     if (ok && key == "slam_home_stage_mm") ok = std::stoi(val) >= 750 && std::stoi(val) <= 900;
