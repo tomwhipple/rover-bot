@@ -280,7 +280,9 @@ def test_go_home_says_where_the_staging_pose_is(result):
     m = staged[0]
     d = math.hypot(m.home_stage_x_m, m.home_stage_y_m)
     print("staging pose in the status: (%.2f, %.2f) m, %.2f m from the marker; phase %r" % (m.home_stage_x_m, m.home_stage_y_m, d, m.home_phase))
-    assert 0.7 <= d <= 1.0, (m.home_stage_x_m, m.home_stage_y_m, d)
+    # The ring's places are 0.85 m out; a staging pose on the driven path (rover-bot#149) is the trail point nearest 0.85 m within the range the
+    # detector finds the marker in, 0.62 to 1.3 m, so when the trail has none nearer to 0.85 m it can be up to 1.3 m out.
+    assert 0.62 <= d <= 1.3, (m.home_stage_x_m, m.home_stage_y_m, d)
     assert m.home_phase in ("approach", "search")
     after = result["after_end"]
     assert not after.home_stage_valid and after.home_stage_x_m == 0.0 and after.home_stage_y_m == 0.0, "a run that ended still has a staging pose"
