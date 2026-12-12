@@ -186,3 +186,9 @@ rover's odometry constants on the twin's camera, docs/2026-12-07-lab-rehearsal.m
 (default: on the camera alone the twin's explorer stops after 3 to 5 m, "no floor in the picture", too short to drift) or `none`; `--sensors truth` (the
 true pose in place of the filter's: what the map's own drawing costs); `--twin-arg`, `--drop-twin-arg`, `--set` (a rover.conf key) to switch one source
 off or on. A run is real time, 7 to 12 minutes; count the simulators first (at most 4 machine-wide). docs/2026-12-12-map-accuracy.md has the tables.
+
+`--carpet resolvable` (docs/2026-12-12-drive-scale.md): a floor the camera can resolve (`rover_twin.py --floor-preset resolvable-carpet-2026-12-12`: smoothed noise on every
+floor material, `--floor-look blobs`, `--carpet-blob`), the twin's camera at the real rover's mount (165 mm up, 4.7 degrees up, the front end's mounted model) and the camera
+shaken with the gyro's vibration (`--camera-shake`). The default `plain` is the baseline of docs/2026-12-12-map-accuracy.md. Other tools of the same record:
+`make twin-floor-tune` (one short run and the floor fit's statistics, sim/floor_stats.py), `make twin-leg` (a straight drive and the fit against the truth, sim/floor_truth.py),
+`make drive-scale-sweep` (the taped legs of 2026-12-07 replayed with a setting changed, sim/drive_scale_real.py), `make slam-pitch`, `make twin-geom`.
