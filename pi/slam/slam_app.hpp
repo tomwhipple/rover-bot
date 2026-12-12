@@ -302,6 +302,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       MapConfig mc = parts.map.config;
       if (parts.map.floor_decoder == nullptr || parts.decoder == nullptr) mc.floor.enabled = false;
       map_.reset(new MapWorker(mc, parts.cap.map_events, parts.map.publish_period_ns));
+      if (explore_) explore_->set_trail(&map_->trail()->trail());  // (Go home retraces the driven path; both are used on rs-map's thread)
       floor_on_ = mc.floor.enabled;
       const bool home_on = parts.home.enabled && parts.home.cfg.fix.enabled && parts.map.floor_decoder != nullptr && parts.decoder != nullptr;
       if (mc.floor.enabled || home_on) {  // (the home marker's frames travel in the floor's ring and are decoded once with it)

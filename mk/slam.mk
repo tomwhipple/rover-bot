@@ -53,6 +53,19 @@ build/test/test_trail: pi/slam/test_trail.cpp pi/slam/trail.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
+# The way home as the driven path backwards (pi/slam/retrace.hpp, rover-bot#149): the graph over a trail with a loop and a jump, the staging point, the legs.
+build/test/test_retrace: pi/slam/test_retrace.cpp pi/slam/retrace.hpp pi/slam/trail.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
+# Offline, by hand: the way the retrace would take over a trail read from a text file (pose numbers only), `make retrace-run RETRACE_ARGS="trail.txt --pose 3.25 -1.62"`.
+build/retrace_tool: pi/slam/retrace_tool.cpp pi/slam/retrace.hpp pi/slam/trail.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(PI_WARN) -O2 -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+.PHONY: retrace-run
+retrace-run: build/retrace_tool ## the retrace's plan over a trail file, as numbers (RETRACE_ARGS="trail.txt --pose X Y [--marker X Y]")
+	@build/retrace_tool $(RETRACE_ARGS)
+
 # The driven path on its way to the bus (pi/slam/trail_feed.hpp, trail_wire.hpp): the snapshot, the publisher, the bytes. `--emit` is what
 # sim/tests/test_map_command_wire.py checks against robo-control's MapTrail. Needs a thread library (the snapshot is shared between two).
 build/test/test_trail_wire: pi/slam/test_trail_wire.cpp pi/slam/trail_feed.hpp pi/slam/trail_wire.hpp pi/slam/trail.hpp pi/slam/pb_encode.hpp pi/slam/explore_wire.hpp pi/slam/map_command_wire.hpp
@@ -229,7 +242,7 @@ build/test/test_explorer_sonar: pi/slam/test_explorer_sonar.cpp pi/slam/test_son
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_map_anchor build/test/test_map_trail build/test/test_landmark_eval build/test/test_corrector_anchor build/test/test_live_shadow build/test/test_camera_view build/test/test_explorer_home build/test/test_tof build/test/test_explorer_tof build/test/test_range_sensor build/test/test_explorer_camera build/test/test_map_command_wire build/test/test_explore_service build/test/test_attitude build/test/test_corrector build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_explorer_lopsided build/test/test_explorer_sonar build/test/test_rehearsal_real build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_trail build/test/test_trail_wire build/test/test_frame_source build/test/test_recorder build/test/test_run_recording build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_imu_witness build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_view_gain build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_view_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_pan_mount_accept build/test/test_pan_mount_fit_accept build/test/test_breakaway build/test/test_breakaway_accept build/test/test_off_limits_accept build/test/test_places_accept build/test/test_tilt_watch
+SLAM_TESTS := build/test/test_retrace build/test/test_map_anchor build/test/test_map_trail build/test/test_landmark_eval build/test/test_corrector_anchor build/test/test_live_shadow build/test/test_camera_view build/test/test_explorer_home build/test/test_tof build/test/test_explorer_tof build/test/test_range_sensor build/test/test_explorer_camera build/test/test_map_command_wire build/test/test_explore_service build/test/test_attitude build/test/test_corrector build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_explorer_lopsided build/test/test_explorer_sonar build/test/test_rehearsal_real build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_trail build/test/test_trail_wire build/test/test_frame_source build/test/test_recorder build/test/test_run_recording build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_imu_witness build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_view_gain build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_view_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_pan_mount_accept build/test/test_pan_mount_fit_accept build/test/test_breakaway build/test/test_breakaway_accept build/test/test_off_limits_accept build/test/test_places_accept build/test/test_tilt_watch
 # The tilt watch (pi/slam/tilt_watch.hpp, rover-bot#123, docs/2026-12-11-tilt-stop.md): synthetic IMU streams, no OpenCV. `--bench` prints its cost per sample.
 build/test/test_tilt_watch: pi/slam/test_tilt_watch.cpp pi/slam/tilt_watch.hpp
 	@mkdir -p $(@D)
@@ -252,7 +265,7 @@ build/test/test_explorer_camera: pi/slam/test_explorer_camera.cpp pi/slam/testda
 
 # Go to a map pose and go home (rover-bot#149): the explorer's go-to mode and the three phases on the kinematic stand-in in a room, with the home
 # marker's sightings made by the test; simulated time only (docs/2026-12-10-go-home.md).
-build/test/test_explorer_home: pi/slam/test_explorer_home.cpp pi/slam/home_sighting.hpp pi/slam/camera_stop.hpp pi/slam/camera_range.hpp pi/slam/explorer.hpp pi/slam/gyro_watch.hpp pi/slam/explore_wire.hpp pi/slam/grid_planner.hpp pi/slam/frontier.hpp pi/vision/grid.hpp
+build/test/test_explorer_home: pi/slam/test_explorer_home.cpp pi/slam/retrace.hpp pi/slam/trail.hpp pi/slam/trail_feed.hpp pi/slam/home_sighting.hpp pi/slam/camera_stop.hpp pi/slam/camera_range.hpp pi/slam/explorer.hpp pi/slam/gyro_watch.hpp pi/slam/explore_wire.hpp pi/slam/grid_planner.hpp pi/slam/frontier.hpp pi/vision/grid.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 

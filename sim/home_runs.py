@@ -58,11 +58,15 @@ def one_seed(seed, out, args):
         conf["slam_twin_floor_scale_permille"] = str(args.twin_floor_scale)
     if args.stage_mm:
         conf["slam_home_stage_mm"] = str(args.stage_mm)
+    for kv in args.conf:  # slam conf overrides: KEY=VALUE (slam_home_retrace=0, slam_twin_nofloor_beyond_mm=1500)
+        k, _, v = kv.partition("=")
+        conf[k] = v
     rec = pathlib.Path(out).parent / ("rec-seed%d" % seed)
     if args.record:
         rec.mkdir(parents=True, exist_ok=True)
+    slam_extra = ("--explore-first-leg", args.first_leg) if args.first_leg else ()
     ch = console_run.Chain(out, world=args.world, start=start, roverd=roverd, roverslam=roverslam, lib=lib, jpeg=(80, False),
-                           conf_extra=conf, twin_extra=tuple(twin_extra), record_dir=rec if args.record else None)
+                           slam_extra=slam_extra, conf_extra=conf, twin_extra=tuple(twin_extra), record_dir=rec if args.record else None)
     row = dict(seed=seed, ok=False)
     try:
         c = ch.client
@@ -78,6 +82,8 @@ def one_seed(seed, out, args):
             row["explore_end"] = "none"
         if not args.return_home:
             ch.wait(lambda: c.holder() is not None and not c.holder()[1], 30, "control released")
+            p0 = explore_run.read_pose(ch.pose_file)  # where exploring left it, by the twin's truth
+            row["start_dist_m"] = round(math.hypot(p0["x"] - start[0], p0["y"] - start[1]), 2)
             t0 = ch.sim_t()
             gh = c.control.go_home(pb.ExploreLimits(time_limit_s=args.time_limit, speed_cap_mps=args.speed))
             ch.wait(lambda: c.reply(gh) is not None, 30, "the answer to GO_HOME")
@@ -102,6 +108,12 @@ def one_seed(seed, out, args):
     try:
         text = (pathlib.Path(out) / "roverslam.log").read_text(errors="replace")
         row["stage_bearings"] = [int(float(m)) for m in re.findall(r"staging pose chosen: bearing (-?\d+) deg", text)]
+        # the retrace (docs/2026-12-12-go-home-retrace.md): where the staging pose came from, how many legs followed the driven path, the stops by no-floor frames,
+        # and whether the planner took over
+        row["stage_on_path"] = "staging pose on the driven path" in text
+        row["retrace_legs"] = len(re.findall(r"explore: home: retrace leg ", text))
+        row["nofloor_stops"] = len(re.findall(r"camera stop: no floor in the picture", text))
+        row["fell_back"] = "the planner over the map takes over" in text
     except OSError:
         row["stage_bearings"] = []
     return row
@@ -119,6 +131,12 @@ def main():
     ap.add_argument("--floor-preset", default="", help="rover_twin.py --floor-preset (plain-carpet-2026-12-07: a floor the camera can track, about as badly as the lab's)")
     ap.add_argument("--twin-floor-scale", type=int, default=0, help="slam_twin_floor_scale_permille (the twin's floor fit factor; 0: the default, 1000)")
     ap.add_argument("--stage-mm", type=int, default=0, help="slam_home_stage_mm (0: the shipped default)")
+    ap.add_argument("--first-leg", default="", metavar="DEG,M",
+                    help="roverslam --explore-first-leg (twin tests): the exploring run's first leg is M metres at DEG degrees in the map's frame, so that the rover has driven "
+                         "away from the marker before it goes home (the twin's own exploring stays within a metre of the marker)")
+    ap.add_argument("--conf", action="append", default=[], metavar="KEY=VALUE",
+                    help="a slam conf setting for the run, repeatable: slam_home_retrace=0 (main's Go home), slam_twin_nofloor_beyond_mm=1500 (the twin's stand-in for a floor "
+                         "the model cannot describe: in a go-home run frames farther than that from the origin are answered as the model's rejection)")
     ap.add_argument("--time-limit", type=float, default=300.0, help="GO_HOME's time limit, s")
     ap.add_argument("--speed", type=float, default=0.2, help="speed cap, m/s")
     ap.add_argument("--sonar", action="store_true", help="the twin's simulated sonar on (slam_range_sensor = sonar: sim/tests/test_go_home_twin.py's setting; the real rover has none)")
@@ -133,12 +151,14 @@ def main():
         row["wall_s"] = round(time.monotonic() - t0)
         rows.append(row)
         print(json.dumps(row), flush=True)
-    lines = ["seed  true_err_m  heading_err_deg  marker_seen  reported_err_m  home_s  end  staging_bearings_deg"]
+    lines = ["seed  true_err_m  heading_err_deg  marker_seen  reported_err_m  home_s  end  staging_bearings_deg  start_dist_m  stage  retrace_legs  nofloor_stops  fell_back"]
     for r in rows:
         if r.get("ok"):
-            lines.append("%4d  %10.3f  %15.1f  %11s  %14.3f  %6s  %s  %s" % (r["seed"], r["true_err_m"], r["true_heading_err_deg"], "yes" if r["seen"] else "no",
-                                                                            r["reported_err_m"], "" if r["home_s"] is None else r["home_s"], r["end"],
-                                                                            ",".join(str(b) for b in r.get("stage_bearings", []))))
+            lines.append("%4d  %10.3f  %15.1f  %11s  %14.3f  %6s  %s  %s  %s  %s  %s  %s  %s" % (
+                r["seed"], r["true_err_m"], r["true_heading_err_deg"], "yes" if r["seen"] else "no", r["reported_err_m"],
+                "" if r["home_s"] is None else r["home_s"], r["end"], ",".join(str(b) for b in r.get("stage_bearings", [])),
+                r.get("start_dist_m", ""), "path" if r.get("stage_on_path") else "ring", r.get("retrace_legs", 0), r.get("nofloor_stops", 0),
+                "yes" if r.get("fell_back") else "no"))
         else:
             lines.append("%4d  FAILED: %s" % (r["seed"], r.get("error", "")))
     table = "\n".join(lines) + "\n"

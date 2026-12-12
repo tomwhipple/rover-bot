@@ -393,6 +393,9 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->explore_cfg.home_near_m = std::stod(conf.at("slam_home_near_mm")) / 1000.0;
   o->explore_cfg.home_search_pivots = std::stoi(conf.at("slam_home_search_pivots"));
   o->explore_cfg.home_search_s = std::stod(conf.at("slam_home_search_s"));
+  o->explore_cfg.home_retrace = conf.at("slam_home_retrace") == "1";
+  // the twin's stand-in for a floor the model cannot describe: only with the twin's odometry profile (the rover never has it)
+  if (conf.at("slam_odom_profile") == "twin") o->explore_cfg.twin_nofloor_beyond_m = std::stod(conf.at("slam_twin_nofloor_beyond_mm")) / 1000.0;
   std::uint32_t all_us = 0;
   to_us(conf.at("slam_imu_hz").c_str(), &all_us);
   o->grv_us = o->gyro_us = o->accel_us = all_us;

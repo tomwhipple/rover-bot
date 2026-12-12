@@ -48,6 +48,10 @@ struct RunEnd {
   std::uint64_t goto_plans = 0, goto_legs = 0, goto_no_way = 0, home_approach_legs = 0, home_near_looks = 0, home_search_pivots = 0, home_sightings = 0,
                 home_sightings_dropped = 0, home_replans_after_fix = 0, home_final_legs = 0, home_feet_exempt = 0, home_stage_fallbacks = 0,
                 home_not_seen = 0, home_park_pivots = 0, home_scale_stretches = 0, home_servo_updates = 0;
+  // The retrace (docs/2026-12-12-go-home-retrace.md): legs along the driven path, runs that fell back to the planner, whether the staging pose was a point of it
+  std::uint64_t home_retrace_legs = 0, home_retrace_fallbacks = 0, home_retrace_bounds_ignored = 0, home_retrace_nofloor_frames = 0;
+  bool home_stage_on_path = false;
+  double home_retrace_path_m = 0;
   double home_approach_s = 0, home_search_s = 0, home_final_s = 0, home_park_err_m = 0, home_stage_bearing_deg = 0;
   double home_scale = 1.0, home_leg_scale = 1.0;  // the pose's scale from the fixes of the run, and of the final leg (docs/2026-12-11-park-error.md)
 };

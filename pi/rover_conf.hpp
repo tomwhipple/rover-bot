@@ -179,7 +179,12 @@ inline Conf defaults() {
           {"slam_home_stage_mm", "850"},
           {"slam_home_near_mm", "2000"},
           {"slam_home_search_pivots", "7"},
-          {"slam_home_search_s", "120"}};
+          {"slam_home_search_s", "120"},
+          // slam_home_retrace: 1 = Go home follows the path the rover drove, backwards (docs/2026-12-12-go-home-retrace.md); 0 = the planner over the map's free cells only.
+          {"slam_home_retrace", "1"},
+          // The twin's profile only (slam_odom_profile = twin; ignored otherwise): in a go-home run every camera frame taken farther than this from the map's origin
+          // is answered "model does not describe the floor", a stand-in for a floor the model cannot describe (rover-bot#149). 0 = off.
+          {"slam_twin_nofloor_beyond_mm", "0"}};
 }
 
 // The home marker's mode for a NEW map, and why (the start-up line says it): "off", "watch" or "fix". `setting` is slam_home_marker ("auto", "off",
@@ -386,6 +391,8 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_home_near_mm") ok = std::stoi(val) >= 1000 && std::stoi(val) <= 4000;
     if (ok && key == "slam_home_search_pivots") ok = std::stoi(val) >= 0 && std::stoi(val) <= 12;
     if (ok && key == "slam_home_search_s") ok = std::stoi(val) >= 10 && std::stoi(val) <= 600;
+    if (ok && key == "slam_home_retrace") ok = val == "0" || val == "1";
+    if (ok && key == "slam_twin_nofloor_beyond_mm") ok = std::stoi(val) >= 0 && std::stoi(val) <= 20000;
     if (ok && (key == "slam_director_wait_ms" || key == "slam_director_first_wait_ms")) ok = std::stoi(val) >= 1000 && std::stoi(val) <= 60000;
     if (ok && key == "slam_offer_max") ok = std::stoi(val) >= 1 && std::stoi(val) <= 24;
     if (ok && key == "slam_gain_range_mm") ok = std::stoi(val) >= 100 && std::stoi(val) <= 1500;

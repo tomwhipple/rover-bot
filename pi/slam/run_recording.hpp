@@ -725,6 +725,12 @@ class RunRecorder : public RunObserver {
       put("home_run_servo_updates", n(e.home_servo_updates));
       put("home_run_scale", num(e.home_scale));
       put("home_run_leg_scale", num(e.home_leg_scale));
+      put("home_run_retrace_legs", n(e.home_retrace_legs));
+      put("home_run_retrace_fallbacks", n(e.home_retrace_fallbacks));
+      put("home_run_retrace_bounds_ignored", n(e.home_retrace_bounds_ignored));
+      put("home_run_retrace_nofloor_frames", n(e.home_retrace_nofloor_frames));
+      put("home_run_stage_on_path", n(e.home_stage_on_path ? 1 : 0));
+      put("home_run_retrace_path_m", num(e.home_retrace_path_m));
     }
     if (extras_ != nullptr)
       for (const auto& kv : extras_->extras_end()) put(kv.first.c_str(), kv.second);

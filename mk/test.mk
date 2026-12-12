@@ -35,6 +35,20 @@ _sim_pose_deps = $(if $(ON_LINUX),$(ROVERD_BIN) $(ROVERSLAM_BIN) $(ROVERSLAM_BUI
 sim-test: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(_sim_pose_deps) ## the simulated twin's tests, in parallel workers (ROVER_CORE_LIB=path picks another firmware library; the generated robo_v1_pb2 is for the twin's pose on the bus); includes roverslam's pose on the bus against the twin's truth
 	$(call run_pytest,PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)):$(abspath sim/tests) PYTHONDONTWRITEBYTECODE=1 ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)),-p slam_live_split sim/tests)
 
+# One host test of pi/slam by name, built and run: `make run-test T=test_explorer_home` (what rover-gate runs when a single test is wanted).
+.PHONY: run-test
+run-test: ## one host test of pi/slam, built and run (T=test_name)
+	@test -n "$(T)" || { echo "run-test: T=<test name> is needed"; exit 2; }
+	@$(MAKE) --no-print-directory build/test/$(T)
+	@build/test/$(T)
+
+# Opt-in, by hand, not part of `make test`: Go home on the twin in numbers (rover-bot#149, sim/home_runs.py), real time, a few minutes a seed, one at a time. Arguments
+# in HOME_RUNS_ARGS (`--seeds 1,2,3 --explore-min 1.67 --record`), output in HOME_RUNS_OUT (default build/home-runs); the twin's conf in HOME_RUNS_CONF
+# (key=value pairs for slam conf overrides, e.g. slam_home_retrace=0). Do not run it beside the gate.
+.PHONY: home-runs
+home-runs: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(ROVERD_BIN) $(ROVERSLAM_BIN) ## Go home on the twin in numbers (opt-in, by hand; HOME_RUNS_ARGS, HOME_RUNS_OUT)
+	PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)) $(PY) sim/home_runs.py $(or $(HOME_RUNS_OUT),build/home-runs) $(HOME_RUNS_ARGS)
+
 # Opt-in, by hand, not part of `make test`: the explorer's long runs on the twin (rover-bot#46), real time, 3 to 8 minutes
 # each, written under build/explore-runs/ with a path picture and a result.json per run (docs/2026-12-06-explorer-twin.md).
 # EXPLORE_RUNS="doorway_east kerb" picks some. Do not run it beside the gate: the twin runs in real time (rover-bot#77).
@@ -149,6 +163,7 @@ pi-test: ##pi/rover's argument and config handling and pi/rovercam's (its captur
 	@build/test/test_spsc_ring
 	@build/test/test_trail
 	@build/test/test_trail_wire
+	@build/test/test_retrace
 	@build/test/test_map_trail
 	@build/test/test_odometry
 	@build/test/test_imu_witness
