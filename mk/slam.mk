@@ -235,6 +235,15 @@ build/test/test_tilt_watch: pi/slam/test_tilt_watch.cpp pi/slam/tilt_watch.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
+# slam-tilt (pi/slam/slam_tilt.cpp): the tilt watch over recordings, or with --pack the State pack voltage of each recording
+# (docs/2026-12-11-tilt-stop.md, docs/2026-12-11-contact-backoff.md). No OpenCV. make slam-tilt ARGS="--pack DIR..." (output on stdout).
+.PHONY: slam-tilt
+build/tools/slam-tilt: pi/slam/slam_tilt.cpp $(wildcard pi/slam/*.hpp) $(wildcard pi/vision/*.hpp)
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -mpopcnt -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+slam-tilt: build/tools/slam-tilt ## the tilt watch over recordings, or the pack voltage with ARGS="--pack DIR...": make slam-tilt ARGS="DIR..."
+	@build/tools/slam-tilt $(ARGS)
+
 # The explorer with the camera as its only range sensor (slam_range_sensor = none, rover-bot#123): the stop rule's numbers and the explorer on
 # the kinematic stand-in with a sonar that says nothing and a camera range made from the plant's geometry; simulated time only.
 build/test/test_explorer_camera: pi/slam/test_explorer_camera.cpp pi/slam/testdata/real-bins-nofloor/status.inc pi/slam/camera_stop.hpp pi/slam/camera_range.hpp pi/slam/explorer.hpp pi/slam/gyro_watch.hpp pi/slam/explore_wire.hpp pi/slam/grid_planner.hpp pi/slam/frontier.hpp pi/vision/grid.hpp

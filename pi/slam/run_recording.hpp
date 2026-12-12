@@ -678,6 +678,9 @@ class RunRecorder : public RunObserver {
     put("tilt_stops", std::to_string(e.tilt_stops));
     put("tilt_retries", std::to_string(e.tilt_retries));
     put("stall_stops", std::to_string(e.stall_stops));
+    put("contact_strong", std::to_string(e.contact_strong));
+    put("contact_turned", std::to_string(e.contact_turned));
+    put("contact_pinned", std::to_string(e.contact_pinned));
     // where next, and who said (rover-bot#148)
     put("director", e.director);
     put("rank", e.rank);

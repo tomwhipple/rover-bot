@@ -115,6 +115,7 @@ struct Plant {
   double stall_fwd = 0;                    // PWM under which a wheel does not turn driving straight (carpet: 0 = none); the filter says STUCK
                                            // after stuck_after_s of the wheels driven and the body still, as the real one does (0.75 s)
   double stuck_after_s = 0.75;
+  int pin_rev = 0;  // see step()
   double still_drive_s = 0;
   double stall_s_total = 0, stall_s_max = 0, stall_run = 0;  // driven and still (a stall), seconds, in total, the longest, the current
   double body_r = 0.10;
@@ -189,6 +190,12 @@ struct Plant {
       pan += std::fabs(d) <= m ? d : (d > 0 ? m : -m);
     }
     double v = (vl + vr) / 2, w = (vr - vl) / track;
+    // Pinned against something behind or beside it (the push stop's recording: a back-off of 0.7 cm): 1 = a straight reverse does not move it, one with a
+    // bias on a wheel (an angular command of 0.08 or more) does; 2 = nothing frees it in reverse.
+    if (pin_rev != 0 && v < 0 && (pin_rev == 2 || std::fabs(cmd_ang) < 0.08)) {
+      v = 0.0;
+      if (pin_rev == 2) w = 0.0;
+    }
     const double nx = x + v * std::cos(th) * dt, ny = y + v * std::sin(th) * dt;
     bool blocked = false;
     if (v > 0 && (kerb_gap(nx, ny) < 0 || wall_gap(nx, ny) < 0)) blocked = true;
@@ -1407,6 +1414,67 @@ void tilt_stop_test() {
     check(r.ex->stats().tilt_retries == 1, "tilt (stuck on it): one harder back-off", static_cast<double>(r.ex->stats().tilt_retries), 1);
     check(r.ex->ended() && std::strstr(r.ex->reason(), "still tilted after backing off twice") != nullptr, "tilt (stuck on it): the run ends and says why");
     check(r.sink.max_level >= 0.64, "tilt (stuck on it): the second back-off was the harder one", r.sink.max_level, 0.65);
+  }
+  {  // a contact stop whose first back-off does not free the rover (the push stop of 20261211-210945: the back-off moved it 0.7 cm, the limit is 3 cm):
+     // the stronger back-off, then the turned one, then the run ends "pinned"; a body the stronger or the turned one frees goes on
+    for (const int pin : {0, 1, 2}) {
+      Run r;
+      r.cfg.max_run_s = 200;
+      r.cfg.tilt_mode = ExploreConfig::TiltMode::kStop;
+      r.plant.pin_rev = pin;
+      r.start();
+      check(run_to_drive(r, 120), "contact: the rover drove a leg");
+      r.tilt_trips = 1;
+      r.force_flags |= kFlagTilted;
+      int n = 200000;
+      const std::int64_t t0 = r.now;
+      while (r.now < t0 + static_cast<std::int64_t>(30e9) && !r.ex->ended()) {
+        r.tick(n++);
+        if (r.ex->phase() == Explorer::Phase::kBackoff && r.now > t0 + static_cast<std::int64_t>(0.5e9)) r.force_flags &= ~kFlagTilted;
+      }
+      const ExploreStats& s = r.ex->stats();
+      std::printf("  pin %d: strong %llu, turned %llu, pinned %llu, legs %llu, highest level %.2f\n", pin, static_cast<unsigned long long>(s.contact_strong),
+                  static_cast<unsigned long long>(s.contact_turned), static_cast<unsigned long long>(s.contact_pinned), static_cast<unsigned long long>(s.legs), r.sink.max_level);
+      if (pin == 0) {
+        check(s.contact_strong == 0 && s.contact_turned == 0, "contact: freed by the first back-off: no second one", static_cast<double>(s.contact_strong), 0);
+        check(!r.ex->ended(), "contact: and the run goes on");
+      } else if (pin == 1) {
+        check(s.contact_strong == 1 && s.contact_turned == 1 && s.contact_pinned == 0, "contact: the stronger one failed, the turned one freed it", static_cast<double>(s.contact_turned), 1);
+        check(r.sink.logged("the turned back-off freed the rover") && r.sink.logged("still pinned"), "contact: the log says so");
+        check(!r.ex->ended() && s.legs >= 2, "contact: and the run goes on to more legs");
+      } else {
+        check(s.contact_strong == 1 && s.contact_turned == 1 && s.contact_pinned == 1, "contact: nothing frees it", static_cast<double>(s.contact_pinned), 1);
+        check(r.ex->ended() && std::strstr(r.ex->reason(), "pinned: back-off did not free the rover") != nullptr, "contact: the run ends and says why");
+        check(r.sink.max_level >= 0.64, "contact: the stronger back-off was the harder one", r.sink.max_level, 0.65);
+      }
+    }
+  }
+  {  // contact_escalate = false: the single back-off, and the run goes on as before
+    Run r;
+    r.cfg.max_run_s = 200;
+    r.cfg.tilt_mode = ExploreConfig::TiltMode::kStop;
+    r.cfg.contact_escalate = false;
+    r.plant.pin_rev = 2;
+    r.start();
+    check(run_to_drive(r, 120), "contact (off): the rover drove a leg");
+    r.tilt_trips = 1;
+    r.force_flags |= kFlagTilted;
+    int n = 200000;
+    const std::int64_t t0 = r.now;
+    while (r.now < t0 + static_cast<std::int64_t>(10e9) && !r.ex->ended()) {
+      r.tick(n++);
+      if (r.ex->phase() == Explorer::Phase::kBackoff && r.now > t0 + static_cast<std::int64_t>(0.5e9)) r.force_flags &= ~kFlagTilted;
+    }
+    check(r.ex->stats().contact_strong == 0 && !r.ex->ended(), "contact (off): no second back-off, no end");
+  }
+  {  // a STUCK (not a contact stop) is not measured
+    Run r;
+    r.cfg.max_run_s = 90;
+    r.plant.pin_rev = 2;
+    r.plant.stall_fwd = 75;
+    r.start();
+    r.run(90);
+    check(r.ex->stats().contact_strong == 0 && r.ex->stats().contact_pinned == 0, "contact: a STUCK's back-off is not measured", static_cast<double>(r.ex->stats().contact_strong), 0);
   }
   {  // watch: counted and logged, nothing done
     Run r;

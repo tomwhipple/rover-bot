@@ -855,6 +855,24 @@ int main(int argc, char** argv) {
     parts.explore.config.track_m = parts.core.odom.track_m;
     parts.explore.config.tilt_mode = o.tilt_mode == "stop" ? ExploreConfig::TiltMode::kStop
                                      : o.tilt_mode == "watch" ? ExploreConfig::TiltMode::kWatch : ExploreConfig::TiltMode::kOff;  // the tilt backstop and the push stop
+    {  // what a deployed build does about contact, said once at start (the service log had no such line, 2026-12-11): the mode and the thresholds
+      const TiltConfig tc;  // (the watch runs on its defaults: slam_lib.hpp builds TiltWatch with none)
+      const ExploreConfig& ec = parts.explore.config;
+      if (ec.tilt_mode == ExploreConfig::TiltMode::kOff) {
+        std::fputs("roverslam: contact stops: tilt stop and push stop OFF (slam_tilt_stop = off)\n", stderr);
+      } else {
+        const bool act = ec.tilt_mode == ExploreConfig::TiltMode::kStop;
+        std::fprintf(stderr,
+                     "roverslam: contact stops (slam_tilt_stop = %s%s): tilt stop at %.1f deg held %.2f s (clears under %.1f deg for %.2f s); push stop at level %.2f "
+                     "at %.1f V (scaled by the pack, %.1f to %.1f V: %.3f at 11.25 V) with under %.0f cm of new ground for %.1f s; after a back-off that moves "
+                     "under %.0f cm and turns under %.0f deg: %s\n",
+                     o.tilt_mode.c_str(), act ? "" : ", watch only: no action", tc.trip_deg, tc.hold_s, tc.clear_deg, tc.clear_hold_s, ec.stall_level, ec.stall_ref_v,
+                     ec.stall_pack_min_v, ec.stall_pack_max_v, ec.stall_level * ec.stall_ref_v / 11.25, ec.stall_mark_m * 100.0, ec.stall_wait_s, ec.contact_moved_m * 100.0,
+                     ec.contact_turned_deg,
+                     !act ? "nothing (no contact stops)"
+                          : ec.contact_escalate ? "a stronger back-off, a turned one, then the run ends (pinned)" : "nothing more (contact_escalate off)");
+      }
+    }
     parts.explore.config.camera_range = o.range_none;  // the camera is the range sensor (camera_stop.hpp)
     parts.explore.config.tof_range = o.tof;            // ... with the time-of-flight sensor's rules beside it (tof_stop.hpp)
     if (o.range_none) {
