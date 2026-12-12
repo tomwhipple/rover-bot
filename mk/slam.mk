@@ -272,6 +272,12 @@ build/test/test_sensor_presence: pi/slam/test_sensor_presence.cpp pi/slam/sensor
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
+# The drive's own camera speed (pi/slam/drive_scale.hpp, docs/2026-12-12-drive-scale.md): synthetic speeds, no OpenCV.
+SLAM_TESTS += build/test/test_drive_scale
+build/test/test_drive_scale: pi/slam/test_drive_scale.cpp pi/slam/drive_scale.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
 # The tilt watch (pi/slam/tilt_watch.hpp, rover-bot#123, docs/2026-12-11-tilt-stop.md): synthetic IMU streams, no OpenCV. `--bench` prints its cost per sample.
 build/test/test_tilt_watch: pi/slam/test_tilt_watch.cpp pi/slam/tilt_watch.hpp
 	@mkdir -p $(@D)
@@ -444,6 +450,11 @@ GATE_ARGS ?=
 .PHONY: floor-gate-sweep
 floor-gate-sweep: $(ROVERSLAM_BUILD)/.replay.stamp ## the floor fit's gate replayed on the taped legs and twin runs: GATE_ARGS='OUT TAG "MA_OUT ..." odom:K=V ...'
 	@sh tools/floor_gate_sweep.sh $(GATE_ARGS)
+
+WITNESS_ARGS ?=
+.PHONY: home-witness
+home-witness: $(ROVERSLAM_BUILD)/.replay.stamp ## the real recordings with home fixes replayed through the filter with settings changed: WITNESS_ARGS="OUT_DIR TAG KEY=VALUE ..."
+	@sh tools/home_witness.sh $(WITNESS_ARGS)
 
 .PHONY: twin-geom
 twin-geom: ## where the twin's mast camera is once the model has settled (height, optical axis elevation, body pitch, lens and sensor place): make twin-geom GEOM_ARGS="--mount new" (or old, or --cam-height-m 0.165 --cam-tilt-up-deg 4.7)

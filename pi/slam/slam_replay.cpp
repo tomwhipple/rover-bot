@@ -58,7 +58,9 @@ const char* const kUsage =
     "                  floor_turn_rel, gyro_sigma, gyro_scale_sigma, bias_sigma0, q_bias, q_w, w_step_rel, floor_left_sigma, track_m, gain_sigma_max, uncertain_pos_sigma_m,\n"
     "                  lost_pos_sigma_m, the floor's forward measurement floor_fwd_sigma, floor_rel_sigma, floor_rel_sigma_uncalibrated,\n"
     "                  fwd_min_quality, fwd_max_rms_px, fwd_max_turn_rad, fwd_min_inliers, fwd_strong_inliers, stuck_min_inliers, the prior gain0,\n"
-    "                  and the switches gyro_first, gyro_first_fuse, gain_turn_diff_only, gap_witness, fwd_after_left_refusal as 0 or 1); may repeat\n"
+    "                  and the switches gyro_first, gyro_first_fuse, gain_turn_diff_only, gap_witness, fwd_after_left_refusal, drive_scale as 0 or 1;\n"
+    "                  the drive's own camera speed, drive_scale.hpp: ds_min_inliers, ds_min_quality, ds_max_rms_px, ds_ring, ds_min_frames, ds_hampel, ds_max_rel_se,\n"
+    "                  ds_sigma_rel, ds_min_speed, ds_idle_s); may repeat\n"
     "  --decoder NAME  tj (libturbojpeg) or libjpeg, whichever this build has (default: tj, else libjpeg)\n"
     "  --map OUT       make the sonar map (pi/slam/mapper.hpp) at the filter's pose and write it to the directory OUT:\n"
     "                  tiles/ (one file per tile, see map_files.hpp), map.txt, map.png and path.png (one pixel a cell),\n"
@@ -142,11 +144,26 @@ bool set_odom_param(rover::slam::OdomConfig* c, const std::string& kv) {
       {"fwd_max_rms_px", &c->fwd_max_rms_px},
       {"fwd_max_turn_rad", &c->fwd_max_turn_rad},
       {"gain0", &c->gain0},
+      {"ds_min_quality", &c->drive_scale.min_quality},
+      {"ds_max_rms_px", &c->drive_scale.max_rms_px},
+      {"ds_hampel", &c->drive_scale.hampel},
+      {"ds_max_rel_se", &c->drive_scale.max_rel_se},
+      {"ds_sigma_rel", &c->drive_scale.sigma_rel},
+      {"ds_min_speed", &c->drive_scale.min_speed},
+      {"ds_idle_s", &c->drive_scale.idle_s},
       {"imu_rest_lock_s", &c->imu_rest_lock_s},
       {"rest_lock_s", &c->rest_lock_s},
   };
   if (k == "fwd_min_inliers" || k == "fwd_strong_inliers" || k == "stuck_min_inliers") {
     (k == "fwd_min_inliers" ? c->fwd_min_inliers : k == "fwd_strong_inliers" ? c->fwd_strong_inliers : c->stuck_min_inliers) = static_cast<int>(d);
+    return true;
+  }
+  if (k == "ds_min_inliers" || k == "ds_ring" || k == "ds_min_frames") {
+    (k == "ds_min_inliers" ? c->drive_scale.min_inliers : k == "ds_ring" ? c->drive_scale.ring : c->drive_scale.min_frames) = static_cast<int>(d);
+    return true;
+  }
+  if (k == "drive_scale") {
+    c->drive_scale.enabled = d != 0.0;
     return true;
   }
   if (k == "stuck_agree_frames") {
