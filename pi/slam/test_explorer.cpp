@@ -1565,7 +1565,81 @@ void tilt_stop_test() {
   }
 }
 
+// A path that bends at once has a first leg of one cell step (0.05 to 0.07 m): rover-bot#149, 2026-12-12 "the path has no leg to drive from here (first
+// leg 0.07 m ...)" five times. leg() with a minimum length merges it with the next steps of the path; the leg without one is as it was.
+void merge_leg_test() {
+  GridPlanner gp(80, 80, 32, 4096);
+  const PlanParams pp;
+  rover::TileGrid g(0.05f, 64);
+  for (int cy = -4; cy < 45; ++cy)
+    for (int cx = -4; cx < 64; ++cx) {
+      const bool inside = cx >= 0 && cx < 60 && cy >= 0 && cy < 40;
+      g.add(cx, cy, inside ? -30 : 30);
+    }
+  for (int cx = 14; cx <= 16; ++cx)  // a block east of the start, and a row above the start's row: the way out leads down and round
+    for (int cy = 12; cy <= 33; ++cy) g.add(cx, cy, 60);
+  for (int cx = 4; cx <= 13; ++cx) g.add(cx, 32, 60);
+  CellRect rect;
+  rect.min_cx = 0;
+  rect.min_cy = 0;
+  rect.max_cx = 59;
+  rect.max_cy = 39;
+  int shorts = 0, fixed = 0, worse = 0, total = 0;
+  for (int sx = 1; sx <= 58; ++sx)
+    for (int sy = 1; sy <= 38; ++sy) {
+      const double x = (sx + 0.5) * 0.05, y = (sy + 0.5) * 0.05;
+      bool exact = false;
+      double ex = 0, ey = 0;
+      if (gp.plan_to(g, rect, x, y, pp, nullptr, 0, 2.4, 1.2, 0.1, &exact, &ex, &ey) != GridPlanner::kOk) continue;
+      Leg plain, merged;
+      if (!gp.leg(x, y, 1.0, &plain) || !gp.leg(x, y, 1.0, &merged, 0.12)) continue;
+      ++total;
+      if (merged.length < plain.length - 1e-9) ++worse;
+      if (plain.length < 0.12 - 1e-9) {
+        ++shorts;
+        if (merged.length >= 0.12 - 1e-9 || merged.last) ++fixed;
+      }
+    }
+  std::printf("  merge_leg_test: %d starts planned, %d with a first leg under 0.12 m, %d of them merged\n", total, shorts, fixed);
+  check(total > 10 && worse == 0, "a minimum length never makes a leg shorter", worse, 0);
+  check(shorts >= 10, "(the scan finds first legs under the minimum)", shorts, 10);
+  check(fixed == shorts,"every first leg under the minimum is merged with the next steps of the path", fixed, shorts);
+}
+
+// The rover standing on the home triangle (the map's origin): the camera does not call tape floor, so the cells round the start are unknown. 2026-12-12: an
+// Explore begun there found 29 frontiers and one with a way, and ended in 17 s "open floor the camera could not certify". The planner must lead the rover
+// off the patch it stands on: the cells it can reach are the room, not the start's own few.
+void unknown_start_patch_test() {
+  GridPlanner gp(80, 80, 32, 4096);
+  PlanParams pp;
+  pp.patch_x = 1.5;  // (the triangle is here)
+  pp.patch_y = 1.0;
+  for (const double patch_r : {0.0, 0.20, 0.30, 0.40}) {
+    rover::TileGrid g(0.05f, 64);
+    for (int cy = -4; cy < 45; ++cy)
+      for (int cx = -4; cx < 64; ++cx) {
+        const bool inside = cx >= 0 && cx < 60 && cy >= 0 && cy < 40;
+        g.add(cx, cy, inside ? -30 : 30);
+      }
+    const double sx = 1.5, sy = 1.0;
+    for (int cy = 0; cy < 40; ++cy)
+      for (int cx = 0; cx < 60; ++cx)
+        if (std::hypot((cx + 0.5) * 0.05 - sx, (cy + 0.5) * 0.05 - sy) <= patch_r) g.add(cx, cy, 30 - 0 + 0 - g.get(cx, cy) - 30);  // log-odds 0: unknown
+    CellRect rect;
+    rect.min_cx = 0;
+    rect.min_cy = 0;
+    rect.max_cx = 59;
+    rect.max_cy = 39;
+    const GridPlanner::Status s = gp.plan(g, rect, sx, sy, pp, nullptr, 0, nullptr, 0);
+    std::printf("  start inside an unknown patch of radius %.2f m: status %d, %zu cells reachable, %d frontiers\n", patch_r, static_cast<int>(s), gp.reachable(),
+                gp.frontiers());
+    check(gp.reachable() > 500, "a start on an unknown patch (the home triangle) is led off it: the room is reachable", static_cast<double>(gp.reachable()), 500);
+  }
+}
+
 int main() {
+  unknown_start_patch_test();
+  merge_leg_test();
   protocol_tests();
   tilt_stop_test();
   director_test();

@@ -929,6 +929,76 @@ void same_leg_guard_test() {
   check(r.ex->ended() && r.ex->home_parked() && r.dist_to(r.mk_x, r.mk_y) <= 0.15, "guard: it still got home", r.dist_to(r.mk_x, r.mk_y), 0.15);
 }
 
+// ---- one predicate for "this leg can be driven" (rover-bot#149, 2026-12-12: the leg maker and the abandon check disagreed, and the same leg was begun ten times) ----
+
+// An occupied strip of the map (the stand-in's body never meets it: it is a cell row beside the rover, what a stop's mark or a wall near the start is).
+void occupy(Run* r, double x0, double x1, double y0, double y1) {
+  const double cell = 0.05;
+  for (int cy = static_cast<int>(std::floor(y0 / cell)); cy <= static_cast<int>(std::floor((y1 - 1e-9) / cell)); ++cy)
+    for (int cx = static_cast<int>(std::floor(x0 / cell)); cx <= static_cast<int>(std::floor((x1 - 1e-9) / cell)); ++cx)
+      r->world.grid.add(cx, cy, 30 - r->world.grid.get(cx, cy));
+}
+
+// The rover stands 0.10 m from an occupied row (a cell's centre two cells away: the planner's way out, grid_planner.hpp "a way out", lets it leave) and goes
+// to a place east of it. The planner's first leg leaves at a small angle; the abandon check's old rules looked at the rover's own footprint at the start
+// and found the row there.
+void leg_loop_run(Run* r, bool one_predicate) {
+  r->cfg.mode = ExploreMode::kGoto;
+  r->cfg.goto_x = 2.4;
+  r->cfg.goto_y = 1.2;
+  r->cfg.leg_one_predicate = one_predicate;
+  r->plant.x = 0.6;
+  r->plant.y = 1.525;
+  r->start();
+  occupy(r, 0.2, 1.0, 1.60, 1.65);
+  r->run(300);
+}
+
+void leg_loop_test() {
+  {
+    Run r;
+    leg_loop_run(&r, false);
+    report("leg loop, before the fix (two predicates)", r);
+    const ExploreStats& st = r.ex->stats();
+    check(st.map_abandons >= 3, "loop: the check abandoned the legs the planner offered, over and over", static_cast<double>(st.map_abandons), 3);
+    check(!(r.ex->ended() && r.ex->arrived()), "loop: and the rover did not get there");
+  }
+  {
+    Run r;
+    leg_loop_run(&r, true);
+    report("leg loop, one predicate", r);
+    const ExploreStats& st = r.ex->stats();
+    check(r.ex->ended() && r.ex->arrived() && r.dist_to(2.4, 1.2) <= 0.2, "one predicate: it arrived", r.dist_to(2.4, 1.2), 0.2);
+    check(st.map_abandons == 0, "one predicate: no leg was abandoned for the map", static_cast<double>(st.map_abandons), 0);
+    check(st.goto_same_leg_guards == 0, "one predicate: no leg begun again and again", static_cast<double>(st.goto_same_leg_guards), 0);
+  }
+  {  // the footprint is not exempt (a rover for which the planner's way out is no way): the leg is refused before it is begun, a way round is asked
+     // for, there is none, and the run says so once and ends
+    Run r;
+    r.cfg.leg_foot_extra_m = -0.1;
+    leg_loop_run(&r, true);
+    report("leg loop, no way round", r);
+    check(r.ex->ended() && !r.ex->arrived(), "no way round: it ended without arriving");
+    check(std::strstr(r.ex->reason(), "no way to the goal on the map from here") != nullptr, "no way round: and says why", 0, 0);
+    check(r.ex->stats().map_abandons == 0 && r.ex->stats().goto_legs == 0, "no way round: no leg was begun", static_cast<double>(r.ex->stats().goto_legs), 0);
+    check(r.ex->stats().leg_refused >= 1 && r.plant.path < 0.05, "no way round: refused before driving", r.plant.path, 0.05);
+  }
+}
+
+// Go home sent with the rover standing on the marker (2026-12-12: it drove 0.8 m out to a staging pose and back): already home, nothing driven.
+void already_home_test() {
+  Run r;
+  home_cfg(&r);
+  r.plant.x = 2.23;
+  r.plant.y = 1.47;
+  r.start();
+  r.run(120);
+  report("home, sent while standing on the marker", r);
+  check(r.ex->ended() && r.ex->home_parked() && std::strstr(r.ex->reason(), "already home") != nullptr, "already home: ended, parked, and says so", 0, 0);
+  check(r.plant.path < 0.1, "already home: nothing was driven out and back", r.plant.path, 0.1);
+  check(r.ex->stats().home_approach_legs == 0, "already home: no leg to a staging pose", static_cast<double>(r.ex->stats().home_approach_legs), 0);
+}
+
 // ---- slam_explore_return_home ----
 
 void return_home_test() {
@@ -993,6 +1063,8 @@ int main() {
   retrace_push_test();
   retrace_ring_test();
   same_leg_guard_test();
+  leg_loop_test();
+  already_home_test();
   return_home_test();
   if (failures != 0) {
     std::fprintf(stderr, "test_explorer_home: %d failure(s)\n", failures);

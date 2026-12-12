@@ -68,6 +68,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -412,7 +413,13 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   bool home_retrace = true;
   double home_retrace_corridor_m = 0.10;  // a place within this of the driven path is on it: the body's half width
   double home_retrace_join_m = 0.60;      // the rover is on the path when the nearest point of it is within this
-  int home_retrace_blocks = 2;           // contact stops (or legs that could not be driven) at one place before the planner takes over from there
+  // The one predicate for "this leg can be driven on this map" (corridor_blocked with leg_rules; the leg maker and the abandon check both ask it): the rover's
+  // own footprint at the start is the body radius plus this, and in a go-home run the triangle's own cells are those within home_tri_m of the marker.
+  double leg_foot_extra_m = 0.05;
+  double home_tri_m = 0.35;
+  double home_already_m = 0.15;  // a go-home run that begins with the pose this near the origin (the marker under the body) is already home; 0: off
+  bool leg_one_predicate = true;  // false: the behaviour before rover-bot#149's loop fix (the abandon check's rules apart from the leg maker's; for the host tests that show the loop)
+  int home_retrace_blocks = 2;          // contact stops (or legs that could not be driven) at one place before the planner takes over from there
   // The twin's stand-in for a floor the floor model cannot describe (slam_twin_nofloor_beyond_mm; the twin's profile only, 0 = off, never set on the rover): in a
   // go-home run every camera frame taken farther than this from the map's origin is answered "model does not describe the floor".
   double twin_nofloor_beyond_m = 0;
@@ -602,7 +609,9 @@ struct ExploreStats {
   // the staging pose was a point of the driven path (1) or a ring place (0); bottom-row bounds not taken for a foot on such a leg; no-floor stops not made.
   std::uint64_t home_retrace_legs = 0, home_retrace_plans = 0, home_retrace_fallbacks = 0, home_retrace_bounds_ignored = 0, home_retrace_nofloor_frames = 0;
   bool home_stage_on_path = false;
-  std::uint64_t goto_same_leg_guards = 0;  // the same leg begun three times from one place without moving: given up (act_on_plan)
+  std::uint64_t leg_refused = 0;           // legs the planner offered that the map's own check refuses (never driven: shortened, or a way round asked for)
+  std::uint64_t leg_refusal_marks = 0;     // places marked where a leg was refused or abandoned by that check
+  std::uint64_t goto_same_leg_guards = 0; // the same leg begun three times from one place without moving: given up (act_on_plan)
   std::uint64_t twin_nofloor_frames = 0;  // camera frames answered as the model's rejection by the twin's stand-in (twin_nofloor_beyond_m)
   double home_retrace_path_m = 0;      // the path the retrace planned, from the rover to the staging pose
   double home_leg_scale = 1.0;         // the final leg's pose scale (the marker's range closed over the pose's travel; the run's scale before the finds say)
@@ -630,6 +639,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (cfg_.home_retrace) retrace_.reset(new Retrace<kTrailCapacity>());  // (allocates: once a run)
     view_.reset(new ViewGainEstimator(static_cast<float>(cell), 1.5f));  // the unseen floor a look from a frontier's place would show (decide())
     planner_->set_off_limits(&cfg_.off_limits);  // the operator's rectangles (cfg_ outlives the planner); none: an empty list
+    cfg_.plan.patch_x = cfg_.home_x;  // the home triangle is the one patch of unknown floor a rover is put down on (PlanParams::start_unknown_m)
+    cfg_.plan.patch_y = cfg_.home_y;
     BreakawayParams bp = cfg_.ba;
     bp.cap[static_cast<int>(MoveKind::kForward)] = bp.cap[static_cast<int>(MoveKind::kReverse)] =
         static_cast<float>(cfg_.max_pwm / cfg_.pwm_max_firmware);
@@ -1075,6 +1086,16 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     char buf[200];
     // cppcheck-suppress wrongPrintfScanfArgNum
     std::snprintf(buf, sizeof buf, fmt, a, b, c);  // NOLINT(clang-diagnostic-format-nonliteral)
+    sink_->log(buf);
+  }
+
+  // A line of the log made from any arguments (note() takes three numbers).
+  void say(const char* fmt, ...) __attribute__((format(printf, 2, 3))) {
+    char buf[400];
+    std::va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
     sink_->log(buf);
   }
 
@@ -1786,6 +1807,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     scale_path_ = scale_est_ = scale_true_ = 0;
     stats_.home_scale = 1.0;
     home_not_seen_ = false;
+    already_home_ = false;
+    refused_text_[0] = '\0';
     final_leg_ = false;
     retrace_leg_ = false;
     rt_state_ = RtState::kNone;
@@ -1833,6 +1856,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // Plans to (gx, gy) through cells known free (no exploring); true with the path's end in (ex, ey).
   bool plan_place(const TileGrid& grid, double gx, double gy, double near_m, double* ex, double* ey) {
     bool exact = false;
+    plan_grid_ = &grid;  // (act_on_plan asks the map's check of the leg the plan offers, and plans again: the grid is this tick's)
+    plan_near_m_ = near_m;
     const GridPlanner::Status st =
         planner_->plan_to(grid, goto_rect(grid), pose_.x, pose_.y, cfg_.plan, nogo_, n_nogo_, gx, gy, near_m, &exact, ex, ey);
     ++stats_.goto_plans;
@@ -1843,8 +1868,56 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   Step act_on_plan(std::int64_t now, double gx, double gy, double ex, double ey, double tol) {
     if (std::hypot(pose_.x - gx, pose_.y - gy) <= tol || std::hypot(pose_.x - ex, pose_.y - ey) <= 0.08) return Step::kArrived;
     Leg leg;
-    const bool have_leg = planner_->leg(pose_.x, pose_.y, cfg_.leg_max_m, &leg);
-    if (!have_leg || leg.length < 0.08) {
+    // A first leg under kMergeLegM (the path bends at once) is merged with the next steps of the path (GridPlanner::leg), and driven as a short creep
+    // (down to kCreepLegM) when the map refuses the merged leg: a leg under 0.08 m used to end the leg as "the path has no leg to drive" (2026-12-12).
+    constexpr double kMergeLegM = 0.12, kCreepLegM = 0.03;
+    bool creep_leg = false;
+    bool have_leg = planner_->leg(pose_.x, pose_.y, cfg_.leg_max_m, &leg, cfg_.leg_one_predicate ? kMergeLegM : 0.0);
+    // A leg the map's own check would abandon at once is never offered (2026-12-12 afternoon: the planner offered the same leg ten times, the check refused it
+    // ten times). The leg is shortened along the path while that helps; else the place it is refused at is marked and the planner is asked again, so that the
+    // way it finds is a way round; and when it has none the run ends saying so (finish_no_way), not begins the leg again.
+    for (int attempt = 0; cfg_.leg_one_predicate && have_leg && leg.length >= 0.08 && plan_grid_ != nullptr; ++attempt) {
+      double bx = 0, by = 0;
+      if (!leg_refused(*plan_grid_, pose_.x, pose_.y, leg.heading, leg.length, false, 1.0, &bx, &by)) break;
+      ++stats_.leg_refused;
+      bool shortened = false;
+      for (double cap = leg.length - 0.05; cap >= 0.08 && !shortened; cap -= 0.05) {
+        Leg c;
+        if (!planner_->leg(pose_.x, pose_.y, cap, &c) || c.length < 0.08) break;
+        if (c.length < leg.length - 1e-6 && !leg_refused(*plan_grid_, pose_.x, pose_.y, c.heading, c.length, false, 1.0, nullptr, nullptr)) {
+          say("explore: goto: the map refuses the leg of %.2f m to heading %.0f deg at (%.2f, %.2f): a leg of %.2f m instead", leg.length, leg.heading * 180.0 / kPi, bx, by,
+               c.length);
+          leg = c;
+          shortened = true;
+        }
+      }
+      if (shortened) break;
+      {  // the plain chord (not merged), if it is a short creep the map allows: driven, not counted as a leg that cannot be
+        Leg c;
+        if (planner_->leg(pose_.x, pose_.y, cfg_.leg_max_m, &c) && c.length >= kCreepLegM && c.length < leg.length - 1e-6 &&
+            !leg_refused(*plan_grid_, pose_.x, pose_.y, c.heading, c.length, false, 1.0, nullptr, nullptr)) {
+          leg = c;
+          creep_leg = true;
+          break;
+        }
+      }
+      mark_refused(bx, by);
+      double ex2 = 0, ey2 = 0;
+      if (attempt >= 3 || !plan_place(*plan_grid_, gx, gy, plan_near_m_, &ex2, &ey2)) {
+        std::snprintf(refused_text_, sizeof refused_text_, "the leg of %.2f m to heading %.0f deg is refused by the map at (%.2f, %.2f) and the planner has no way round",
+                      leg.length, leg.heading * 180.0 / kPi, bx, by);
+        say("explore: goto: %s", refused_text_);
+        ++stats_.goto_no_way;
+        return Step::kNoWay;
+      }
+      say("explore: goto: the map refuses the leg of %.2f m to heading %.0f deg at (%.2f, %.2f): asking the planner for a way round", leg.length, leg.heading * 180.0 / kPi, bx,
+           by);
+      ex = ex2;
+      ey = ey2;
+      have_leg = planner_->leg(pose_.x, pose_.y, cfg_.leg_max_m, &leg, kMergeLegM);
+    }
+    refused_text_[0] = '\0';
+    if (!have_leg || leg.length < (creep_leg ? kCreepLegM : 0.08)) {
       // A path whose first leg is a few centimetres is no leg to drive. Within a quarter of a metre of where the path ends, that is as near as the
       // planner can put the rover to the goal: arrived (the staging pose, and the goal of a go-to, are not metre-exact things). Farther, the path is no good.
       const double to_end = std::hypot(pose_.x - ex, pose_.y - ey);
@@ -1906,7 +1979,12 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     if (!home_) {  // plain go-to
       const Step s = step_to(now, grid, goal_x_, goal_y_, cfg_.goto_near_m, cfg_.goto_tol_m);
-      if (s == Step::kNoWay) return begin_finish(now, "no known way to the goal");
+      if (s == Step::kNoWay) {
+        if (refused_text_[0] == '\0') return begin_finish(now, "no known way to the goal");
+        char b[300];
+        std::snprintf(b, sizeof b, "no way to the goal on the map from here: %s", refused_text_);
+        return begin_finish(now, b);
+      }
       if (s == Step::kStuck) return abandon_leg(now);
       if (s == Step::kArrived) {
         if (cfg_.goto_heading_set && std::fabs(wrap(cfg_.goto_heading - pose_.heading)) * 180.0 / kPi > cfg_.goto_heading_tol_deg && !park_pivoted_) {
@@ -2075,6 +2153,17 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     leg.x = tx;
     leg.y = ty;
     leg.last = false;
+    {  // the map's own check of the leg (the one the drive abandons it by): a leg it would refuse is not begun, and the planner takes over
+      double bx = 0, by = 0;
+      if (cfg_.leg_one_predicate && leg_refused(grid, pose_.x, pose_.y, leg.heading, leg.length, false, 1.0, &bx, &by)) {
+        ++stats_.leg_refused;
+        char why[120];
+        std::snprintf(why, sizeof why, "the map refuses the leg of %.2f m at (%.2f, %.2f)", leg.length, bx, by);
+        mark_refused(bx, by);
+        retrace_give_up(why);
+        return Step::kNoWay;
+      }
+    }
     // Inside the driven corridor (a little more than the path's own: the pose is not the trail's to the centimetre): floor the rover has driven over.
     const bool in_corridor = retrace_->in_corridor(pose_.x, pose_.y, tx, ty, cfg_.home_retrace_corridor_m + 0.05);
     final_leg_ = false;
@@ -2106,6 +2195,15 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // and the final leg work from whichever side that is.
   void home_approach(std::int64_t now, const TileGrid& grid) {
     const double mx = marker_x(), my = marker_y(), dir = marker_dir();
+    // Standing on the marker (the pose within home_already_m of the origin, no sighting of it elsewhere; it cannot be seen from there, the camera is blind
+    // nearer than see_near_m): home. 2026-12-12: a Go home sent so drove 0.8 m out to a staging pose and back. At most it turns to the parked heading.
+    if (!near_looked_ && stats_.home_approach_legs == 0 && !have_sight_ && cfg_.home_already_m > 0 &&
+        std::hypot(pose_.x - cfg_.home_x, pose_.y - cfg_.home_y) <= cfg_.home_already_m) {
+      already_home_ = true;
+      home_not_seen_ = true;
+      note("explore: home: already home: the pose is %.2f m from the map's origin, the marker under the body", std::hypot(pose_.x - cfg_.home_x, pose_.y - cfg_.home_y));
+      return finish_park(now);
+    }
     if (!near_looked_ && std::hypot(pose_.x - mx, pose_.y - my) <= cfg_.home_near_m) {
       // Within a couple of metres of where the marker should be: stand and look HERE, all round (the head's sweep, then the body in steps), before
       // any leg is driven: the pose may have drifted by a metre, so the triangle may be anywhere about, and the camera sees the floor only where it
@@ -2189,6 +2287,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       const Step s = act_on_plan(now, cx, cy, ex, ey, cfg_.home_stage_tol_m);
       if (s == Step::kLeg) return;
       if (s == Step::kStuck) return abandon_leg(now);
+      if (s == Step::kNoWay) continue;  // (the map refuses every leg there and the planner has no way round: the next place on the ring)
       return arrive_at_stage(now, mx, my);  // arrived
     }
     // No staging pose can be reached. Standing within a short way of the origin (the pose's own error, and the camera's blind strip) after a look all round
@@ -2207,8 +2306,9 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   // "no known way home", and when the driven path was tried first and given up, where.
   void finish_no_way(std::int64_t now) {
-    char b[200];
-    if (rt_fell_back_) std::snprintf(b, sizeof b, "no known way home (the driven path was blocked at (%.1f, %.1f), the planner found none)", rt_fb_x_, rt_fb_y_);
+    char b[300];
+    if (refused_text_[0] != '\0') std::snprintf(b, sizeof b, "no way to the marker on the map from here: %s", refused_text_);
+    else if (rt_fell_back_) std::snprintf(b, sizeof b, "no known way home (the driven path was blocked at (%.1f, %.1f), the planner found none)", rt_fb_x_, rt_fb_y_);
     else std::snprintf(b, sizeof b, "no known way home");
     begin_finish(now, b);
   }
@@ -2354,7 +2454,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       return begin_finish(now, text);
     }
     double err;
-    if (home_not_seen_) {
+    if (already_home_) {
+      err = std::max(pose_.sd_m, 0.02);
+      std::snprintf(text, sizeof text, "home: already home: %.2f m from the map's origin by the pose, the marker under the body (sd %.2f m)",
+                    std::hypot(pose_.x - cfg_.home_x, pose_.y - cfg_.home_y), err);
+    } else if (home_not_seen_) {
       err = std::max(pose_.sd_m, 0.02);
       std::snprintf(text, sizeof text, "home: the marker was not seen: parked at the map's origin by the pose estimate (sd %.2f m)", err);
     } else {
@@ -2986,23 +3090,65 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // The map under the rest of the leg: an occupied cell or a no-go within the body's width, up to corridor_len_m; and an off-limits
   // rectangle there too (the planner keeps a leg's cells the clearance from one: this is for a rover that has drifted toward it). A
   // rover whose body is in a rectangle is on its way out (grid_planner.hpp "a way out"): that leg is not abandoned for being there.
-  bool corridor_blocked(const TileGrid& grid, double from_x, double from_y, double hdg, double len) const {
+  //
+  // leg_rules (rover-bot#149, 2026-12-12): the rules of a LEG, the one predicate both the leg maker (offer_leg_ok) and the abandon check use. Not looked at:
+  // the rover's own footprint at the start (the planner lets a rover that stands near an occupied cell or a stop's mark leave it: those cells are not
+  // an obstacle to the leg that leaves), and in a go-home run the triangle's own cells (within home_tri_m of the marker). The first blocking sample's
+  // centre-line point is returned in (*bx, *by).
+  bool corridor_blocked(const TileGrid& grid, double from_x, double from_y, double hdg, double len, bool leg_rules = false, double* bx = nullptr,
+                        double* by = nullptr) const {
     const double step = 0.025;
     const double ux = std::cos(hdg), uy = std::sin(hdg);
     const double lat[3] = {-cfg_.plan.body_radius_m, 0.0, cfg_.plan.body_radius_m};
     const bool leaving = cfg_.off_limits.near(from_x, from_y, cfg_.plan.body_radius_m);
     const int n_steps = static_cast<int>(len / step);
+    const double foot = cfg_.plan.body_radius_m + cfg_.leg_foot_extra_m;
+    const bool tri = leg_rules && home_;
+    const double tmx = marker_x(), tmy = marker_y();
     for (int k = 0; k <= n_steps; ++k) {
       const double s = k * step;
       for (const double off : lat) {
         const double x = from_x + ux * s - uy * off, y = from_y + uy * s + ux * off;
+        if (leg_rules && std::hypot(x - from_x, y - from_y) <= foot) continue;
+        if (tri && std::hypot(x - tmx, y - tmy) <= cfg_.home_tri_m) continue;
         const int cx = TileGrid::cell_of(static_cast<float>(x), grid.cell_m()), cy = TileGrid::cell_of(static_cast<float>(y), grid.cell_m());
-        if (grid.get(cx, cy) >= cfg_.plan.occupied_min) return true;
-        if (in_nogo(x, y)) return true;
-        if (!leaving && cfg_.off_limits.near(x, y, 0.0)) return true;
+        if (grid.get(cx, cy) >= cfg_.plan.occupied_min || in_nogo(x, y) || (!leaving && cfg_.off_limits.near(x, y, 0.0))) {
+          if (bx != nullptr) *bx = from_x + ux * s;
+          if (by != nullptr) *by = from_y + uy * s;
+          return true;
+        }
       }
     }
     return false;
+  }
+
+  // The length of the leg's line that is looked at: the rest of the leg and 5 cm, up to corridor_len_m; a final leg's last 0.35 m is not (the
+  // triangle's own cells are not an obstacle).
+  double leg_check_len(double remaining, bool final_leg, double final_scale) const {
+    double len = std::min(remaining + 0.05, cfg_.corridor_len_m);
+    if (final_leg) len = std::min(len, remaining - 0.35 / final_scale);
+    return len;
+  }
+
+  // Whether the map refuses a leg of `length` from (x, y) to `hdg` (the abandon check's predicate, asked of a leg before it is offered).
+  bool leg_refused(const TileGrid& grid, double x, double y, double hdg, double length, bool final_leg, double final_scale, double* bx, double* by) const {
+    const double len = leg_check_len(length, final_leg, final_scale);
+    return len > 0 && corridor_blocked(grid, x, y, hdg, len, cfg_.leg_one_predicate, bx, by);
+  }
+
+  // A mark where a leg was refused (a small capsule on the line): the planner is asked again and keeps its way from the place; what was refused is
+  // not offered again over an unchanged map. Forgotten with the stops' marks (a second look).
+  void mark_refused(double x, double y) {
+    for (std::size_t k = 0; k < n_nogo_; ++k)
+      if (nogo_range_[k] && std::hypot(static_cast<double>(nogo_[k].ax) - x, static_cast<double>(nogo_[k].ay) - y) < 0.03 && nogo_[k].ax == nogo_[k].bx && nogo_[k].ay == nogo_[k].by) return;
+    if (n_nogo_ >= kMaxNoGo) return;
+    NoGo g;
+    g.ax = g.bx = static_cast<float>(x);
+    g.ay = g.by = static_cast<float>(y);
+    g.r = static_cast<float>(cfg_.stuck_mark_r_m);
+    nogo_range_[n_nogo_] = true;
+    nogo_[n_nogo_++] = g;
+    ++stats_.leg_refusal_marks;
   }
 
   // Cells ahead on the line, from near to far, that are not known free.
@@ -3109,11 +3255,12 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // The map changed under the leg.
     if (since(now, corridor_t_) >= cfg_.corridor_check_s) {
       corridor_t_ = now;
-      double len = std::min(remaining + 0.05, cfg_.corridor_len_m);
-      if (final_leg_) len = std::min(len, remaining - 0.35 / final_scale_);  // (the triangle's own cells are not an obstacle: the last 0.35 m is not looked at)
-      if (len > 0 && corridor_blocked(grid, pose_.x, pose_.y, leg_hdg_, len)) {
+      // (the triangle's own cells are not an obstacle: the last 0.35 m of a final leg is not looked at, nor the cells of the triangle in a go-home run)
+      double bx = 0, by = 0;
+      if (leg_refused(grid, pose_.x, pose_.y, leg_hdg_, remaining, final_leg_, final_scale_, &bx, &by)) {
         ++stats_.map_abandons;
-        note("explore: the map changed under the leg: abandoned");
+        if (!final_leg_ && cfg_.leg_one_predicate) mark_refused(bx, by);  // what the leg maker is asked next is not the same leg again
+        note("explore: the map changed under the leg: abandoned (the map refuses it at (%.2f, %.2f), %.2f m along)", bx, by, std::hypot(bx - pose_.x, by - pose_.y));
         return abandon_leg(now);
       }
     }
@@ -3984,6 +4131,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double scale_ref_x_ = 0, scale_ref_y_ = 0, fix_old_x_ = 0, fix_old_y_ = 0, scale_path_ = 0, scale_est_ = 0, scale_true_ = 0;
   int stage_last_i_ = -1, stage_fail_ = 0;
   std::uint64_t stage_stops_seen_ = 0;
+  bool already_home_ = false;               // the run began with the rover on the marker by the pose (home_already_m): nothing driven (home_approach)
   bool goto_on_ = false, home_ = false, final_leg_ = false, near_looked_ = false, near_search_ = false, home_not_seen_ = false, park_pivoted_ = false, arrived_ = false;
   bool have_sight_ = false;
   HomePhase hp_ = HomePhase::kApproach;
@@ -4000,7 +4148,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   enum class RtState : std::uint8_t { kNone, kActive, kOff };
   std::unique_ptr<Retrace<kTrailCapacity>> retrace_;
   const Trail<kTrailCapacity>* trail_ = nullptr;
-  int goto_leg_n_ = 0;                      // goto legs begun in a row from one place at one heading (act_on_plan's guard)
+  const TileGrid* plan_grid_ = nullptr;     // the grid of the last plan_place (valid within the tick that planned)
+  double plan_near_m_ = 0;
+  char refused_text_[200] = "";             // why the last plan had no leg the map allows (finish_no_way says it); empty: it had
+  int goto_leg_n_ = 0;                     // goto legs begun in a row from one place at one heading (act_on_plan's guard)
   double goto_leg_x_ = 0, goto_leg_y_ = 0, goto_leg_h_ = 0;
   double rt_leg_sx_ = 0, rt_leg_sy_ = 0;    // where the open retrace leg began
   RtState rt_state_ = RtState::kNone;
