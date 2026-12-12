@@ -815,6 +815,9 @@ class ExploreService : private ExploreSink {
       re.tilt_stops = es.tilt_stops;
       re.tilt_retries = es.tilt_retries;
       re.stall_stops = es.stall_stops;
+      re.contact_strong = es.contact_strong;
+      re.contact_turned = es.contact_turned;
+      re.contact_pinned = es.contact_pinned;
       re.range_sensor = range_sensor_;
       re.plans = es.plans;
       re.director = status_.director == kDirectorExternal ? "external" : "onboard";

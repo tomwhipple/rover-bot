@@ -501,6 +501,22 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   double stall_wait_s = 0.8;
   double stall_mark_m = 0.02;
 
+  // WHAT AFTER A CONTACT STOP'S BACK-OFF THAT DID NOT FREE THE ROVER (rover-bot#123, docs/2026-12-11-contact-backoff.md). A contact stop (the push stop,
+  // the tilt stop) backs off; the back-off is measured over its own time: the rover is freed if the pose moved contact_moved_m or more, or the gyro
+  // turned it contact_turned_deg or more. Not freed: ONE stronger back-off (contact_strong_level for contact_strong_s: the tilt retry's own, under the
+  // reverse cap that the breakaway ladder works to), then ONE turned back-off (a reverse at contact_turn_level with a bias contact_turn_bias on one
+  // wheel, the right gearmotor's side first since it is the draggy one, then the other side, contact_turn_s each); not freed by that either:
+  // the run ends "pinned: back-off did not free the rover". 0.03 m is under the 10th percentile of the 182 back-offs of the 2026-12-10/11 recordings
+  // (median 0.072; the pinned one 0.007). contact_escalate = false gives the single back-off back.
+  bool contact_escalate = true;
+  double contact_moved_m = 0.03;
+  double contact_turned_deg = 10.0;
+  double contact_strong_level = 0.65;
+  double contact_strong_s = 1.5;
+  double contact_turn_level = 0.55;
+  double contact_turn_bias = 0.12;
+  double contact_turn_s = 0.9;
+
   PlanParams plan;
 };
 
@@ -538,6 +554,9 @@ struct ExploreStats {
   std::uint64_t tilt_trips = 0;      // times the tilt watch tripped while the explorer ran (whatever it was doing, and in watch mode)
   std::uint64_t tilt_stops = 0;      // legs and pivots ended by a trip (ExploreConfig::tilt_mode = kStop): handled like a STUCK, counted apart
   std::uint64_t tilt_retries = 0;    // second, harder back-offs after the first left the body tilted
+  std::uint64_t contact_strong = 0;  // stronger back-offs after a contact stop's first back-off moved the rover less than contact_moved_m
+  std::uint64_t contact_turned = 0;  // turned back-offs after the stronger one did not free it either
+  std::uint64_t contact_pinned = 0;  // runs ended "pinned: back-off did not free the rover"
   std::uint64_t stall_stops = 0;     // legs ended by the push stop: commanded at stall_level or more and no new ground for stall_wait_s
   std::uint64_t camera_start_stops = 0;  // camera stops with under start_stop_m travelled: no back-off, a quick station (ExploreConfig::fast_start_stops)
   std::uint64_t quick_stations = 0;      // ... the stations they made (settle, post, plan: the head did not sweep)
@@ -2572,6 +2591,9 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     phase_ = Phase::kBackoff;
     t_phase_ = now;
     bo_level_ = bo_len_s_ = 0;  // (0: the configured back-off)
+    contact_ = contact;
+    bo_stage_ = 0;
+    bo_mark_pending_ = true;
     tilt_tries_ = 0;
     tilt_wait_t_ = 0;
     set_cmd(0, 0, 0);
@@ -3370,6 +3392,12 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (bo_t_ != t_phase_) {
       bo_t_ = t_phase_;
       bo_hdg_ = wrap(pose_.heading);
+      if (bo_mark_pending_) {  // where this back-off began: what it moved is measured from here
+        bo_mark_pending_ = false;
+        bo_x0_ = pose_.x;
+        bo_y0_ = pose_.y;
+        bo_h0_ = pose_.heading;
+      }
     }
     const double herr = wrap(bo_hdg_ - pose_.heading);
     const double omega = clampd(cfg_.kp_heading * herr - cfg_.kd_heading * pose_.w, -cfg_.max_turn_rate, cfg_.max_turn_rate);
@@ -3396,24 +3424,73 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         }
       }
       if (tilt_wait_t_ != 0) return;
-      if (!tilt_pending_) return after_backoff(now);
+      if (!tilt_pending_) return backoff_over(now);
     }
     const double level = bo_level_ > 0 ? bo_level_ : cfg_.backoff_level;
-    set_cmd(-level, rate_level(omega) + trim_ * (-level), 0);
-    if (since(now, t_phase_) >= (bo_len_s_ > 0 ? bo_len_s_ : cfg_.backoff_s)) {
+    double len_s = bo_len_s_ > 0 ? bo_len_s_ : cfg_.backoff_s;
+    if (bo_stage_ == 2) {
+      // The turned back-off: no heading hold; a bias on one wheel for contact_turn_s, then on the other (the right wheel, the draggy one, gets the extra first:
+      // the mix is left = linear - angular, right = linear + angular, so a negative angular drives the right wheel harder in reverse).
+      len_s = 2.0 * cfg_.contact_turn_s;
+      const double side = since(now, t_phase_) < cfg_.contact_turn_s ? -1.0 : 1.0;
+      set_cmd(-level, side * cfg_.contact_turn_bias + trim_ * (-level), 0);
+    } else {
+      set_cmd(-level, rate_level(omega) + trim_ * (-level), 0);
+    }
+    if (since(now, t_phase_) >= len_s) {
       set_cmd(0, 0, 0);
       if (tilt_pending_ && (pose_.flags & kFlagTilted)) {  // (a retry that is over: wait again for the unit to clear)
         tilt_wait_t_ = now;
         return;
       }
       tilt_pending_ = false;
+      return backoff_over(now);
+    }
+  }
+
+  // A back-off is over. After a contact stop it is measured (cfg_.contact_*): the pose over its own time and the gyro's turn. Not freed: the stronger one,
+  // then the turned one, then the run ends. Freed (or not a contact stop): after_backoff().
+  void backoff_over(std::int64_t now) {
+    if (!contact_ || !cfg_.contact_escalate) return after_backoff(now);
+    const double moved = std::hypot(pose_.x - bo_x0_, pose_.y - bo_y0_);
+    const double turned = std::fabs(wrap(pose_.heading - bo_h0_)) * 180.0 / kPi;
+    if (moved >= cfg_.contact_moved_m || turned >= cfg_.contact_turned_deg) {
+      if (bo_stage_ > 0) {
+        char f[200];
+        std::snprintf(f, sizeof f, "explore: contact: the %s back-off freed the rover (moved %.1f cm, turned %.1f deg)", bo_stage_ == 1 ? "stronger" : "turned", moved * 100.0, turned);
+        sink_->log(f);
+      }
       return after_backoff(now);
     }
+    char b[300];
+    if (bo_stage_ >= 2) {
+      ++stats_.contact_pinned;
+      return begin_finish(now, "pinned: back-off did not free the rover (a stronger and a turned back-off did not move it either): a person is needed");
+    }
+    ++bo_stage_;
+    if (bo_stage_ == 1) {
+      ++stats_.contact_strong;
+      bo_level_ = cfg_.contact_strong_level;
+      bo_len_s_ = cfg_.contact_strong_s;
+    } else {
+      ++stats_.contact_turned;
+      bo_level_ = cfg_.contact_turn_level;
+      bo_len_s_ = 2.0 * cfg_.contact_turn_s;
+    }
+    std::snprintf(b, sizeof b, "explore: contact: the back-off moved the rover %.1f cm and turned it %.1f deg (under %.0f cm and %.0f deg): still pinned: %s", moved * 100.0,
+                  turned, cfg_.contact_moved_m * 100.0, cfg_.contact_turned_deg,
+                  bo_stage_ == 1 ? "backing off once more, harder" : "backing off once more, swinging the tail each way");
+    sink_->log(b);
+    t_phase_ = now;
+    bo_t_ = 0;
+    bo_mark_pending_ = true;
   }
 
   // The back-off is over (and, after a tilt, the body is back near level): the old tail of backoff().
   void after_backoff(std::int64_t now) {
     bo_level_ = bo_len_s_ = 0;
+    contact_ = false;
+    bo_stage_ = 0;
     tilt_tries_ = 0;
     tilt_wait_t_ = 0;
     tilt_pending_ = false;
@@ -3539,6 +3616,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int tilt_tries_ = 0;                // the harder back-offs made after this stop
   std::int64_t tilt_wait_t_ = 0;      // when the first back-off ended with the body still tilted (0: not waiting)
   double bo_level_ = 0, bo_len_s_ = 0;  // this back-off's own level and length (0: the configured)
+  bool contact_ = false;                // the back-off in progress follows a contact stop (push or tilt): it is measured (backoff_over)
+  int bo_stage_ = 0;                    // 0 the first back-off, 1 the stronger, 2 the turned
+  bool bo_mark_pending_ = false;        // the next back-off tick records where it began
+  double bo_x0_ = 0, bo_y0_ = 0, bo_h0_ = 0;
   double stall_mark_x_ = 0, stall_mark_y_ = 0;  // the push stop: where the rover was when it last made stall_mark_m of new ground
   std::int64_t stall_mark_t_ = 0;               // ... and when (0: the leg has not begun)
   bool stall_noted_ = false;
