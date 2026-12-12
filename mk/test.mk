@@ -247,6 +247,7 @@ pi-test: ##pi/rover's argument and config handling and pi/rovercam's (its captur
 	@sh pi/test_deploy.sh
 	@sh tools/test_pull_maps.sh
 	@sh tools/test_cppcheck_script.sh
+	@python3 -I tools/test_gate_plan.py
 	@sh pi/test_remove_build_tools.sh
 	@echo "pi/rover: ok"
 endif
