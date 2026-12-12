@@ -2915,14 +2915,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     nofloor_stop_ = false;
     leg_hdg_ = std::atan2(leg_.y - leg_sy_, leg_.x - leg_sx_);
     leg_len_ = std::hypot(leg_.x - leg_sx_, leg_.y - leg_sy_);
-    if (final_leg_) {
+    if (final_leg_ || (retrace_leg_ && home_)) {
       // The final leg of going home: the detector saw the triangle on the floor rows the camera cannot see (nearer than 0.55 m it is blind), and that
       // is the floor's certificate up to the triangle and a little past it: the last home_blind_m is driven on odometry alone.
-      mem_.have_clear = true;
-      mem_.clear_s = leg_len_ + cfg_.camera.body_front_m + 0.4;
-    } else if (retrace_leg_ && home_) {
-      // A leg that follows the path the rover drove, inside its corridor: floor it has driven over is floor, whatever the floor model says of it now. The
-      // leg's way counts as certified (a foot the camera measures, the push and tilt stops, the stuck handling and a range sensor still stop it).
+      // A retrace leg (inside the corridor of the path the rover drove) is certified the same way: floor it has driven over is floor, whatever the floor
+      // model says of it now (a foot the camera measures, the push and tilt stops, the stuck handling and a range sensor still stop it).
       mem_.have_clear = true;
       mem_.clear_s = leg_len_ + cfg_.camera.body_front_m + 0.4;
     } else if (home_ && cfg_.home_nofloor_near_m > 0 && std::hypot(cfg_.home_x - leg_sx_, cfg_.home_y - leg_sy_) < cfg_.home_nofloor_near_m) {
