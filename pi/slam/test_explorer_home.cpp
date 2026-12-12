@@ -73,6 +73,7 @@ struct Plant {
   double room_x0 = 0, room_y0 = 0, room_x1 = 3.0, room_y1 = 3.0;
   std::vector<Seg> poles;   // block the body, the camera sees their foot, the map does not know them
   std::vector<Seg> tapes;   // the camera sees their foot, the body goes over them
+  std::vector<Seg> hidden;  // block the body and the camera does not see them (something low, or in the floor model's blind patch)
   double gain = 0.115, deadband = 1.7, pack = 11.0, track = 0.18, body_r = 0.10;
   std::uint32_t flags = 0;
   double blocked_s = 0, path = 0, min_pole_gap = 1e9;
@@ -88,6 +89,7 @@ struct Plant {
   double wall_gap(double px, double py) const {
     double g = std::min(std::min(px - room_x0, room_x1 - px), std::min(py - room_y0, room_y1 - py));
     for (const Seg& s : poles) g = std::min(g, seg_dist(px, py, s));
+    for (const Seg& s : hidden) g = std::min(g, seg_dist(px, py, s));
     return g - body_r;
   }
   double ray(double ox, double oy, double a) const {
@@ -194,6 +196,28 @@ struct Run {
   char goal_text[64] = {0};  // the first "to a spot 0.85 m ... of home" the explorer had for the status
   bool sonar = false;       // a range sensor at the body's front: the final leg's blind metres stop for a reading the map does not explain
   bool tape_nofloor = false;  // within 1.3 m of the marker every frame says "the floor model does not describe the floor" (the tape in the picture)
+  // A patch of floor the floor model cannot describe (rover-bot#149, the real corner of 2026-12-11): while the body is inside it every frame says so, and no
+  // foot is reported there. x0 > x1: no patch.
+  double nf_x0 = 1, nf_x1 = 0, nf_y0 = -9, nf_y1 = 9;
+  // The driven path the mapper's trail holds (the retrace follows it); null: none (every other test: the planner only).
+  std::unique_ptr<Trail<kTrailCapacity>> trail;
+  double trail_t = 0, trail_x = 0, trail_y = 0;
+  void drive_to(double x, double y) {  // the trail is made of 1 cm steps: the mapper's poses
+    if (!trail) trail.reset(new Trail<kTrailCapacity>());
+    if (trail->size() == 0) {
+      trail->add(static_cast<float>(x), static_cast<float>(y), 0.0f, 0, false);
+      trail_x = x;
+      trail_y = y;
+      return;
+    }
+    const double len = std::hypot(x - trail_x, y - trail_y);
+    const int n = static_cast<int>(std::ceil(len / 0.01));
+    const double h = std::atan2(y - trail_y, x - trail_x);
+    for (int i = 1; i <= n; ++i) trail->add(static_cast<float>(trail_x + (x - trail_x) * i / n), static_cast<float>(trail_y + (y - trail_y) * i / n), static_cast<float>(h), static_cast<std::uint32_t>(++trail_t * 100), false);
+    trail_x = x;
+    trail_y = y;
+  }
+  bool in_patch() const { return nf_x0 <= nf_x1 && plant.x >= nf_x0 && plant.x <= nf_x1 && plant.y >= nf_y0 && plant.y <= nf_y1; }
   bool still_only = false; // the agreeing sightings are made only while the body stands (as the fixer's rule of sharp frames has it)
   double mk_x = 2.2, mk_y = 1.5, mk_dir = 0;
   double pose_sd = 0.08;
@@ -220,6 +244,7 @@ struct Run {
   }
   void start() {
     ex.reset(new Explorer(cfg, &sink));
+    if (trail) ex->set_trail(trail.get());
     if (reveal_all) {
       Plant c;
       c.x = 1.5;
@@ -245,7 +270,7 @@ struct Run {
     in.status = "used";
     const double d = plant.corridor_foot();
     in.answered = true;
-    if (tape_nofloor && std::hypot(mk_x - plant.x, mk_y - plant.y) < 1.3) {  // the tape fills the picture: the floor model does not describe it
+    if ((tape_nofloor && std::hypot(mk_x - plant.x, mk_y - plant.y) < 1.3) || in_patch()) {  // the tape fills the picture: the floor model does not describe it
       in.status = "model does not describe the floor";
       in.answered = false;
       ex->on_camera_range(now, in);
@@ -757,6 +782,153 @@ void home_tape_test() {
   }
 }
 
+// ---- the way home is the driven path (rover-bot#149, docs/2026-12-12-go-home-retrace.md) ----
+
+// The rover stands in a corner patch (x 0 to 1.1 m) where the floor model describes nothing, 2.0 m from the marker, having driven there from it
+// a minute ago. The planner's legs are all "blocked ahead" by no-floor frames; the way back over the same floor is not.
+void retrace_corner_setup(Run* r) {
+  home_cfg(r);
+  r->plant.x = 0.4;
+  r->plant.y = 0.5;
+  r->nf_x0 = 0.0;
+  r->nf_x1 = 1.1;
+  r->nf_y0 = -9;
+  r->nf_y1 = 9;
+  r->drive_to(2.2, 1.5);
+  r->drive_to(1.0, 1.5);
+  r->drive_to(0.4, 0.5);
+}
+
+void retrace_corner_test() {
+  Run on;
+  retrace_corner_setup(&on);
+  on.start();
+  on.run(900);
+  report("retrace, from a patch the floor model cannot describe", on);
+  check(on.ex->ended() && on.ex->home_parked() && on.ex->home_seen(), "corner: parked, seen");
+  check(on.dist_to(on.mk_x, on.mk_y) <= 0.15, "corner: on the marker", on.dist_to(on.mk_x, on.mk_y), 0.15);
+  check(on.sink.logged("staging pose on the driven path"), "corner: the staging pose is on the driven path (said so)");
+  check(on.ex->stats().home_stage_on_path && on.ex->stats().home_retrace_legs >= 2, "corner: retrace legs", static_cast<double>(on.ex->stats().home_retrace_legs), 2);
+  check(on.ex->stats().camera_nofloor_stops == 0 && on.ex->stats().range_stops == 0, "corner: no camera stop on the way back", static_cast<double>(on.ex->stats().range_stops), 0);
+  check(on.ex->stats().home_retrace_nofloor_frames >= 1, "corner: frames with no floor were met and did not stop it", static_cast<double>(on.ex->stats().home_retrace_nofloor_frames), 1);
+  check(on.ex->stats().home_retrace_fallbacks == 0 && std::strstr(on.ex->reason(), "driven path was blocked") == nullptr, "corner: no fallback");
+  check(!on.plant.touched, "corner: no contact");
+  Run off;  // the same, the switch off: today's behaviour, every leg is stopped in the patch
+  retrace_corner_setup(&off);
+  off.cfg.home_retrace = false;
+  off.start();
+  off.run(900);
+  report("retrace off, the same patch", off);
+  check(!(off.ex->home_parked() && off.dist_to(off.mk_x, off.mk_y) <= 0.15), "corner, retrace off: it does not get home", off.dist_to(off.mk_x, off.mk_y), 0.15);
+  check(off.ex->stats().home_retrace_legs == 0 && !off.ex->stats().home_stage_on_path, "corner, retrace off: no retrace leg");
+  Run notrail;  // the retrace on, but the explorer has no trail (a new map, a restart): the ring and the planner as before
+  retrace_corner_setup(&notrail);
+  notrail.trail.reset();
+  notrail.start();
+  notrail.run(900);
+  check(notrail.ex->stats().home_retrace_legs == 0 && notrail.ex->stats().home_retrace_plans == 0, "corner, no trail: no retrace");
+}
+
+// A loop in the trail is skipped: the rover came back across its own path and the way home does not go round the loop again.
+void retrace_loop_test() {
+  Run r;
+  home_cfg(&r);
+  r.plant.x = 1.4;
+  r.plant.y = 0.4;
+  r.plant.th = kPi / 2;
+  r.drive_to(2.2, 1.5);
+  r.drive_to(0.5, 1.5);
+  r.drive_to(0.5, 2.6);  // the loop: north, east, and back down across the first path
+  r.drive_to(1.4, 2.6);
+  r.drive_to(1.4, 1.5);
+  r.drive_to(1.4, 0.4);
+  r.cfg.home_near_m = 0.1;  // (no look all round from the start place)
+  r.start();
+  double ymax = 0;
+  for (int i = 0; i < 180000 && !r.ex->ended(); ++i) {
+    r.tick();
+    ymax = std::max(ymax, r.plant.y);
+  }
+  report("retrace, a loop in the trail", r);
+  check(r.ex->ended() && r.ex->home_parked() && r.dist_to(r.mk_x, r.mk_y) <= 0.15, "loop: parked on the marker", r.dist_to(r.mk_x, r.mk_y), 0.15);
+  check(ymax < 1.9, "loop: the rover did not go round the loop (never north of 1.9 m)", ymax, 1.9);
+  // (north from (1.4, 0.4) to the point of the trail 0.85 m from the marker, (1.4, 1.21): 0.8 m; the whole trail backwards is 6 m)
+  check(r.ex->stats().home_retrace_path_m > 0.6 && r.ex->stats().home_retrace_path_m < 1.2, "loop: the path planned is the short way, 0.8 m", r.ex->stats().home_retrace_path_m, 0.8);
+}
+
+// An obstacle that has come to stand on the driven path since: the camera sees its foot, the leg stops short of it (a foot is not floor the rover has driven
+// over); stopped twice at one place, the planner takes over from there, and the end text says so.
+void retrace_foot_test() {
+  Run r;
+  home_cfg(&r);
+  r.drive_to(2.2, 1.5);
+  r.drive_to(0.5, 1.5);
+  r.plant.x = 0.5;
+  r.plant.y = 1.5;
+  r.plant.poles.push_back(Seg{1.2, 1.0, 1.2, 2.0});  // (0.57 m from the lens at the start: measured, not a bound in the blind strip)
+  r.cfg.home_near_m = 0.1;
+  r.start();
+  r.run(900);
+  report("retrace, a pole on the path", r);
+  check(!r.plant.touched, "foot: no contact");
+  check(r.plant.min_pole_gap >= 0.05, "foot: it stopped short of the pole", r.plant.min_pole_gap, 0.05);
+  check(r.ex->stats().range_stops_camera >= 2, "foot: the camera stopped the leg (the foot is not floor driven over)", static_cast<double>(r.ex->stats().range_stops_camera), 2);
+  check(r.ex->stats().home_retrace_fallbacks == 1 && r.sink.logged("the planner over the map takes over"), "foot: blocked twice at one place, the planner took over");
+  check(r.ex->ended() && std::strstr(r.ex->reason(), "driven path was blocked") != nullptr, "foot: the end text says so", 0, 0);
+}
+
+// Something the camera does not see (the patch hides it) on the path: the leg is driven on, and the stuck handling is what stops it, and the blocked leg
+// twice at one place gives the way up to the planner.
+void retrace_push_test() {
+  Run r;
+  retrace_corner_setup(&r);
+  r.plant.hidden.push_back(Seg{0.2, 0.9, 0.9, 0.7});
+  r.start();
+  r.run(900);
+  report("retrace, something in the patch the camera cannot see", r);
+  check(!r.plant.touched, "push: no contact beyond the body's own push");
+  check(r.ex->stats().stucks + r.ex->stats().stall_stops + r.ex->stats().hit_legs + r.ex->stats().tilt_stops >= 1, "push: the stuck handling stopped it", 0, 1);
+  check(r.ex->stats().home_retrace_fallbacks == 1 && r.sink.logged("the planner over the map takes over"), "push: blocked, the planner took over");
+}
+
+// No point of the driven path is in range of the marker (the trail's first part is gone: the map was continued): the ring, and it says so.
+void retrace_ring_test() {
+  Run r;
+  home_cfg(&r);
+  r.plant.x = 0.5;
+  r.plant.y = 0.5;
+  r.drive_to(0.5, 0.5);
+  r.drive_to(0.5, 1.2);
+  r.start();
+  r.run(900);
+  report("retrace, no point of the path in range", r);
+  check(r.sink.logged("no point of the driven path in range: a ring place"), "ring: said so");
+  check(r.ex->stats().home_retrace_legs == 0 && !r.ex->stats().home_stage_on_path, "ring: no retrace leg");
+  check(r.ex->ended() && r.ex->home_parked() && r.dist_to(r.mk_x, r.mk_y) <= 0.15, "ring: the planner got it home", r.dist_to(r.mk_x, r.mk_y), 0.15);
+}
+
+// 2026-12-12, real run 2: "goto leg 0.66 m to heading 131 deg" begun four times running with no stop line between. A leg that is silently thrown back to the plan
+// (here: a frame change in its turn, as a home fix or a correction makes, every 0.4 s for the first 8 s) is begun again and again from the same place; the third
+// in a row is given up (the ring place is marked bad, the leg abandoned) and the run goes on to a place it can reach.
+void same_leg_guard_test() {
+  Run r;
+  home_cfg(&r);
+  r.plant.x = 0.5;
+  r.plant.y = 0.5;
+  r.cfg.home_near_m = 0.1;
+  r.start();
+  const int spam_ticks = static_cast<int>(8.0 / (kTick / 1e9));
+  for (int i = 0; i < 180000 && !r.ex->ended(); ++i) {
+    r.tick();
+    if (i < spam_ticks && i % 80 == 79) r.ex->on_frame_change(r.now);
+  }
+  report("home, the same leg thrown back to the plan again and again", r);
+  check(r.ex->stats().goto_same_leg_guards >= 1 && r.sink.logged("begun three times from one place"), "guard: the third identical leg was given up",
+        static_cast<double>(r.ex->stats().goto_same_leg_guards), 1);
+  check(r.ex->stats().goto_same_leg_guards <= 3, "guard: and it does not go on giving up for ever", static_cast<double>(r.ex->stats().goto_same_leg_guards), 3);
+  check(r.ex->ended() && r.ex->home_parked() && r.dist_to(r.mk_x, r.mk_y) <= 0.15, "guard: it still got home", r.dist_to(r.mk_x, r.mk_y), 0.15);
+}
+
 // ---- slam_explore_return_home ----
 
 void return_home_test() {
@@ -815,6 +987,12 @@ int main() {
   home_no_way_test();
   home_foot_test();
   home_tape_test();
+  retrace_corner_test();
+  retrace_loop_test();
+  retrace_foot_test();
+  retrace_push_test();
+  retrace_ring_test();
+  same_leg_guard_test();
   return_home_test();
   if (failures != 0) {
     std::fprintf(stderr, "test_explorer_home: %d failure(s)\n", failures);

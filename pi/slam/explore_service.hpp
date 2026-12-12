@@ -148,6 +148,8 @@ class ExploreService : private ExploreSink {
 
   SpscRing<BusMsg>& bus_in() { return bus_; }            // producer: BusIngest
   SpscRing<ExplorePoseMsg>& pose_in() { return pose_; }  // producer: rs-core
+  // The mapper's driven path, which Go home retraces (retrace.hpp). Read on rs-map's thread, the trail's writer's; null: none. Set once, before a run.
+  void set_trail(const Trail<kTrailCapacity>* trail) { trail_ = trail; }
   SpscRing<ExploreOut>& out() { return out_; }           // consumer: the bus thread
 
   void set_clock(ClockFn c) { clock_ = c; }
@@ -640,6 +642,7 @@ class ExploreService : private ExploreSink {
     ex_->set_clock(clock_);
     if (have_floors_) ex_->set_floors(floors_);  // the breakaway controller starts from what it knew (the map's, or the last run's)
     ex_->set_layers(surface_, stuck_layer_);
+    ex_->set_trail(trail_);
     // what the bus said last, as the new run's first inputs
     if (have_state_) ex_->on_state(state_rx_, state_, state_status_);
     if (have_cs_) ex_->on_control_state(cs_rx_, cs_);
@@ -800,6 +803,12 @@ class ExploreService : private ExploreSink {
         re.home_servo_updates = hs.home_servo_updates;
         re.home_scale = hs.home_scale;
         re.home_leg_scale = hs.home_leg_scale;
+        re.home_retrace_legs = hs.home_retrace_legs;
+        re.home_retrace_fallbacks = hs.home_retrace_fallbacks;
+        re.home_retrace_bounds_ignored = hs.home_retrace_bounds_ignored;
+        re.home_retrace_nofloor_frames = hs.home_retrace_nofloor_frames;
+        re.home_stage_on_path = hs.home_stage_on_path;
+        re.home_retrace_path_m = hs.home_retrace_path_m;
         re.home_approach_s = hs.home_approach_s;
         re.home_search_s = hs.home_search_total_s;
         re.home_final_s = hs.home_final_s;
@@ -1065,6 +1074,7 @@ class ExploreService : private ExploreSink {
   void (*stuck_mark_)(void*, double, double, double) = nullptr;
   void* stuck_ctx_ = nullptr;
   const TileGrid* last_grid_ = nullptr;
+  const Trail<kTrailCapacity>* trail_ = nullptr;
   const TileGrid* surface_ = nullptr;
   const TileGrid* stuck_layer_ = nullptr;
   bool have_floors_ = false;
