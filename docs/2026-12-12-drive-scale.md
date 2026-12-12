@@ -96,8 +96,26 @@ drive scale of the same run fell from 1.32 to 1.10. The twin has a global shutte
 
 ## 4. The baseline on the resolvable carpet
 
-`make map-accuracy MA_WORLD=lab_home|doorway_home MA_SEEDS="1 2 3 4 5" MA_ARGS="--carpet resolvable"`, the rehearse profile (the real filter's constants), main 515a20c, 5 seeds each.
-SHAKE_TABLE
+`make map-accuracy MA_WORLD=lab_home|doorway_home MA_SEEDS="1 2 3 4 5" MA_ARGS="--carpet resolvable"`, the rehearse profile (the real filter's constants), main 515a20c, 5 seeds each,
+means over the seeds (min to max for the drive scale). Four settings: the plain carpet of docs/2026-12-12-map-accuracy.md (its mean drive scale and end error as that record gives them),
+the resolvable carpet at floor scale 1000 without and with the camera shake, and with the floor scale 760 (the default of `--carpet resolvable` now).
+
+| world, setting | end pos mm | max pos mm per m | drive scale mean (min to max) | map raw median / p95 mm | loop: late pairs median mm |
+|---|---|---|---|---|---|
+| lab_home, plain (record 12-12) | 384 | | 0.903 | | |
+| lab_home, resolvable, scale 1000, no shake | 647 | 102 | 1.316 (1.280 to 1.329) | 115 / 493 | 554 |
+| lab_home, resolvable, scale 1000, shake | 600 | 95 | 1.315 (1.256 to 1.365) | 165 / 450 | 536 |
+| lab_home, resolvable, scale 760 | 396 | 44 | 1.003 (0.939 to 1.055) | 51 / 325 | 229 |
+| doorway_home, plain (record 12-12) | 304 | | 0.917 | | |
+| doorway_home, resolvable, scale 1000, no shake | 639 | 90 | 1.339 (1.300 to 1.400) | 295 / 676 | 712 |
+| doorway_home, resolvable, scale 1000, shake | 555 | 107 | 1.321 (1.243 to 1.360) | 195 / 686 | 682 |
+| doorway_home, resolvable, scale 760 | 227 | 35 | 1.059 (0.997 to 1.120) | 75 / 261 | 219 |
+
+How the baseline moved: with a carpet the camera can resolve the floor fit reads about 1.3 times the truth at the twin's floor scale 1000 (the plain carpet's read 0.73 to 0.9: the
+fit had nothing to track and the filter fell back on the wheel model); the drive scale went from 0.90 to 1.32, not better. The camera shake changed it little (1.32 for both),
+so the over-reading is not (only) the derotation of a shake that did not happen; its cause in the twin is not found (the twin's rolling shutter is absent and its
+gyro vibration is not the real one's), and the twin's own floor scale, 760, is a calibration like the doorway's 730 and not a finding. With it the drives are right on average (1.00 and 1.06),
+the end pose is 0.23 to 0.40 m (path 11 m) and the run to run spread of the drive scale is 0.94 to 1.12, about the same +-0.06 as before: the spread the camera measure has to remove.
 
 ## 5. What the camera measure does, and what is not done
 
