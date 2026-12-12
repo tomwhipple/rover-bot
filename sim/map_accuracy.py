@@ -35,6 +35,8 @@ import pathlib
 import struct
 import sys
 
+from typing import Any, Dict
+
 import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -209,7 +211,7 @@ def pose_scores(truth, odom, home_fixes_ns=()):
                 n_piv += 1
             last_t = odom["t"][i]
     turn = float(np.degrees(np.sum(np.abs(np.diff(th)))))
-    out = dict(rows=n, path_m=float(path[-1]), pivots=n_piv, turn_deg=turn,
+    out: Dict[str, Any] = dict(rows=n, path_m=float(path[-1]), pivots=n_piv, turn_deg=turn,
                end_mm=float(e[-1] * 1000), end_deg=float(np.degrees(eh[-1])), max_mm=float(e.max() * 1000),
                max_deg=float(np.degrees(np.abs(eh).max())), mean_mm=float(e.mean() * 1000))
     out["end_mm_per_m"] = out["end_mm"] / max(path[-1], 0.05)
@@ -227,7 +229,7 @@ def pose_scores(truth, odom, home_fixes_ns=()):
     ux, uy = np.where(sl > 1e-6, stx / np.maximum(sl, 1e-9), 1.0), np.where(sl > 1e-6, sty / np.maximum(sl, 1e-9), 0.0)
     along = dex * ux + dey * uy
     across = -dex * uy + dey * ux
-    by = {}
+    by: Dict[str, Any] = {}
     for k, name in ((1, "drive"), (2, "pivot"), (0, "rest")):
         m = ph == k
         by[name] = dict(rows=int(m.sum()), path_m=float(sl[m].sum()), dx_mm=float(dex[m].sum() * 1000), dy_mm=float(dey[m].sum() * 1000),
@@ -239,7 +241,7 @@ def pose_scores(truth, odom, home_fixes_ns=()):
     # the stated sd
     zx, zy, zh = ex / np.maximum(odom["sx"], 1e-6), ey / np.maximum(odom["sy"], 1e-6), eh / np.maximum(odom["sh"], 1e-6)
     late = np.arange(n) >= (2 * n) // 3
-    sdd = {}
+    sdd: Dict[str, Any] = {}
     for name, m in (("all", np.ones(n, bool)), ("late", late)):
         z = np.concatenate([zx[m], zy[m]])
         zhh = zh[m]
@@ -259,13 +261,13 @@ def station_scores(truth, stations, odom_st):
     rows = []
     for (i, x, y, h, t) in stations:
         tx, ty, th = truth_at(truth, [t])
-        e = math.hypot(x - tx[0], y - ty[0])
-        eh = math.degrees(abs(wrap(h - th[0])))
+        d_pos = math.hypot(x - tx[0], y - ty[0])
+        d_head = math.degrees(abs(wrap(h - th[0])))
         eo = None
         if i in odom_st:
             ox, oy, oh = odom_st[i]
             eo = math.hypot(ox - tx[0], oy - ty[0])
-        rows.append((i, e, eh, eo))
+        rows.append((i, d_pos, d_head, eo))
     if not rows:
         return dict(n=0)
     e = np.array([r[1] for r in rows])
@@ -321,7 +323,7 @@ def pct(a, q):
 def map_scores(tiles, shapes, sdf, truth, start):
     import explore_run as er
     occ = occupied_points(tiles)
-    out = dict(occupied=int(len(occ)))
+    out: Dict[str, Any] = dict(occupied=int(len(occ)))
     if len(occ) < 10:
         return out
     d = np.abs(sdf(occ[:, 0], occ[:, 1]))
@@ -398,7 +400,7 @@ def loop_scores(truth, stations, sdf, shapes, start, min_gap_s=60.0):
             allp.append(v)
             if (tb - ta) / 1e9 >= min_gap_s:
                 latep.append(v)
-    out = dict(pairs=len(allp), late_pairs=len(latep))
+    out: Dict[str, Any] = dict(pairs=len(allp), late_pairs=len(latep))
     if allp:
         out.update(all_median_mm=float(np.median(allp) * 1000), all_max_mm=float(np.max(allp) * 1000))
     if latep:
