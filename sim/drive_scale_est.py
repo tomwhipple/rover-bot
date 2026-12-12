@@ -14,7 +14,8 @@ import sys
 
 
 def est(fe, od, lo, hi, gate, ring, hampel):
-    acc, total, n_acc, spread = [], 0.0, 0, []
+    acc: list[float] = []
+    total, n_acc, spread = 0.0, 0, []
     for i in range(lo, hi + 1):
         f = fe[i]
         ok = f["floor_valid"] == "1" and int(f["floor_inliers"]) >= gate[0] and float(f["floor_quality"]) >= gate[1] and float(f["floor_rms_px"]) <= gate[2]
@@ -39,13 +40,14 @@ def est(fe, od, lo, hi, gate, ring, hampel):
 def main():
     legs = []
     for a in sys.argv[1:]:
-        leg, tape, fe, od = a.split(":")
-        legs.append((leg, float(tape), list(csv.DictReader(open(fe))), list(csv.DictReader(open(od)))))
+        leg, tape_s, fe_path, od_path = a.split(":")
+        legs.append((leg, float(tape_s), list(csv.DictReader(open(fe_path))), list(csv.DictReader(open(od_path)))))
     variants = [("gate 12/0.3/0.7 ring 12", (12, 0.3, 0.7), 12, 0), ("gate 12/0.3/0.7 ring 12 hampel 3", (12, 0.3, 0.7), 12, 3.0),
                 ("gate 20/0.5/0.45 ring 12 hampel 3", (20, 0.5, 0.45), 12, 3.0), ("gate 8/0.2/0.8 ring 16 hampel 3", (8, 0.2, 0.8), 16, 3.0),
                 ("gate 12/0.3/0.7 ring 6 hampel 3", (12, 0.3, 0.7), 6, 3.0)]
     for name, gate, ring, hampel in variants:
-        row, tot, tape_tot = [], 0.0, 0.0
+        row: list[str] = []
+        tot, tape_tot = 0.0, 0.0
         for leg, tape, fe, od in legs:
             dr = [i for i, r in enumerate(od) if r["driven"] == "1"]
             lo, hi = max(dr[0] - 2, 0), min(dr[-1] + 8, len(od) - 1)

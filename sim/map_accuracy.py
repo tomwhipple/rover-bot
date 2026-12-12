@@ -55,7 +55,11 @@ WORLDS = {
 BOXES = {"doorway_home": (-3.0, -2.0, 3.55, 2.0)}
 # The floor scale (thousandths) a rehearsal's front end reads this world's floor with. The lab's is the rehearsal's default (1000); the doorway worlds'
 # procedural carpet and tiles are read 1.27 times too long at 1000 (drive scale 1.27 over 8.8 m, 2026-12-12), and 730 gives the lab's 0.93.
-WORLD_CONF = {"doorway_home": {"slam_floor_scale_permille": "730"}}
+# The twin's own floor scale: the plain carpet's fit reads 0.73 of the truth in the doorway world; the resolvable carpet's fit reads 1.3 times the truth with the
+# floor scale at 1000 (drive scale 1.32 in both worlds, docs/2026-12-12-drive-scale.md section 4), so 760 makes the drives right on average (--set overrides).
+WORLD_CONF: dict[Any, dict[str, str]] = {"doorway_home": {"slam_floor_scale_permille": "730"},
+                                         ("lab_home", "resolvable"): {"slam_floor_scale_permille": "760"},
+                                         ("doorway_home", "resolvable"): {"slam_floor_scale_permille": "760"}}
 TILE_BYTES = 4116
 
 
@@ -553,7 +557,7 @@ def summary(results):
 # The resolvable carpet (docs/2026-12-12-drive-scale.md section 3): the floor of every world made of blobs the camera can track, seen from the REAL rover's
 # camera mount (0.165 m up, 4.7 degrees up: the level model at a tilt of -4.7 is exactly that camera in the twin), so the floor fit's numbers
 # are the real rover's kind. The plain look it replaces has texture finer than a pixel.
-RESOLVABLE_TWIN = ("--floor-preset", "resolvable-carpet-2026-12-12", "--cam-height-m", "0.165", "--cam-tilt-up-deg", "4.7")
+RESOLVABLE_TWIN = ("--floor-preset", "resolvable-carpet-2026-12-12", "--cam-height-m", "0.165", "--cam-tilt-up-deg", "4.7", "--camera-shake")
 # The front end's mounted model (the real rover's: its lower corner threshold for the floor, the gyro's pitch and roll in the camera's frame) with the twin's
 # own mount in it: a vertical pan axis (no tilt), the camera 4.7 degrees up, no roll, the head's gain 1, the lens 50 mm ahead of the axis, the axis 165 mm up.
 RESOLVABLE_CONF = {"slam_cam_mount": "pan", "slam_mount_axis_pitch_decideg": "0", "slam_mount_axis_roll_decideg": "0", "slam_mount_pitch_decideg": "-47",

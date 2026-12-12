@@ -21,6 +21,7 @@ import threading
 import time
 import tty
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 
 if sys.platform == "darwin":
     os.environ.setdefault("MUJOCO_GL", "cgl")
@@ -86,7 +87,7 @@ RESOLVABLE_FIXED = 0.0
 # Floor looks that the camera's floor fit tracks as badly as a real floor, tuned with sim/floor_stats.py against the taped legs and the explorer runs of
 # 2026-12-07 (docs/2026-12-07-lab-rehearsal.md "The floor"): a plain carpet (a faint grain), a soft image (blur, a little noise) and a fixed pattern
 # on every frame (dust, vignetting, codec blocks: points the front end tracks as not moving), which is what pulls the fit's forward reading down.
-FLOOR_PRESETS = {
+FLOOR_PRESETS: dict[str, dict[str, Any]] = {
     "plain-carpet-2026-12-07": dict(carpet_grain=7.0, carpet_repeat=6.0, image_noise=3.0, image_blur=1.0, image_fixed=2.3),
     # A carpet the camera can resolve (docs/2026-12-12-drive-scale.md section 3): the floor's texture is smoothed noise of blobs a few pixels across
     # at the real mount, on EVERY floor material of the world (carpet, tile, ...: `--floor-look blobs`), contrast and size tuned so that the floor fit's
@@ -176,6 +177,8 @@ class SimSensors:
         if gaps != "off" and gaps not in self.GAP_MODELS:
             raise ValueError("gyro gap model %r: off, real, worst or new-bus" % (gaps,))
         self.vibration = imu_vibration.Vibration(seed) if vibration else None  # the real gyro's shake (sim/imu_vibration.py): off unless asked
+        self.shake = (0.0, 0.0, 0.0)  # the angles (rad) the vibration's rates have made: about the IMU's x (the camera's pitch up) and y (its roll, right side down), z (yaw)
+        self.shake_hist: list = []     # (sim_t, those three) at each gyro sample, the last second
         self.gaps = gaps
         self.gap_wait = None  # driven seconds (power-weighted) until the next gap
         self.f = open(path, "wb", buffering=0)
@@ -211,6 +214,12 @@ class SimSensors:
         if self.vibration is not None:
             gx, gy, vz = self.vibration.step(dt, pwm, speed, yaw_rate, pan_rate)
             gx, gy = round(gx * 512.0) / 512.0, round(gy * 512.0) / 512.0
+            # the angles those rates make (leaky: the shake is a band, it has no mean), for --camera-shake: the camera turns with its gyro
+            leak = math.exp(-dt / 20.0)
+            self.shake = (self.shake[0] * leak + gx * dt, self.shake[1] * leak + gy * dt, self.shake[2] * leak + vz * dt)
+            self.shake_hist.append((sim_t,) + self.shake)
+            while len(self.shake_hist) > 1 and self.shake_hist[0][0] < sim_t - 1.0:
+                self.shake_hist.pop(0)
         g = yaw_rate + vz + self.bias + self.rng.gauss(0.0, self.noise)
         g = round(g * 512.0) / 512.0
         # the pose in the start frame, the yaw continuous
@@ -222,6 +231,20 @@ class SimSensors:
         self.yaw_prev = True
         self.yaw_unwrapped = rel_yaw
         self.f.write(struct.pack("<qfIffddd", boot_ns, g, flags, gx, gy, c * dx - s * dy, s * dx + c * dy, rel_yaw))
+
+    def shake_at(self, t):
+        """The shake's three angles at sim time t (linear between gyro samples; the oldest or the newest outside them)."""
+        h = self.shake_hist
+        if not h:
+            return (0.0, 0.0, 0.0)
+        if t <= h[0][0]:
+            return h[0][1:]
+        for i in range(len(h) - 1, 0, -1):
+            if h[i - 1][0] <= t:
+                t0, t1 = h[i - 1][0], h[i][0]
+                f = 0.0 if t1 <= t0 else min(max((t - t0) / (t1 - t0), 0.0), 1.0)
+                return tuple(a + f * (b - a) for a, b in zip(h[i - 1][1:], h[i][1:]))
+        return h[-1][1:]
 
     def _gap_flag(self, sim_t, dt, pwm):
         """1 while the hub is away (a gap is on), else 0; a gap that has begun runs its length whatever the wheels do."""
@@ -497,6 +520,10 @@ def main():
     ap.add_argument("--frame-jitter-ms", type=float, default=0.0, metavar="MS",
                     help="each frame's capture is this much (sigma, ms) early or late; 0 = off")
     ap.add_argument("--seed", type=int, default=0, help="seed of the noise (default: %(default)s)")
+    ap.add_argument("--camera-shake", action="store_true",
+                    help="with --gyro-vibration: the mast camera turns with the vibration its gyro reports (pitch, roll and yaw, as the front end's derotation "
+                         "reads them, at the middle of each frame's exposure): without it the gyro shakes and the camera does not, and the front end "
+                         "removes a rotation that did not happen (docs/2026-12-12-drive-scale.md)")
     ap.add_argument("--pitch-log", metavar="PATH",
                     help="with --truth-log: the body's true pitch (degrees, nose down positive) at every frame the mast camera renders, as CSV "
                          "(boot_ns, pitch_down_deg): the camera's attitude changes with it (docs/2026-12-12-drive-scale.md)")
@@ -720,6 +747,10 @@ def main():
 
     streams = {"/mast.mjpg": Stream(), "/overview.mjpg": Stream()}
     cams = {"/mast.mjpg": "mast", "/overview.mjpg": "overview"}
+    shake_cam = None  # (the mast camera's id, its quaternion before the shake) with --camera-shake
+    if args.camera_shake:
+        _cid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, "mast")
+        shake_cam = (_cid, model.cam_quat[_cid].copy())
     port = 0
     renderer = None
     encoder: Encoder | None = None
@@ -903,6 +934,19 @@ def main():
                 next_render = sim_t + max(1.0 / RENDER_FPS + rng.gauss(0.0, args.frame_jitter_ms / 1000.0), STEP_S)
                 for path, st in streams.items():
                     if encoder is not None and st.clients > 0 and not encoder.q.full():
+                        if shake_cam is not None and sensors is not None and path == "/mast.mjpg":
+                            # the camera turns as its gyro says, at the middle of the frame's exposure as the front end times it (the stamp
+                            # less 6 ms: shutter_t0_ms -14 plus half the readout of 16)
+                            sx, sy, sz = sensors.shake_at(sim_t - 0.006)
+                            rv = np.array([sx, sz, -sy])
+                            ang = float(np.linalg.norm(rv))
+                            if ang > 1e-9:
+                                qj, qo = np.zeros(4), np.zeros(4)
+                                mujoco.mju_axisAngle2Quat(qj, rv / ang, ang)
+                                mujoco.mju_mulQuat(qo, shake_cam[1], qj)
+                                model.cam_quat[shake_cam[0]] = qo
+                            else:
+                                model.cam_quat[shake_cam[0]] = shake_cam[1]
                         renderer.update_scene(data, camera=cams[path])
                         rgb = renderer.render().copy()
                         wall_ns = time.time_ns()

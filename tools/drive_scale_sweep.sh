@@ -10,6 +10,7 @@ sets=""
 for kv in "$@"; do
   case $kv in
     param:*) sets="$sets --param ${kv#param:}" ;;  # a front-end parameter (FrontEndParams), e.g. param:derotate=0
+    odom:*) sets="$sets --odom-param ${kv#odom:}" ;;  # an odometry filter setting (OdomConfig), e.g. odom:drive_scale=1
     *) sets="$sets --set $kv" ;;                   # a rover.conf setting
   esac
 done
