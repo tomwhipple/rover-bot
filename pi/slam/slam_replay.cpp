@@ -138,6 +138,8 @@ bool set_odom_param(rover::slam::OdomConfig* c, const std::string& kv) {
       {"fwd_max_rms_px", &c->fwd_max_rms_px},
       {"fwd_max_turn_rad", &c->fwd_max_turn_rad},
       {"gain0", &c->gain0},
+      {"imu_rest_lock_s", &c->imu_rest_lock_s},
+      {"rest_lock_s", &c->rest_lock_s},
   };
   if (k == "fwd_min_inliers" || k == "fwd_strong_inliers" || k == "stuck_min_inliers") {
     (k == "fwd_min_inliers" ? c->fwd_min_inliers : k == "fwd_strong_inliers" ? c->fwd_strong_inliers : c->stuck_min_inliers) = static_cast<int>(d);
