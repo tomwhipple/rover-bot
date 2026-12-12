@@ -1,5 +1,5 @@
 ##@ roverslam (docs/slam.md): the recorder runs on the Pi, slam-info on recordings here; slam-record, slam-fetch and slam-list act on PI_HOST over ssh
-.PHONY: roverslam roverslam-test slam-cv-test slam-twin-data slam-rehearse map-accuracy slam-replay slam-home-marker slam-home-fix slam-landmarks-truth slam-landmarks-triangle slam-live range-study slam-info slam-record slam-fetch slam-list _roverslam_force
+.PHONY: roverslam roverslam-test slam-cv-test slam-twin-data slam-rehearse map-accuracy slam-match map-accuracy-test slam-replay slam-home-marker slam-home-fix slam-landmarks-truth slam-landmarks-triangle slam-live range-study slam-info slam-record slam-fetch slam-list _roverslam_force
 
 # roverslam is built like roverd: CMake, against robo-control's core/ (the bus session) and zenoh-cpp.
 # Here, where there is no turbojpeg.h, it builds without the JPEG decode; the cross-build (make
@@ -348,6 +348,12 @@ map-accuracy: $(ROVERSLAM_BIN) $(ROVERD_BIN) rover-core-lib $(_roverd_py)/robo_v
 	@mkdir -p $(MA_OUT)
 	MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 \
 	  nice -n 10 $(PY) sim/map_accuracy.py run --world $(MA_WORLD) --seeds $(MA_SEEDS) --out $(MA_OUT) $(if $(MA_SECONDS),--sim-limit $(MA_SECONDS)) $(MA_ARGS)
+
+# slam-match: the station matcher over a recording (pi/slam/slam_match.cpp); with the twin's truth it says which pairs were right (sim/match_truth_summary.py reads
+# its --tsv): make slam-match ARGS="--truth RUN/truth.csv --tsv out.tsv RUN/rec". The benchmark's runs have both.
+slam-match: $(ROVERSLAM_BIN) ## the station matcher over recordings (ARGS="--truth truth.csv --tsv out.tsv REC_DIR"); needs `make opencv`
+	@test -n "$(_slam_cv)" || { echo "slam-match: needs OpenCV 5.1.0 (make opencv)"; exit 1; }
+	@cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-match >/dev/null && $(ROVERSLAM_BUILD)/slam-match $(ARGS)
 
 map-accuracy-test: $(_roverd_py)/robo_v1_pb2.py ## the benchmark's scorer on a run made up by hand (no simulator; it is part of sim-test too)
 	$(call run_pytest,PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1,sim/tests/test_map_accuracy.py)
