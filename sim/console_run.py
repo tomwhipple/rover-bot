@@ -262,7 +262,10 @@ def explore_when_fit(ch, lim, tries=6):
     return cmd
 
 
-def limits_for(pb, start, time_limit_s=600.0, speed_cap=0.0):
+def limits_for(pb, start, time_limit_s=600.0, speed_cap=0.0, box=True):
+    """The limits of a start. box=False asks for no box (rover-bot#193): the run has none and covers the whole map."""
+    if not box:
+        return pb.ExploreLimits(has_box=False, time_limit_s=time_limit_s, speed_cap_mps=speed_cap)
     bx = explore_run.box_in_start_frame(start)
     return pb.ExploreLimits(has_box=True, box_min_x_m=bx[0], box_min_y_m=bx[1], box_max_x_m=bx[2], box_max_y_m=bx[3],
                             time_limit_s=time_limit_s, speed_cap_mps=speed_cap)

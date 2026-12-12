@@ -59,6 +59,9 @@ def run_dirs(base):
                   if STAMP.match(p.name) and p.is_dir() and not p.is_symlink() and (p / ".rover-run").exists() and not p.name.startswith("2026010"))
 
 
+SEEN: dict[str, bool] = {}  # what: the status's limits.has_box while that run was driving
+
+
 def one_run(ch, lim, base, what, expect_record=True):
     """Starts a run by MapCommand, waits for it to drive, stops it, waits for its recording to close. Returns the answer's text."""
     c = ch.client
@@ -69,6 +72,7 @@ def one_run(ch, lim, base, what, expect_record=True):
     assert ok, (what, refusal, text)
     ch.wait(lambda: c.status.explore_state == pb.EXPLORE_EXPLORING and c.holder()[1] == "roverslam-explore", 30, what + ": exploring")
     ch.driving_and_moving(what)
+    SEEN[what] = c.status.limits.has_box  # (the limits in force of the run, as the console sees them: rover-bot#193)
     c.control.stop_exploring()
     ch.wait(lambda: c.status.explore_state == pb.EXPLORE_ENDED, 30, what + ": ended by the stop request")
     ch.wait(lambda: c.holder() is not None and not c.holder()[1], 20, what + ": control released")
@@ -153,9 +157,13 @@ def result(tmp_path_factory):
         res["dir1"] = root / "kept1"
 
         # 3. the second run: the first one's directory is over the 1 MB budget, so it is removed when this one opens
-        res["answer2"] = one_run(ch, lim, base, "the second run")
+        # (with no box asked: rover-bot#193, the run has none: the status says so and the recording says "none")
+        lim_nobox = console_run.limits_for(pb, start, time_limit_s=600.0, speed_cap=0.2, box=False)
+        res["answer2"] = one_run(ch, lim_nobox, base, "the second run")
         names2 = [n for n in run_dirs(base) if n != res["name1"]]
         wait_closed(base, names2[-1] if names2 else "none")
+        res["run2_txt"] = kv(base / names2[-1] / "run.txt") if names2 else {}
+        res["seen"] = dict(SEEN)
         res["after2"] = sorted(p.name for p in base.iterdir())
         res["runs2"] = run_dirs(base)
         res["unmarked_kept"] = (base / "20260101-000001" / "mine.txt").exists()
@@ -202,6 +210,16 @@ def test_a_run_by_command_makes_exactly_one_recording(result):
     meta = kv(d / "meta.txt")
     assert meta.get("recorder_failed") == "no" and meta.get("run_end_reason") == "stopped_by_request", meta
     assert "started_boot_ns" in meta and "started_wall_ns" in meta
+
+
+def test_a_box_that_was_asked_is_in_force_and_none_asked_is_no_box(result):
+    """rover-bot#193: the first run asked for a box (kept, in the status and the recording), the second asked for none (no box)."""
+    assert result["seen"]["the first run"] is True and result["seen"]["the second run"] is False, result["seen"]
+    run1 = kv(result["dir1"] / "run.txt")
+    assert run1["asked_has_box"] == "1" and run1["box"] != "none", run1
+    run2 = result["run2_txt"]
+    assert run2["asked_has_box"] == "0" and run2["box"] == "none", run2
+    assert "explore: no box (the whole map)" in result["slam_log"], "the run's start did not say it has no box"
 
 
 def test_it_is_a_recording_the_tools_read(result):

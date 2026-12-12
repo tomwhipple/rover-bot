@@ -19,6 +19,7 @@ struct RunBegin {
   std::string requester;
   bool has_box_asked = false;  // what the command asked for (0 = the default of each)
   float box_asked[4] = {0, 0, 0, 0}, time_asked_s = 0, speed_asked_mps = 0;
+  bool has_box = true;  // false: no box in force (the whole map); box[] is then not meaningful
   double box[4] = {0, 0, 0, 0}, time_limit_s = 0, cruise_mps = 0, creep_mps = 0;  // what is in force
   const char* range_sensor = "sonar";  // what stops the run: "sonar", or "camera" (slam_range_sensor = none)
 };

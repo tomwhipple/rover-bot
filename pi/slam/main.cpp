@@ -245,8 +245,10 @@ const char* const kUsage =
     "                      RELEASE. Starts a run at once; without it the explore service is idle and the console's Map tab\n"
     "                      starts and stops runs (never switched on by a setting). A person taking control or pressing\n"
     "                      Stop ends it at once. Needs the bus and the map. THE ROVER MOVES: a person must be there.\n"
-    "  --explore-box X0,Y0,X1,Y1   the area, metres in the map frame (origin where the rover started, x ahead, y left;\n"
-    "                      default -3,-3,3,3): nothing outside it is planned, and the rover keeps 0.1 m inside its edge\n"
+    "  --explore-box X0,Y0,X1,Y1   the area, metres in the map frame (origin where the rover started, x ahead, y left):\n"
+    "                      nothing outside it is planned, and the rover keeps 0.1 m inside its edge. Default (and the setting\n"
+    "                      slam_explore_box = none): no box, the whole map; a run the console starts with no box asked gets this one,\n"
+    "                      widened to hold the rover and the map. Standalone --explore with no box: -3,-3,3,3\n"
     "  --off-limits TEXT   rectangles in the map frame the rover must not drive over (cables under a desk, a loose board): each\n"
     "                      x0,y0,x1,y1 in metres, the rectangles separated by ';', for example 1.2,-0.5,2.0,0.4;-0.3,0.8,0.5,1.5.\n"
     "                      The corners go in either order (x0 > x1 is swapped into order), each side is at least 0.02 m, at most\n"
@@ -374,6 +376,16 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->explore_cfg.gain_range_m = std::stod(conf.at("slam_gain_range_mm")) / 1000.0;
   o->explore_cfg.rank_gain_weight = std::stod(conf.at("slam_gain_weight_permille")) / 1000.0;
   o->explore_cfg.box_margin_m = std::stod(conf.at("slam_explore_box_margin_mm")) / 1000.0;
+  {  // the default box of a run that is asked for none (rover-bot#193): "none" is no box (the whole map); --explore-box overrides
+    double b[4];
+    if (rover_conf::explore_box_setting(conf.at("slam_explore_box"), b) == 2) {
+      o->explore_cfg.box_x0 = b[0];
+      o->explore_cfg.box_y0 = b[1];
+      o->explore_cfg.box_x1 = b[2];
+      o->explore_cfg.box_y1 = b[3];
+      o->explore_cfg.default_box = true;
+    }
+  }
   // Go home (rover-bot#149)
   o->explore_cfg.return_home = conf.at("slam_explore_return_home") == "1";
   o->explore_cfg.return_home_s = std::stod(conf.at("slam_home_return_s"));
@@ -520,6 +532,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       o->explore_cfg.box_y0 = b[1];
       o->explore_cfg.box_x1 = b[2];
       o->explore_cfg.box_y1 = b[3];
+      o->explore_cfg.default_box = true;
     } else if (a == "--off-limits") {
       const char* v = val();
       if (v == nullptr || !read_off_limits(v, "--off-limits", o)) return false;

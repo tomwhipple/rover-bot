@@ -77,6 +77,7 @@
 #include "../vision/grid.hpp"
 #include "breakaway.hpp"
 #include "camera_stop.hpp"
+#include "explore_box.hpp"
 #include "explore_director.hpp"
 #include "seam_probe.hpp"
 #include "explore_wire.hpp"
@@ -207,7 +208,13 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   double max_run_s = 600;
   double max_path_m = 40;
   double box_x0 = -3, box_y0 = -3, box_x1 = 3, box_y1 = 3;  // metres in the map frame
-  // With no box asked, the run's box is this one, widened to hold the robot and the known map, each with this margin (explore_box.hpp).
+  // has_box: the run is bounded by the box above. False (rover-bot#193): no box, the planner and the frontier search cover the whole map
+  // (the grid's extent, read again at each plan so that it grows with the map); the box_* are not read then. A bare Explorer (the
+  // standalone --explore, the host tests) keeps its box; the ExploreService sets it for each run.
+  bool has_box = true;
+  // The service only: a default box is configured (--explore-box, slam_explore_box). With none asked, such a run gets it, widened to hold
+  // the robot and the known map, each with box_margin_m (explore_box.hpp). Not configured (the default): a run with no box asked has none.
+  bool default_box = false;
   double box_margin_m = 3.0;
   // The rectangles the rover must not drive over (off_limits.hpp; --off-limits, slam_off_limits): the planner, the frontiers it
   // goes for and every leg keep the planner's clearance (PlanParams: body_radius_m + margin_m) from them. Empty: none.
@@ -596,7 +603,9 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   Explorer(const ExploreConfig& cfg, ExploreSink* sink)
       : cfg_(cfg), sink_(sink), coast_tau_(cfg.coast_tau0_s), trim_(cfg.steer_trim0), gyro_(cfg.gyro_window_s) {
     const double cell = 0.05;
-    max_cells_ = static_cast<std::size_t>(std::ceil(std::max(cfg_.box_x1 - cfg_.box_x0, cfg_.box_y1 - cfg_.box_y0) / cell)) + 4;
+    // (no box: room for the longest side the planner is ever given, kExploreBoxMaxSide_m; a map longer than that is planned in a window)
+    const double side_m = cfg_.has_box ? std::max(cfg_.box_x1 - cfg_.box_x0, cfg_.box_y1 - cfg_.box_y0) : kExploreBoxMaxSide_m;
+    max_cells_ = static_cast<std::size_t>(std::ceil(side_m / cell)) + 4;
     planner_.reset(new GridPlanner(max_cells_, max_cells_, 32, 4096));
     view_.reset(new ViewGainEstimator(static_cast<float>(cell), 1.5f));  // the unseen floor a look from a frontier's place would show (decide())
     planner_->set_off_limits(&cfg_.off_limits);  // the operator's rectangles (cfg_ outlives the planner); none: an empty list
@@ -1549,11 +1558,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     if (blind_ && blind_legs_ >= cfg_.max_blind_legs) return begin_finish(now, "the pose is lost (the camera did not recover)");
     if (goto_on_) return plan_goto(now, grid);
-    CellRect rect;
-    rect.min_cx = TileGrid::cell_of(static_cast<float>(cfg_.box_x0), grid.cell_m());
-    rect.min_cy = TileGrid::cell_of(static_cast<float>(cfg_.box_y0), grid.cell_m());
-    rect.max_cx = TileGrid::cell_of(static_cast<float>(cfg_.box_x1), grid.cell_m()) - 1;
-    rect.max_cy = TileGrid::cell_of(static_cast<float>(cfg_.box_y1), grid.cell_m()) - 1;
+    const CellRect rect = run_rect(grid);
     const std::int64_t t0 = clock_ != nullptr ? clock_() : 0;
     const GridPlanner::Status st = planner_->plan(grid, rect, pose_.x, pose_.y, cfg_.plan, nogo_, n_nogo_, exhausted_, n_ex_);
     if (clock_ != nullptr) {
@@ -1758,12 +1763,20 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     begin_finish(now, why);
   }
 
-  CellRect goto_rect(const TileGrid& grid) const {
+  CellRect goto_rect(const TileGrid& grid) const { return run_rect(grid); }
+
+  // The cells the planner and the frontier search cover (rover-bot#193): the run's box when it has one; with none, the whole map: the grid's
+  // extent (its tiles, which hold every cell the map knows; a frontier's unknown neighbour outside them still counts as unknown) with a metre
+  // around the rover, read again at each plan so that it grows as the map does. Nothing known lies outside it, so no frontier is cut off; a
+  // map longer than kExploreBoxMaxSide_m on an axis (the planner's room) is covered by a window of that length that holds the rover.
+  CellRect run_rect(const TileGrid& grid) const {
+    BoxRect b{cfg_.box_x0, cfg_.box_y0, cfg_.box_x1, cfg_.box_y1};
+    if (!cfg_.has_box) b = default_explore_box({pose_.x, pose_.y, pose_.x, pose_.y}, pose_.x, pose_.y, 1.0, &grid);
     CellRect rect;
-    rect.min_cx = TileGrid::cell_of(static_cast<float>(cfg_.box_x0), grid.cell_m());
-    rect.min_cy = TileGrid::cell_of(static_cast<float>(cfg_.box_y0), grid.cell_m());
-    rect.max_cx = TileGrid::cell_of(static_cast<float>(cfg_.box_x1), grid.cell_m()) - 1;
-    rect.max_cy = TileGrid::cell_of(static_cast<float>(cfg_.box_y1), grid.cell_m()) - 1;
+    rect.min_cx = TileGrid::cell_of(static_cast<float>(b.x0), grid.cell_m());
+    rect.min_cy = TileGrid::cell_of(static_cast<float>(b.y0), grid.cell_m());
+    rect.max_cx = TileGrid::cell_of(static_cast<float>(b.x1), grid.cell_m()) - 1;
+    rect.max_cy = TileGrid::cell_of(static_cast<float>(b.y1), grid.cell_m()) - 1;
     return rect;
   }
 
@@ -3198,11 +3211,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // Plan again from here; when the new first leg goes on within roll_max_deg of the heading held, and is longer than what is left, take it on
   // as the same leg (its origin moves to here). True when it did.
   bool try_roll(std::int64_t now, const TileGrid& grid, double along) {
-    CellRect rect;
-    rect.min_cx = TileGrid::cell_of(static_cast<float>(cfg_.box_x0), grid.cell_m());
-    rect.min_cy = TileGrid::cell_of(static_cast<float>(cfg_.box_y0), grid.cell_m());
-    rect.max_cx = TileGrid::cell_of(static_cast<float>(cfg_.box_x1), grid.cell_m()) - 1;
-    rect.max_cy = TileGrid::cell_of(static_cast<float>(cfg_.box_y1), grid.cell_m()) - 1;
+    const CellRect rect = run_rect(grid);
     if (planner_->plan(grid, rect, pose_.x, pose_.y, cfg_.plan, nogo_, n_nogo_, exhausted_, n_ex_) != GridPlanner::kOk) return false;
     if (pinned_ && cur_rec_ >= 0) {  // a frontier was chosen (by the director, or by view gain): the leg carried on is for that one, or none
       const int k = planner_->nearest_candidate(fr_[cur_rec_].x, fr_[cur_rec_].y, cfg_.match_r_m);

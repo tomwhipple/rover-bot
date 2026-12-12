@@ -379,13 +379,22 @@ plant (`test_explorer`), a rectangle set 0.15 m ahead of a driven leg: the leg a
 **The explore box** (rover-bot#148, built 2026-12-10, host tests only). A run is bounded by a box in the map frame, and the robot must stand in it
 at the start. The configured default (`--explore-box`, 6 m square around the origin) fitted one room; the rover now maps a house, and a run
 started 7.7 m down a hall was refused for being "outside the box". The rule (`pi/slam/explore_box.hpp`, in `ExploreService::explore_request`):
-- **No box asked** (an empty area field; also GO_HOME): the box is the union of the default box, a margin (`slam_explore_box_margin_mm`,
-  default 3000) around the robot's start pose, and the same margin around the known map's extent (the tiles the map holds, 3.2 m each), cut to
-  at most 40 m a side (the wire's limit for a box a console asks for) as a window that still holds the robot and its margin. At home with a
-  room-sized map it is the old default; the robot is always inside it.
+- **No box asked** (an empty area field; also GO_HOME), rover-bot#193 (2026-12-12; the owner: the house is the natural limit, and a box cut
+  the director's choices without telling it): **there is no box**. `ExploreConfig::has_box` is false for the run and `MapStatus.limits.has_box`
+  is false (the `box_*` fields 0). The planner and the frontier search cover the whole map: `Explorer::run_rect` takes the grid's extent (the
+  tiles it holds: every cell the map knows) with a metre around the rover, **read again at each plan** so it grows with the map; a frontier's
+  unknown neighbour outside the rectangle still counts as unknown (frontier.hpp), so no frontier is cut off and nothing known lies outside.
+  The planner is built for 40 m a side (17.5 MB); a map longer than that on an axis is planned in a 40 m window that holds the rover. Every
+  frontier is a candidate for the director. The run's start logs "explore: no box (the whole map)" (a box: its numbers); `run.txt` says
+  `box = none`. The other limits (time, speed cap, pack voltage, stops, off-limits rectangles) are unchanged.
+- **A default box configured** (`slam_explore_box = x0,y0,x1,y1` in rover.conf, or `--explore-box`; the default is `none`): a start with no
+  box asked gets the box that follows (the old rule of rover-bot#148), widened by `slam_explore_box_margin_mm` (default 3000) to the union of
+  it, a margin around the robot's start pose and the same margin around the known map's extent, cut to at most 40 m a side as a window that
+  still holds the robot and its margin. Without a default configured the margin setting is not used. A bare `roverslam --explore` (the
+  standalone run) keeps its box (`--explore-box`, else -3,-3,3,3).
 - **A box asked for** is kept exactly. If the robot is outside it the start is refused with "the robot is at (x, y), outside the explore box
   (x0 y0 x1 y1): clear the box or give one that contains it" (numbers lose decimals only if the text would pass the wire's 120 bytes).
-- `MapStatus.has_box`/`box_*` carry the box in force (the idle default's, then each run's); `maprun status` prints it.
+- `MapStatus.has_box`/`box_*` carry the box in force of each run; `has_box` false = no box (the whole map). `maprun status` prints it.
 - What the box costs: `Explorer` sizes the planner as a square of `max side / 5 cm + 4` cells, 27 bytes a cell plus the frontier finder's
   (0.4 MB for 6 x 6 m, 4.4 MB for 20 x 16 m, 17.5 MB at the 40 m cap), and each plan sweeps the whole box. On the host (x86, -O2; the Pi 4 is
   roughly 3 to 4 times slower), a plan over a 6 x 6 m box takes 0.8 ms with a room known and 1.0 ms with the whole box known free; 20 x 16 m: 1.7 ms

@@ -496,6 +496,32 @@ void protocol_tests() {
 
 // ---- driving ----
 
+// rover-bot#193: a hall (the stand-in's room is 8 m long, 3 m wide) is longer than the box of the other tests: with a box (the default
+// -0.2..3.2) the run ends at the box's edge; with no box (has_box = false) the planner and the frontier search cover the whole map, which
+// grows as the rover reveals it, and the run goes to the end of the hall and explores it all.
+void no_box_hall_test() {
+  for (int boxed = 1; boxed >= 0; --boxed) {
+    Run r;
+    r.plant.room_x1 = 8.0;
+    r.cfg.max_run_s = 900;
+    r.cfg.max_path_m = 120;
+    r.cfg.has_box = boxed == 1;
+    r.start();
+    const std::int64_t end = r.now + static_cast<std::int64_t>(900e9);
+    int n = 0;
+    while (!r.ex->ended() && r.now < end) r.tick(n++);
+    std::printf("  a hall 8 x 3 m, %s: %s after %.0f s; furthest x %.2f m, path %.1f m\n", boxed ? "with the 3.4 m box" : "no box", r.ex->reason(), r.sim_s,
+                r.plant.max_x_reached, r.plant.path);
+    check(r.ex->ended() && !r.plant.touched_wall, "the hall run ends and touches no wall");
+    if (boxed) {
+      check(r.plant.max_x_reached < 3.3, "with a box: the rover stays inside it", r.plant.max_x_reached, 3.3);
+    } else {
+      check(r.plant.max_x_reached > 6.5, "no box: the rover went past where the old box ended, to the end of the hall", r.plant.max_x_reached, 6.5);
+      check(r.ex->explored(), "no box: the whole hall is explored");
+    }
+  }
+}
+
 void explore_room(const char* tag, double mismatch, double stall_left, double stall_right, bool expect_explored) {
   Run r;
   r.plant.mismatch = mismatch;
@@ -1546,6 +1572,7 @@ int main() {
   explore_room("a room, no mismatch", 0.0, 0, 0, true);
   explore_room("a room, 8 % mismatch and a curve right", 0.08, 0, 0, true);
   explore_room("a room, pivots with a stall floor", 0.0, 72, 66, true);
+  no_box_hall_test();
   leg_hold_test();
   stuck_test();
   pole_test();

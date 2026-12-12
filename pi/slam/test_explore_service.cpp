@@ -117,6 +117,13 @@ struct Rig {
     svc->set_actions(&actions);
   }
 
+  // A default box configured (rover-bot#193): call before anything is sent to the service.
+  void with_default_box(bool on) {
+    parts.config.default_box = on;
+    svc.reset(new ExploreService(parts));
+    svc->set_actions(&actions);
+  }
+
   void put(std::uint16_t kind, const unsigned char* d, std::size_t len) {
     BusMsg* m = svc->bus_in().claim();
     check(m != nullptr, "the ring has room");
@@ -484,8 +491,62 @@ void test_refusals() {
 
 // rover-bot#148: with no box asked a run starts wherever the robot stands, in a box that holds it.
 void test_default_box() {
+  {  // rover-bot#193: no box asked and no default configured: no box, in the status and in the run
+    Rig r;
+    r.px = 7.7;
+    r.py = -1.0;
+    ready(r);
+    r.command(mw::kCmdExplore);
+    r.run(0.3);
+    check(r.st().reply_accepted && r.st().state == mw::kStateExploring, "no box asked, none configured, the robot 7.7 m out: accepted");
+    check(!r.st().has_box && r.st().box_min_x == 0 && r.st().box_max_x == 0, "the status says no box (has_box false)");
+  }
+  {  // a start with no box and a hall of 20 m (the old default box ended at 3 m, widened to 23 m): the planner's rectangle covers it all, growing
+    Rig r;
+    for (int c = 0; c < 400; ++c) r.grid.add(c, 10, -20);
+    r.px = 1;
+    ready(r);
+    r.command(mw::kCmdExplore);
+    r.run(0.3);
+    check(r.st().reply_accepted && !r.st().has_box, "a long map, no box: accepted, has_box false");
+  }
+  {  // no box asked, a default configured: the old rule, has_box true
+    Rig r;
+    r.with_default_box(true);
+    r.px = 7.7;
+    r.py = -1.0;
+    ready(r);
+    r.command(mw::kCmdExplore);
+    r.run(0.3);
+    check(r.st().reply_accepted && r.st().has_box && r.st().box_max_x == 10.7f, "a configured default is widened as before and in force");
+  }
+  {  // a box asked for is kept as asked whether or not a default is configured, and its refusal stands
+    for (int cfgd = 0; cfgd < 2; ++cfgd) {
+      Rig r;
+      r.with_default_box(cfgd == 1);
+      ready(r);
+      mw::LimitsIn l;
+      l.has_box = true;
+      l.box_min_x = -1;
+      l.box_min_y = -1;
+      l.box_max_x = 2;
+      l.box_max_y = 2;
+      r.command(mw::kCmdExplore, "", &l);
+      r.run(0.3);
+      check(r.st().reply_accepted && r.st().has_box && r.st().box_min_x == -1 && r.st().box_max_x == 2 && r.st().box_max_y == 2, "an asked box is kept exactly");
+    }
+  }
+  {  // go home: no box when none is configured
+    Rig r;
+    r.px = 7.7;
+    ready(r);
+    r.command(mw::kCmdGoHome);
+    r.run(0.3);
+    check(r.st().reply_refusal != mw::kRefBadLimits, "go home with no box is not refused for one");
+  }
   {  // the robot far down a hall (7.7 m from the origin): accepted, the box in force holds it, the origin's default box too
     Rig r;
+    r.with_default_box(true);
     r.px = 7.7;
     r.py = -1.0;
     ready(r);
@@ -497,6 +558,7 @@ void test_default_box() {
   }
   {  // a known map far from the origin widens it too (tiles: 64 cells of 5 cm = 3.2 m)
     Rig r;
+    r.with_default_box(true);
     for (int c = 0; c < 400; ++c) r.grid.add(c, 10, -20);  // a hall from x = 0 to 20 m, y = 0.5 m
     r.px = 1;
     ready(r);
@@ -506,6 +568,7 @@ void test_default_box() {
   }
   {  // the robot far past the 40 m cap: still holds it, never longer than 40 m
     Rig r;
+    r.with_default_box(true);
     r.px = 60;
     r.py = 0;
     ready(r);

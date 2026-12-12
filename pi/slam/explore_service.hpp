@@ -601,7 +601,11 @@ class ExploreService : private ExploreSink {
         box_refusal_text(b, sizeof b, pose_in_map_.x, pose_in_map_.y, asked);
         return refuse_start(c, map_wire::kRefBadLimits, b);
       }
-    } else {  // none asked (rover-bot#148): the default, widened to hold the robot and the map (explore_box.hpp)
+      cfg.has_box = true;
+    } else if (!cfg.default_box) {  // none asked, no default configured (rover-bot#193): no box, the whole map
+      cfg.has_box = false;
+    } else {  // none asked, a default configured (rover-bot#148): it, widened to hold the robot and the map (explore_box.hpp)
+      cfg.has_box = true;
       const BoxRect w = default_explore_box({cfg.box_x0, cfg.box_y0, cfg.box_x1, cfg.box_y1}, pose_in_map_.x, pose_in_map_.y, cfg.box_margin_m, last_grid_);
       cfg.box_x0 = w.x0;
       cfg.box_y0 = w.y0;
@@ -621,11 +625,11 @@ class ExploreService : private ExploreSink {
 
   // ---- a run ----
   void describe_limits(const ExploreConfig& cfg) {
-    status_.has_box = true;
-    status_.box_min_x = static_cast<float>(cfg.box_x0);
-    status_.box_min_y = static_cast<float>(cfg.box_y0);
-    status_.box_max_x = static_cast<float>(cfg.box_x1);
-    status_.box_max_y = static_cast<float>(cfg.box_y1);
+    status_.has_box = cfg.has_box;  // false: no box, the run covers the whole map (rover-bot#193)
+    status_.box_min_x = cfg.has_box ? static_cast<float>(cfg.box_x0) : 0.0f;
+    status_.box_min_y = cfg.has_box ? static_cast<float>(cfg.box_y0) : 0.0f;
+    status_.box_max_x = cfg.has_box ? static_cast<float>(cfg.box_x1) : 0.0f;
+    status_.box_max_y = cfg.has_box ? static_cast<float>(cfg.box_y1) : 0.0f;
     status_.time_limit_s = static_cast<float>(cfg.max_run_s);
     status_.speed_cap_mps = static_cast<float>(cfg.cruise_mps);
     status_.director = cfg.director == kDirectorExternal ? kDirectorExternal : kDirectorOnboard;
@@ -650,6 +654,11 @@ class ExploreService : private ExploreSink {
     status_.home_park_error_m = 0;
     status_.home_seen = false;
     describe_limits(cfg);
+    if (cfg.has_box) {
+      std::fprintf(stderr, "roverslam: explore: box x %.2f..%.2f, y %.2f..%.2f m\n", cfg.box_x0, cfg.box_x1, cfg.box_y0, cfg.box_y1);
+    } else {
+      log("explore: no box (the whole map)");
+    }
     status_.state = map_wire::kStateExploring;
     status_.activity = map_wire::kActStarting;
     status_.end_reason = map_wire::kEndNone;
@@ -675,6 +684,7 @@ class ExploreService : private ExploreSink {
         rb.time_asked_s = by->limits.time_limit_s;
         rb.speed_asked_mps = by->limits.speed_cap_mps;
       }
+      rb.has_box = cfg.has_box;
       rb.box[0] = cfg.box_x0;
       rb.box[1] = cfg.box_y0;
       rb.box[2] = cfg.box_x1;

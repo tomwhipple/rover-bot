@@ -44,6 +44,23 @@ int main() {
   // "auto" written in the file is the same as absent
   check(none("auto", "", false, false) && !none("auto", "", true, false), "key = auto follows the profile");
 
+  // The default explore box (rover-bot#193): none, unless the setting gives one
+  {
+    double b[4] = {9, 9, 9, 9};
+    check(d.at("slam_explore_box") == "none", "the built-in default explore box is none");
+    check(rover_conf::explore_box_setting("none", b) == 1 && b[0] == 9, "none: no box, nothing written");
+    check(rover_conf::explore_box_setting("-3,-3,3,3", b) == 2 && b[0] == -3 && b[3] == 3, "a box: read");
+    check(rover_conf::explore_box_setting("-1.5,0,4,2.5", b) == 2 && b[0] == -1.5 && b[2] == 4, "a box with decimals: read");
+    check(rover_conf::explore_box_setting("", b) == 0, "empty: not a setting");
+    check(rover_conf::explore_box_setting("1,2,3", b) == 0, "three numbers: refused");
+    check(rover_conf::explore_box_setting("0,0,0.5,3", b) == 0, "a side under 1 m: refused");
+    check(rover_conf::explore_box_setting("0,0,12,3", b) == 0, "a side over 10 m: refused");
+    check(rover_conf::explore_box_setting("0,0,3,3,4", b) == 0, "five numbers: refused");
+    check(rover_conf::explore_box_setting("0,0,x,3", b) == 0, "not a number: refused");
+    check(rover_conf::explore_box_setting("None", b) == 0, "only the lower-case word");
+    check(rover_conf::is_text_key("slam_explore_box"), "a text setting");
+  }
+
   // the reason the start-up line gives
   std::string why;
   rover_conf::range_sensor_is_none(absent, "", false, false, &why);
