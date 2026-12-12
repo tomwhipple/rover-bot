@@ -263,6 +263,15 @@ build/tools/slam-tilt: pi/slam/slam_tilt.cpp $(wildcard pi/slam/*.hpp) $(wildcar
 slam-tilt: build/tools/slam-tilt ## the tilt watch over recordings, or the pack voltage with ARGS="--pack DIR...": make slam-tilt ARGS="DIR..."
 	@build/tools/slam-tilt $(ARGS)
 
+# slam-pitch (pi/slam/slam_pitch.cpp): the body's pitch from the accelerometer and the game rotation vector over recordings, in bins of time
+# (docs/2026-12-12-drive-scale.md). No OpenCV. make slam-pitch ARGS="--bin-ms 100 DIR..." (output on stdout).
+.PHONY: slam-pitch
+build/tools/slam-pitch: pi/slam/slam_pitch.cpp $(wildcard pi/slam/*.hpp) $(wildcard pi/vision/*.hpp)
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -mpopcnt -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+slam-pitch: build/tools/slam-pitch ## the body's pitch from the IMU in bins of time: make slam-pitch ARGS="--bin-ms 100 DIR..."
+	@build/tools/slam-pitch $(ARGS)
+
 # The explorer with the camera as its only range sensor (slam_range_sensor = none, rover-bot#123): the stop rule's numbers and the explorer on
 # the kinematic stand-in with a sonar that says nothing and a camera range made from the plant's geometry; simulated time only.
 build/test/test_explorer_camera: pi/slam/test_explorer_camera.cpp pi/slam/testdata/real-bins-nofloor/status.inc pi/slam/camera_stop.hpp pi/slam/camera_range.hpp pi/slam/explorer.hpp pi/slam/gyro_watch.hpp pi/slam/explore_wire.hpp pi/slam/grid_planner.hpp pi/slam/frontier.hpp pi/vision/grid.hpp
@@ -354,6 +363,37 @@ map-accuracy: $(ROVERSLAM_BIN) $(ROVERD_BIN) rover-core-lib $(_roverd_py)/robo_v
 	@mkdir -p $(MA_OUT)
 	MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 \
 	  nice -n 10 $(PY) sim/map_accuracy.py run --world $(MA_WORLD) --seeds $(MA_SEEDS) --out $(MA_OUT) $(if $(MA_SECONDS),--sim-limit $(MA_SECONDS)) $(MA_ARGS)
+
+# twin-floor-tune: one short benchmark run with the resolvable carpet's numbers given, replayed, and the floor fit's own statistics (sim/floor_stats.py):
+# make twin-floor-tune TUNE_LABEL=a TUNE_WORLD=lab_home TUNE_SECONDS=100 TUNE_ARGS="--carpet-grain 12 --carpet-blob 1.5". Real time, one twin.
+TUNE_LABEL ?= tune
+TUNE_WORLD ?= lab_home
+TUNE_SECONDS ?= 100
+TUNE_ARGS ?=
+.PHONY: twin-floor-tune
+twin-floor-tune: $(ROVERSLAM_BIN) $(ROVERD_BIN) rover-core-lib $(_roverd_py)/robo_v1_pb2.py ## tune the twin's resolvable carpet: a short run, its floor fit's statistics (TUNE_LABEL, TUNE_WORLD, TUNE_SECONDS, TUNE_ARGS)
+	@mkdir -p build/ma-tune
+	@sh tools/twin_floor_tune.sh '$(TUNE_LABEL)' '$(TUNE_WORLD)' '$(TUNE_SECONDS)' $(TUNE_ARGS)
+
+# twin-leg: a straight 2 m drive on the twin at the real camera mount, the floor fit's statistics against the taped legs' and the twin's truth
+# (tools/twin_leg_stats.sh): make twin-leg LEG_LABEL=a LEG_ARGS="--floor-look blobs --carpet-grain 6 --carpet-blob 1.5". Real time, one twin, a minute.
+LEG_LABEL ?= leg
+LEG_ARGS ?=
+LEG_SETS ?=
+.PHONY: twin-leg
+twin-leg: $(ROVERSLAM_BIN) $(ROVERD_BIN) rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(ROVERSLAM_BUILD)/.replay.stamp ## a straight drive on the twin at the real camera mount: the floor fit against the taped legs and the truth (LEG_LABEL, LEG_ARGS)
+	MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 \
+	  PY='$(PY)' REPLAY_SETS='$(LEG_SETS)' nice -n 10 sh tools/twin_leg_stats.sh '$(LEG_LABEL)' $(LEG_ARGS)
+
+# drive-scale-sweep: the taped legs of 2026-12-07 replayed with settings changed (tools/drive_scale_sweep.sh): make drive-scale-sweep SWEEP_ARGS="/tmp/out tag slam_mount_pitch_decideg=-17"
+SWEEP_ARGS ?=
+.PHONY: drive-scale-sweep
+drive-scale-sweep: $(ROVERSLAM_BUILD)/.replay.stamp ## the taped legs replayed with settings changed, floor scale 1000: SWEEP_ARGS="OUT_DIR TAG KEY=VALUE ..."
+	@sh tools/drive_scale_sweep.sh $(SWEEP_ARGS)
+
+.PHONY: twin-geom
+twin-geom: ## where the twin's mast camera is once the model has settled (height, optical axis elevation, body pitch): make twin-geom GEOM_ARGS="--cam-height-m 0.165 --cam-tilt-up-deg 4.7"
+	MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 $(PY) sim/twin_geom_probe.py $(GEOM_ARGS)
 
 # slam-match: the station matcher over a recording (pi/slam/slam_match.cpp); with the twin's truth it says which pairs were right (sim/match_truth_summary.py reads
 # its --tsv): make slam-match ARGS="--truth RUN/truth.csv --tsv out.tsv RUN/rec". The benchmark's runs have both.
