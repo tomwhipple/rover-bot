@@ -41,7 +41,14 @@ def _shares_a_run(item):
     return False
 
 
+LAST = "test_labeller_bus.py"   # its labeller runs in the test's process, in step with roverslam: it failed (23 of 24 keyframes
+# labelled, rover-bot#183) 2 runs in 3 when started at once beside seven other stacks and the other gates, and passed 3 in 3
+# alone. So it is the last group handed out.
+
+
 def _rank(item):
+    if LAST in item.nodeid:
+        return len(LONGEST_FIRST) + 1
     for i, key in enumerate(LONGEST_FIRST):
         if key in item.nodeid:
             return i
