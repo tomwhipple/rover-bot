@@ -12,6 +12,8 @@
   "variants": {},
   "parts": {
     "imu_holder": {"orient": "IDENT", "supports": false,
-                   "note": "flat side down, as modelled: every face is vertical or flat, no supports"}
+                   "note": "flat side down, as modelled: every face is vertical or flat, no supports"},
+    "pan_head": {"orient": "IDENT", "supports": false,
+                 "note": "base down, as modelled: walls upright; the 4-pin window's top is a 3.2 mm bridge"}
   }
 }

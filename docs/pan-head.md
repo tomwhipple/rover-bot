@@ -21,6 +21,9 @@ FreeCAD) and re-renders the three pictures.
 `cad/pan_head.py` builds it: 42.4 x 50.0 x 31.5 mm, 7.8 cm3. It is modelled as it is mounted and as
 it prints, base down: every wall is upright; the only spans are the top of the 4-pin window (3.2 mm)
 and the small cross holes.
+`make slice-pan-head` slices it with the robot repo's OrcaSlicer driver and
+`cad/print_settings.json` (PETG, AD5M Pro, 0.2 mm layers) into `build/gcode/pan_head.{3mf,gcode}`:
+about 27 minutes and 8.7 g, no supports.
 
 - **Base**, 3 mm, flat underneath, lies on the horn's top face. A 9 mm hole over the pan axis leaves
   the horn's centre screw reachable, so the head and the horn come off the servo as one piece.
