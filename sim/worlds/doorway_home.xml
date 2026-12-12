@@ -1,0 +1,19 @@
+<!-- The doorway world (room A 3 m x 4 m, room B 3.5 m x 4 m, a doorway 0.32 m wide) with the lab's home marker taped at the start:
+     for the map-accuracy benchmark (sim/map_accuracy.py, docs/2026-12-12-map-accuracy.md), where a run needs a long path (two rooms) and a
+     home marker whose fixes can be scored against truth. The tape is lab_2026_12_07_home.xml's, moved to the start of this world (twin_start
+     -2.5 0 0): the centroid (cx, cy) = (-2.5, 0), the point at (cx + 0.1732, cy), the base at x = cx - 0.0866, 0.30 m across. -->
+<mujoco model="rover-doorway-home">
+  <include file="parts/base.xml"/>
+  <include file="parts/rover.xml"/>
+  <include file="parts/rooms.xml"/>
+  <include file="parts/furniture.xml"/>
+  <asset>
+    <material name="home_tape" rgba="0.84 0.76 0.30 1"/>
+  </asset>
+  <worldbody>
+    <geom name="home_tape_side_l" type="box" pos="-2.4567 0.075 0.0006" size="0.15 0.01 0.0004" euler="0 0 150" material="home_tape" contype="0" conaffinity="0"/>
+    <geom name="home_tape_side_r" type="box" pos="-2.4567 -0.075 0.0006" size="0.15 0.01 0.0004" euler="0 0 -150" material="home_tape" contype="0" conaffinity="0"/>
+    <geom name="home_tape_base" type="box" pos="-2.5866 0 0.0006" size="0.15 0.01 0.0004" euler="0 0 90" material="home_tape" contype="0" conaffinity="0"/>
+    <geom name="home_tape_centre" type="box" pos="-2.4567 0 0.0006" size="0.1299 0.01 0.0004" material="home_tape" contype="0" conaffinity="0"/>
+  </worldbody>
+</mujoco>

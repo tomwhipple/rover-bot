@@ -166,3 +166,23 @@ that use them; `equal` (the default) is the nominal motor alone.
 **Measured**: the speeds and turn rates the fit is held to (the recordings, by gyro and camera; not a constant of the
 twin), and the range beam's half-angle (30 degrees) and its axis (8 degrees left of the pan), 2026-12-04, for one
 target and one range (see Range).
+
+## Map-accuracy benchmark
+
+`map_accuracy.py` (`make map-accuracy`) is an exploring run of the real `roverslam` in the twin (the explorer's own rule, no director; the twin's
+gyro; recorded; the map saved; the home marker fix on) scored against the twin's truth: the pose error at every odometry row and at the stations,
+per metre and per pivot, by phase (drive, pivot, rest), the filter's stated sd against the real error (rms ratio and the share within 1 and 2 sd), the
+saved grid's occupied cells against the world's true surfaces (raw and after the best rigid alignment), the share of the true surface in reach that is
+mapped, the free cells inside solids, the same true point put on the map from two stations a minute or more apart (the "1.2 m apart" measure), and every
+home fix's size and the error before and after it. The result is `map_accuracy.json` per run and one table per run; `summary` gives the table over seeds.
+
+    make map-accuracy MA_WORLD=lab_home MA_SEEDS="1 2 3 4 5" MA_OUT=build/map-accuracy/baseline [MA_SECONDS=420] [MA_ARGS="--set KEY=VALUE ..."]
+    python sim/map_accuracy.py summary build/map-accuracy/baseline        # the table over the seeds (the repo's Python)
+    make map-accuracy-test PYTEST_WORKERS=0                                # the scorer on a run made up by hand
+
+Worlds: `lab_home` (the lab of 2026-12-07 with the home triangle at the start, 3.8 m x 3.2 m), `lab_home_mid`, and `doorway_home` (the doorway world, two
+rooms, with the triangle at its start: `worlds/doorway_home.xml`; the explorer's box covers both rooms). Options: `--profile rehearse` (default: the real
+rover's odometry constants on the twin's camera, docs/2026-12-07-lab-rehearsal.md) or `twin` (the twin's profile at the real camera mount); `--range sonar`
+(default: on the camera alone the twin's explorer stops after 3 to 5 m, "no floor in the picture", too short to drift) or `none`; `--sensors truth` (the
+true pose in place of the filter's: what the map's own drawing costs); `--twin-arg`, `--drop-twin-arg`, `--set` (a rover.conf key) to switch one source
+off or on. A run is real time, 7 to 12 minutes; count the simulators first (at most 4 machine-wide). docs/2026-12-12-map-accuracy.md has the tables.
