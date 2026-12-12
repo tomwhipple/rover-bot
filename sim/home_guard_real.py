@@ -32,8 +32,8 @@ def main():
         p = pathlib.Path(d) / "home-fixes.csv"
         if not p.exists():
             continue
-        for r in csv.DictReader(open(p)):
-            rows.append((pathlib.Path(d).name, int(r["fix_id"]), float(r["err_m"]), float(r["d_since_m"]), r["applied"] in ("1", "true", "True")))
+        for rec in csv.DictReader(open(p)):
+            rows.append((pathlib.Path(d).name, int(rec["fix_id"]), float(rec["err_m"]), float(rec["d_since_m"]), rec["applied"] in ("1", "true", "True")))
     print("%d fixes in %d recordings (%d applied)" % (len(rows), len({r[0] for r in rows}), sum(1 for r in rows if r[4])))
     if not rows:
         return 1
