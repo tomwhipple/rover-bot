@@ -550,12 +550,23 @@ def summary(results):
 
 # ---------------------------------------------------------------------------------------------------------------- running
 
-def run_args(world_key, seed, out, sim_limit, profile, sets, twin_args, range_sensor="sonar", sensors="gyro", drop_args=()):
+# The resolvable carpet (docs/2026-12-12-drive-scale.md section 3): the floor of every world made of blobs the camera can track, seen from the REAL rover's
+# camera mount (0.165 m up, 4.7 degrees up: the level model at a tilt of -4.7 is exactly that camera in the twin), so the floor fit's numbers
+# are the real rover's kind. The plain look it replaces has texture finer than a pixel.
+RESOLVABLE_TWIN = ("--floor-preset", "resolvable-carpet-2026-12-12", "--cam-height-m", "0.165", "--cam-tilt-up-deg", "4.7")
+# The front end's mounted model (the real rover's: its lower corner threshold for the floor, the gyro's pitch and roll in the camera's frame) with the twin's
+# own mount in it: a vertical pan axis (no tilt), the camera 4.7 degrees up, no roll, the head's gain 1, the lens 50 mm ahead of the axis, the axis 165 mm up.
+RESOLVABLE_CONF = {"slam_cam_mount": "pan", "slam_mount_axis_pitch_decideg": "0", "slam_mount_axis_roll_decideg": "0", "slam_mount_pitch_decideg": "-47",
+                   "slam_mount_roll_decideg": "0", "slam_mount_gain_permille": "1000", "slam_mount_lens_ahead_mm": "50", "slam_mount_height_mm": "165",
+                   "slam_cam_height_mm": "165", "slam_cam_tilt_decideg": "-47"}
+
+
+def run_args(world_key, seed, out, sim_limit, profile, sets, twin_args, range_sensor="sonar", sensors="gyro", drop_args=(), carpet="plain"):
     """The arguments of explore_run.run_explore for one benchmark run."""
     import explore_run as er
     import slam_drive
     world, start, limit = WORLDS[world_key]
-    drop = ("--sonar-faults", "floor-2026-12-07") + (() if world_key.startswith("lab") else ("--floor-preset", "plain-carpet-2026-12-07"))
+    drop = ("--sonar-faults", "floor-2026-12-07") + (() if (world_key.startswith("lab") and carpet == "plain") else ("--floor-preset", "plain-carpet-2026-12-07"))
     # The twin's explorer, on the camera alone, stops after a few metres in these worlds (the floor model does not find the twin's carpet: "no
     # floor in the picture"), so by default the twin's sonar leads the explorer (the real rover's is burned: a benchmark's path must be long
     # enough to drift). The pose estimate does not use the sonar's readings on the way; the map's drawing does (the sonar's faults are the lab's).
@@ -571,8 +582,11 @@ def run_args(world_key, seed, out, sim_limit, profile, sets, twin_args, range_se
         if sonar:
             conf["slam_range_sensor"] = "sonar"
         twin_extra = list(slam_drive.REAL_MOUNT_TWIN) + rehearsal
+    if carpet == "resolvable":
+        twin_extra = list(twin_extra) + list(RESOLVABLE_TWIN)
+        conf.update(RESOLVABLE_CONF)
     twin_extra = [a for a in twin_extra if a not in drop_args] + list(twin_args)
-    conf.update(WORLD_CONF.get(world_key, {}))
+    conf.update(WORLD_CONF.get((world_key, carpet), WORLD_CONF.get(world_key, {}) if carpet == "plain" else {}))
     conf.update(dict(s.split("=", 1) for s in sets))
     kw = dict(world=world, start=start, sim_limit_s=sim_limit or limit, box=er.box_in_start_frame(start, room=BOXES[world_key]) if world_key in BOXES else None,
  sensors=sensors, record=True, jpeg=(80, False), seed=seed,
@@ -587,7 +601,7 @@ def cmd_run(a):
     results = []
     for seed in a.seeds:
         name = "seed%d" % seed
-        kw, start = run_args(a.world, seed, outdir, a.sim_limit, a.profile, a.set, a.twin_arg, a.range, a.sensors, a.drop_twin_arg)
+        kw, start = run_args(a.world, seed, outdir, a.sim_limit, a.profile, a.set, a.twin_arg, a.range, a.sensors, a.drop_twin_arg, a.carpet)
         (outdir / name).mkdir(parents=True, exist_ok=True)
         kw["maps_dir"].mkdir(parents=True, exist_ok=True)
         # explore_run makes OUTDIR/NAME itself (and refuses an existing one): run in a sub directory
@@ -623,6 +637,8 @@ def main():
     r.add_argument("--profile", choices=("twin", "rehearse"), default="rehearse", help="twin: the twin's odometry profile (OdomConfig::twin); rehearse: the real rover's constants")
     r.add_argument("--range", choices=("sonar", "none"), default="sonar", help="the range sensor that leads the explorer (default sonar: the camera alone stops short in the twin)")
     r.add_argument("--sensors", choices=("gyro", "truth"), default="gyro", help="truth: the twin's true pose in place of the filter's (what the map's own drawing costs, with no pose error)")
+    r.add_argument("--carpet", choices=("plain", "resolvable"), default="plain", help="plain: the rehearsal's floor looks (default, the baseline of 2026-12-12); resolvable: a floor of blobs "
+                   "the camera can track, seen from the real rover's mount (rover_twin.py --floor-preset resolvable-carpet-2026-12-12)")
     r.add_argument("--drop-twin-arg", action="append", default=[], metavar="ARG", help="one of the profile's own twin arguments to leave out (e.g. --gyro-vibration)")
     r.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="a rover.conf setting for the run")
     r.add_argument("--twin-arg", action="append", default=[], metavar="ARG", help="one more argument for rover_twin.py")

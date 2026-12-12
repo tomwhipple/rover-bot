@@ -76,12 +76,60 @@ JPEG_QUALITY = 80
 MAX_CATCHUP_S = 0.1
 
 
+# The resolvable carpet's numbers (tuned, docs/2026-12-12-drive-scale.md section 3): the texture's standard deviation in grey levels, the blobs' sigma in
+# texels (a texel is 1 / 256 m at one repeat a metre), and the fixed pattern on the frames.
+RESOLVABLE_GRAIN = 5.0
+RESOLVABLE_BLOB = 1.5
+RESOLVABLE_FIXED = 0.0
+
+
 # Floor looks that the camera's floor fit tracks as badly as a real floor, tuned with sim/floor_stats.py against the taped legs and the explorer runs of
 # 2026-12-07 (docs/2026-12-07-lab-rehearsal.md "The floor"): a plain carpet (a faint grain), a soft image (blur, a little noise) and a fixed pattern
 # on every frame (dust, vignetting, codec blocks: points the front end tracks as not moving), which is what pulls the fit's forward reading down.
 FLOOR_PRESETS = {
     "plain-carpet-2026-12-07": dict(carpet_grain=7.0, carpet_repeat=6.0, image_noise=3.0, image_blur=1.0, image_fixed=2.3),
+    # A carpet the camera can resolve (docs/2026-12-12-drive-scale.md section 3): the floor's texture is smoothed noise of blobs a few pixels across
+    # at the real mount, on EVERY floor material of the world (carpet, tile, ...: `--floor-look blobs`), contrast and size tuned so that the floor fit's
+    # own numbers (sim/floor_stats.py: share valid, inliers, residual, quality, usable share, forward scatter) match the taped legs' replay.
+    "resolvable-carpet-2026-12-12": dict(carpet_grain=RESOLVABLE_GRAIN, carpet_repeat=1.0, carpet_blob=RESOLVABLE_BLOB, image_noise=3.0, image_blur=1.0,
+                                         image_fixed=RESOLVABLE_FIXED, floor_look="blobs"),
 }
+# The floor materials a world may use (parts/base.xml and the lab worlds); `--floor-look blobs` gives each of those the model has the blobs texture.
+FLOOR_MATERIALS = ("lab_carpet", "hall_carpet", "carpet", "tile")
+
+
+def blob_texture(side, std, sigma_texels, seed):
+    """A `side` x `side` field of smoothed noise (periodic: a Gaussian of sigma_texels applied through the FFT), scaled to this standard deviation."""
+    g = np.random.default_rng(seed).normal(0.0, 1.0, (side, side))
+    if sigma_texels > 0:
+        f = np.fft.fftfreq(side)
+        k2 = f[:, None] ** 2 + f[None, :] ** 2
+        g = np.fft.ifft2(np.fft.fft2(g) * np.exp(-2.0 * (math.pi * sigma_texels) ** 2 * k2)).real
+    return g / max(float(g.std()), 1e-9) * std
+
+
+def apply_floor_look(model, std, sigma_texels, repeat, seed):
+    """Every floor material of the model gets a flat texture of its own mean colour plus the same smoothed-noise field (a texture a few pixels across
+    at the real camera's mount, so that the floor's image has something to track: the fine grain of the plain carpet renders as nearly flat)."""
+    done = []
+    for name in FLOOR_MATERIALS:
+        mid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_MATERIAL, name)
+        if mid < 0:
+            continue
+        tid = int(model.mat_texid[mid][int(mujoco.mjtTextureRole.mjTEXROLE_RGB)])
+        if tid < 0:
+            continue
+        w, h, nch = int(model.tex_width[tid]), int(model.tex_height[tid]), int(model.tex_nchannel[tid])
+        adr = int(model.tex_adr[tid])
+        img = model.tex_data[adr:adr + w * h * nch].reshape(h, w, nch).astype(np.float32)
+        mean = img.reshape(-1, nch).mean(axis=0)
+        field = blob_texture(w, std, sigma_texels, seed + 99)[:h, :w] if h <= w else blob_texture(h, std, sigma_texels, seed + 99)[:h, :w]
+        model.tex_data[adr:adr + w * h * nch] = np.clip(mean[None, None, :] + field[:, :, None], 0, 255).astype(np.uint8).reshape(-1)
+        model.mat_texrepeat[mid] = (repeat, repeat)
+        model.mat_texuniform[mid] = 1
+        done.append(name)
+    return done
+
 
 
 class SimSensors:
@@ -449,6 +497,9 @@ def main():
     ap.add_argument("--frame-jitter-ms", type=float, default=0.0, metavar="MS",
                     help="each frame's capture is this much (sigma, ms) early or late; 0 = off")
     ap.add_argument("--seed", type=int, default=0, help="seed of the noise (default: %(default)s)")
+    ap.add_argument("--pitch-log", metavar="PATH",
+                    help="with --truth-log: the body's true pitch (degrees, nose down positive) at every frame the mast camera renders, as CSV "
+                         "(boot_ns, pitch_down_deg): the camera's attitude changes with it (docs/2026-12-12-drive-scale.md)")
     ap.add_argument("--truth-log", metavar="PATH",
                     help="write the true pose at every frame the mast camera renders, as CSV: the frame's "
                          "X-Sensor-Boot-Ns, the sim time, x, y, yaw (rad, continuous), pan (deg), the "
@@ -473,6 +524,12 @@ def main():
                          "carpet's texture, the carpet's own speckle; 0 = the file's texture (default)")
     ap.add_argument("--carpet-repeat", type=float, default=0.0, metavar="R",
                     help="lab_carpet's texrepeat (both axes), the size of a texel on the floor; 0 = the file's (default)")
+    ap.add_argument("--carpet-blob", type=float, default=0.0, metavar="TEXELS",
+                    help="with --floor-look blobs: the sigma, in texels, of the smoothed noise the floor's texture is made of (the size of the blobs the "
+                         "camera tracks); the standard deviation is --carpet-grain, the size of a texel --carpet-repeat")
+    ap.add_argument("--floor-look", choices=("file", "blobs"), default="file",
+                    help="file: each world's own floor textures (default); blobs: every floor material (carpet, tile, the lab's carpet) is made of "
+                         "smoothed noise the camera can resolve (--carpet-grain, --carpet-blob, --carpet-repeat; --floor-preset resolvable-carpet-2026-12-12)")
     ap.add_argument("--floor-preset", choices=sorted(FLOOR_PRESETS), default=None,
                     help="the settings of --carpet-grain, --carpet-repeat, --image-noise, --image-blur and --image-fixed that make the camera's floor "
                          "fit track about as badly as the real lab carpet did (docs/2026-12-07-lab-rehearsal.md); needs the lab world's material")
@@ -546,7 +603,7 @@ def main():
         ap.error("--bus-pose needs ROBO_NS set to a namespace of its own, never the lab's default")
     if args.floor_preset:
         for k, v in FLOOR_PRESETS[args.floor_preset].items():
-            if not getattr(args, k):  # an option given on the command line wins
+            if not getattr(args, k) or (k == "floor_look" and getattr(args, k) == "file"):  # an option given on the command line wins
                 setattr(args, k, v)
     if args.image_blur < 0 or args.image_noise < 0 or args.image_fixed < 0:
         ap.error("--image-blur and --image-noise are not negative")
@@ -582,7 +639,11 @@ def main():
         act = model.actuator("act_pan").id
         model.actuator_gainprm[act, 0] = args.pan_kp
         model.actuator_biasprm[act, 1] = -args.pan_kp
-    if args.carpet_grain or args.carpet_repeat:
+    if args.floor_look == "blobs":
+        names = apply_floor_look(model, args.carpet_grain or RESOLVABLE_GRAIN, args.carpet_blob or RESOLVABLE_BLOB, args.carpet_repeat or 1.0, args.seed)
+        print("floor look blobs on %s: std %.1f levels, sigma %.2f texels, %.2f repeats a metre" % (
+            ", ".join(names) or "no material", args.carpet_grain or RESOLVABLE_GRAIN, args.carpet_blob or RESOLVABLE_BLOB, args.carpet_repeat or 1.0), file=sys.stderr)
+    elif args.carpet_grain or args.carpet_repeat:
         # the floor's look, set at run time (the lab rehearsal's floor is tuned with these: docs/2026-12-07-lab-rehearsal.md)
         mid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_MATERIAL, "lab_carpet")
         if mid < 0:
@@ -676,6 +737,10 @@ def main():
     if args.truth_log:
         truth_f = open(args.truth_log, "w", buffering=1)
         truth_f.write("boot_ns,sim_t,x,y,yaw,pan_deg,left_pwm,right_pwm\n")
+    pitch_f = None
+    if args.pitch_log:
+        pitch_f = open(args.pitch_log, "w", buffering=1)
+        pitch_f.write("boot_ns,pitch_down_deg\n")
 
     sensors = SimSensors(args.sim_sensors, args.start, args.seed, noise=args.gyro_noise,
                          dropout_rate=args.gyro_dropouts, gaps=args.gyro_gaps, vibration=args.gyro_vibration) if args.sim_sensors else None
@@ -852,6 +917,8 @@ def main():
                             truth_f.write("%d,%.4f,%.5f,%.5f,%.6f,%.3f,%d,%d\n" % (
                                 boot_ns, sim_t, data.qpos[qa], data.qpos[qa + 1], yaw,
                                 math.degrees(data.qpos[qadr["pan"]]), left.value, right.value))
+                            if pitch_f is not None:  # the body's pitch, nose down positive: minus the elevation of its forward axis
+                                pitch_f.write("%d,%.4f\n" % (boot_ns, -math.degrees(math.asin(max(-1.0, min(1.0, 2 * (qx * qz - w * qy)))))))
             if (args.dump_pose_file or bus_pub is not None) and sim_t >= next_dump:
                 next_dump = sim_t + args.pose_period
                 dump(sim_t)
