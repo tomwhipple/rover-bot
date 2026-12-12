@@ -61,6 +61,9 @@ struct HomeFixConfig {
   double min_turn_rad = 0.017;   // a heading smaller than 1 degree is not applied (the gyro is better than that)
   // The gate.
   double gate_base_m = 0.15, gate_sigma_k = 3.0, gate_per_m = 0.08, gate_cap_m = 2.0;
+  // The guard (docs/2026-12-12-home-fix-guard.md): a fix larger than guard_base_m + guard_per_m * path_since_fix is refused whatever the filter's sd says
+  // (the gate's 3 sd term grows with the doubt, and a find that is wrong by 0.3 m is allowed through exactly when the filter is least sure). Both 0: off.
+  double guard_base_m = 0, guard_per_m = 0;
   double gate_head_base_rad = 0.05, gate_head_k = 3.0, gate_head_cap_rad = 0.45;
   double min_move_m = 0.02;      // a fix that moves the pose less than this agrees and changes nothing
   // Standing.
@@ -429,9 +432,10 @@ class HomeFixer {
     fx.n_finds = n;
     fx.n_point = np;
     fx.heading = turn != 0;
-    if (err > gate) {
+    const bool guarded = (cfg_.guard_base_m > 0 || cfg_.guard_per_m > 0) && err > cfg_.guard_base_m + cfg_.guard_per_m * path_since_;
+    if (err > gate || guarded) {
       count_refusal(newest.row.t_ns, &stats_.refused_gate);
-      for (int k = 0; k < n; ++k) win_[in[k]].row.note = "outside the gate";
+      for (int k = 0; k < n; ++k) win_[in[k]].row.note = err > gate ? "outside the gate" : "outside the guard";
       return;
     }
     if (err < cfg_.min_move_m && turn == 0) {

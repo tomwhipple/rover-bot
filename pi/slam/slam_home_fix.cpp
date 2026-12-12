@@ -144,6 +144,10 @@ int main(int argc, char** argv) {
       cfg.max_turn_rad_s = d * kPi / 180.0;
     } else if (a == "--cap") {
       if (!val(&cfg.gate_cap_m)) return 2;
+    } else if (a == "--guard-base") {
+      if (!val(&cfg.guard_base_m)) return 2;
+    } else if (a == "--guard-per-m") {
+      if (!val(&cfg.guard_per_m)) return 2;
     } else if (a == "--gate-base") {
       if (!val(&cfg.gate_base_m)) return 2;
     } else if (a == "--gate-sigma") {
