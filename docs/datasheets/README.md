@@ -11,6 +11,14 @@ Pololu publishes no datasheet PDF for these regulators. Saved 2026-11-22:
 | `adafruit-1385-product-page.md` | Adafruit #1385 product page: description and technical details text, saved 2026-11-24; alternative considered, not used |
 | `akeysrc-b0gyjdp96q-listing.md` | AKEYSRC 5 V 3 A buck 6-pack Amazon listing facts, captured 2026-11-24, and what its product photos state, captured 2026-12-01 (the part used) |
 
+The pan head's parts ([pan-head.md](../pan-head.md)), saved 2026-12-12:
+
+| File | What |
+|---|---|
+| `pololu-3419-vl53l8cx-carrier-dimensions.pdf` | Pololu's dimension drawing of the VL53L8CX carrier (item 3419): outline, holes, header rows, the sensor's place. From https://www.pololu.com/file/0J2032/vl53l8cx-carrier-dimensions.pdf |
+| `parallax-900-00005-standard-servo-v3.0.pdf` | Parallax Standard Servo guide v3.0 (the digital servo, 2022): spline, case size, pulse range. From https://docs.rs-online.com/0e85/0900766b8123f8d7.pdf |
+| `parallax-900-00005-standard-servo-v2.2.pdf` | The same servo's guide v2.2 (the analog servo, 2011). From https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/5728/900-00005_Guide.pdf |
+
 Adafruit UBEC 5 V 3 A (#1385), alternative considered, not used. From Adafruit's page and the MP2307 datasheet:
 
 | | Adafruit #1385 (board, from product page) |
