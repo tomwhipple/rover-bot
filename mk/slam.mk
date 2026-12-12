@@ -49,6 +49,12 @@ build/test/test_spsc_ring: pi/slam/test_spsc_ring.cpp pi/slam/spsc_ring.hpp
 
 # The rover's driven path, thinned and bounded (pi/slam/trail.hpp): which poses are kept, the flags, the
 # spacings as they grow, the revision, and a long random walk's invariants. Header only, no OpenCV.
+# What the planner makes of a saved map from a pose (numbers and a character picture of its classes; an opt-in reading tool, not a test, not in SLAM_TESTS):
+# `make run-test T=map_plan_probe` builds it; run build/test/map_plan_probe TILES.rvmap X Y [R_M] by hand (rover-bot#149).
+build/test/map_plan_probe: pi/slam/map_plan_probe.cpp pi/slam/explorer.hpp pi/slam/grid_planner.hpp pi/slam/map_store.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
 build/test/test_trail: pi/slam/test_trail.cpp pi/slam/trail.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@

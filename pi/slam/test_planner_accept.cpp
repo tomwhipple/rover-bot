@@ -331,7 +331,11 @@ struct Case {
   TileGrid* grid = nullptr;
   CellRect rect;
   double sx = 0, sy = 0;
-  PlanParams p;
+  PlanParams p = [] {
+    PlanParams q;
+    q.start_unknown_m = 0;  // (the reference reads the rules without the patch a rover on unknown floor stands on: its own test is in test_explorer.cpp)
+    return q;
+  }();
   std::vector<NoGo> nogo;
   std::vector<Wedge> looked;
   double leg_max = 1.0;

@@ -66,7 +66,14 @@ struct PlanParams {
   double off_margin_m = 0.08;
   double soft_extra_m = 0.10;
   double unknown_near_m = 0.10;
-  double self_free_m = 0.15;    // the floor within this of the rover is free (it is standing on it), unless occupied
+  // A rover that stands on unknown floor (the start cell's log-odds are under known_min in size: the home triangle, which the camera does not call floor) has
+  // the unknown cells within this of it as free (it is standing on that patch, and a patch cannot be a wall round the cell it is on): 2026-12-12, an Explore
+  // begun on the triangle found 29 frontiers and a way to one, because every cell it could step to was "near an unknown cell". Occupied cells stay occupied.
+  // 0: off.
+  double start_unknown_m = 0.40;
+  double patch_x = 0, patch_y = 0, patch_near_m = 0.35;  // ... and only when the rover stands within patch_near_m of (patch_x, patch_y), the home triangle (the explorer sets it)
+  int start_unknown_known_cells = 400; // ... and only when the map has this many free cells (1 m2) outside that patch: a start on a fresh, empty map is not it
+  double self_free_m = 0.15;    //the floor within this of the rover is free (it is standing on it), unless occupied
   int soft_penalty = 12;
   double approach_max_m = 0.60;
   int approach_weight = 14;
@@ -381,7 +388,10 @@ class GridPlanner {
 
   // The first leg of the path from (sx, sy): the furthest cell of the path within leg_max_m, straight on over
   // driven-through cells. False when the path is empty or has no step.
-  bool leg(double sx, double sy, double leg_max_m, Leg* out) const {
+  // min_len_m (default 0: off): a straight chord that is shorter than this (a path that bends at once: the first leg 0.07 m, rover-bot#149 2026-12-12) is
+  // merged with the next steps of the path up to that length, whether or not the line is straight over driven-through cells: the caller asks its own
+  // predicate of the merged leg (Explorer::leg_refused) and falls back to the chord's if it refuses.
+  bool leg(double sx, double sy, double leg_max_m, Leg* out, double min_len_m = 0) const {
     if (!have_goal_ || n_path_ < 2) return false;
     std::size_t best = 1;
     for (std::size_t k = 1; k < n_path_; ++k) {
@@ -392,6 +402,20 @@ class GridPlanner {
       if (k > 1 && len > leg_max_m) break;
       if (k > 1 && !chord_passable(path_[0], path_[k])) break;
       best = k;
+    }
+    if (min_len_m > 0) {
+      int bcx, bcy;
+      path_cell(best, &bcx, &bcy);
+      if (std::hypot((bcx + 0.5) * cell_m_ - sx, (bcy + 0.5) * cell_m_ - sy) < min_len_m) {
+        for (std::size_t k = best + 1; k < n_path_; ++k) {
+          int cx, cy;
+          path_cell(k, &cx, &cy);
+          const double len = std::hypot((cx + 0.5) * cell_m_ - sx, (cy + 0.5) * cell_m_ - sy);
+          if (len > leg_max_m) break;
+          best = k;
+          if (len >= min_len_m) break;
+        }
+      }
     }
     int cx, cy;
     path_cell(best, &cx, &cy);
@@ -436,6 +460,13 @@ class GridPlanner {
 
   void classify(const TileGrid& grid, const NoGo* nogo, std::size_t n_nogo, double sx, double sy) {
     const double self2 = p_.self_free_m * p_.self_free_m;
+    const double patch2 = p_.start_unknown_m * p_.start_unknown_m;
+    bool on_unknown = false;
+    int known_free = 0;
+    if (patch2 > 0) {
+      const int v0 = grid.get(TileGrid::cell_of(static_cast<float>(sx), cell_m_), TileGrid::cell_of(static_cast<float>(sy), cell_m_)) + 0;
+      on_unknown = v0 < p_.known_min && v0 > -p_.known_min && std::hypot(sx - p_.patch_x, sy - p_.patch_y) <= p_.patch_near_m;
+    }
     for (int cy = rect_.min_cy; cy <= rect_.max_cy; ++cy) {
       for (int cx = rect_.min_cx; cx <= rect_.max_cx; ++cx) {
         const int v = grid.get(cx, cy) + 0;  // an int expression: the log-odds are a signed byte, not a character
@@ -446,10 +477,19 @@ class GridPlanner {
         else c = kUncertain;
         if (c != kOcc) {  // the floor under the rover is free: it is standing on it
           const double dx = (cx + 0.5) * cell_m_ - sx, dy = (cy + 0.5) * cell_m_ - sy;
-          if (dx * dx + dy * dy <= self2) c = kFree;
+          const double d2m = dx * dx + dy * dy;
+          if (d2m <= self2) c = kFree;
+          else if (on_unknown && c == kFree && d2m > patch2) ++known_free;
         }
         cls_[index(cx, cy)] = c;
       }
+    }
+    if (on_unknown && known_free >= p_.start_unknown_known_cells) {  // (a map with floor known beyond the patch: not a fresh start on an empty map)
+      for (int cy = rect_.min_cy; cy <= rect_.max_cy; ++cy)
+        for (int cx = rect_.min_cx; cx <= rect_.max_cx; ++cx) {
+          const double dx = (cx + 0.5) * cell_m_ - sx, dy = (cy + 0.5) * cell_m_ - sy;
+          if (dx * dx + dy * dy <= patch2 && cls_[index(cx, cy)] == kUnknown) cls_[index(cx, cy)] = kFree;
+        }
     }
     for (std::size_t k = 0; k < n_nogo; ++k) {
       const NoGo& g = nogo[k];
