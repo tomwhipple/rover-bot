@@ -417,13 +417,18 @@ def home_scores(truth, odom, fixes):
     from_row = 0
     for (dx, dy, turn) in fixes:
         size = math.hypot(dx, dy)
-        cand = np.nonzero(step[from_row:] >= max(0.03, 0.5 * size))[0]
-        if len(cand) == 0:
+        # The fix moves the MAP frame, not the filter's own pose (odom.csv does not jump), and the log has no time: the fix is put where it
+        # would have been best, the row after the previous fix where the filter's error vector plus the fix is smallest (rows where the pose is
+        # at least half the fix's size off). before = the error there, after = what is left.
+        res = np.hypot(ex + dx, ey + dy)
+        res[:from_row] = np.inf
+        res[err < 0.5 * size] = np.inf
+        if not np.isfinite(res).any():
             out.append(dict(size_m=size, turn_deg=turn, before_mm=float("nan"), after_mm=float("nan"), found=False))
             continue
-        i = from_row + int(cand[0])
+        i = int(np.argmin(res))
         from_row = i + 1
-        out.append(dict(size_m=size, turn_deg=turn, before_mm=float(err[max(i - 1, 0)] * 1000), after_mm=float(err[min(i + 3, n - 1)] * 1000), found=True))
+        out.append(dict(size_m=size, turn_deg=turn, before_mm=float(err[i] * 1000), after_mm=float(res[i] * 1000), found=True))
     return out
 
 
@@ -505,6 +510,15 @@ def summary(results):
         ("max pos mm per m driven", lambda r: r["pose"]["max_mm_per_m"], "%.0f"),
         ("growth fit mm per m", lambda r: r["pose"]["growth_mm_per_m"], "%.0f"),
         ("drive scale (estimate / truth)", lambda r: r["pose"]["drive_scale"], "%.3f"),
+        ("phase drive: along-track error mm per m driven", lambda r: r["pose"]["by_phase"]["drive"]["along_mm"] / r["pose"]["by_phase"]["drive"]["path_m"], "%.0f"),
+        ("phase drive: cross-track error mm per m driven", lambda r: r["pose"]["by_phase"]["drive"]["across_mm"] / r["pose"]["by_phase"]["drive"]["path_m"], "%.0f"),
+        ("phase pivot: error vector added mm per pivot", lambda r: r["pose"]["by_phase"]["pivot"]["vec_mm"] / max(r["pose"]["pivots"], 1), "%.1f"),
+        ("phase rest: error vector added mm (whole run)", lambda r: r["pose"]["by_phase"]["rest"]["vec_mm"], "%.0f"),
+        ("heading added by drives deg", lambda r: r["pose"]["by_phase"]["drive"]["dh_deg"], "%.1f"),
+        ("heading added by pivots deg", lambda r: r["pose"]["by_phase"]["pivot"]["dh_deg"], "%.1f"),
+        ("heading added by rests deg", lambda r: r["pose"]["by_phase"]["rest"]["dh_deg"], "%.1f"),
+        ("heading |change| in drives deg (sum)", lambda r: r["pose"]["by_phase"]["drive"]["abs_dh_deg"], "%.0f"),
+        ("heading |change| in pivots deg (sum)", lambda r: r["pose"]["by_phase"]["pivot"]["abs_dh_deg"], "%.0f"),
         ("end pos mm per pivot", lambda r: r["pose"]["end_mm_per_pivot"], "%.1f"),
         ("station pose error mean mm", lambda r: r["stations"]["mean_mm"], "%.0f"),
         ("sd: error/sd position, whole run", lambda r: r["pose"]["sd"]["all"]["ratio_pos"], "%.2f"),
