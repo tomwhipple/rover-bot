@@ -293,6 +293,14 @@ struct OdomConfig {
   double stuck_mean_gap_s = 1.0;
   double rest_lock_s = 0.4;          // wheels undriven this long with the model at rest: the camera cannot move the body (0 = off)
   double rest_lock_v = 0.01, rest_lock_w = 0.05;  // m/s, rad/s: "at rest" for that
+  // THE IMU'S WITNESS OF REST (docs/2026-12-11-pinned-drift.md). The rest lock above asks the model's own state to be at rest, and that state is
+  // moved by the camera: a head sweep read as a drive lifts |v| over rest_lock_v and the lock lets go, after which the fits keep feeding the state
+  // (real, 2026-12-11 afternoon: 2 810 of about 10 000 standing frames unlocked this way with a quiet band, 2.7 m of pose path and 0.19 m of net drift while the wheels
+  // were not driven, no command was out and the gyro's band read under 0.004 rad/s: a rover at rest reads 0.000, one rolling 0.014 or more). The
+  // wheels undriven and the band under imu_rest_rms, on every frame for this long (the band itself covers the half second before each frame),
+  // lock the body too. A loud band, a turning gyro, a wheel driven or a window that is not whole end it at once. 0 = off (the filter as it
+  // was); also off while imu_rest_rms is 0 (the twin: its gyro has no vibration to read).
+  double imu_rest_lock_s = 0.5;
   double stuck_min_volts = 1.2;     // wheels driven: the larger side's volts over this (PWM about 40 at 11.8 V; the real rover drives at PWM 52)
   double stuck_rms_unsure_px = 0.35; // a floor fit with a residual over this says nothing about the body for STUCK
   double stuck_decay = 0.5;         // a frame that breaks the stuck conditions takes this many frames' time off the count (real floor: fits flicker)
@@ -509,7 +517,7 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     init_ = false;
     v_prev_ = w_prev_ = pv_prev_ = pw_prev_ = pc_prev_ = 0;
     flags_ = 0;
-    stuck_s_ = off_s_ = steady_s_ = prev_model_v_ = drive_s_ = rest_s_ = 0;
+    stuck_s_ = off_s_ = steady_s_ = prev_model_v_ = drive_s_ = rest_s_ = imu_rest_s_ = 0;
     moving_frames_ = slip_frames_ = slip_ok_frames_ = vision_missing_ = steady_ = 0;
     imu_quiet_s_ = 0;
     strong_frames_ = loud_frames_ = 0;
@@ -561,7 +569,10 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // when it has one, still ends it: a push or a turn it feels is not locked out.
     const bool model_at_rest = !driven_ && std::fabs(x_[kV]) < cfg_.rest_lock_v && std::fabs(x_[kW]) < cfg_.rest_lock_w;
     rest_s_ = model_at_rest ? rest_s_ + dt : 0.0;
-    const bool rest_locked = cfg_.rest_lock_s > 0 && rest_s_ >= cfg_.rest_lock_s && !turning_gyro;
+    const bool imu_rest_frame = cfg_.imu_rest_lock_s > 0 && cfg_.imu_rest_rms > 0 && !driven_ && in.imu_valid && in.imu_rms < cfg_.imu_rest_rms && !turning_gyro;
+    imu_rest_s_ = imu_rest_frame ? imu_rest_s_ + dt : 0.0;
+    const bool rest_locked = (cfg_.rest_lock_s > 0 && rest_s_ >= cfg_.rest_lock_s && !turning_gyro) ||
+                             (cfg_.imu_rest_lock_s > 0 && imu_rest_s_ >= cfg_.imu_rest_lock_s);
     still_ = (in.have_prev && in.no_motion && !turning_gyro) || rest_locked;
     // The gyro first: it carries the heading when it delivers the frame, and the bias is learned only where the body is known to be at rest.
     gyro_heading_ = cfg_.gyro_first && in.gyro_valid && !still_;
@@ -1522,6 +1533,7 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double pc_prev_ = 0;                // the head's turn over the frame before
   std::uint32_t flags_ = 0, events_ = 0, used_ = 0, gated_ = 0;
   double rest_s_ = 0;
+  double imu_rest_s_ = 0;  // how long the wheels have been undriven with the IMU's band quiet (OdomConfig::imu_rest_lock_s)
   // The gyro first (OdomConfig::gyro_first): this frame's state of it.
   double gturn_ = 0, far_dev_ = 0, floor_dev_ = 0;
   double far_gap_turn_ = 0, far_gap_var_ = 0, held_rate_ = 0, since_gyro_s_ = 1e9;  // the witnesses of a gap: the far field's turn and its variance; the gyro's last rate and its age

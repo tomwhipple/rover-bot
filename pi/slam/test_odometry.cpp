@@ -342,6 +342,43 @@ void test_rest_lock_holds_a_resting_body_under_a_panning_head() {
   }
 }
 
+// The rest lock asks the model's own state to be at rest, and the camera lifts that state: a head sweep the fits read as a drive, from a body that
+// has just stopped, keeps |v| over rest_lock_v and the lock never takes. Real, 2026-12-11 afternoon (docs/2026-12-11-pinned-drift.md): 2 810 standing
+// frames with the wheels undriven, no command and the gyro's band under 0.004 rad/s moved the pose 2.7 m of path and 0.19 m net. The IMU's witness
+// (imu_rest_lock_s) holds the body when the band is quiet; the same fits with a loud band (the body is being pushed) move it as before, and with the
+// witness off (0) the pose creeps. The fits here say 3 mm a frame forward, 45 mm/s, for 4 s after a 1 s drive.
+void test_the_imu_witness_holds_a_body_the_camera_has_lifted_off_rest() {
+  for (int variant = 0; variant < 3; ++variant) {  // 0 witness off, 1 witness on and the band quiet, 2 witness on and the band loud
+    OdomConfig c = OdomConfig::twin();
+    c.imu_rest_rms = 0.008;  // (the twin's gyro has no vibration and the witness is off in it; this body has the real rover's IMU)
+    c.imu_rest_lock_s = variant == 0 ? 0.0 : 0.5;
+    Rig r(c);
+    r.p.gl = r.p.gr = 0.09;
+    r.use_gyro = false;
+    r.frame(0, 0);
+    r.drive(1.0, 0, 0);
+    r.drive(1.0, 90, 90);
+    const double x0 = r.out.x;
+    for (int i = 0; i < 60; ++i) {
+      OdomIn in = r.input(0, 0);
+      in.have_prev = true;
+      in.floor_valid = true;
+      in.floor_fwd_m = 0.003;
+      in.floor_inliers = 60;
+      in.floor_quality = 0.9;
+      in.floor_rms_px = 0.1;
+      in.imu_valid = true;
+      in.imu_rms = variant == 2 ? 0.05 : 0.002;
+      r.f.step(in, &r.out);
+      r.t += static_cast<std::int64_t>(r.dt * 1e9);
+    }
+    const double crept = r.out.x - x0;    if (variant == 0) check(crept > 0.12, "(without the witness the camera's 45 mm/s moves a body whose wheels are undriven)", crept, 0.12);
+    if (variant == 1) check(crept < 0.06, "a quiet gyro band holds a body whose wheels are undriven, whatever the camera says", crept, 0.06);
+    if (variant == 2) check(crept > 0.12, "a loud band (the body is pushed) is not held: the camera moves it", crept, 0.12);
+    check(cov_ok(r.f), "covariance fine");
+  }
+}
+
 // A pivot that starts at rest with the gyro on and the camera blind, the model's gains well above the plant's (a pivot of the twin turns
 // at 0.6 of what the gains learned on straights predict): the filter is sure of the model at rest, so the gyro's first frames of the
 // turn were refused as outliers and the heading ran 3 to 13 degrees ahead of the body before the fourth refusal let it in (the twin's
@@ -1782,6 +1819,7 @@ int main() {
   test_pose_follows_a_drive();
   test_pivot_and_square();
   test_rest_lock_holds_a_resting_body_under_a_panning_head();
+  test_the_imu_witness_holds_a_body_the_camera_has_lifted_off_rest();
   test_a_pivot_from_rest_is_not_ahead_of_the_gyro();
   test_learns_wrong_gains();
   test_surface_change_settles();
