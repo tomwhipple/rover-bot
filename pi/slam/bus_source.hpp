@@ -27,6 +27,7 @@
 
 #include "boot_clock.hpp"
 #include "messages.hpp"
+#include "rec_publish.hpp"
 #include "slam_app.hpp"
 
 namespace rover {
@@ -173,6 +174,25 @@ class ZenohBus {
   }
   // One MapTrail (already serialised) on robot/<id>/map/trail. From the bus thread only.
   bool put_trail(const unsigned char* data, std::size_t len) { return put_on(trail_pub_, data, len); }
+
+  // The run's record (rec_publish.hpp): the publishers of rec/events, rec/frames, rec/run and rec/table/<name>, declared after open()
+  // on the bus thread, before the publishing thread (rs-rec) starts; put_rec is called from that thread only, until it has ended.
+  bool open_record(const std::string& robot_id, std::string* err) {
+    if (!session_) return false;
+    try {
+      for (int t = 0; t < rec::kTopics; ++t)
+        rec_pubs_[t].emplace(robo::bus::declare_robot_publisher(*session_, robot_id, rec::topic_name(t)));
+      return true;
+    } catch (const std::exception& e) {
+      *err = e.what();
+      for (auto& p : rec_pubs_) p.reset();
+      return false;
+    }
+  }
+  bool put_rec(int topic, const unsigned char* data, std::size_t len) {
+    if (topic < 0 || topic >= rec::kTopics) return false;
+    return put_on(rec_pubs_[topic], data, len);
+  }
   // The oldest query on the trail's key that has not been answered, or none (answer it with reply_map). From the bus thread only.
   std::optional<zenoh::Query> take_trail_query() {
     std::lock_guard<std::mutex> lock(query_mu_);
@@ -213,6 +233,7 @@ class ZenohBus {
     home_pub_.reset();
     status_pub_.reset();
     candidates_pub_.reset();
+    for (auto& p : rec_pubs_) p.reset();
     stations_pub_.reset();
     keyframe_pub_.reset();
     session_.reset();
@@ -237,6 +258,7 @@ class ZenohBus {
   std::optional<zenoh::Publisher> ctl_pub_, intent_pub_, home_pub_;
   std::optional<zenoh::Queryable<void>> map_query_, trail_query_;
   std::optional<zenoh::Publisher> trail_pub_;
+  std::optional<zenoh::Publisher> rec_pubs_[rec::kTopics];
   std::mutex query_mu_;
   std::deque<zenoh::Query> queries_, trail_queries_;
   std::vector<zenoh::Subscriber<void>> subs_;

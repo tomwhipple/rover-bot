@@ -43,6 +43,7 @@
 #include "map_files.hpp"
 #include "odom_csv.hpp"
 #include "pose_publisher.hpp"
+#include "rec_publish.hpp"
 #include "run_recording.hpp"
 #include "single_owner.hpp"
 #include "slam_app.hpp"
@@ -101,6 +102,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   int pan_tau_ms = 0;       // slam_pan_tau_ms: the head's first-order lag, for the keyframes' pan
   bool imu = true;
   bool bus = true;
+  bool rec_publish = true;  // --no-rec-publish: the run's record is not published (rec/*, rec_publish.hpp)
   bool pose = true;         // publish the pose on the bus (needs the bus)
   bool map = true;          // run the sonar mapper and publish its tiles on the bus (needs the bus)
   bool floor = false;       // the camera's floor in the map as well (needs the map)
@@ -196,6 +198,7 @@ const char* const kUsage =
     "  --imu-poll-ms MS    the IMU poll period (default slam_imu_poll_ms, 4; never above the report interval)\n"
     "  --imu-keep          leave the IMU's reports on at the end\n"
     "  --no-bus            no State or commands from the bus (and so no pose published)\n"
+    "  --no-rec-publish    do not publish the record (rec/events, rec/frames, rec/table/*, rec/run); the files are as before\n"
     "  --no-pose           do not publish the pose\n"
     "  --no-map            do not run the sonar mapper (no map/tiles, and the pose's map_id stays empty)\n"
     "  --floor             the camera's floor in the map too (floor_layer.hpp): four frames a second, followed up the image, put in the map\n"
@@ -422,6 +425,8 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       no_imu = true;
     } else if (a == "--no-bus") {
       o->bus = false;
+    } else if (a == "--no-rec-publish") {
+      o->rec_publish = false;
     } else if (a == "--no-pose") {
       o->pose = false;
     } else if (a == "--no-map") {
@@ -1404,7 +1409,15 @@ int main(int argc, char** argv) {
 
   // The explore service is what a run is, so a per-run recording needs it (the bus and the map).
   const bool per_run = !runs_dir.empty() && parts.explore.enabled;
-  Slam<RunWriter, PiImuBus> slam(parts, recording || per_run ? &writer : nullptr, imu);
+  // The record is published (rec_publish.hpp) whenever the bus is on, recorded to files or not: the recorder thread then runs, and with
+  // no recording its writer only keeps the pre-roll.
+  const bool rec_on = o.bus && o.rec_publish;
+  rover::slam::rec::RecordPublisher rec_pub(static_cast<std::uint64_t>(wall_ns() / 1000));  // Header.stream: this process, its start in us (UTC)
+  if (rec_on) {
+    rover::slam::rec::set_tap(&rec_pub);
+    rec_pub.columns(rover::slam::rec::kOdom, rover::slam::kOdomCsvHeader, sizeof rover::slam::kOdomCsvHeader - 1);
+  }
+  Slam<RunWriter, PiImuBus> slam(parts, recording || per_run || rec_on ? &writer : nullptr, imu);
   {
     std::string kerr;
     if (slam.keeper() != nullptr) slam.keeper()->set_home_marker(home_map);  // a NEW map's manifest says whether its origin is the home marker (a saved map's own stays)
@@ -1493,6 +1506,59 @@ int main(int argc, char** argv) {
         return;
       }
       bus_ok.store(true);
+      // The run's record (rec_publish.hpp): a thread of its own takes the queue the producers fill, batches, encodes and puts, so
+      // that neither they nor this thread's pose and map wait on it. It ends after this loop, with a last pass that sends everything.
+      std::atomic<bool> rec_stop{false};
+      std::thread rec_thread;
+      if (rec_on) {
+        std::string re;
+        if (!bus.open_record(o.robot_id, &re)) {
+          std::fprintf(stderr, "roverslam: the record is not published: %s\n", re.c_str());
+        } else {
+          rec_thread = std::thread([&] {
+            name_thread("rs-recpub");
+            const std::int64_t t0 = boot_ns();
+            const auto put = [&](int topic, const unsigned char* d, std::size_t n) { return bus.put_rec(topic, d, n); };
+            bool rec_synced = robo::bus::clock_synced();
+            std::int64_t rec_synced_at = t0;
+            for (;;) {
+              const bool last = rec_stop.load();
+              const std::int64_t now = boot_ns();
+              if (now - rec_synced_at >= 1000000000) {
+                rec_synced = robo::bus::clock_synced();
+                rec_synced_at = now;
+              }
+              rec_pub.pump(put, now, static_cast<std::uint64_t>(wall_ns()), rec_synced, last);
+              if (last) break;
+              sleep_for_ns(10000000);
+            }
+            timespec cpu{};
+            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu);
+            const double secs = static_cast<double>(boot_ns() - t0) / 1e9;
+            const rover::slam::rec::Stats rs = rec_pub.stats();
+            std::uint64_t msgs = 0, bytes = 0;
+            for (int t = 0; t < rover::slam::rec::kTopics; ++t) {
+              msgs += rs.messages[t];
+              bytes += rs.bytes[t];
+            }
+            std::fprintf(stderr,
+                         "roverslam: record: %llu messages, %llu bytes in %.1f s (%.1f KB/s: events %.1f, frames %.2f, odom %.1f, explore-trace %.1f, other tables %.2f), "
+                         "%llu items dropped (queue full), %llu not put, %llu frames without a pan; rs-recpub cpu %.3f s (%.3f %%)\n",
+                         static_cast<unsigned long long>(msgs), static_cast<unsigned long long>(bytes), secs, secs > 0 ? static_cast<double>(bytes) / 1e3 / secs : 0.0,
+                         secs > 0 ? static_cast<double>(rs.bytes[rover::slam::rec::kTopicEvents]) / 1e3 / secs : 0.0,
+                         secs > 0 ? static_cast<double>(rs.bytes[rover::slam::rec::kTopicFrames]) / 1e3 / secs : 0.0,
+                         secs > 0 ? static_cast<double>(rs.bytes[rover::slam::rec::kTopicTable + rover::slam::rec::kOdom]) / 1e3 / secs : 0.0,
+                         secs > 0 ? static_cast<double>(rs.bytes[rover::slam::rec::kTopicTable + rover::slam::rec::kExploreTrace]) / 1e3 / secs : 0.0,
+                         secs > 0 ? static_cast<double>(bytes - rs.bytes[rover::slam::rec::kTopicEvents] - rs.bytes[rover::slam::rec::kTopicFrames] -
+                                                        rs.bytes[rover::slam::rec::kTopicTable + rover::slam::rec::kOdom] -
+                                                        rs.bytes[rover::slam::rec::kTopicTable + rover::slam::rec::kExploreTrace]) / 1e3 / secs
+                                  : 0.0,
+                         static_cast<unsigned long long>(rs.dropped), static_cast<unsigned long long>(rs.put_failures),
+                         static_cast<unsigned long long>(rs.frames_no_pan), static_cast<double>(cpu.tv_sec) + static_cast<double>(cpu.tv_nsec) / 1e9,
+                         secs > 0 ? 100.0 * (static_cast<double>(cpu.tv_sec) + static_cast<double>(cpu.tv_nsec) / 1e9) / secs : 0.0);
+          });
+        }
+      }
       // The map's id is on every pose from the start, so a console that has the pose has the map's name.
       PosePublisher pose(map_on ? o.map_id : std::string());
       std::unique_ptr<MapPublisher> map_pub;
@@ -1614,6 +1680,8 @@ int main(int argc, char** argv) {
         map_pub_stats = map_pub->stats();
         map_pub_ran = true;
       }
+      rec_stop.store(true);
+      if (rec_thread.joinable()) rec_thread.join();
       sleep_for_ns(100000000);  // what was put last is on its way out of the session before it closes
       bus.close();
     });
@@ -1636,9 +1704,17 @@ int main(int argc, char** argv) {
   bool tilt_was_tilted = false;
   const auto drain_results = [&] {
     rover::slam::FrameResult r;
+    char row[rover::slam::kOdomCsvRowMax];
     while (slam.pop_result(&r)) {
-      if (odom_file != nullptr) rover::slam::odom_csv_row(odom_file, r);
-      if (run_recorder) run_recorder->odom_row(r);  // (into a run's recording while it is on)
+      const std::size_t row_n = rover::slam::odom_csv_format(row, sizeof row, r);  // (formatted once: the files and the bus)
+      if (odom_file != nullptr) std::fwrite(row, 1, row_n, odom_file);
+      std::string run_id;
+      if (run_recorder) run_id = run_recorder->odom_text(r.t_ns, row, row_n);  // (into a run's recording while it is on)
+      if (rec_on) {  // rec/table/odom, always; and the pan the fusion used, for the frame's row in rec/frames
+        rec_pub.row(rover::slam::rec::kOdom, row, row_n, run_id);
+        if (r.cam.pan_known) rec_pub.pan(r.t_ns, r.cam.pan_used_rad);
+        else if (r.pan_valid) rec_pub.pan(r.t_ns, r.pan_deg * rover::slam::kPi / 180.0);
+      }
       // The tilt watch (tilt_watch.hpp): every trip is said here, whoever is driving (a person's drive is flagged and logged, never acted on; the explorer
       // says what it does about one in its own line).
       if (r.tilt.trips > tilt_trips_logged) {
@@ -1758,6 +1834,7 @@ int main(int argc, char** argv) {
   // thread, which makes one more pass after being told so, to put the last pose and the map's last batch. (The
   // bus's callbacks go on filling queues whose readers have ended: a full queue drops, nothing waits.)
   slam.stop();
+  drain_results();  // (the last rows, before the bus thread's last pass puts them)
   bus_stop.store(true);
   if (bus_thread.joinable()) bus_thread.join();
   drain_results();

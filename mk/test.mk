@@ -31,7 +31,7 @@ host: $(CORE_BUILD)/.host.ok ## the firmware core's host test, under ASan/UBSan
 # a robo-control Python client on the pose topic; real time, rendered on the CPU) and checks the pose message's
 # bytes against robo-control's generated classes (test_pose_wire.py), so on Linux it builds roverd, roverslam and
 # the encoder's test binary first. roverslam needs OpenCV (`make opencv`) for the live test, which says so and skips without.
-_sim_pose_deps = $(if $(ON_LINUX),$(ROVERD_BIN) $(ROVERSLAM_BIN) $(ROVERSLAM_BUILD)/.replay.stamp build/slam-info build/test/test_pose_encode build/test/test_camera_view build/test/test_map_publish build/test/test_explore_wire build/test/test_map_command_wire build/test/test_trail_wire build/test/test_station_publish)
+_sim_pose_deps = $(if $(ON_LINUX),$(ROVERD_BIN) $(ROVERSLAM_BIN) $(ROVERSLAM_BUILD)/.replay.stamp build/slam-info build/test/test_pose_encode build/test/test_camera_view build/test/test_map_publish build/test/test_explore_wire build/test/test_map_command_wire build/test/test_trail_wire build/test/test_station_publish build/test/test_rec_publish)
 sim-test: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(_sim_pose_deps) ## the simulated twin's tests, in parallel workers (ROVER_CORE_LIB=path picks another firmware library; the generated robo_v1_pb2 is for the twin's pose on the bus); includes roverslam's pose on the bus against the twin's truth
 	$(call run_pytest,PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)):$(abspath sim/tests) PYTHONDONTWRITEBYTECODE=1 ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)),-p slam_live_split sim/tests)
 
@@ -152,7 +152,7 @@ _pi_test_built: pi/rover pi/rovercam build/test/test_capture_stamps build/test/t
 # own ($TMPDIR, removed after it), its output in build/pi-test-logs/<run>/<name>.log; a line per test as it ends, then each failing
 # test's name and whole log. A command with arguments is quoted (one test). The audit of what they share (files, ports) is in
 # docs/gate-cost.md. Logs older than two days are removed.
-PI_TESTS := build/test/test_map_store_accept build/test/test_recorder 'sh pi/test_remove_build_tools.sh' \
+PI_TESTS := build/test/test_map_store_accept build/test/test_recorder build/test/test_rec_publish 'sh pi/test_remove_build_tools.sh' \
   build/test/test_surface_layer_accept build/test/test_explorer 'sh pi/test_board_clock.sh' 'sh pi/test_board_imu.sh' \
   'sh pi/test_deploy.sh' build/test/test_off_limits_accept build/test/test_explorer_camera build/test/test_map_dir \
   build/test/test_pan_mount_fit_accept build/test/test_planner_accept 'sh pi/test_rovercam.sh' build/test/test_surface_layer \

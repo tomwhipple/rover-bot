@@ -65,8 +65,11 @@ constexpr std::size_t kStreamPayload = 8;
 
 // A camera frame as received, for the recorder.
 struct JpegSlot {
-  std::int64_t sensor_boot_ns;
+  std::int64_t sensor_boot_ns;  // the sensor time, or the arrival time when the stream gave none (no_sensor_time)
   std::int64_t arrival_ns;
+  std::uint64_t seq;            // the camera server's X-Frame-Seq (0: the stream gave none), in its X-Stream-Id camera_stream
+  std::uint64_t camera_stream;
+  bool no_sensor_time;
   std::uint32_t size;
   unsigned char data[kMaxJpeg];
 };

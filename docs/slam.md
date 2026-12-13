@@ -670,6 +670,23 @@ Additive messages in robo-control's schema, none of them specific to this rover:
   fetch the JPEG (HTTP, like the cameras; images do not travel on the bus). *Built (2026-12-06):* five a station, the
   JPEG served by `roverslam` itself on port 8081 (`GET /keyframes/<id>.jpg`, nothing else).
 - `robot/<id>/map/objects`: labelled objects with positions, from the labeller.
+- `robot/<id>/rec/events`, `rec/frames`, `rec/table/<name>`, `rec/run`: the run's record, so that the lab's session holds what the
+  recording directory holds (robo-control `docs/recording.md`, "A run's record from the robot", and `docs/interfaces.md` §15; #163).
+  *Built (2026-12-13, twin only):* `pi/slam/rec_publish.hpp`, published whenever the bus is on, in a run or not (`--no-rec-publish`
+  turns it off; the files are written as before either way). `rec/events`: the `events.bin` records exactly as written, in the
+  recorder's order, a batch every 100 ms or 16 KiB. `rec/frames`: a row for each frame the recorder took, with the camera's
+  `X-Frame-Seq` and `X-Stream-Id` (0 when the stream gives none), the exposure and arrival times, size, CRC-32 and the pan the fusion used
+  (`FrameResult`'s, joined by the frame's time; `flags` bit 1 when it had none within 1 s), every second. `rec/table/odom` (every frame, in a
+  run or not), `explore-trace`, `explore-decisions`, `home`, `home-fixes` and `corrections` (in a run): the CSV lines as the files hold them,
+  the header line as `columns`, each row tagged with its run's id (the run directory's name), every second or 16 KiB; the run's files go
+  through a `fopencookie` stream that writes the file and hands each line over. `rec/run`: `RUN_START` (run.txt's opening lines, the
+  recording's meta lines) and `RUN_END` (all of run.txt, the closing meta lines), each closing the open batches first. `Header.stream` is
+  roverslam's start (us, UTC) and `seq` counts from 1 on each topic. The producers (the recorder thread, the main thread, the explorer,
+  the home marker, the corrector) only copy an item into a queue allocated once (1 MiB, a lock for one copy); a full queue drops and
+  counts. The thread `rs-recpub` batches, encodes (by hand, byte-identical to the library's: `sim/tests/test_rec_wire.py`) and puts.
+  Measured on the twin (`sim/tests/test_rec_bus.py`, 12 s, no IMU): 8.0 KB/s (events 4.0, odom 3.6, frames 0.45), `rs-recpub` 0.13 % of
+  one of mira's cores. The rover adds the IMU (324 reports a second, about 12 KB/s with their record headers) and the trace in a run
+  (about 2 KB/s): about 22 KB/s, against the design's 24. The ring, `rec/status` and `rec/replay` are #163's next step.
 
 ## Labels
 

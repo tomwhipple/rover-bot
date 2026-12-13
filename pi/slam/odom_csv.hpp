@@ -34,24 +34,36 @@
 namespace rover {
 namespace slam {
 
-inline void odom_csv_header(std::FILE* f) {
-  std::fputs(
+// The header line, with its line end (published as rec/table/odom's columns, rec_publish.hpp).
+constexpr const char kOdomCsvHeader[] =
       "t_ns,index,dt_ms,x_mm,y_mm,heading_deg,sd_x_mm,sd_y_mm,sd_heading_deg,cov_xy_mm2,v_mps,w_dps,sd_v_mps,sd_w_dps,"
       "gain_l,gain_r,deadband_v,sd_gain_l,sd_gain_r,bias_dps,model_v_mps,pred_v_mps,meas_v_mps,slip_ratio,stuck_s,"
-      "flags,events,used,gated,driven,imu_rms,imu_quiet_s,imu_stuck,gap_src\n",
-      f);
-}
+      "flags,events,used,gated,driven,imu_rms,imu_quiet_s,imu_stuck,gap_src\n";
 
-inline void odom_csv_row(std::FILE* f, const FrameResult& r) {
+inline void odom_csv_header(std::FILE* f) { std::fputs(kOdomCsvHeader, f); }
+
+// A row is at most this long (34 numbers; the widest are a few dozen characters).
+constexpr std::size_t kOdomCsvRowMax = 1024;
+
+// The row, with its line end, into buf (cap kOdomCsvRowMax); returns its length (cut to cap - 1 when it would not fit, never in practice).
+inline std::size_t odom_csv_format(char* buf, std::size_t cap, const FrameResult& r) {
   const OdomOut& o = r.odom;
   const double d = 180.0 / kPi;
   const double dt_ms = r.prev_t_ns != 0 ? static_cast<double>(r.t_ns - r.prev_t_ns) / 1e6 : 0.0;
-  std::fprintf(f, "%lld,%llu,%.3f,%.3f,%.3f,%.4f,%.3f,%.3f,%.4f,%.3f,%.5f,%.4f,%.5f,%.4f,%.5f,%.5f,%.4f,%.5f,%.5f,%.5f,%.4f,%.4f,%.4f,%.3f,%.3f,%u,%u,%u,%u,%d,%.5f,%.2f,%d,%d\n",
+  const int n = std::snprintf(buf, cap, "%lld,%llu,%.3f,%.3f,%.3f,%.4f,%.3f,%.3f,%.4f,%.3f,%.5f,%.4f,%.5f,%.4f,%.5f,%.5f,%.4f,%.5f,%.5f,%.5f,%.4f,%.4f,%.4f,%.3f,%.3f,%u,%u,%u,%u,%d,%.5f,%.2f,%d,%d\n",
                static_cast<long long>(r.t_ns), static_cast<unsigned long long>(r.index), dt_ms, o.x * 1000.0, o.y * 1000.0,
                o.heading * d, std::sqrt(o.pose_cov[0]) * 1000.0, std::sqrt(o.pose_cov[4]) * 1000.0,
                std::sqrt(o.pose_cov[8]) * d, o.pose_cov[1] * 1e6, o.v, o.w * d, o.sigma_v, o.sigma_w * d, o.gain_l, o.gain_r,
                o.deadband, o.sigma_gain_l, o.sigma_gain_r, o.gyro_bias * d, o.model_v, o.pred_v, o.meas_v, o.slip_ratio,
                o.stuck_s, o.flags, o.events, o.used, o.gated, o.driven ? 1 : 0, o.imu_rms, o.imu_quiet_s, o.imu_stuck ? 1 : 0, o.gap_source);
+  if (n < 0) return 0;
+  return static_cast<std::size_t>(n) < cap ? static_cast<std::size_t>(n) : cap - 1;
+}
+
+inline void odom_csv_row(std::FILE* f, const FrameResult& r) {
+  char buf[kOdomCsvRowMax];
+  const std::size_t n = odom_csv_format(buf, sizeof buf, r);
+  std::fwrite(buf, 1, n, f);
 }
 
 }  // namespace slam

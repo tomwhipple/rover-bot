@@ -36,6 +36,7 @@
 #include "home_marker.hpp"
 #include "map_service.hpp"
 #include "run_observer.hpp"
+#include "rec_publish.hpp"
 #include "slam_config.hpp"
 
 namespace rover {
@@ -228,10 +229,10 @@ class HomeService : public MapObserver, public HomePicture, public RunExtras {
     close_files();
     run_start_ = totals();
     if (dir.empty()) return;
-    finds_f_ = std::fopen((dir + "/home.csv").c_str(), "w");
+    finds_f_ = rec::tee_open(dir + "/home.csv", rec::kHome, rec::run_id_of(dir));  // (also published: rec_publish.hpp)
     if (finds_f_ != nullptr)
       std::fputs("t_ns,fwd_m,left_m,range_m,sigma_m,point_deg,pose_x_m,pose_y_m,pose_h_deg,tri_x_m,tri_y_m,implied_err_m,speed_mps,turn_dps,sharp,fix_id,applied,note\n", finds_f_);
-    fixes_f_ = std::fopen((dir + "/home-fixes.csv").c_str(), "w");
+    fixes_f_ = rec::tee_open(dir + "/home-fixes.csv", rec::kHomeFixes, rec::run_id_of(dir));
     if (fixes_f_ != nullptr)
       std::fputs("fix_id,t_ns,t_applied_ns,err_m,gate_m,dx_m,dy_m,turn_deg,sigma_m,sigma_turn_deg,sd_pos_m,d_since_m,n_finds,n_point,heading,applied\n", fixes_f_);
   }

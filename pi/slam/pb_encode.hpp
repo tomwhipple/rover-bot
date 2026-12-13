@@ -81,6 +81,25 @@ class Writer {
     varint(body);
     for (std::size_t i = 0; i < n; ++i) varint(v[i]);
   }
+  // A packed repeated uint64 or int64 (an int64 as its two's complement, as the library writes it). Every value is written.
+  void packed_varint64(std::uint32_t field, const std::uint64_t* v, std::size_t n) {
+    if (n == 0) return;
+    std::size_t body = 0;
+    for (std::size_t i = 0; i < n; ++i) body += varint_size(v[i]);
+    tag(field, 2);
+    varint(body);
+    for (std::size_t i = 0; i < n; ++i) varint(v[i]);
+  }
+  // A packed repeated fixed32.
+  void packed_fixed32(std::uint32_t field, const std::uint32_t* v, std::size_t n) {
+    if (n == 0) return;
+    tag(field, 2);
+    varint(n * 4);
+    for (std::size_t i = 0; i < n; ++i)
+      for (int k = 0; k < 4; ++k) put(static_cast<unsigned char>(v[i] >> (8 * k)));
+  }
+  // An int64 field (a negative value as ten bytes, as the library writes it).
+  void int64_field(std::uint32_t field, std::int64_t v) { varint_field(field, static_cast<std::uint64_t>(v)); }
   static std::uint32_t zigzag(std::int32_t v) { return (static_cast<std::uint32_t>(v) << 1) ^ (v < 0 ? 0xFFFFFFFFu : 0u); }
   // A bytes field: its length and the bytes (nothing when n = 0, the proto3 default).
   void bytes_field(std::uint32_t field, const unsigned char* data, std::size_t n) {

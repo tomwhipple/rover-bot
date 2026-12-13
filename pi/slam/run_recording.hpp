@@ -44,6 +44,7 @@
 #include "boot_clock.hpp"
 #include "frame_result.hpp"
 #include "odom_csv.hpp"
+#include "rec_publish.hpp"
 #include "run_observer.hpp"
 #include "../vision/recording.hpp"
 
@@ -579,6 +580,7 @@ struct RunRecorderConfig {
   std::string map_id, map_dir;                      // the map the runs belong to (map_dir: where it is kept; "" none)
   RunMeta base_meta;                                // the recording's meta lines that do not change from run to run
   std::int64_t tail_ns = 4000000000;                // the recording ends this long after the run does
+  std::int64_t pre_ns = 4000000000;                 // and begins this long before it (RunWriter's pre-roll)
 };
 
 class RunRecorder : public RunObserver {
@@ -634,6 +636,23 @@ class RunRecorder : public RunObserver {
     run_dirs::write_run_file(dir, lines_);
     RunMeta meta = cfg_.base_meta;
     for (const auto& kv : lines_) meta.emplace_back("run_" + kv.first, kv.second);
+    if (rec::RecordPublisher* pub = rec::tap()) {  // rec/run RUN_START: run.txt's lines and the recording's meta lines (rec_publish.hpp)
+      rec::RunInfo ri;
+      ri.phase = 1;
+      ri.run_id = rec::run_id_of(dir);
+      ri.kind = b.hand ? "hand" : "explore";
+      ri.map_id = cfg_.map_id;
+      ri.request_id = b.request_id;
+      ri.start_boot_ns = b.boot_ns;
+      ri.start_utc_ns = static_cast<std::uint64_t>(wall_ns() - (boot_ns() - b.boot_ns));
+      ri.pre_ns = cfg_.pre_ns;
+      ri.tail_ns = cfg_.tail_ns;
+      ri.run = lines_;
+      ri.meta = meta;
+      ri.meta.emplace_back("preroll_window_ms", std::to_string(cfg_.pre_ns / 1000000));
+      run_info_ = ri;
+      pub->run(ri);
+    }
     w_.begin_run(dir, std::move(meta));
     {
       std::lock_guard<std::mutex> g(mu_);
@@ -738,6 +757,16 @@ class RunRecorder : public RunObserver {
     run_dirs::write_run_file(run_dir_, lines_);
     RunMeta meta;
     for (const auto& kv : closing) meta.emplace_back("run_" + kv.first, kv.second);
+    if (rec::RecordPublisher* pub = rec::tap()) {  // rec/run RUN_END: all of run.txt, and the closing meta lines
+      rec::RunInfo ri = run_info_;
+      ri.phase = 2;
+      ri.end_boot_ns = e.boot_ns;
+      ri.end_reason = e.end;
+      ri.end_text = e.text;
+      ri.run = lines_;
+      ri.meta = meta;
+      pub->run(ri);
+    }
     w_.end_run(std::move(meta), cfg_.tail_ns);
     {
       std::lock_guard<std::mutex> g(mu_);
@@ -748,6 +777,12 @@ class RunRecorder : public RunObserver {
 
   // The filter's row for a frame (the main thread): into the run's odom.csv while its recording is on.
   void odom_row(const FrameResult& r) {
+    char buf[kOdomCsvRowMax];
+    const std::size_t n = odom_csv_format(buf, sizeof buf, r);
+    odom_text(r.t_ns, buf, n);
+  }
+  // The same with the row formatted (odom_csv_format): returns the run's id when the row went into a run's odom.csv, else "".
+  std::string odom_text(std::int64_t t_ns, const char* text, std::size_t n) {
     std::string dir;
     std::int64_t end_ns;
     std::uint64_t gen;
@@ -757,21 +792,24 @@ class RunRecorder : public RunObserver {
       end_ns = odom_end_ns_;
       gen = odom_gen_;
     }
-    if (gen != file_gen_ || (end_ns != 0 && r.t_ns > end_ns)) {
+    if (gen != file_gen_ || (end_ns != 0 && t_ns > end_ns)) {
       if (odom_ != nullptr) {
         std::fclose(odom_);
         odom_ = nullptr;
       }
-      if (gen == file_gen_ || dir.empty()) return;  // (the run's tail is over: nothing more of it)
+      if (gen == file_gen_ || dir.empty()) return "";  // (the run's tail is over: nothing more of it)
       file_gen_ = gen;
+      odom_run_ = rec::run_id_of(dir);
       odom_ = std::fopen((dir + "/odom.csv").c_str(), "w");
       if (odom_ == nullptr) {
         std::fprintf(stderr, "roverslam: cannot write %s/odom.csv: %s\n", dir.c_str(), std::strerror(errno));
-        return;
+        return "";
       }
       odom_csv_header(odom_);
     }
-    if (odom_ != nullptr) odom_csv_row(odom_, r);
+    if (odom_ == nullptr) return "";
+    std::fwrite(text, 1, n, odom_);
+    return odom_run_;
   }
 
   void finish() {
@@ -793,6 +831,8 @@ class RunRecorder : public RunObserver {
   std::int64_t odom_end_ns_ = 0;
   std::uint64_t odom_gen_ = 0, file_gen_ = 0;
   std::FILE* odom_ = nullptr;
+  std::string odom_run_;
+  rec::RunInfo run_info_;  // the run's RUN_START, the base of its RUN_END
 };
 
 }  // namespace slam
