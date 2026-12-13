@@ -42,7 +42,8 @@ CXXFLAGS  ?= -std=c++17 -O2 -Wall
 # so a newer compiler on the Pi cannot break a deploy over a new warning.
 PI_WARN   ?= -Wextra -Werror
 # The Pi's programs (pi/: rover, rovercam, the IMU, roverslam) are Linux-only: built and tested on Linux.
-# Elsewhere (the Mac) pi, pi-test and roverslam-test say SKIPPED instead.
+# Elsewhere (the Mac) pi, pi-test, roverslam-test and slam-cv-test say SKIPPED instead, robo-control leaves out
+# roverslam and tidy leaves out pi/ but roverd (rover-bot#203).
 ON_LINUX  := $(filter Linux,$(shell uname -s))
 
 # Firmware: aLaMode = Arduino Uno. Arduino ships avr-gcc for Linux (x86_64, arm64) but only for

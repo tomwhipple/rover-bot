@@ -127,7 +127,8 @@ renamed into place when rebuilt, and a test's scratch files are its own (README,
 ## Gate
 
 The Pi's programs (`pi/`) are Linux-only: they are built and tested on Linux, and on the Mac `make pi`,
-`pi-test` and `roverslam-test` say SKIPPED. The rest runs on both.
+`pi-test`, `roverslam-test` and `slam-cv-test` say SKIPPED, `make robo-control` (so `generated`) leaves out
+roverslam and `tidy` checks only the firmware core and roverd, each saying so. The rest runs on both.
 
 `make prepush` (`tools/prepush.sh`) first checks the common rules above (`make common-rules`) and the tracked pictures
 (`make image-guard`), then

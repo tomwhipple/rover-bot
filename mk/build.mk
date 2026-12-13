@@ -5,7 +5,15 @@
 generated: robo-control pi _roverd_units ## everything the tests build from: the firmware core library, roverd, pi/rover and pi/rovercam
 
 # The contract with the robo-control repo (its docs/interfaces.md section 3): what its console needs.
-robo-control: rover-core-lib roverd roverslam ## what the robo-control console needs: the twin's firmware library, roverd and roverslam (the simulated rover's mapper: robo/robot.json launch.sim)
+# roverslam is one of the Pi's programs, Linux-only like them: elsewhere (the Mac) it is left out and says SKIPPED,
+# so `generated`, the gate's first step, builds there (rover-bot#203). A simulated rover started there
+# (launch.sim) then has no mapper to start.
+ifeq ($(ON_LINUX),)
+robo-control: rover-core-lib roverd
+	@echo "roverslam: SKIPPED: the Pi's programs are Linux-only; roverslam is built on Linux (launch.sim's mapper needs it)"
+else
+robo-control: rover-core-lib roverd roverslam ## what the robo-control console needs: the twin's firmware library, roverd and roverslam (the simulated rover's mapper: robo/robot.json launch.sim; Linux only, SKIPPED elsewhere)
+endif
 
 ifeq ($(ON_LINUX),)
 pi:

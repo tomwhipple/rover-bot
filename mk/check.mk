@@ -77,10 +77,16 @@ $(eval $(call tidy_unit,pi/slam/main.cpp,$$(_slam_db),))
 $(foreach f,$(if $(_slam_cv),$(TIDY_SLAM_CV)),$(eval $(call tidy_unit,$(f),$$(_slam_db),)))
 $(foreach f,$(CPP_TIDY_ROVERD),$(eval $(call tidy_unit,$(f),$$(_roverd_db),)))
 
-.PHONY: _tidy_all
-_tidy_all: $(_tidy_units)
+# Off Linux (the Mac) the Pi's programs are not built (pi, pi-test, roverslam-test, slam-cv-test say SKIPPED) and
+# clang-tidy cannot read them against that system's headers (linux/, CLOCK_BOOTTIME, accept4), nor roverslam's
+# without its build: there tidy checks the firmware core and roverd, and says what it left out (rover-bot#203).
+_tidy_here := $(if $(ON_LINUX),$(_tidy_units),$(filter _tidy/firmware/% _tidy/pi/roverd/%,$(_tidy_units)))
 
-tidy: _roverd_units $(ROVERSLAM_BIN) ## clang-tidy (.clang-tidy) over the firmware core, pi/, roverd and roverslam, GATE_JOBS files at a time (not pi/slam/tj_decoder.cpp: the lab server has no turbojpeg.h; the cross-build compiles it with -Wall -Wextra -Wshadow -Wconversion -Werror)
+.PHONY: _tidy_all
+_tidy_all: $(_tidy_here)
+
+tidy: _roverd_units $(if $(ON_LINUX),$(ROVERSLAM_BIN)) ## clang-tidy (.clang-tidy) over the firmware core, pi/, roverd and roverslam, GATE_JOBS files at a time (not pi/slam/tj_decoder.cpp: the lab server has no turbojpeg.h; the cross-build compiles it with -Wall -Wextra -Wshadow -Wconversion -Werror)
+	$(if $(ON_LINUX),,@echo "tidy: pi/ but roverd SKIPPED: the Pi's programs are Linux-only; they are checked on Linux")
 	+@$(MAKE) --no-print-directory -k -j$(GATE_JOBS) -Otarget _tidy_all
 
 # hw_check imports the console side (robo.bus, robo.controller) from the robo-control checkout: MYPYPATH.
