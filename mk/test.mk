@@ -146,7 +146,7 @@ else
 # What pi-test runs, built first, GATE_JOBS compiles at a time (a sub-make: each is a separate translation unit under ASan/UBSan, and a
 # change to a header they share rebuilds nearly all of them: that was the spread in pi-test's time).
 .PHONY: _pi_test_built
-_pi_test_built: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x build/test/test_vl53l8cx pi/tof/tof_dump $(SLAM_TESTS)
+_pi_test_built: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_frame_ring build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x build/test/test_vl53l8cx pi/tof/tof_dump $(SLAM_TESTS)
 
 # The tests pi-test runs, GATE_JOBS at a time (tools/run_tests.sh, rover-bot#183), the longest first: each in a scratch directory of its
 # own ($TMPDIR, removed after it), its output in build/pi-test-logs/<run>/<name>.log; a line per test as it ends, then each failing
@@ -161,7 +161,7 @@ PI_TESTS := build/test/test_map_store_accept build/test/test_recorder 'sh pi/tes
   build/test/test_odometry build/test/test_pose_graph 'sh tools/test_pull_maps.sh' build/test/test_run_recording \
   build/test/test_view_gain build/test/test_attitude build/test/test_bno08x 'sh pi/test_board_journal.sh' \
   'sh pi/test_board_reset.sh' 'sh pi/test_board_tof.sh' build/test/test_breakaway 'sh pi/test_build_opencv.sh' \
-  build/test/test_camera_view build/test/test_capture_stamps build/test/test_corrector_anchor build/test/test_corrector \
+  build/test/test_camera_view build/test/test_capture_stamps build/test/test_frame_ring build/test/test_corrector_anchor build/test/test_corrector \
   'sh tools/test_cppcheck_script.sh' build/test/test_explore_service build/test/test_explore_wire build/test/test_frontier \
   'python3 -I tools/test_gate_plan.py' build/test/test_geometry build/test/test_grid build/test/test_imu_witness \
   build/test/test_inputs build/test/test_keyframe build/test/test_landmark_eval build/test/test_live_shadow \
@@ -173,7 +173,7 @@ PI_TESTS := build/test/test_map_store_accept build/test/test_recorder 'sh pi/tes
   build/test/test_station build/test/test_tilt_watch build/test/test_tof build/test/test_trail build/test/test_trail_wire \
   'sh pi/tof/test_vendor.sh' build/test/test_view_keyframe build/test/test_vl53l8cx
 
-pi-test: ##pi/rover's argument and config handling and pi/rovercam's (its capture times from a stand-in camera), the vision, IMU and roverslam pieces (queues, frame source, recorder, frontiers), without hardware
+pi-test: ##pi/rover's argument and config handling and pi/rovercam's (its capture times and its ring of frames, from a stand-in camera), the vision, IMU and roverslam pieces (queues, frame source, recorder, frontiers), without hardware
 	+@$(MAKE) --no-print-directory -j$(GATE_JOBS) -Otarget _pi_test_built
 	@mkdir -p build/pi-test-logs && find build/pi-test-logs -mindepth 1 -maxdepth 1 -type d -mtime +2 -exec rm -rf {} + ; \
 	  sh tools/run_tests.sh $(GATE_JOBS) build/pi-test-logs/$$(date +%Y%m%d-%H%M%S)-$$$$ $(PI_TESTS)

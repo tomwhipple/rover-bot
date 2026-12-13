@@ -62,6 +62,29 @@ twin's tests, but has not run on the board: a bench check with a meter, and the 
   needs no wall clock, so it is sent even when `X-Timestamp-Ns` is not. A frame with no metadata
   record, or `stream_capture_times = 0`, has neither. robo-control's session recorder records the
   stream with these times (its `docs/recording.md`, Video).
+  Each frame also carries `X-Frame-Seq`, its number from 1 for as long as `rovercam` runs (a restart of
+  the camera keeps counting), and `X-Stream-Id`, `rovercam`'s start in microseconds UTC, so a restarted
+  `rovercam` is a new stream (robo-control's `docs/interfaces.md` §6, "Frame numbers and catching up",
+  #163). `rovercam` keeps the last 180 s of frames in a ring (`pi/frame_ring.hpp`: 2700 frames at
+  15 fps, about 54 MB at the average frame, never over 96 MiB; `stream_ring_s` and `stream_ring_mib` in
+  `/etc/rover.conf`). Its slot table is allocated when `rovercam` starts, the oldest frames go first,
+  and the frames' bytes are shared by every reader sending them, never copied per reader. A stream is
+  read two ways:
+  - `GET /mast.mjpg` (the console): the newest frame each time; a reader slower than the camera skips
+    frames.
+  - `GET /mast.mjpg?from=<seq>&stream=<id>` (the lab's recorder after a gap): every frame from `<seq>`
+    on, in order, out of the ring and then live, with no gap or repeat where the ring hands over to live
+    frames. The response's head has `X-Stream-Id`, `X-Ring-Oldest` (the oldest frame held when it began),
+    `X-First-Seq` (the first frame it sends) and `X-From-Status`, which says where it started:
+    `asked` (at `<seq>`: in the ring, or the next frame); `older-than-ring` (`<seq>` has left the ring,
+    so at the oldest frame held: `<seq>` to `X-First-Seq` - 1 is a hole); `other-stream` (`<id>` is not
+    this stream, as after a restart, so at this stream's oldest frame); `future` (`<seq>` is past the
+    next frame, so at the next frame). `stream=` left out means this stream; a `from` or `stream` that
+    is not a decimal number gets 400. A reader that falls more than the ring behind (a Wi-Fi stall)
+    jumps to the oldest frame held, and the jump in `X-Frame-Seq` is its hole; one that takes nothing
+    for 10 s is closed and reconnects with `from` = its last frame + 1. No reader blocks the camera or
+    another reader: each is sent from its own thread, which holds the ring's lock only to take a
+    pointer.
 - `/etc/rover.conf` on the Pi holds the camera settings for both (rotation, sizes, frame rate, port)
   and `roverd`'s `drive_trim`; `pi/rover.conf` is the copy `make deploy` installs when the Pi has none,
   so an existing Pi's file lacks any key added since, and a missing key keeps its default. `make deploy`

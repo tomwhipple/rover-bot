@@ -29,7 +29,7 @@ endif
 pi/rover: pi/rover.cpp pi/rover_conf.hpp
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-pi/rovercam: pi/rovercam.cpp pi/capture_stamps.hpp pi/rover_conf.hpp
+pi/rovercam: pi/rovercam.cpp pi/capture_stamps.hpp pi/frame_ring.hpp pi/rover_conf.hpp
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -pthread -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
 pi/imu/imu_dump: pi/imu/imu_dump.cpp pi/imu/bno08x.hpp
@@ -51,4 +51,10 @@ pi/tof/tof_dump: pi/tof/tof_dump.cpp pi/tof/vl53l8cx_port.cpp build/tof/uld.o $(
 build/test/test_capture_stamps: pi/test_capture_stamps.cpp pi/capture_stamps.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -o $@.tmp$$$$ $< && \
+	  mv -f $@.tmp$$$$ $@
+
+# rovercam's ring of frames (pi/frame_ring.hpp) on its own, with the same flags and threads (pi-test runs it).
+build/test/test_frame_ring: pi/test_frame_ring.cpp pi/frame_ring.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -pthread -o $@.tmp$$$$ $< && \
 	  mv -f $@.tmp$$$$ $@

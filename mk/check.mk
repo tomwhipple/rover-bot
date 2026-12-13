@@ -13,7 +13,7 @@ CPPCHECK_SKIP := -i pi/tof/vendor -i pi/tof/uld.c
 # by the issue) sizes its arrays with kMaxSide * kMaxSide, an int product widened to size_t, which that check flags.
 TOF_TIDY_CHECKS := -*,bugprone-*,-bugprone-easily-swappable-parameters,-bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions,clang-analyzer-*,-bugprone-implicit-widening-of-multiplication-result
 CPP_TIDY_PLAIN:= firmware/rover/rover_core.cpp firmware/host/test_rover_core.cpp pi/rover.cpp pi/rovercam.cpp \
-                 pi/test_capture_stamps.cpp
+                 pi/test_capture_stamps.cpp pi/test_frame_ring.cpp
 CPP_TIDY_ROVERD := pi/roverd/src/clock_map.cpp pi/roverd/src/main.cpp pi/roverd/src/protocol.cpp \
                    pi/roverd/src/roverd.cpp pi/roverd/src/serial_port.cpp pi/roverd/tests/test_units.cpp
 PY_CHECKED    := sim pi/roverd/tests tools/hw_check.py tools/drive_check.py tools/check_common.py tools/board_truth.py tools/match_real_truth.py tools/run_report.py $(wildcard firmware/pan_cal/*.py)
@@ -53,7 +53,7 @@ cppcheck: ## whole-program cppcheck over firmware/ and pi/, in parallel, its bui
 # -k: every file is checked, and every finding printed, even after one fails; -Otarget: one file's output stays together.
 TIDY_FW       := firmware/rover/rover_core.cpp firmware/host/test_rover_core.cpp
 TIDY_PI       := pi/rover.cpp pi/test_capture_stamps.cpp pi/imu/imu_dump.cpp pi/imu/test_bno08x.cpp
-TIDY_PI_PTHR  := pi/rovercam.cpp
+TIDY_PI_PTHR  := pi/rovercam.cpp pi/test_frame_ring.cpp
 TIDY_TOF      := pi/tof/tof_dump.cpp pi/tof/vl53l8cx_port.cpp pi/tof/test_vl53l8cx.cpp
 TIDY_SLAM     := pi/slam/slam_info.cpp pi/slam/test_spsc_ring.cpp pi/slam/test_frame_source.cpp pi/slam/test_recorder.cpp pi/slam/test_geometry.cpp pi/slam/test_inputs.cpp pi/slam/test_odometry.cpp pi/slam/test_imu_witness.cpp pi/slam/test_pose_encode.cpp pi/slam/test_single_owner.cpp pi/slam/test_station.cpp pi/slam/test_keyframe.cpp pi/slam/test_view_keyframe.cpp pi/slam/test_map_dir.cpp pi/slam/test_station_publish.cpp pi/slam/test_keyframe_http.cpp
 TIDY_SLAM_CV  := pi/slam/slam_replay.cpp pi/slam/slam_cut.cpp pi/slam/tracker_factory.cpp pi/slam/orb_describer.cpp pi/slam/test_front_end.cpp pi/slam/test_replay.cpp

@@ -44,7 +44,7 @@ On the rover (all of it listens on the local network, none connects out):
 
 | Program | Connection | Picture on it? |
 |---|---|---|
-| `rovercam` (`pi/rovercam.cpp`) | listens on every interface (IPv6 dual stack), `stream_port` 8080 (`pi/rover.conf`): `GET /snap.jpg`, and a multipart MJPEG stream for any other path. No authentication. | Yes: the live camera |
+| `rovercam` (`pi/rovercam.cpp`) | listens on every interface (IPv6 dual stack), `stream_port` 8080 (`pi/rover.conf`): `GET /snap.jpg`, and a multipart MJPEG stream for any other path; with `?from=<seq>`, the frames of the last 180 s too, from a ring in its memory (never written to disk; README, rovercam). No authentication. | Yes: the live camera, and the last 180 s of it |
 | `roverslam` keyframe server (`pi/slam/keyframe_http.hpp`) | listens on every interface (`INADDR_ANY`), `slam_http_port` 8081: the keyframes' JPEGs from the map directory | Yes: keyframes |
 | `roverslam` frame source (`pi/slam/frame_source.hpp`) | connects to `slam_stream_url`, default `http://127.0.0.1:8080/mast.mjpg` (rovercam, on the same machine) | Yes, on the loopback |
 | `pi/rover.cpp` (`rover snap`) | connects to `127.0.0.1` | Yes, on the loopback |
