@@ -10,9 +10,14 @@
 //
 // It also publishes: put_pose() puts the already-encoded PoseEstimate (pose_encode.hpp) on the robot's
 // pose topic, best effort, called only from the bus thread (main.cpp) with bytes encoded into its own buffer.
+// With a ring (set_ring, rec_ring.hpp) every message on pose, map/* and rec/* is numbered (Header.stream, seq) and
+// kept there before it is put, and rec/status and the rec/replay queryable are declared with the record's publishers.
 #ifndef ROVER_SLAM_BUS_SOURCE_HPP
 #define ROVER_SLAM_BUS_SOURCE_HPP
 
+#include <time.h>
+
+#include <algorithm>
 #include <cstdlib>
 #include <deque>
 #include <exception>
@@ -28,6 +33,7 @@
 #include "boot_clock.hpp"
 #include "messages.hpp"
 #include "rec_publish.hpp"
+#include "rec_ring.hpp"
 #include "slam_app.hpp"
 
 namespace rover {
@@ -114,6 +120,15 @@ class ZenohBus {
             },
             zenoh::closures::none));
       }
+      // The ring's topics (rec_ring.hpp): every one this process publishes on that a subscriber may ask for again.
+      if (pose_pub_) pose_rt_ = ring_topic(robo::bus::TOPIC_POSE);
+      if (map_pub_) map_rt_ = ring_topic(robo::bus::TOPIC_MAP_TILES);
+      if (camera_view_pub_) camera_view_rt_ = ring_topic(robo::bus::TOPIC_MAP_CAMERA_VIEW);
+      if (trail_pub_) trail_rt_ = ring_topic(robo::bus::TOPIC_MAP_TRAIL);
+      if (status_pub_) status_rt_ = ring_topic("map/status");
+      if (candidates_pub_) candidates_rt_ = ring_topic(robo::bus::TOPIC_MAP_CANDIDATES);
+      if (stations_pub_) stations_rt_ = ring_topic(robo::bus::TOPIC_MAP_STATIONS);
+      if (keyframe_pub_) keyframe_rt_ = ring_topic(robo::bus::TOPIC_MAP_KEYFRAME);
       return true;
     } catch (const std::exception& e) {
       *err = e.what();
@@ -122,15 +137,13 @@ class ZenohBus {
     }
   }
 
+  // The ring that numbers and keeps what this bus publishes on the ringed topics (pose, map/*, rec/*); set before open(), it
+  // outlives the session. Without one nothing is numbered here (the rec/ topics are numbered by their publisher all the same).
+  void set_ring(rec::Ring* ring) { ring_ = ring; }
+
   // One PoseEstimate (already serialised) on robot/<id>/pose. Call from one thread (the bus thread):
   // zenoh copies the bytes once. False when there is no publisher or zenoh refused it.
-  bool put_pose(const unsigned char* data, std::size_t len) {
-    if (!pose_pub_) return false;
-    zenoh::ZResult err = 0;
-    pose_pub_->put(zenoh::Bytes(std::string_view(reinterpret_cast<const char*>(data), len)),
-                   zenoh::Publisher::PutOptions::create_default(), &err);
-    return err == 0;
-  }
+  bool put_pose(const unsigned char* data, std::size_t len) { return put_on(pose_pub_, pose_rt_, data, len); }
 
   // One control message of the explorer (already serialised): which = 1 control/request, 3 intent, 4 home (the
   // ExploreOutKind numbers; 2 is a release, also a control/request). From the bus thread only.
@@ -144,25 +157,19 @@ class ZenohBus {
   }
 
   // One MapStatus (already serialised) on robot/<id>/map/status. From the bus thread only.
-  bool put_status(const unsigned char* data, std::size_t len) { return put_on(status_pub_, data, len); }
+  bool put_status(const unsigned char* data, std::size_t len) { return put_on(status_pub_, status_rt_, data, len); }
   // One ExploreCandidates (already serialised) on robot/<id>/map/candidates. From the bus thread only.
-  bool put_candidates(const unsigned char* data, std::size_t len) { return put_on(candidates_pub_, data, len); }
+  bool put_candidates(const unsigned char* data, std::size_t len) { return put_on(candidates_pub_, candidates_rt_, data, len); }
 
   // One MapTiles (already serialised) on robot/<id>/map/tiles. From the bus thread only.
-  bool put_map(const unsigned char* data, std::size_t len) {
-    if (!map_pub_) return false;
-    zenoh::ZResult err = 0;
-    map_pub_->put(zenoh::Bytes(std::string_view(reinterpret_cast<const char*>(data), len)),
-                  zenoh::Publisher::PutOptions::create_default(), &err);
-    return err == 0;
-  }
+  bool put_map(const unsigned char* data, std::size_t len) { return put_on(map_pub_, map_rt_, data, len); }
 
   // One CameraView (already serialised) on robot/<id>/map/camera_view. From the bus thread only.
-  bool put_camera_view(const unsigned char* data, std::size_t len) { return put_on(camera_view_pub_, data, len); }
+  bool put_camera_view(const unsigned char* data, std::size_t len) { return put_on(camera_view_pub_, camera_view_rt_, data, len); }
 
   // One MapStations on robot/<id>/map/stations, one Keyframe on robot/<id>/map/keyframe. From the bus thread only.
-  bool put_stations(const unsigned char* data, std::size_t len) { return put_on(stations_pub_, data, len); }
-  bool put_keyframe(const unsigned char* data, std::size_t len) { return put_on(keyframe_pub_, data, len); }
+  bool put_stations(const unsigned char* data, std::size_t len) { return put_on(stations_pub_, stations_rt_, data, len); }
+  bool put_keyframe(const unsigned char* data, std::size_t len) { return put_on(keyframe_pub_, keyframe_rt_, data, len); }
 
   // The oldest query on the map's key that has not been answered, or none. From the bus thread only.
   std::optional<zenoh::Query> take_map_query() {
@@ -173,25 +180,52 @@ class ZenohBus {
     return q;
   }
   // One MapTrail (already serialised) on robot/<id>/map/trail. From the bus thread only.
-  bool put_trail(const unsigned char* data, std::size_t len) { return put_on(trail_pub_, data, len); }
+  bool put_trail(const unsigned char* data, std::size_t len) { return put_on(trail_pub_, trail_rt_, data, len); }
 
   // The run's record (rec_publish.hpp): the publishers of rec/events, rec/frames, rec/run and rec/table/<name>, declared after open()
   // on the bus thread, before the publishing thread (rs-rec) starts; put_rec is called from that thread only, until it has ended.
   bool open_record(const std::string& robot_id, std::string* err) {
     if (!session_) return false;
     try {
-      for (int t = 0; t < rec::kTopics; ++t)
+      for (int t = 0; t < rec::kTopics; ++t) {
         rec_pubs_[t].emplace(robo::bus::declare_robot_publisher(*session_, robot_id, rec::topic_name(t)));
+        rec_rt_[t] = ring_topic(rec::topic_name(t).c_str());
+      }
+      if (ring_ != nullptr) {
+        // rec/status and rec/replay (rec_ring.hpp): the queryable's callback, on zenoh's thread, only keeps a handle on the
+        // query; the replay thread answers it (take_replay_query, reply_map), one at a time.
+        rec_status_pub_.emplace(robo::bus::declare_robot_publisher(*session_, robot_id, robo::bus::TOPIC_REC_STATUS));
+        rec_status_rt_ = ring_topic(robo::bus::TOPIC_REC_STATUS);
+        replay_query_.emplace(session_->declare_queryable(
+            zenoh::KeyExpr(robo::bus::robot_key(robot_id, robo::bus::TOPIC_REC_REPLAY)),
+            [this](zenoh::Query& q) {
+              std::lock_guard<std::mutex> lock(query_mu_);
+              if (replay_queries_.size() < kMaxPendingQueries) replay_queries_.push_back(q.clone());
+            },
+            zenoh::closures::none));
+      }
       return true;
     } catch (const std::exception& e) {
       *err = e.what();
       for (auto& p : rec_pubs_) p.reset();
+      rec_status_pub_.reset();
+      replay_query_.reset();
       return false;
     }
   }
+  // One RecordStatus (rec_ring.hpp) on robot/<id>/rec/status, numbered and kept by the ring. From the record's thread.
+  bool put_rec_status(const unsigned char* data, std::size_t len) { return put_on(rec_status_pub_, rec_status_rt_, data, len); }
+  // The oldest rec/replay query not yet answered, or none (answer it with reply_map). From the replay thread only.
+  std::optional<zenoh::Query> take_replay_query() {
+    std::lock_guard<std::mutex> lock(query_mu_);
+    if (replay_queries_.empty()) return std::nullopt;
+    std::optional<zenoh::Query> q(std::move(replay_queries_.front()));
+    replay_queries_.pop_front();
+    return q;
+  }
   bool put_rec(int topic, const unsigned char* data, std::size_t len) {
     if (topic < 0 || topic >= rec::kTopics) return false;
-    return put_on(rec_pubs_[topic], data, len);
+    return put_on(rec_pubs_[topic], rec_rt_[topic], data, len);
   }
   // The oldest query on the trail's key that has not been answered, or none (answer it with reply_map). From the bus thread only.
   std::optional<zenoh::Query> take_trail_query() {
@@ -219,11 +253,14 @@ class ZenohBus {
     subs_.clear();
     map_query_.reset();
     trail_query_.reset();
+    replay_query_.reset();
     {
       std::lock_guard<std::mutex> lock(query_mu_);
       queries_.clear();
       trail_queries_.clear();
+      replay_queries_.clear();
     }
+    rec_status_pub_.reset();
     trail_pub_.reset();
     pose_pub_.reset();
     map_pub_.reset();
@@ -240,8 +277,23 @@ class ZenohBus {
   }
 
  private:
-  static bool put_on(std::optional<zenoh::Publisher>& pub, const unsigned char* data, std::size_t len) {
+  int ring_topic(const char* name) { return ring_ != nullptr ? ring_->topic_id(name) : -1; }
+
+  // A ringed topic's message is numbered (Header.stream, seq) and kept by the ring first (rec_ring.hpp), then put as numbered.
+  bool put_on(std::optional<zenoh::Publisher>& pub, int rt, const unsigned char* data, std::size_t len) {
     if (!pub) return false;
+    if (ring_ != nullptr && rt >= 0) {
+      thread_local std::vector<unsigned char> stamped;  // (one per publishing thread, grown once to the largest message)
+      if (stamped.size() < len + 64) stamped.resize(std::max<std::size_t>(len + 64, 65536));
+      timespec ts{};
+      clock_gettime(CLOCK_REALTIME, &ts);
+      const std::uint64_t wall = static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(ts.tv_nsec);
+      const std::size_t m = ring_->publish(rt, data, len, wall, stamped.data(), stamped.size());
+      if (m > 0) {
+        data = stamped.data();
+        len = m;
+      }
+    }
     zenoh::ZResult err = 0;
     pub->put(zenoh::Bytes(std::string_view(reinterpret_cast<const char*>(data), len)), zenoh::Publisher::PutOptions::create_default(), &err);
     return err == 0;
@@ -259,8 +311,14 @@ class ZenohBus {
   std::optional<zenoh::Queryable<void>> map_query_, trail_query_;
   std::optional<zenoh::Publisher> trail_pub_;
   std::optional<zenoh::Publisher> rec_pubs_[rec::kTopics];
+  std::optional<zenoh::Publisher> rec_status_pub_;
+  std::optional<zenoh::Queryable<void>> replay_query_;
+  rec::Ring* ring_ = nullptr;
+  int pose_rt_ = -1, map_rt_ = -1, camera_view_rt_ = -1, status_rt_ = -1, candidates_rt_ = -1, stations_rt_ = -1, keyframe_rt_ = -1,
+      trail_rt_ = -1, rec_status_rt_ = -1;
+  int rec_rt_[rec::kTopics] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
   std::mutex query_mu_;
-  std::deque<zenoh::Query> queries_, trail_queries_;
+  std::deque<zenoh::Query> queries_, trail_queries_, replay_queries_;
   std::vector<zenoh::Subscriber<void>> subs_;
 };
 

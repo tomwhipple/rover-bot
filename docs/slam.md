@@ -686,7 +686,26 @@ Additive messages in robo-control's schema, none of them specific to this rover:
   counts. The thread `rs-recpub` batches, encodes (by hand, byte-identical to the library's: `sim/tests/test_rec_wire.py`) and puts.
   Measured on the twin (`sim/tests/test_rec_bus.py`, 12 s, no IMU): 8.0 KB/s (events 4.0, odom 3.6, frames 0.45), `rs-recpub` 0.13 % of
   one of mira's cores. The rover adds the IMU (324 reports a second, about 12 KB/s with their record headers) and the trace in a run
-  (about 2 KB/s): about 22 KB/s, against the design's 24. The ring, `rec/status` and `rec/replay` are #163's next step.
+  (about 2 KB/s): about 22 KB/s, against the design's 24.
+- The ring, `robot/<id>/rec/status` and the `rec/replay` query (robo-control `docs/interfaces.md` §15, "The ring" and "`rec/replay`";
+  #163). *Built (2026-12-13, twin only):* `pi/slam/rec_ring.hpp`, whenever the record is published. Every message `roverslam` puts on
+  `pose`, `map/*` (tiles, trail, camera_view, status, candidates, stations, keyframe) and `rec/*` goes through the ring on its way out:
+  it gets `Header.stream` (roverslam's start, us UTC, the record's) and `Header.seq` (from 1 on each topic; the encoders' own
+  numbers are replaced, the rest of the message is unchanged) and a copy is kept before the put, so one the bus drops is still there.
+  Control topics (`control/request`, `cmd/*`) and the answers to the map's and trail's queries are not ringed (`stream` 0). The ring
+  holds the last 180 s, at most 16 MiB in a buffer allocated once (its pages are touched as it fills) and 32768 messages, the oldest
+  dropped first; a message over 256 KiB, which no reply could carry, is numbered and put but not kept (the logger then marks it
+  as a hole rather than asking forever). At a run's `RUN_START` each topic's `run_first_seq` is its first message from the start
+  less the pre-roll (4 s), so the pre-roll is the ring's head; `RUN_END` clears them. `rec/status` goes out every second from
+  `rs-recpub` (every topic published so far, by name: newest published, oldest held and its time, the run's first; the ring's bytes,
+  capacity and seconds; the replies sent). `rec/replay` is answered on a thread of its own, `rs-replay`, one query at a time, paced
+  to 2 MB/s, reading the ring under its lock for one copy: from `max(from_seq, oldest)` to `to_seq` (0: the newest published), at
+  most 256 KiB of messages with `more` when cut; another stream gets `known_stream` false and nothing else. The rules are robo-control's
+  `robo/record.py` and `robo/testing/record_fake.py`, and `pi/slam/test_rec_ring.cpp` checks them; `sim/tests/test_rec_bus.py` drops
+  63 messages of `rec/events`, `rec/table/odom` and `pose` on the twin and robo-control's logger catch-up (`robo/logger/catchup.py`)
+  gets every one back with no hole. Measured on the twin (12.4 s, no IMU, no map): the ring held 222 KB in 331 messages (17.9 KB/s,
+  so about 3.2 MB at 180 s; the rover's IMU and map add to it, the design says about 6 MB), plus its index (1.3 MB, allocated once).
+  The run recorder's own pre-roll and files stay until the lab's record replaces them (#163).
 
 ## Labels
 
