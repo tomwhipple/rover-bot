@@ -104,9 +104,6 @@ roverd-test: _roverd_units $(_roverd_py)/robo_v1_pb2.py ## build roverd and run 
 	$(ROVERD_BUILD)/roverd_units
 	$(call run_pytest,ROVERD_BIN=$(abspath $(ROVERD_BIN)) PYTHONPATH=$(abspath $(_roverd_py)) PYTHONDONTWRITEBYTECODE=1,pi/roverd/tests)
 
-# Exit codes without hardware: 2 = usage error. The stand-in rpicam-still and the configurations are
-# in a directory of this run's own: pi-test runs side by side with itself (robo-control#67), and a
-# script cannot be rewritten while another run executes it.
 # The MJPEG reader's host test (pi/vision/mjpeg_reader.hpp), built and run with the same flags as
 # build/test/test_capture_stamps.
 build/test/test_mjpeg_reader: pi/vision/test_mjpeg_reader.cpp pi/vision/mjpeg_reader.hpp
@@ -151,119 +148,34 @@ else
 .PHONY: _pi_test_built
 _pi_test_built: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x build/test/test_vl53l8cx pi/tof/tof_dump $(SLAM_TESTS)
 
+# The tests pi-test runs, GATE_JOBS at a time (tools/run_tests.sh, rover-bot#183), the longest first: each in a scratch directory of its
+# own ($TMPDIR, removed after it), its output in build/pi-test-logs/<run>/<name>.log; a line per test as it ends, then each failing
+# test's name and whole log. A command with arguments is quoted (one test). The audit of what they share (files, ports) is in
+# docs/gate-cost.md. Logs older than two days are removed.
+PI_TESTS := build/test/test_map_store_accept build/test/test_recorder 'sh pi/test_remove_build_tools.sh' \
+  build/test/test_surface_layer_accept build/test/test_explorer 'sh pi/test_board_clock.sh' 'sh pi/test_board_imu.sh' \
+  'sh pi/test_deploy.sh' build/test/test_off_limits_accept build/test/test_explorer_camera build/test/test_map_dir \
+  build/test/test_pan_mount_fit_accept build/test/test_planner_accept 'sh pi/test_rovercam.sh' build/test/test_surface_layer \
+  build/test/test_breakaway_accept 'sh pi/test_cross.sh' build/test/test_explorer_home build/test/test_explorer_tof \
+  build/test/test_frame_source build/test/test_frontier_accept build/test/test_keyframe_http build/test/test_mount_calibration \
+  build/test/test_odometry build/test/test_pose_graph 'sh tools/test_pull_maps.sh' build/test/test_run_recording \
+  build/test/test_view_gain build/test/test_attitude build/test/test_bno08x 'sh pi/test_board_journal.sh' \
+  'sh pi/test_board_reset.sh' 'sh pi/test_board_tof.sh' build/test/test_breakaway 'sh pi/test_build_opencv.sh' \
+  build/test/test_camera_view build/test/test_capture_stamps build/test/test_corrector_anchor build/test/test_corrector \
+  'sh tools/test_cppcheck_script.sh' build/test/test_explore_service build/test/test_explore_wire build/test/test_frontier \
+  'python3 -I tools/test_gate_plan.py' build/test/test_geometry build/test/test_grid build/test/test_imu_witness \
+  build/test/test_inputs build/test/test_keyframe build/test/test_landmark_eval build/test/test_live_shadow \
+  build/test/test_map_anchor build/test/test_map_command_wire build/test/test_mapper build/test/test_map_publish \
+  build/test/test_map_store build/test/test_map_trail build/test/test_match_geometry build/test/test_mjpeg_reader \
+  build/test/test_pan_mount_accept build/test/test_places_accept build/test/test_pose_encode build/test/test_power_cut \
+  build/test/test_range_sensor build/test/test_recording build/test/test_retrace 'sh pi/test_rover_args.sh' \
+  build/test/test_single_owner build/test/test_spsc_ring build/test/test_station_match build/test/test_station_publish \
+  build/test/test_station build/test/test_tilt_watch build/test/test_tof build/test/test_trail build/test/test_trail_wire \
+  'sh pi/tof/test_vendor.sh' build/test/test_view_keyframe build/test/test_vl53l8cx
+
 pi-test: ##pi/rover's argument and config handling and pi/rovercam's (its capture times from a stand-in camera), the vision, IMU and roverslam pieces (queues, frame source, recorder, frontiers), without hardware
 	+@$(MAKE) --no-print-directory -j$(GATE_JOBS) -Otarget _pi_test_built
-	@build/test/test_capture_stamps
-	@build/test/test_mjpeg_reader
-	@build/test/test_grid
-	@build/test/test_recording
-	@build/test/test_bno08x
-	@build/test/test_vl53l8cx
-	@sh pi/tof/test_vendor.sh
-	@build/test/test_spsc_ring
-	@build/test/test_trail
-	@build/test/test_trail_wire
-	@build/test/test_retrace
-	@build/test/test_map_trail
-	@build/test/test_odometry
-	@build/test/test_imu_witness
-	@build/test/test_pose_encode
-	@build/test/test_camera_view
-	@build/test/test_single_owner
-	@build/test/test_mapper
-	@build/test/test_map_publish
-	@build/test/test_frame_source
-	@build/test/test_recorder
-	@build/test/test_run_recording
-	@build/test/test_geometry
-	@build/test/test_inputs
-	@build/test/test_frontier
-	@build/test/test_frontier_accept
-	@build/test/test_view_gain
-	@build/test/test_surface_layer
-	@build/test/test_surface_layer_accept
-	@build/test/test_pan_mount_accept
-	@build/test/test_pan_mount_fit_accept
-	@build/test/test_explore_wire
-	@build/test/test_map_command_wire
-	@build/test/test_explore_service
-	@build/test/test_planner_accept
-	@build/test/test_explorer
-	@build/test/test_explorer_camera
-	@build/test/test_explorer_home
-	@build/test/test_range_sensor
-	@build/test/test_tof
-	@build/test/test_explorer_tof
-	@build/test/test_map_store
-	@build/test/test_map_store_accept
-	@build/test/test_station
-	@build/test/test_keyframe
-	@build/test/test_view_keyframe
-	@build/test/test_map_dir
-	@build/test/test_power_cut
-	@build/test/test_station_publish
-	@build/test/test_keyframe_http
-	@build/test/test_breakaway
-	@build/test/test_breakaway_accept
-	@build/test/test_off_limits_accept
-	@build/test/test_match_geometry
-	@build/test/test_station_match
-	@build/test/test_pose_graph
-	@build/test/test_mount_calibration
-	@build/test/test_attitude
-	@build/test/test_corrector
-	@build/test/test_corrector_anchor
-	@build/test/test_live_shadow
-	@build/test/test_landmark_eval
-	@build/test/test_map_anchor
-	@build/test/test_places_accept
-	@build/test/test_tilt_watch
-	@./pi/rover >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: no args should exit 2"; exit 1; }
-	@./pi/rover bogus >/dev/null 2>&1; test $$? -eq 2 || { echo "FAIL: unknown command should exit 2"; exit 1; }
-	@./pi/rover 2>&1 | grep -q '^usage: rover' || { echo "FAIL: usage text missing"; exit 1; }
-	@mkdir -p build/test && t=$$(mktemp -d build/test/pi-test.XXXXXX) && trap 'rm -rf "$$t"' EXIT && \
-	  mkdir "$$t/bin" && printf '#!/bin/sh\necho "$$@"\n' > "$$t/bin/rpicam-still" && chmod +x "$$t/bin/rpicam-still" && \
-	  { PATH="$$t/bin:$$PATH" ROVER_CONF=pi/rover.conf ./pi/rover snap | grep -q -- '-t 500 --width 1296 --height 972 --rotation 180$$' || { echo "FAIL: snap does not pass pi/rover.conf"; exit 1; }; } && \
-	  printf 'camera_rotation = 90\n' > "$$t/bad.conf" && \
-	  { PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/bad.conf" ./pi/rover snap >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: a bad setting should exit 1"; exit 1; }; } && \
-	  printf 'camera_rotatoin = 180\n' > "$$t/bad.conf" && \
-	  { PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/bad.conf" ./pi/rover snap >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: an unknown key should exit 1"; exit 1; }; } && \
-	  for v in 301 -301 +5 - 1.5 Auto; do printf 'drive_trim = %s\n' "$$v" > "$$t/bad.conf"; \
-	    PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/bad.conf" ./pi/rover snap >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: drive_trim = $$v should exit 1"; exit 1; }; done && \
-	  for v in 0 300 -300 -25 auto; do printf 'drive_trim = %s\n' "$$v" > "$$t/ok.conf"; \
-	    PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/ok.conf" ./pi/rover snap >/dev/null 2>&1 || { echo "FAIL: drive_trim = $$v should load"; exit 1; }; done && \
-	  for kv in slam_gyro_sign=2 slam_gyro_sign=0 slam_pan_sign=-2 slam_cam_calibrated=2 slam_cam_height_mm=10 slam_cam_focal_px=50 slam_cam_tilt_decideg=601 slam_cam_roll_decideg=301 \
-	            slam_gyro_gap_ms=5 slam_pan_lag_ms=501 slam_cv_threads=5 slam_cv_threads=-1 slam_cam_height_mm=-5 \
-	            slam_wheel_lag_ms=501 slam_wheel_lag_ms=-1 slam_track_mm=10 slam_cam_ahead_mm=600 \
-	            slam_wheel_gain_milli=10 slam_wheel_gain_milli=301 slam_wheel_gain_band_permille=999 slam_wheel_gain_band_permille=5001 \
-	            slam_wheel_gain_right_permille=499 slam_wheel_gain_right_permille=2001 slam_record_keep_mb=0 slam_record_keep_mb=-5 \
-	            slam_imu_rest_mrads=101 slam_imu_rest_mrads=-1 slam_imu_rest_quiet_ms=299 slam_imu_rest_quiet_ms=10001 \
-	            slam_range_sensor=radar slam_range_sensor=None slam_range_sensor= slam_floor_seam=on slam_floor_seam=Cross \
-	            slam_rest_gap_mm=101 slam_rest_gap_mm=150 slam_rest_gap_mm=-1 slam_camera_stop=Near slam_camera_stop=middle slam_body_half_mm=29 slam_body_half_mm=301 \
-	            slam_body_margin_mm=151 slam_body_front_mm=29 slam_camera_view=maybe slam_camera_view=On slam_camera_view_hz=0 slam_camera_view_hz=11 slam_tilt_stop=on slam_tilt_stop=Stop slam_tilt_stop=; do printf '%s\n' "$${kv%%=*} = $${kv#*=}" > "$$t/bad.conf"; \
-	    PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/bad.conf" ./pi/rover snap >/dev/null 2>&1; test $$? -eq 1 || { echo "FAIL: $$kv should exit 1"; exit 1; }; done && \
-	  for kv in slam_gyro_sign=-1 slam_pan_sign=-1 slam_cam_tilt_decideg=-80 slam_cam_roll_decideg=10 slam_cam_height_mm=300 slam_cam_calibrated=1 slam_pan_lag_ms=-45 slam_cv_threads=0 slam_cv_threads=4 \
-	            slam_wheel_lag_ms=0 slam_wheel_lag_ms=500 slam_track_mm=190 slam_cam_ahead_mm=100 \
-	            slam_wheel_gain_milli=20 slam_wheel_gain_milli=300 slam_wheel_gain_band_permille=1000 slam_wheel_gain_band_permille=5000 \
-	            slam_wheel_gain_right_permille=500 slam_wheel_gain_right_permille=2000 slam_record_dir= slam_record_keep_mb=1 slam_record_keep_mb=4000 \
-	            slam_imu_rest_mrads=0 slam_imu_rest_mrads=100 slam_imu_rest_quiet_ms=300 slam_imu_rest_quiet_ms=10000 \
-	            slam_range_sensor=sonar slam_range_sensor=none slam_range_sensor=auto slam_floor_seam=off slam_floor_seam=observe slam_floor_seam=cross \
-	            slam_rest_gap_mm=0 slam_rest_gap_mm=80 slam_rest_gap_mm=100 slam_camera_stop=near slam_camera_stop=far slam_body_half_mm=30 slam_body_half_mm=300 \
-	            slam_body_margin_mm=0 slam_body_margin_mm=150 slam_body_front_mm=30 slam_camera_view=on slam_camera_view=off slam_camera_view_hz=1 slam_camera_view_hz=10 slam_tilt_stop=off slam_tilt_stop=watch slam_tilt_stop=stop; do \
-	    printf '%s\n' "$${kv%%=*} = $${kv#*=}" > "$$t/ok.conf"; \
-	    PATH="$$t/bin:$$PATH" ROVER_CONF="$$t/ok.conf" ./pi/rover snap >/dev/null 2>&1 || { echo "FAIL: $$kv should load"; exit 1; }; done
-	@sh pi/test_rovercam.sh
-	@sh pi/test_board_reset.sh
-	@sh pi/test_board_clock.sh
-	@sh pi/test_board_imu.sh
-	@sh pi/test_board_tof.sh
-	@sh pi/test_board_journal.sh
-	@sh pi/test_build_opencv.sh
-	@sh pi/test_cross.sh
-	@sh pi/test_deploy.sh
-	@sh tools/test_pull_maps.sh
-	@sh tools/test_cppcheck_script.sh
-	@python3 -I tools/test_gate_plan.py
-	@sh pi/test_remove_build_tools.sh
+	@mkdir -p build/pi-test-logs && find build/pi-test-logs -mindepth 1 -maxdepth 1 -type d -mtime +2 -exec rm -rf {} + ; \
+	  sh tools/run_tests.sh $(GATE_JOBS) build/pi-test-logs/$$(date +%Y%m%d-%H%M%S)-$$$$ $(PI_TESTS)
 	@echo "pi/rover: ok"
 endif

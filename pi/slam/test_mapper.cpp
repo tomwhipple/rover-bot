@@ -508,9 +508,10 @@ void test_sink_revisions() {
   check(sink.last_rev > first_rev, "revision advanced", static_cast<double>(sink.last_rev), static_cast<double>(first_rev));
 }
 
-std::string make_temp_dir() {
-  char tmpl[] = "/tmp/test_mapper.XXXXXX";
-  const char* d = mkdtemp(tmpl);
+std::string make_temp_dir() {  // under $TMPDIR (pi-test gives each test its own) or /tmp
+  const char* base = std::getenv("TMPDIR");
+  std::string tmpl = std::string(base != nullptr && *base != '\0' ? base : "/tmp") + "/test_mapper.XXXXXX";
+  const char* d = mkdtemp(tmpl.data());
   return d != nullptr ? std::string(d) : std::string();
 }
 

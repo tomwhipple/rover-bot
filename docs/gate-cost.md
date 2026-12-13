@@ -16,7 +16,8 @@ max, latest seconds) from `build/prepush-logs`; `--all` adds the logs of the sib
 | cppcheck, main changed headers since the last run | | 350 (its seed was stale) | one cold run, then warm again |
 | tidy, alone | 205 (one file after another) | 36 (`GATE_JOBS=8`) | one clang-tidy per file, in parallel (#184) |
 | tidy, in the gate | 110 to 254 | 40 to 66 | |
-| pi-test | 70 to 395 (median 277) | 73 to 168 | the 60 sanitizer binaries compile in parallel (#184); running them (about 60 s) now sets it |
+| pi-test | 70 to 395 (median 277) | 73 to 168 | the 60 sanitizer binaries compile in parallel (#184) |
+| pi-test, nothing to compile (alone, by hand) | 71, 75 (the tests one after another) | 11, 11, 14, 19, 19, 17 (six runs in a row; the last three beside another builder's gate, load 18 to 38) | the 79 tests run `GATE_JOBS` (8) at a time, each in a scratch directory of its own (tools/run_tests.sh) |
 | slam-cv-test, cross-gate, roverd-test and the rest | 25 to 120, under 30 | the same | not changed |
 | the whole gate | 1000 to 1500 (sim-test) | 250 to 380 | |
 
@@ -80,5 +81,26 @@ labelled) and is started last for that reason (the test is untouched).
 - `pi/slam/main.cpp` is 369 CPU seconds in one cppcheck process (7 configurations, about 53 s each): it sets a cold cppcheck run at
   about 6 minutes. Splitting its configurations into processes risks the whole-program findings, so it is left; cold runs are rare
   with the shared copy.
-- pi-test's remaining minute is the 60 test binaries run one after another; running them in parallel changes what shares /tmp and
-  ports, and was not tried.
+
+## pi-test's tests side by side (tools/run_tests.sh)
+
+pi-test runs its tests `GATE_JOBS` at a time (a quarter of the cores, 2 to 8; 8 on mira), the longest first (the order of `PI_TESTS` in
+mk/test.mk, from measured times). Each test gets `TMPDIR` set to an empty directory of its own, outside the checkout, removed when it
+ends; its output goes to `build/pi-test-logs/<run>/<name>.log`. A line per test says ok or FAIL as it ends; then each failing test's
+name and whole log are printed, and the status is non-zero. The longest test, test_map_store_accept (11 to 19 s), sets the time now.
+
+What the tests share, checked one by one (pi/, the shell tests of pi/ and tools/, tools/test_gate_plan.py):
+
+| what | tests | how they stay apart |
+|---|---|---|
+| scratch directories | the shell tests, test_recording, test_map_store(_accept), test_map_dir, test_power_cut, test_keyframe_http, test_view_keyframe, test_recorder, test_run_recording, test_gate_plan | `mktemp -d`, `mkdtemp` or `tempfile`, under `$TMPDIR` or `build/test/` |
+| scratch files that ignored `$TMPDIR` | test_mapper, test_live_shadow, test_single_owner (`/tmp/...XXXXXX`, unique but left behind when a test died: 471 of them in mira's /tmp) | now under `$TMPDIR` |
+| one fixed file | test_explore_service wrote `build/test/explore-trace.csv` (and left `explore-decisions.csv`) | now a directory of its own under `$TMPDIR`, removed |
+| a build root that must not be in a git repository | test_build_opencv | the scratch directories are under the caller's `${TMPDIR:-/tmp}`, not under build/ |
+| ports | test_frame_source, test_recorder, test_keyframe_http (port 0: the system picks); test_rovercam (a port from its PID, another when taken); test_frame_source's refused connection is port 1; `rover snap` in test_rover_args tries the stream port 8080, which no test listens on | nothing to change |
+| unix sockets, shared memory, fixed processes | none | |
+| reads only | the repository's fixtures, `~/rover-data/recordings` (test_view_keyframe) | |
+
+The rover's argument and settings checks that were inline in the recipe are pi/test_rover_args.sh now (the same checks). Built but
+not run by pi-test, before and after this change: test_explorer_lopsided, test_explorer_sonar, test_match_real, test_rehearsal_real
+(in `SLAM_TESTS`, though some documents say they are in pi-test).

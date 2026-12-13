@@ -45,8 +45,9 @@ int columns(const std::string& line) {
 }  // namespace
 
 int main() {
-  char tmpl[] = "/tmp/test_live_shadowXXXXXX";
-  const char* dir = mkdtemp(tmpl);
+  const char* base = std::getenv("TMPDIR");  // pi-test gives each test its own
+  std::string tmpl = std::string(base != nullptr && *base != '\0' ? base : "/tmp") + "/test_live_shadowXXXXXX";
+  const char* dir = mkdtemp(tmpl.data());
   if (dir == nullptr) return 1;
   const std::vector<Pose2> truth = tour();
   LiveCorrectionConfig cfg;
