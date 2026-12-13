@@ -55,7 +55,7 @@ TIDY_FW       := firmware/rover/rover_core.cpp firmware/host/test_rover_core.cpp
 TIDY_PI       := pi/rover.cpp pi/test_capture_stamps.cpp pi/imu/imu_dump.cpp pi/imu/test_bno08x.cpp
 TIDY_PI_PTHR  := pi/rovercam.cpp pi/test_frame_ring.cpp
 TIDY_TOF      := pi/tof/tof_dump.cpp pi/tof/vl53l8cx_port.cpp pi/tof/test_vl53l8cx.cpp
-TIDY_SLAM     := pi/slam/slam_info.cpp pi/slam/test_spsc_ring.cpp pi/slam/test_frame_source.cpp pi/slam/test_recorder.cpp pi/slam/test_geometry.cpp pi/slam/test_inputs.cpp pi/slam/test_odometry.cpp pi/slam/test_imu_witness.cpp pi/slam/test_pose_encode.cpp pi/slam/test_single_owner.cpp pi/slam/test_station.cpp pi/slam/test_keyframe.cpp pi/slam/test_view_keyframe.cpp pi/slam/test_map_dir.cpp pi/slam/test_station_publish.cpp pi/slam/test_keyframe_http.cpp
+TIDY_SLAM     := pi/slam/slam_info.cpp pi/slam/test_rec_ring.cpp pi/slam/test_spsc_ring.cpp pi/slam/test_frame_source.cpp pi/slam/test_recorder.cpp pi/slam/test_geometry.cpp pi/slam/test_inputs.cpp pi/slam/test_odometry.cpp pi/slam/test_imu_witness.cpp pi/slam/test_pose_encode.cpp pi/slam/test_single_owner.cpp pi/slam/test_station.cpp pi/slam/test_keyframe.cpp pi/slam/test_view_keyframe.cpp pi/slam/test_map_dir.cpp pi/slam/test_station_publish.cpp pi/slam/test_keyframe_http.cpp
 TIDY_SLAM_CV  := pi/slam/slam_replay.cpp pi/slam/slam_cut.cpp pi/slam/tracker_factory.cpp pi/slam/orb_describer.cpp pi/slam/test_front_end.cpp pi/slam/test_replay.cpp
 _tidy_units   :=
 _tof_checks    = -checks='$(TOF_TIDY_CHECKS)'

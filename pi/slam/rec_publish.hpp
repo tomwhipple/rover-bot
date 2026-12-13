@@ -12,8 +12,9 @@
 //
 // The producers (the recorder thread, the main thread's results, the explorer, the home marker, the corrector, the run
 // recorder) hand items to RecordPublisher's queue and go on: a lock held for one memcpy into a buffer allocated once, never
-// a wait on the bus. A full queue drops the item and counts it (the ring of rover-bot#163 Next 2 will cover what is
-// dropped). One thread of its own (rs-recpub, main.cpp) takes the queue, batches, encodes (pb_encode.hpp) and puts.
+// a wait on the bus. A full queue drops the item and counts it (before it is numbered: no ring has it). One thread of its own
+// (rs-recpub, main.cpp) takes the queue, batches, encodes (pb_encode.hpp) and puts; what it puts goes through the ring
+// (rec_ring.hpp), which keeps it for rec/replay whether the bus takes it or not.
 //
 // The tables written with fprintf go through tee_open(): the file is written as before, and each line the stream writes
 // is also handed here (the first one is the header). The odometry's rows are formatted once (odom_csv.hpp) and handed

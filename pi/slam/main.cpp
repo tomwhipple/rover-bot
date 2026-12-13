@@ -44,6 +44,7 @@
 #include "odom_csv.hpp"
 #include "pose_publisher.hpp"
 #include "rec_publish.hpp"
+#include "rec_ring.hpp"
 #include "run_recording.hpp"
 #include "single_owner.hpp"
 #include "slam_app.hpp"
@@ -1413,6 +1414,9 @@ int main(int argc, char** argv) {
   // no recording its writer only keeps the pre-roll.
   const bool rec_on = o.bus && o.rec_publish;
   rover::slam::rec::RecordPublisher rec_pub(static_cast<std::uint64_t>(wall_ns() / 1000));  // Header.stream: this process, its start in us (UTC)
+  // The ring (rec_ring.hpp): numbers and keeps the last 180 s of everything published on the ringed topics, for rec/status and rec/replay.
+  std::unique_ptr<rover::slam::rec::Ring> rec_ring;
+  if (rec_on) rec_ring.reset(new rover::slam::rec::Ring(rec_pub.stream()));
   if (rec_on) {
     rover::slam::rec::set_tap(&rec_pub);
     rec_pub.columns(rover::slam::rec::kOdom, rover::slam::kOdomCsvHeader, sizeof rover::slam::kOdomCsvHeader - 1);
@@ -1499,6 +1503,7 @@ int main(int argc, char** argv) {
     bus_thread = std::thread([&] {
       name_thread("rs-bus");
       ZenohBus bus;
+      if (rec_ring) bus.set_ring(rec_ring.get());
       std::string e;
       if (!bus.open(o.robot_id, &slam.ingest(), o.connect, &e, pose_on, map_on, slam.explore() != nullptr, keep_on)) {
         bus_error = e;
@@ -1509,7 +1514,7 @@ int main(int argc, char** argv) {
       // The run's record (rec_publish.hpp): a thread of its own takes the queue the producers fill, batches, encodes and puts, so
       // that neither they nor this thread's pose and map wait on it. It ends after this loop, with a last pass that sends everything.
       std::atomic<bool> rec_stop{false};
-      std::thread rec_thread;
+      std::thread rec_thread, replay_thread;
       if (rec_on) {
         std::string re;
         if (!bus.open_record(o.robot_id, &re)) {
@@ -1520,7 +1525,8 @@ int main(int argc, char** argv) {
             const std::int64_t t0 = boot_ns();
             const auto put = [&](int topic, const unsigned char* d, std::size_t n) { return bus.put_rec(topic, d, n); };
             bool rec_synced = robo::bus::clock_synced();
-            std::int64_t rec_synced_at = t0;
+            std::int64_t rec_synced_at = t0, status_at = t0;
+            std::vector<unsigned char> status_buf(16384);
             for (;;) {
               const bool last = rec_stop.load();
               const std::int64_t now = boot_ns();
@@ -1529,6 +1535,11 @@ int main(int argc, char** argv) {
                 rec_synced_at = now;
               }
               rec_pub.pump(put, now, static_cast<std::uint64_t>(wall_ns()), rec_synced, last);
+              if (rec_ring && (now - status_at >= 1000000000 || last)) {  // rec/status: what the ring holds, every second
+                status_at = now;
+                const std::size_t n = rec_ring->status(static_cast<std::uint64_t>(wall_ns()), rec_synced, now, status_buf.data(), status_buf.size());
+                if (n > 0) bus.put_rec_status(status_buf.data(), n);
+              }
               if (last) break;
               sleep_for_ns(10000000);
             }
@@ -1557,6 +1568,35 @@ int main(int argc, char** argv) {
                          static_cast<unsigned long long>(rs.frames_no_pan), static_cast<double>(cpu.tv_sec) + static_cast<double>(cpu.tv_nsec) / 1e9,
                          secs > 0 ? 100.0 * (static_cast<double>(cpu.tv_sec) + static_cast<double>(cpu.tv_nsec) / 1e9) / secs : 0.0);
           });
+          // rec/replay (rec_ring.hpp): a thread of its own, one query at a time, paced to 2 MB/s; it only reads the ring, so the live
+          // messages never wait on a catch-up.
+          if (rec_ring) {
+            replay_thread = std::thread([&] {
+              name_thread("rs-replay");
+              rover::slam::rec::Pacer pacer;
+              std::vector<unsigned char> out(rover::slam::rec::kReplyBufBytes);
+              while (!rec_stop.load()) {
+                std::optional<zenoh::Query> q = bus.take_replay_query();
+                if (!q) {
+                  sleep_for_ns(5000000);
+                  continue;
+                }
+                const std::string payload = ZenohBus::query_payload(*q);
+                rover::slam::rec::wire::Request req;
+                if (!rover::slam::rec::wire::parse_request(reinterpret_cast<const unsigned char*>(payload.data()), payload.size(), &req)) continue;
+                unsigned char hb[32];
+                pb_out::Writer h(hb, sizeof hb);
+                h.varint_field(1, static_cast<std::uint64_t>(wall_ns()));
+                h.bool_field(2, robo::bus::clock_synced());
+                std::size_t carried = 0;
+                const std::size_t n = rec_ring->answer(req, hb, h.size(), out.data(), out.size(), &carried);
+                if (n == 0) continue;
+                const double wait = pacer.wait_s(static_cast<double>(boot_ns()) / 1e9, carried);
+                if (wait > 0) sleep_for_ns(static_cast<std::int64_t>(wait * 1e9));
+                if (ZenohBus::reply_map(*q, out.data(), n)) rec_ring->count_reply(carried);
+              }
+            });
+          }
         }
       }
       // The map's id is on every pose from the start, so a console that has the pose has the map's name.
@@ -1682,6 +1722,17 @@ int main(int argc, char** argv) {
       }
       rec_stop.store(true);
       if (rec_thread.joinable()) rec_thread.join();
+      if (replay_thread.joinable()) replay_thread.join();
+      if (rec_ring) {
+        const rover::slam::rec::RingStats rs = rec_ring->stats();
+        std::fprintf(stderr,
+                     "roverslam: ring: %zu bytes in %zu messages (%.1f s) of %zu; at most %zu bytes, %zu messages; %llu kept, %llu aged out, %llu dropped for room, "
+                     "%llu too big to keep; %llu replies, %llu bytes\n",
+                     rs.bytes, rs.entries, rec_ring->seconds(), rec_ring->capacity(), rs.peak_bytes, rs.peak_entries,
+                     static_cast<unsigned long long>(rs.kept), static_cast<unsigned long long>(rs.dropped_old),
+                     static_cast<unsigned long long>(rs.dropped_full), static_cast<unsigned long long>(rs.not_kept),
+                     static_cast<unsigned long long>(rs.replies), static_cast<unsigned long long>(rs.reply_bytes));
+      }
       sleep_for_ns(100000000);  // what was put last is on its way out of the session before it closes
       bus.close();
     });

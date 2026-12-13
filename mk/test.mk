@@ -152,7 +152,7 @@ _pi_test_built: pi/rover pi/rovercam build/test/test_capture_stamps build/test/t
 # own ($TMPDIR, removed after it), its output in build/pi-test-logs/<run>/<name>.log; a line per test as it ends, then each failing
 # test's name and whole log. A command with arguments is quoted (one test). The audit of what they share (files, ports) is in
 # docs/gate-cost.md. Logs older than two days are removed.
-PI_TESTS := build/test/test_map_store_accept build/test/test_recorder build/test/test_rec_publish 'sh pi/test_remove_build_tools.sh' \
+PI_TESTS := build/test/test_map_store_accept build/test/test_recorder build/test/test_rec_publish build/test/test_rec_ring 'sh pi/test_remove_build_tools.sh' \
   build/test/test_surface_layer_accept build/test/test_explorer 'sh pi/test_board_clock.sh' 'sh pi/test_board_imu.sh' \
   'sh pi/test_deploy.sh' build/test/test_off_limits_accept build/test/test_explorer_camera build/test/test_map_dir \
   build/test/test_pan_mount_fit_accept build/test/test_planner_accept 'sh pi/test_rovercam.sh' build/test/test_surface_layer \
