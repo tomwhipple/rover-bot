@@ -414,7 +414,7 @@ class FloorModel {
     return taken;
   }
 
-  // Saving and loading what the model has learned (for a later change that keeps it with the map). All the state is n_ and the prototypes (y, cu, cv, t,
+  // Saving and loading what the model has learned (kept with each map revision: floor_model_store.hpp). All the state is n_ and the prototypes (y, cu, cv, t,
   // the grey estimate gu, gv they were learned in, the weight w); nothing else is carried between frames. Bytes, little-endian, no padding:
   //   u32 magic+version (0x464C4D00 | kStateVersion: "FLM", then the version)   u32 n   kFloorProtos x { i16 y, cu, cv, t, gu, gv; i32 w }  (unused slots zero)
   // A newer version, a wrong size or an n out of range is refused (from_bytes returns false and leaves the model as it was).

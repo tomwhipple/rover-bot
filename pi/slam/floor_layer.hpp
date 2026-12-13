@@ -169,6 +169,13 @@ class FloorLayer {
   const FloorConfig& config() const { return cfg_; }
   const FloorStats& stats() const { return stats_; }
   const FloorModel& model() const { return model_; }
+  // A continued map's saved model (floor_model_store.hpp), before the first frame. The start's declaration (start_frames, with no range sensor)
+  // still runs and adds the floor the rover stands on to it, as it makes the model from nothing on a new map.
+  void load_model(const FloorModel& m) {
+    model_ = m;
+    model_loaded_ = !m.empty();
+  }
+  bool model_loaded() const { return model_loaded_; }
   const FloorGeometry& geometry() const { return geom_; }
   const TileGrid& camera_grid() const { return cam_; }
   const FloorColumns& last_columns() const { return cols_; }
@@ -239,7 +246,7 @@ class FloorLayer {
     // Learn: a sonar-certified patch refreshes (and, from nothing, makes) prototypes; drives certified earlier add to them.
     if (ctx.sonar_clear && cfg_.sonar_certifies) {
       if (model_.learn(f, cfg_.follower, nullptr, 0, cfg_.follower.patch_rows, model_.empty()) > 0) ++stats_.learned_sonar;
-    } else if (!cfg_.sonar_certifies && model_.empty() && start_used_ < cfg_.start_frames && !ctx.stuck) {
+    } else if (!cfg_.sonar_certifies && (model_.empty() || model_loaded_) && start_used_ < cfg_.start_frames && !ctx.stuck) {
       ++start_used_;
       if (model_.learn(f, cfg_.follower, nullptr, 0, cfg_.follower.patch_rows, true) > 0) ++stats_.learned_start;
     }
@@ -568,6 +575,7 @@ class FloorLayer {
   }
 
   FloorModel model_;
+  bool model_loaded_ = false;  // the model began as a continued map's saved one (load_model)
   FloorColumns cols_ = {};
   TileGrid cam_;
   FloorStats stats_;

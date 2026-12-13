@@ -251,6 +251,11 @@ struct KeepParts {
   HandDriveConfig hand;                 // a hand drive as a recorded, announced episode (hand_drive.hpp)
   RestArm rest;                         // the start-up check of where the rover is (rest_check.hpp); armed when a saved map is continued and has a rest record
   std::string start_note;               // how the start went with the saved map (start-status.txt's line), for MapStatus.end_text until a run (rover-bot#198)
+  // The continued map's saved floor model (floor_model_store.hpp choose_floor_model), given to the mapper before it starts; and the words the
+  // start's status lines end with on a continued map ("; floor model: ...").
+  bool have_floor_model = false;
+  FloorModel floor_model;
+  std::string floor_brief;
 };
 
 // The home marker (home_service.hpp): the detector and the fix, for a map whose origin is the home marker. Needs the map and the camera's floor decoder.
@@ -494,6 +499,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       return false;
     }
     if (lm != nullptr) map_->mapper_for_feed()->load_layers(lm->surface.get(), lm->stuck.get());  // advisory: a layer that did not load is empty
+    if (parts_.keep.have_floor_model) map_->mapper_for_feed()->load_floor_model(parts_.keep.floor_model);
     map_->set_off_limits(parts_.explore.config.off_limits);  // the list at the start (configured, or the continued map's: main.cpp)
     if (explore_) {
       Mapper* mp = map_->mapper_for_feed();
@@ -1132,7 +1138,9 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // to compare: a start that went on with the newest map only if verified (new_on_differ) drops it for a NEW map, saying why (the map on disk
   // is left as it was saved: this run saves nothing more); a load, or --continue-map, goes on unverified as it always did.
   // The start's line: start-status.txt (what `make deploy` and `make deployed` print) and MapStatus.end_text while idle (the console).
-  void say_start(const std::string& line) {
+  void say_start(const std::string& line_in) {
+    // a continued map's line says which floor model it went on with (floor_model_store.hpp); a NEW map's does not
+    const std::string line = line_in.compare(0, 15, "continuing map ") == 0 ? line_in + parts_.keep.floor_brief : line_in;
     write_start_status(parts_.keep.keeper.root, line);
     if (explore_) explore_->set_start_note(line.c_str());
   }

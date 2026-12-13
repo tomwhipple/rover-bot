@@ -167,7 +167,7 @@ PI_TESTS := build/test/test_map_store_accept build/test/test_recorder 'sh pi/tes
   build/test/test_inputs build/test/test_keyframe build/test/test_landmark_eval build/test/test_live_shadow \
   build/test/test_map_anchor build/test/test_map_command_wire build/test/test_mapper build/test/test_map_publish \
   build/test/test_map_store build/test/test_map_trail build/test/test_match_geometry build/test/test_mjpeg_reader \
-  build/test/test_pan_mount_accept build/test/test_places_accept build/test/test_pose_encode build/test/test_power_cut \
+  build/test/test_pan_mount_accept build/test/test_places_accept build/test/test_pose_encode build/test/test_power_cut build/test/test_floor_model_store \
   build/test/test_range_sensor build/test/test_recording build/test/test_retrace 'sh pi/test_rover_args.sh' \
   build/test/test_single_owner build/test/test_spsc_ring build/test/test_station_match build/test/test_station_publish \
   build/test/test_station build/test/test_tilt_watch build/test/test_tof build/test/test_trail build/test/test_trail_wire \
