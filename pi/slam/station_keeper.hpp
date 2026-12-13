@@ -40,6 +40,7 @@
 #include "frame_source.hpp"
 #include "keyframe.hpp"
 #include "fix_slot.hpp"
+#include "floor_model_store.hpp"
 #include "live_correction.hpp"
 #include "map_dir.hpp"
 #include "map_service.hpp"
@@ -126,6 +127,7 @@ class Keeper : public StationHandler {
       for (const StationRow& s : info_.stations) next_station_ = std::max<std::uint32_t>(next_station_, s.id + 1);
       for (const KeyframeRow& k : info_.keyframes) next_kf_ = std::max<std::uint32_t>(next_kf_, k.id + 1);
       saved_revision_ = info_.map_revision;
+      carried_floor_ = loaded->floor_model;  // kept by every revision of a run with no camera floor (one with it saves its own)
     }
     info_.map_id = cfg_.map_id;
     info_.cell_m = cfg_.cell_m;
@@ -995,8 +997,11 @@ class Keeper : public StationHandler {
     // The off-limits rectangles in force (the mapper's list: its off_limits layer is drawn from it), kept with every revision.
     info_.has_off_limits = true;
     info_.off_limits_text = mapper.off_limits().to_text();
+    // The camera's learnt floor model as it stands (floor_model_store.hpp): the next start that continues this revision begins from it. A run
+    // with no camera floor keeps the model the map was loaded with.
+    const std::vector<unsigned char> floor_bytes = mapper.floor() != nullptr ? floor_model_bytes(mapper.floor()->model()) : carried_floor_;
     if (md_.commit(&info_, refs.data(), refs.size(), &surf_refs, &stuck_refs, mapper.surface_grid() != nullptr ? mapper.surface_grid()->revision() : 0,
-                   mapper.stuck_grid() != nullptr ? mapper.stuck_grid()->revision() : 0)) {
+                   mapper.stuck_grid() != nullptr ? mapper.stuck_grid()->revision() : 0, &floor_bytes)) {
       ++next_seq_;
       ++stats_.saves;
       saved_once_ = true;
@@ -1019,7 +1024,7 @@ class Keeper : public StationHandler {
   std::uint64_t revision_bytes() const {
     std::uint64_t n = 0;
     const std::string dir = md_.path() + "/" + map_dir_detail::rev_name(next_seq_ - 1);
-    for (const char* f : {"/tiles.rvmap", "/manifest"}) {
+    for (const char* f : {"/tiles.rvmap", "/manifest", "/floor.rvfm"}) {
       struct stat st;
       if (::stat((dir + f).c_str(), &st) == 0) n += static_cast<std::uint64_t>(st.st_size);
     }
@@ -1049,6 +1054,7 @@ class Keeper : public StationHandler {
   bool open_ = false, saved_once_ = false;
   bool have_floors_ = false;
   float floors_[4] = {0, 0, 0, 0};
+  std::vector<unsigned char> carried_floor_;  // the continued map's floor model's bytes (saved again by a run with no camera floor)
   std::uint64_t next_seq_ = 1, saved_revision_ = 0, saved_map_revision_ = 0;  // the last: the layers' changes count too
   std::uint32_t next_station_ = 0, next_kf_ = 0;
   std::string last_error_;

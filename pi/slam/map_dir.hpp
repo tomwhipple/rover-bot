@@ -7,6 +7,7 @@
 //                    objects/kf-000012.rvkf  its metadata, corner keypoints and descriptors
 //                    rev-000000007/          one saved REVISION of the map:
 //                        tiles.rvmap           the tiles, in the map store's file (map_store.hpp)
+//                        floor.rvfm            the camera's learnt floor model when it has one (floor_model_store.hpp), named in the manifest
 //                        manifest              what the revision is made of: the map's numbers, the station graph, the
 //                                              keyframes, the pose the rover was at, whether it was a clean shutdown;
 //                                              its last line is the CRC-32 of the lines before it
@@ -141,7 +142,14 @@ struct RevisionInfo {
   // from before has none (has_home false): such a map has no home, whatever the setting says.
   bool has_home = false;
   bool home_marker = false;
+  // The camera's learnt floor model (floor_follower.hpp FloorModel::to_bytes, its own magic and version first) in floor.rvfm beside tiles.rvmap,
+  // named in the manifest by a "floor_model <bytes> <crc32>" line (rover-bot#123). A revision saved with no model, or before, has none.
+  bool has_floor_model = false;
+  std::uint32_t floor_model_bytes = 0, floor_model_crc = 0;
 };
+
+// The floor model's file in a revision.
+constexpr const char* kFloorModelFile = "floor.rvfm";
 
 // A map read back: the newest revision that checked out.
 struct LoadedMap {
@@ -151,6 +159,10 @@ struct LoadedMap {
   std::vector<std::unique_ptr<Station>> stations;  // the station objects (sweeps), in the manifest's order
   std::uint32_t revisions_refused = 0;             // newer revisions that did not check out
   std::string note;                                // why, in words
+  // The floor model's bytes when the revision names one and its file is the size and CRC-32 the manifest says (else empty). Advisory like the
+  // layers: a model file that is torn or not the one named leaves this empty, says why in floor_model_note, and the revision still loads.
+  std::vector<unsigned char> floor_model;
+  std::string floor_model_note;
 };
 
 namespace map_dir_detail {
@@ -443,14 +455,19 @@ class MapDir {
   // The commit of a revision (the order is at the top of the file). `tiles` are the map's tiles; info.seq must be
   // the next number (open() says which) and info.tile_count is set here.
   // `surface` and `stuck`: the layers' tiles (null or empty: none), saved beside the map's in files of the same format.
+  // `floor_model`: the camera's floor model's bytes (null or empty: none), floor.rvfm, named in the manifest by its size and CRC-32.
   bool commit(RevisionInfo* info, const MapStore::TileRef* tiles, std::size_t n_tiles, const std::vector<MapStore::TileRef>* surface = nullptr,
-              const std::vector<MapStore::TileRef>* stuck = nullptr, std::uint64_t surface_rev = 0, std::uint64_t stuck_rev = 0) {
+              const std::vector<MapStore::TileRef>* stuck = nullptr, std::uint64_t surface_rev = 0, std::uint64_t stuck_rev = 0,
+              const std::vector<unsigned char>* floor_model = nullptr) {
     using namespace map_dir_detail;
     err_.clear();
     info->map_id = id_;
     info->tile_count = static_cast<std::uint32_t>(n_tiles);
     info->surface_tiles = surface != nullptr ? static_cast<std::uint32_t>(surface->size()) : 0;
     info->stuck_tiles = stuck != nullptr ? static_cast<std::uint32_t>(stuck->size()) : 0;
+    info->has_floor_model = floor_model != nullptr && !floor_model->empty();
+    info->floor_model_bytes = info->has_floor_model ? static_cast<std::uint32_t>(floor_model->size()) : 0;
+    info->floor_model_crc = info->has_floor_model ? crc32(floor_model->data(), floor_model->size()) : 0;
     if (!sync_dir(dir_ + "/objects")) {
       err_ = errno_text("cannot fsync", dir_ + "/objects");
       return false;
@@ -477,6 +494,10 @@ class MapDir {
         remove_flat_dir(tmp);
         return false;
       }
+    }
+    if (info->has_floor_model && !atomic_write(tmp + "/" + kFloorModelFile, floor_model->data(), floor_model->size(), &err_)) {
+      remove_flat_dir(tmp);
+      return false;
     }
     const std::string text = manifest_text(*info);
     if (!atomic_write(tmp + "/manifest", text.data(), text.size(), &err_) || !sync_dir(tmp)) {
@@ -520,6 +541,7 @@ class MapDir {
     if (r.surface_tiles > 0 || r.stuck_tiles > 0) add("layers %u %u\n", static_cast<unsigned>(r.surface_tiles), static_cast<unsigned>(r.stuck_tiles));
     if (r.have_last_pose) add("last_pose %.17g %.17g %.17g\n", r.last_x, r.last_y, r.last_heading);
     if (r.has_home) add("home %d\n", r.home_marker ? 1 : 0);
+    if (r.has_floor_model) add("floor_model %u %08x\n", static_cast<unsigned>(r.floor_model_bytes), static_cast<unsigned>(r.floor_model_crc));
     if (r.has_off_limits) {  // OffLimits::to_text: its first line as it is, each rectangle's behind "offrect "
       std::size_t p = 0;
       for (bool first = true; p < r.off_limits_text.size(); first = false) {
@@ -643,6 +665,15 @@ inline bool parse_manifest(const std::vector<unsigned char>& bytes, RevisionInfo
       }
       r.has_home = true;
       r.home_marker = v == 1;
+    } else if (k == "floor_model") {
+      unsigned n = 0, crc = 0;
+      if (std::sscanf(s, "%u %8x", &n, &crc) != 2 || n == 0) {
+        *why = "a floor_model line is wrong";
+        return false;
+      }
+      r.has_floor_model = true;
+      r.floor_model_bytes = n;
+      r.floor_model_crc = crc;
     } else if (k == "offlimits") {
       if (std::atoi(s) != 1) {
         *why = "an offlimits line is wrong";
@@ -889,11 +920,27 @@ inline bool load_revision(const std::string& root, const std::string& map_id, st
       layer_note += std::string(layer_note.empty() ? "" : "; ") + (layer == 0 ? "surface" : "stuck") + " layer not loaded: " + (ls.error().empty() ? "damaged" : ls.error());
     }
   }
+  // The floor model is advisory too: a file that is missing, torn or not the one the manifest names is refused (the run starts from the default
+  // model and says why); the revision is the map either way.
+  std::vector<unsigned char> fm;
+  std::string fm_note;
+  if (info.has_floor_model) {
+    if (!read_whole(rev + "/" + kFloorModelFile, &fm, std::size_t{64} << 10)) {
+      fm_note = std::string("no readable ") + kFloorModelFile;
+    } else if (fm.size() != info.floor_model_bytes) {
+      fm_note = std::string(kFloorModelFile) + " is " + std::to_string(fm.size()) + " bytes, the manifest names " + std::to_string(info.floor_model_bytes) + " (torn)";
+    } else if (crc32(fm.data(), fm.size()) != info.floor_model_crc) {
+      fm_note = std::string(kFloorModelFile) + "'s CRC-32 is not the one the manifest names (damaged or another model)";
+    }
+    if (!fm_note.empty()) fm.clear();
+  }
   out->info = std::move(info);
   out->grid = std::move(grid);
   out->surface = std::move(layer_grid[0]);
   out->stuck = std::move(layer_grid[1]);
   out->stations = std::move(stations);
+  out->floor_model = std::move(fm);
+  out->floor_model_note = fm_note;
   if (!layer_note.empty()) out->note = layer_note;
   return true;
 }

@@ -518,6 +518,20 @@ ID` does (its poses say `MAP_UNVERIFIED`, a start from the console is refused un
 load can use are those of `<map>/name` (a save's), newest saved first; a map never named is not listed, and of two maps with one name
 the newer is the one loaded.
 
+*The floor model goes with the map (rover-bot#123).* Every revision carries the camera's learnt floor model as it stands
+(`FloorModel::to_bytes`: its own magic and version, six prototypes, 104 bytes) in `rev-N/floor.rvfm`, written temp + fsync + rename inside
+the revision before its manifest, which names it by a `floor_model <bytes> <crc32>` line; an empty model (nothing learnt yet) is not
+written. A start that continues a map (verified after a clean shutdown or a power cut, at home, a load by name, `--continue-map`) gives the
+mapper that model before its first frame (`pi/slam/floor_model_store.hpp`), and the start's first frames still declare the floor the rover
+stands on and add it to the model, so a continued map does not start from the floor in front of it alone (a hallway's carpet driven over
+in an earlier run is still floor). A new map starts from the default, an empty model declared from the first frames. A revision with no
+model (saved before this, a joint or old map), a file that is missing, torn or not the one the manifest names (size or CRC-32), or bytes
+this build does not read (another version) give the default; the model is advisory like the layers, so the revision still loads. The start's
+log says which (`floor model: the map's, saved with map X revision N (k prototypes) ...` or `floor model: the default; the saved one of ...
+is REFUSED: <why>`) and a continued map's `start-status.txt` line ends `; floor model: the map's (k prototypes)` or `; floor model: the
+default (...)`. A run with no camera floor keeps the continued map's model in its revisions. Cost: one 104-byte file and one more fsync
+per revision; on the lab server a 13-tile revision commits in 5.4 ms with it against 4.6 ms without (`test_floor_model_store`).
+
 *Ending "unverified" (rover-bot#46).* A continued map refuses Explore and Go home until its pose is measured or vouched for. Two things end
 it, and the poses then lose `MAP_UNVERIFIED`: the home marker's fix applied on that map (the map's origin is the marker, and N agreeing
 sightings measured the pose against it: `HomeService::set_applied_sink`, nothing is told in watch mode), and the operator's word,

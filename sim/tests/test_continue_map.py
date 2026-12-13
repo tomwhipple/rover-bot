@@ -217,10 +217,12 @@ def test_a_rover_turned_while_off_starts_a_new_map_and_says_why(tools, tmp_path)
 def test_a_power_cut_at_rest_continues_the_map_verified(tools, tmp_path):
     """rover-bot#198: the rover is switched off, not stopped. The tour ends, the rover stands, and roverslam's settle save (3 s after the
     move) writes a revision and its rest record; then SIGKILL, so nothing runs at the end. The next start finds the newest revision not
-    closed cleanly, checks the view against that record all the same, and continues the map, saying it was after a power cut."""
+    closed cleanly, checks the view against that record all the same, and continues the map, saying it was after a power cut.
+    With the camera floor on (`--floor`), the floor model the first run learnt is saved with the revision (floor.rvfm) and the continued map
+    starts from it (rover-bot#123), and says so."""
     port = free_port()
     maps = tmp_path / "maps"
-    slam_args = ("--maps-dir", str(maps), "--http-port", str(port), "--keyframe-host", "127.0.0.1")
+    slam_args = ("--maps-dir", str(maps), "--http-port", str(port), "--keyframe-host", "127.0.0.1", "--floor")
     tap = Tap()
     box: dict = {}
 
@@ -246,6 +248,10 @@ def test_a_power_cut_at_rest_continues_the_map_verified(tools, tmp_path):
     assert [p.name for p in maps.iterdir() if p.is_dir()] == [map_id], "a start after the cut that agreed made another map"
     log2 = _read(drive["out"] / "roverslam.2.log")
     assert "NOT closed cleanly" in log2, log2[:3000]
+    # the learnt floor model went with the map, and the continued map started from it
+    assert any((r / "floor.rvfm").is_file() for r in (maps / map_id).glob("rev-*")), "no revision kept the floor model"
+    assert "floor model: the map's, saved with map %s" % map_id in log2, log2[:3000]
+    assert "floor model: the map's" in box["status"], box["status"]
 
 
 def test_an_explore_is_accepted_straight_after_a_restart_on_the_same_spot(tools, tmp_path):

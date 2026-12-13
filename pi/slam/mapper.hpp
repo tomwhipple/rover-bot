@@ -459,6 +459,12 @@ class Mapper {
   bool floor_set_image(int w, int h) { return floor_ && floor_->set_image(w, h); }
   const FloorGeometry* floor_geometry() const { return floor_ ? &floor_->geometry() : nullptr; }
   const FloorLayer* floor() const { return floor_.get(); }
+  // A continued map's saved floor model (floor_model_store.hpp), before the mapper's thread starts. False with no camera floor.
+  bool load_floor_model(const FloorModel& m) {
+    if (!floor_) return false;
+    floor_->load_model(m);
+    return true;
+  }
   // What the camera said straight ahead of the body at the last frame dealt with (camera_range.hpp; seq 0 until there is one).
   const CameraRangeIn& camera_range() const { return cam_range_; }
   // What the same frame said band by band, for the console's overlay (camera_view.hpp): kept for each frame only when asked (slam_camera_view).

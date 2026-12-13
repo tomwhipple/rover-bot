@@ -36,6 +36,7 @@
 #include "../vision/recording.hpp"
 #include "boot_clock.hpp"
 #include "corrector_setup.hpp"
+#include "floor_model_store.hpp"
 #include "frame_source.hpp"
 #include "keyframe_http.hpp"
 #include "map_dir.hpp"
@@ -1372,6 +1373,20 @@ int main(int argc, char** argv) {
     // The stop's corridor: the body's width plus the margin (the same setting as the planner's clearance); the far stop keeps its 0.16 m.
     if (o.near_stop) fc.corridor_half_m = (o.body_half_mm + o.body_margin_mm) / 1000.0;
     parts.map.floor_ring = 8;
+  }
+  // The camera's floor model (floor_model_store.hpp, rover-bot#123): a continued map's own saved one, else the default (declared from the first frames).
+  if (parts.map.config.floor.enabled && keep_on) {
+    const FloorModelChoice fm = choose_floor_model(have_loaded ? &loaded : nullptr);
+    std::fprintf(stderr, "roverslam: %s\n", fm.line.c_str());
+    parts.keep.have_floor_model = fm.saved;
+    parts.keep.floor_model = fm.model;
+    if (have_loaded && !o.maps_dir.empty()) {  // the start's line says which (the check's outcome rewrites it with the same ending)
+      parts.keep.floor_brief = fm.brief;
+      parts.keep.start_note += fm.brief;
+      write_start_status(o.maps_dir, parts.keep.start_note);
+    }
+  } else if (have_loaded && loaded.info.has_floor_model) {
+    std::fputs("roverslam: floor model: not used (no camera floor this run); the map's saved one is kept with its revisions\n", stderr);
   }
   std::string keyframe_host = o.keyframe_host.empty() ? hostname() + ".local" : o.keyframe_host;
   const std::string url_base = "http://" + keyframe_host + ":" + std::to_string(http ? http->port() : o.http_port);
