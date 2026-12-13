@@ -1,9 +1,12 @@
 // Host test of the explore service (pi/slam/explore_service.hpp): idle until the console asks, what it refuses and why, a run through the
 // control rules (a person's TAKE ends it and it does not resume, a stop request ends it and releases), save and new map, --explore
 // starting at once, and the status it publishes. Scripted bus messages and simulated time; no zenoh, protobuf or OpenCV.
+#include <unistd.h>
+
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -830,10 +833,14 @@ void test_the_observer_is_told() {
   r.run(10.0);
   check(obs.ends == 1 && obs.e.end == mw::kEndStoppedByRequest && obs.e.end_name == "stopped_by_request" && obs.e.elapsed_s > 0.5,
         "told of the end, with its reason");
-  // a run with a directory gets its own trace there
+  // a run with a directory gets its own trace there (a directory of this test's own, under $TMPDIR, which pi-test gives each test)
+  const char* base = std::getenv("TMPDIR");
+  std::string tmpl = std::string(base != nullptr && *base != '\0' ? base : "/tmp") + "/explore-service.XXXXXX";
+  check(mkdtemp(tmpl.data()) != nullptr, "a scratch directory for the run's trace");
+  const std::string trace = tmpl + "/explore-trace.csv";
   Rig t;
   FakeObserver o2;
-  o2.dir = "build/test";
+  o2.dir = tmpl;
   t.svc->set_run_observer(&o2);
   ready(t);
   t.command(mw::kCmdExplore);
@@ -843,7 +850,7 @@ void test_the_observer_is_told() {
   t.run(1.0);
   t.command(mw::kCmdStopExploring);
   t.run(10.0);
-  std::FILE* f = std::fopen("build/test/explore-trace.csv", "r");
+  std::FILE* f = std::fopen(trace.c_str(), "r");
   check(f != nullptr, "the run's trace is in the directory the observer gave");
   if (f != nullptr) {
     char line[256] = {0};
@@ -852,8 +859,10 @@ void test_the_observer_is_told() {
     while (std::fgets(line, sizeof line, f) != nullptr) ++rows;
     check(rows > 3, "and rows");
     std::fclose(f);
-    std::remove("build/test/explore-trace.csv");
+    std::remove(trace.c_str());
   }
+  std::remove((tmpl + "/explore-decisions.csv").c_str());
+  rmdir(tmpl.c_str());
 }
 
 }  // namespace

@@ -26,7 +26,10 @@ void check(bool ok, const char* what) {
 
 int main() {
   using rover::slam::DeviceLock;
-  char path[] = "/tmp/test_single_owner.XXXXXX";  // a file stands in for the device node: flock does not care
+  // a file stands in for the device node (flock does not care), under $TMPDIR (pi-test gives each test its own) or /tmp
+  const char* base = std::getenv("TMPDIR");
+  std::string tmpl = std::string(base != nullptr && *base != '\0' ? base : "/tmp") + "/test_single_owner.XXXXXX";
+  char* path = tmpl.data();
   const int fd = mkstemp(path);
   if (fd < 0) {
     std::perror("mkstemp");
@@ -50,7 +53,7 @@ int main() {
   }
 
   DeviceLock d;
-  check(!d.acquire("/tmp/test_single_owner.no-such-device", &err) && err.find("cannot open") != std::string::npos,
+  check(!d.acquire((std::string(path) + ".no-such-device").c_str(), &err) && err.find("cannot open") != std::string::npos,
         "a device that cannot be opened is reported as that, not as in use");
 
   // another process holds it and dies without releasing: the kernel drops the lock
