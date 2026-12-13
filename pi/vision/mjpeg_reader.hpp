@@ -24,6 +24,8 @@ struct MjpegFrame {
   std::int64_t capture_wall_ns = -1;   // X-Timestamp-Ns, or -1 when the header is absent
   std::int64_t sensor_boot_ns = -1;    // X-Sensor-Boot-Ns, or -1 when the header is absent
   std::uint64_t index = 0;
+  std::uint64_t seq = 0;               // X-Frame-Seq, the camera server's number for the frame, or 0 when the header is absent
+  std::uint64_t stream_id = 0;         // X-Stream-Id, the camera server's instance the seq counts in, or 0 when absent
 };
 
 // The stream rovercam serves: an HTTP response head, then one part per frame,
@@ -89,6 +91,8 @@ class MjpegReader {
                 arrival_ns_ = -1;
                 capture_wall_ns_ = -1;
                 sensor_boot_ns_ = -1;
+                frame_seq_ = -1;
+                stream_id_ = -1;
                 break;
               }
             } else {
@@ -171,6 +175,8 @@ class MjpegReader {
             f.arrival_ns = have_arrival_ ? arrival_ns_ : -1;
             f.capture_wall_ns = capture_wall_ns_;
             f.sensor_boot_ns = sensor_boot_ns_;
+            f.seq = frame_seq_ > 0 ? static_cast<std::uint64_t>(frame_seq_) : 0;
+            f.stream_id = stream_id_ > 0 ? static_cast<std::uint64_t>(stream_id_) : 0;
             f.index = index_++;
             on_frame(f);
             state_ = kTrailer;
@@ -271,6 +277,10 @@ class MjpegReader {
       parse_int(line_ + v, line_len_ - v, capture_wall_ns_);
     } else if (std::strcmp(name, "x-sensor-boot-ns") == 0) {
       parse_int(line_ + v, line_len_ - v, sensor_boot_ns_);
+    } else if (std::strcmp(name, "x-frame-seq") == 0) {
+      parse_int(line_ + v, line_len_ - v, frame_seq_);
+    } else if (std::strcmp(name, "x-stream-id") == 0) {
+      parse_int(line_ + v, line_len_ - v, stream_id_);
     }
   }
 
@@ -374,6 +384,8 @@ class MjpegReader {
   std::int64_t arrival_ns_ = -1;
   std::int64_t capture_wall_ns_ = -1;
   std::int64_t sensor_boot_ns_ = -1;
+  std::int64_t frame_seq_ = -1;
+  std::int64_t stream_id_ = -1;
 
   const unsigned char* body_start_ = nullptr;
   std::size_t body_total_ = 0;

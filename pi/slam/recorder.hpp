@@ -19,6 +19,7 @@
 
 #include "boot_clock.hpp"
 #include "messages.hpp"
+#include "rec_publish.hpp"
 #include "spsc_ring.hpp"
 
 namespace rover {
@@ -95,11 +96,15 @@ class Recorder {
   void lost() { st_.lost_to_write_failure.fetch_add(1, std::memory_order_relaxed); }
 
   // One pass over every queue; true when it found anything.
+  // Everything that goes to the writer also goes to the process's record publisher when there is one (rec_publish.hpp), in
+  // the same order, before the write: what the bus carries does not depend on the disk.
   bool drain() {
     bool any = false;
+    rec::RecordPublisher* pub = rec::tap();
     if (q_.frames != nullptr) {
       while (JpegSlot* s = q_.frames->front()) {
         any = true;
+        if (pub != nullptr) pub->frame(s->seq, s->camera_stream, s->sensor_boot_ns, s->arrival_ns, s->data, s->size, s->no_sensor_time);
         if (timed([&] { return w_.frame(s->data, s->size, s->sensor_boot_ns, s->arrival_ns); })) {
           st_.frames_written.fetch_add(1, std::memory_order_relaxed);
         } else {
@@ -111,6 +116,7 @@ class Recorder {
     if (q_.notes != nullptr) {
       while (NoteMsg* n = q_.notes->front()) {
         any = true;
+        if (pub != nullptr) pub->event(n->kind, n->t_ns, n->data, n->len);
         if (timed([&] { return w_.event(n->kind, n->t_ns, n->data, n->len); })) {
           st_.notes_written.fetch_add(1, std::memory_order_relaxed);
         } else {
@@ -125,6 +131,7 @@ class Recorder {
         std::uint16_t kind = 0;
         unsigned char payload[kImuPayload];
         const std::size_t len = encode_imu(*m, &kind, payload);
+        if (pub != nullptr) pub->event(kind, m->t_ns, payload, static_cast<std::uint32_t>(len));
         if (timed([&] { return w_.event(kind, m->t_ns, payload, static_cast<std::uint32_t>(len)); })) {
           (m->kind == 0 ? st_.imu_written : st_.imu_restarts_written).fetch_add(1, std::memory_order_relaxed);
         } else {
@@ -136,6 +143,7 @@ class Recorder {
     if (q_.bus != nullptr) {
       while (BusMsg* m = q_.bus->front()) {
         any = true;
+        if (pub != nullptr) pub->event(m->kind, m->t_ns, m->data, m->len);
         if (timed([&] { return w_.event(m->kind, m->t_ns, m->data, m->len); })) {
           st_.bus_written.fetch_add(1, std::memory_order_relaxed);
         } else {
@@ -147,6 +155,7 @@ class Recorder {
     if (q_.tof != nullptr) {
       while (BusMsg* m = q_.tof->front()) {
         any = true;
+        if (pub != nullptr) pub->event(m->kind, m->t_ns, m->data, m->len);
         if (timed([&] { return w_.event(m->kind, m->t_ns, m->data, m->len); })) {
           st_.bus_written.fetch_add(1, std::memory_order_relaxed);
         } else {

@@ -362,6 +362,10 @@ class Stream:
             self.cond.notify_all()
 
 
+# The camera server's instance, as rovercam's X-Stream-Id: this process's start in microseconds (UTC).
+STREAM_ID = time.time_ns() // 1000
+
+
 def make_handler(streams, stop):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"
@@ -390,10 +394,12 @@ def make_handler(streams, stop):
                         seen = st.seq
                         jpeg, ts, boot = st.frame
                     # X-Sensor-Boot-Ns as rovercam sends it (pi/rovercam.cpp): the capture time on the boot
-                    # clock (CLOCK_BOOTTIME), the stamp roverslam's fusion uses.
+                    # clock (CLOCK_BOOTTIME), the stamp roverslam's fusion uses; X-Frame-Seq and X-Stream-Id as rovercam
+                    # numbers its frames (roverslam's rec/frames carries them). No ring here: a reader gets the newest.
                     self.wfile.write(
                         b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n"
-                        b"X-Timestamp-Ns: %d\r\nX-Sensor-Boot-Ns: %d\r\n\r\n" % (len(jpeg), ts, boot) + jpeg + b"\r\n")
+                        b"X-Timestamp-Ns: %d\r\nX-Sensor-Boot-Ns: %d\r\nX-Frame-Seq: %d\r\nX-Stream-Id: %d\r\n\r\n"
+                        % (len(jpeg), ts, boot, seen, STREAM_ID) + jpeg + b"\r\n")
                     self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):
                 pass

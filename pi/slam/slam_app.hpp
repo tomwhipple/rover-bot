@@ -725,6 +725,9 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
             } else if (JpegSlot* s = rec_frames_.claim()) {
               s->sensor_boot_ns = t;
               s->arrival_ns = arrival_ns;
+              s->seq = f.seq;
+              s->camera_stream = f.stream_id;
+              s->no_sensor_time = !have_sensor;
               s->size = static_cast<std::uint32_t>(f.size);
               std::memcpy(s->data, f.jpeg, f.size);  // the one copy: the bytes are the socket buffer's
               rec_frames_.publish();

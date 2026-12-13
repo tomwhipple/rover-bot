@@ -30,6 +30,7 @@
 #include "map_dir.hpp"
 #include "mapper.hpp"
 #include "run_observer.hpp"
+#include "rec_publish.hpp"
 #include "shared_frame.hpp"
 
 namespace rover {
@@ -77,7 +78,7 @@ class LiveCorrector : public RunExtras {
     run_f_ = nullptr;
     run_start_ = stats_;
     if (!dir.empty()) {
-      run_f_ = std::fopen((dir + "/corrections.csv").c_str(), "w");
+      run_f_ = rec::tee_open(dir + "/corrections.csv", rec::kCorrections, rec::run_id_of(dir));  // (also published: rec_publish.hpp)
       if (run_f_ != nullptr) std::fputs(kTraceHeader, run_f_);
     }
     return {{"corrections_mode", cfg_.apply ? "on" : "shadow"}};

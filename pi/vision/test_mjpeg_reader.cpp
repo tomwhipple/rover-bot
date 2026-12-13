@@ -169,7 +169,7 @@ void three_frames_test() {
   const std::string j0 = jpeg_of(0), j1 = jpeg_of(1), j2 = jpeg_of(2);
   std::string s = head();
   part(s, j0, "X-Timestamp: 1764400000.000123\r\nX-Timestamp-Ns: 1764400000123456789\r\n"
-              "X-Sensor-Boot-Ns: 123456789\r\n");
+              "X-Sensor-Boot-Ns: 123456789\r\nX-Frame-Seq: 4711\r\nX-Stream-Id: 1765600000123456\r\n");
   part(s, j1, "X-Timestamp: 1764400001.500000\r\n");
   part(s, j2, "X-Timestamp: 1764400002.250000\r\nX-Timestamp-Ns: 1764400002250000000\r\n");
 
@@ -186,6 +186,8 @@ void three_frames_test() {
     check_eq(cap.frames[0].capture_wall_ns, 1764400000123456789LL, "frame 0's capture");
     check_eq(cap.frames[0].sensor_boot_ns, 123456789LL, "frame 0's sensor");
     check_eq(cap.frames[0].index, 0, "frame 0's index");
+    check_eq(static_cast<long long>(cap.frames[0].seq), 4711, "frame 0's X-Frame-Seq");
+    check_eq(static_cast<long long>(cap.frames[0].stream_id), 1765600000123456LL, "frame 0's X-Stream-Id");
   }
   if (cap.n >= 2) {
     check(std::memcmp(cap.frames[1].jpeg, j1.data(), j1.size()) == 0, "frame 1's bytes");
@@ -193,6 +195,8 @@ void three_frames_test() {
     check_eq(cap.frames[1].capture_wall_ns, -1, "frame 1: no capture header");
     check_eq(cap.frames[1].sensor_boot_ns, -1, "frame 1: no sensor header");
     check_eq(cap.frames[1].index, 1, "frame 1's index");
+    check_eq(static_cast<long long>(cap.frames[1].seq), 0, "frame 1: no X-Frame-Seq, 0");
+    check_eq(static_cast<long long>(cap.frames[1].stream_id), 0, "frame 1: no X-Stream-Id, 0");
   }
   if (cap.n >= 3) {
     check(std::memcmp(cap.frames[2].jpeg, j2.data(), j2.size()) == 0, "frame 2's bytes");

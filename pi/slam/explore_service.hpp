@@ -44,6 +44,7 @@
 #include "off_limits.hpp"
 #include "roverd_witness.hpp"
 #include "run_observer.hpp"
+#include "rec_publish.hpp"
 #include "spsc_ring.hpp"
 
 namespace rover {
@@ -706,8 +707,9 @@ class ExploreService : private ExploreSink {
       rb.creep_mps = cfg.creep_mps;
       const std::string dir = observer_->run_begin(rb, &note);
       if (!dir.empty()) {
-        run_trace_ = open_trace((dir + "/explore-trace.csv").c_str());
-        run_decisions_ = open_decisions((dir + "/explore-decisions.csv").c_str());
+        const std::string run_id = rec::run_id_of(dir);
+        run_trace_ = open_trace((dir + "/explore-trace.csv").c_str(), &run_id);
+        run_decisions_ = open_decisions((dir + "/explore-decisions.csv").c_str(), &run_id);
       }
     }
     status_.last_choice_source = kChoiceNone;
@@ -727,8 +729,9 @@ class ExploreService : private ExploreSink {
   // One row for each decision of a run (rover-bot#148): the explorer's choice of the frontier to go for next, whoever made it.
   static constexpr const char* kDecisionsHeader =
       "t_s,decision,source,asked,offered,reachable,own_id,taken_id,waited_s,took_s,director,reason\n";
-  static std::FILE* open_decisions(const char* path) {
-    std::FILE* f = std::fopen(path, "w");
+  // A run's files (run_id set) are also published, as rec/table/explore-decisions and explore-trace (rec_publish.hpp).
+  static std::FILE* open_decisions(const char* path, const std::string* run_id = nullptr) {
+    std::FILE* f = run_id != nullptr ? rec::tee_open(path, rec::kExploreDecisions, *run_id) : std::fopen(path, "w");
     if (f == nullptr) {
       std::fprintf(stderr, "roverslam: cannot write the explore decisions %s\n", path);
       return nullptr;
@@ -737,8 +740,8 @@ class ExploreService : private ExploreSink {
     return f;
   }
 
-  static std::FILE* open_trace(const char* path) {
-    std::FILE* f = std::fopen(path, "w");
+  static std::FILE* open_trace(const char* path, const std::string* run_id = nullptr) {
+    std::FILE* f = run_id != nullptr ? rec::tee_open(path, rec::kExploreTrace, *run_id) : std::fopen(path, "w");
     if (f == nullptr) {
       std::fprintf(stderr, "roverslam: cannot write the explore trace %s\n", path);
       return nullptr;
