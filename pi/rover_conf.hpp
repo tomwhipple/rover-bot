@@ -24,6 +24,8 @@ inline Conf defaults() {
           {"stream_fps", "15"},
           {"stream_port", "8080"},
           {"stream_capture_times", "1"},  // 1: frames carry their capture time (rovercam), 0: they do not
+          {"stream_ring_s", "180"},       // rovercam keeps this many seconds of frames (at stream_fps) for ?from= readers, 1..600
+          {"stream_ring_mib", "96"},      // and at most this many MiB of them, 9..96 (a frame is at most 8 MiB)
           {"drive_trim", "auto"},  // roverd: tenths of a percent, -300..300, or auto: the real rover's (roverd::ROVER_DRIVE_TRIM), 0 under --simulated
           // roverslam. The three text settings are the only ones that are not whole numbers.
           {"slam_stream_url", ""},          // "" = http://127.0.0.1:<stream_port>/mast.mjpg
@@ -347,6 +349,8 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_imu_hz") ok = std::stoi(val) <= 1000;
     if (ok && key == "slam_imu_poll_ms") ok = std::stoi(val) >= 1 && std::stoi(val) <= 50;
     if (ok && key == "camera_rotation") ok = val == "0" || val == "180";
+    if (ok && key == "stream_ring_s") ok = std::stoi(val) >= 1 && std::stoi(val) <= 600;
+    if (ok && key == "stream_ring_mib") ok = std::stoi(val) >= 9 && std::stoi(val) <= 96;
     if (ok && key == "drive_trim" && !trim_auto) ok = std::abs(std::stoi(val)) <= 300;
     if (ok && key == "slam_cam_focal_px") ok = std::stoi(val) >= 100 && std::stoi(val) <= 2000;
     if (ok && key == "slam_cam_height_mm") ok = std::stoi(val) >= 50 && std::stoi(val) <= 2000;

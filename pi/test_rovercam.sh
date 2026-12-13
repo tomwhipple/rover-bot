@@ -2,7 +2,10 @@
 # rovercam against a stand-in rpicam-vid: the stream's framing, /snap.jpg, rover snap through it, and
 # each frame's capture time (X-Timestamp-Ns) from the stand-in's per-frame metadata; then rovercam
 # with an rpicam-vid that has no --metadata, one whose metadata never comes, stream_capture_times = 0,
-# and a wall clock that is not synchronised (the frames go out without X-Timestamp-Ns).
+# and a wall clock that is not synchronised (the frames go out without X-Timestamp-Ns). The frames'
+# numbers (X-Frame-Seq, X-Stream-Id) and the ring's readers (?from=): from a frame in the ring on into live
+# frames, from another stream, from the future, from a frame older than the ring, and malformed queries.
+# The ring itself (wrap, cap, hand-over under a publishing camera, slow readers) is test_frame_ring.cpp's.
 #
 # Runs side by side with itself (several gates in one checkout on a busy machine): its files, port and
 # processes are its own. Every wait is for a condition, with a generous deadline, never a fixed time.
@@ -85,10 +88,38 @@ start_rovercam() {
   fail "no free port in 8 tries"
 }
 
-# read_parts N FILE: the stream up to the start of its (N+1)-th part (N whole parts), or the deadline.
+# read_parts N FILE [QUERY]: the stream (with ?QUERY) up to the start of its (N+1)-th part (N whole parts),
+# or the deadline.
 read_parts() {
-  curl -s -N -m "$DEADLINE_S" -D "$2.head" "http://127.0.0.1:$port/mast.mjpg" 2>/dev/null |
+  curl -s -N -m "$DEADLINE_S" -D "$2.head" "http://127.0.0.1:$port/mast.mjpg${3:+?$3}" 2>/dev/null |
     tee "$2" | awk -v n="$1" '/^--frame/ { if (++k == n + 1) exit }'
+}
+
+# Each whole part's "<X-Frame-Seq or -> <X-Stream-Id or ->", one line per part (a part cut short at the
+# end of the file is left out).
+part_seqs() {
+  tr -d '\r' < "$1" | awk '
+    /^--frame/ { if (n++) print seq, sid; seq = "-"; sid = "-" }
+    /^X-Frame-Seq:/ { seq = $2 }
+    /^X-Stream-Id:/ { sid = $2 }'
+}
+
+# head_value NAME FILE: the value of the response header NAME in FILE.head (read_parts's), or nothing.
+head_value() {
+  tr -d '\r' < "$2.head" | awk -v name="$1:" 'tolower($1) == tolower(name) { print $2 }'
+}
+
+# in_order WHY FILE FIRST: every part numbered, all in one stream, the first FIRST and each one more than
+# the one before: no gap, no repeat.
+in_order() {
+  part_seqs "$2" > "$2.seqs"
+  awk -v first="$3" '
+    $1 == "-" || $2 == "-" { print "a part without X-Frame-Seq or X-Stream-Id"; bad = 1 }
+    NR == 1 && $1 != first { print "starts at " $1 ", not " first; bad = 1 }
+    NR > 1 && $1 != p + 1 { print $1 " after " p; bad = 1 }
+    NR > 1 && $2 != sid { print "stream " $2 " after " sid; bad = 1 }
+    { p = $1; sid = $2 }
+    END { if (NR < 5) { print NR " parts"; bad = 1 } exit bad }' "$2.seqs" > "$t/why" || fail "$1: $(head -3 "$t/why")"
 }
 
 # Each part's "<X-Timestamp> <X-Timestamp-Ns or -> <X-Sensor-Boot-Ns or ->", one line per part.
@@ -143,6 +174,53 @@ awk '$2 != "-" && $3 == "-" { print "capture time without a sensor time"; bad = 
 grep -q -- '--rotation 180' "$t/args" && grep -q -- '--width 648 --height 486 --framerate 15' "$t/args" ||
   fail "settings not passed to the camera"
 grep -q -- '--metadata /dev/fd/[0-9]* --metadata-format txt' "$t/args" || fail "metadata not asked for"
+
+# --- frame numbers and the ring (?from=) -----------------------------------------------------------
+# The plain reader: every part numbered, in this rovercam's stream (its log names it), the numbers only
+# going forward; and no ring headers in its head, which is as it always was.
+sid=$(sed -n 's/^rovercam: port .*; stream \([0-9]*\), ring .*/\1/p' "$t/log")
+[ -n "$sid" ] || fail "the log does not name the stream"
+grep -q "ring 2700 frames (180 s), at most 96 MiB" "$t/log" || fail "the ring's size is not 180 s at 15 fps, 96 MiB"
+part_seqs "$t/stream" > "$t/seqs"
+awk -v sid="$sid" '$1 == "-" || $2 != sid { bad = 1 } NR > 1 && $1 + 0 <= p { bad = 1 } { p = $1 + 0 }
+                   END { exit bad || NR < 5 }' "$t/seqs" || fail "plain reader: parts not numbered in order in stream $sid"
+for h in X-Ring-Oldest X-First-Seq X-From-Status X-Stream-Id; do
+  [ -z "$(head_value "$h" "$t/stream")" ] || fail "plain reader: its response has $h"
+done
+first=$(head -1 "$t/seqs" | cut -d' ' -f1)
+
+# From a frame in the ring: every frame from it, in order, out of the ring and on into live frames.
+read_parts 40 "$t/from" "from=$first&stream=$sid"
+[ "$(head_value X-From-Status "$t/from")" = asked ] || fail "from in the ring: status $(head_value X-From-Status "$t/from")"
+[ "$(head_value X-First-Seq "$t/from")" = "$first" ] || fail "from in the ring: X-First-Seq is not $first"
+[ "$(head_value X-Stream-Id "$t/from")" = "$sid" ] || fail "from in the ring: X-Stream-Id"
+in_order "from in the ring" "$t/from" "$first"
+last=$(tail -1 "$t/from.seqs" | cut -d' ' -f1)
+# The stream named left out: this one.
+read_parts 5 "$t/from" "from=$last"
+[ "$(head_value X-From-Status "$t/from")" = asked ] || fail "no stream named: status $(head_value X-From-Status "$t/from")"
+in_order "no stream named" "$t/from" "$last"
+
+# Another stream (rovercam restarted since the reader's last frame): from the oldest frame of this one.
+read_parts 5 "$t/other" "from=$last&stream=1"
+[ "$(head_value X-From-Status "$t/other")" = other-stream ] || fail "another stream: status $(head_value X-From-Status "$t/other")"
+oldest=$(head_value X-Ring-Oldest "$t/other")
+[ -n "$oldest" ] && [ "$(head_value X-First-Seq "$t/other")" = "$oldest" ] || fail "another stream: X-First-Seq is not X-Ring-Oldest"
+in_order "another stream" "$t/other" "$oldest"
+
+# A seq in the future: from the next frame, which X-First-Seq names, below the seq asked for.
+ahead=$((last + 100000))
+read_parts 5 "$t/future" "from=$ahead&stream=$sid"
+[ "$(head_value X-From-Status "$t/future")" = future ] || fail "future: status $(head_value X-From-Status "$t/future")"
+next=$(head_value X-First-Seq "$t/future")
+[ -n "$next" ] && [ "$next" -gt "$last" ] && [ "$next" -lt "$ahead" ] || fail "future: X-First-Seq $next"
+in_order "future" "$t/future" "$next"
+
+# A from or stream that is not a number.
+for q in "from=abc" "from=12&stream=x" "from=" "from=-3"; do
+  code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/mast.mjpg?$q" 2>/dev/null || true)
+  [ "$code" = 400 ] || fail "?$q: HTTP $code, not 400"
+done
 
 # rover snap takes its frame from the running stream.
 end=$(($(date +%s) + DEADLINE_S))
@@ -208,5 +286,25 @@ start_rovercam 4 "stream_capture_times = 0"
 grep -q 'capture times off (stream_capture_times = 0)' "$t/log" || fail "stream_capture_times = 0: not said"
 no_stamps "stream_capture_times = 0"
 ! grep -q -- '--metadata' "$t/args" || fail "metadata asked for with stream_capture_times = 0"
+
+# --- a seq older than the ring ------------------------------------------------------------------------
+# A ring of 2 s (30 frames at stream_fps 15; the stand-in sends 20 a second). A restarted rovercam is a
+# new stream. Once the camera is past frame 70, frame 1 has left the ring: a reader asking for it starts
+# at the oldest frame held, which X-First-Seq and X-Ring-Oldest name, and goes on in order.
+start_rovercam 6 "stream_ring_s = 2"
+grep -q "ring 30 frames (2 s), at most 96 MiB" "$t/log" || fail "stream_ring_s = 2: the ring is not 30 frames"
+sid2=$(sed -n 's/^rovercam: port .*; stream \([0-9]*\), ring .*/\1/p' "$t/log")
+[ -n "$sid2" ] && [ "$sid2" != "$sid" ] || fail "a restarted rovercam keeps its stream id ($sid, $sid2)"
+end=$(($(date +%s) + DEADLINE_S))
+until read_parts 1 "$t/stream" && [ "$(part_seqs "$t/stream" | head -1 | cut -d' ' -f1)" -gt 70 ] 2>/dev/null; do
+  past "$end" && fail "older than the ring: the camera not past frame 70 within ${DEADLINE_S} s"
+  sleep 0.2
+done
+read_parts 5 "$t/old" "from=1&stream=$sid2"
+[ "$(head_value X-From-Status "$t/old")" = older-than-ring ] || fail "older than the ring: status $(head_value X-From-Status "$t/old")"
+oldest=$(head_value X-Ring-Oldest "$t/old")
+[ -n "$oldest" ] && [ "$oldest" -gt 40 ] && [ "$(head_value X-First-Seq "$t/old")" = "$oldest" ] ||
+  fail "older than the ring: X-First-Seq is not X-Ring-Oldest ($oldest)"
+in_order "older than the ring" "$t/old" "$oldest"
 
 echo "pi/rovercam: ok"

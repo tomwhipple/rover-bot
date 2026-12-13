@@ -1,9 +1,28 @@
 // rovercam: the rover's live camera, as MJPEG over HTTP for the robo-control console.
 //
 //   GET /snap.jpg     the next frame, one JPEG
-//   GET <any other>   multipart/x-mixed-replace stream, one part per frame
+//   GET <any other>   multipart/x-mixed-replace stream, one part per frame: the newest frame each time, a
+//                     reader slower than the camera skipping frames (the console)
+//   GET <any other>?from=<seq>&stream=<id>
+//                     every frame from <seq> on, in order: out of the ring of the last stream_ring_s
+//                     (180 s) of frames, then live (the lab's recorder catching up after a gap). The
+//                     response's head says where it starts and why:
+//                       X-Stream-Id    this server's stream
+//                       X-Ring-Oldest  the oldest frame held when it began
+//                       X-First-Seq    the first frame it sends
+//                       X-From-Status  asked: from <seq>, in the ring or the next frame;
+//                                      older-than-ring: <seq> has left the ring, so from the oldest frame
+//                                        held ([seq, X-First-Seq - 1] is a hole);
+//                                      other-stream: <id> is not this stream (rovercam restarted), so from
+//                                        the oldest frame of this one;
+//                                      future: <seq> is past the next frame, so from the next frame.
+//                     A reader more than the ring behind jumps to the oldest frame held: the jump in
+//                     X-Frame-Seq is its hole. stream= may be left out (this stream). A from or stream
+//                     that is not a decimal number is 400.
 //
 // Each frame (a snap's response, a stream's part) carries
+//   X-Frame-Seq: its number, from 1 for rovercam's first frame (a camera restart keeps counting),
+//   X-Stream-Id: rovercam's start in microseconds (UTC), the same on every frame until it restarts,
 //   X-Timestamp: the time the frame arrived here, in seconds (UTC), and
 //   X-Timestamp-Ns: the time it was captured (the start of its exposure), in ns (UTC), when known:
 //     the sensor's timestamp mapped onto the wall clock, the clock roverd stamps telemetry with. A
@@ -17,7 +36,9 @@
 // It runs the stock rpicam-vid and splits its MJPEG output into frames, so it holds the camera for
 // as long as it runs. The capture times come from rpicam-vid's per-frame metadata (--metadata, on a
 // pipe), paired with the frames by count (capture_stamps.hpp); an rpicam-vid without --metadata, or
-// stream_capture_times = 0, gives frames without them. Settings: rover_conf.hpp.
+// stream_capture_times = 0, gives frames without them. The ring (frame_ring.hpp) is allocated when
+// rovercam starts and holds at most stream_ring_mib (96 MiB); no reader ever blocks the camera or another
+// reader. Settings: rover_conf.hpp.
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -29,31 +50,25 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
-#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <thread>
 
 #include "capture_stamps.hpp"
+#include "frame_ring.hpp"
 #include "rover_conf.hpp"
 
 namespace {
 
-struct Latest {
-  std::mutex mu;
-  std::condition_variable cv;
-  std::shared_ptr<const std::string> jpeg;
-  int64_t rx_ns = 0;        // when it arrived here (wall clock)
-  int64_t capture_ns = -1;  // when it was captured (wall clock), -1 if not known
-  int64_t sensor_ns = -1;   // when it was captured (boot clock), -1 if not believable
-  unsigned long seq = 0;
-} latest;
+// The ring of the last frames (frame_ring.hpp), made in main() once the settings are read, and the stream's
+// id: rovercam's start in microseconds (UTC), so a restarted rovercam is a new stream.
+frame_ring::Ring* ring = nullptr;
+uint64_t stream_id = 0;
 
 int64_t clock_ns(clockid_t id) {
   timespec ts{};
@@ -95,15 +110,10 @@ const RealClock clock;
 capture_stamps::Mapper mapper(clock);
 capture_stamps::SensorTime sensor_times;
 
-void publish(std::string&& frame, int64_t rx_ns, int64_t capture_ns, int64_t sensor_ns) {
-  auto p = std::make_shared<const std::string>(std::move(frame));
-  std::lock_guard<std::mutex> lock(latest.mu);
-  latest.jpeg = std::move(p);
-  latest.rx_ns = rx_ns;
-  latest.capture_ns = capture_ns;
-  latest.sensor_ns = sensor_ns;
-  latest.seq++;
-  latest.cv.notify_all();
+// The frame goes into the ring in a buffer of its own size: one copy a frame, shared by every reader;
+// the camera thread's buffer keeps its capacity for the next frame.
+void publish(const std::string& frame, int64_t rx_ns, int64_t capture_ns, int64_t sensor_ns) {
+  ring->push(std::make_shared<const std::string>(frame), rx_ns, capture_ns, sensor_ns);
 }
 
 // The metadata pipe of one rpicam-vid run: what it has written so far, paired with the frames.
@@ -212,7 +222,7 @@ void camera_loop(rover_conf::Conf conf, bool stamps) {
               }
             }
             if (sensor >= 0) sensed++;
-            publish(std::move(frame), arrived.wall_ns, capture, sensor);
+            publish(frame, arrived.wall_ns, capture, sensor);
             frame.clear();
             in_frame = false;
             frames++;
@@ -244,31 +254,70 @@ bool send_all(int fd, const char* data, size_t n) {
 
 bool send_all(int fd, const std::string& s) { return send_all(fd, s.data(), s.size()); }
 
-// Waits for a frame newer than `seen`. False after 5 s without one.
-bool next_frame(unsigned long& seen, std::shared_ptr<const std::string>& jpeg, int64_t& rx_ns,
-                int64_t& capture_ns, int64_t& sensor_ns) {
-  std::unique_lock<std::mutex> lock(latest.mu);
-  if (!latest.cv.wait_for(lock, std::chrono::seconds(5), [&] { return latest.seq != seen; })) return false;
-  seen = latest.seq;
-  jpeg = latest.jpeg;
-  rx_ns = latest.rx_ns;
-  capture_ns = latest.capture_ns;
-  sensor_ns = latest.sensor_ns;
-  return true;
-}
+// How long a reader waits for the camera's next frame before its response ends.
+constexpr std::chrono::seconds kFrameWait{5};
 
-// A frame's time headers, each line ending in CRLF.
-std::string time_headers(int64_t rx_ns, int64_t capture_ns, int64_t sensor_ns) {
+// A frame's headers, each line ending in CRLF: its number in the stream, then its times.
+std::string frame_headers(const frame_ring::Frame& f) {
   char buf[96];
-  snprintf(buf, sizeof buf, "X-Timestamp: %lld.%06lld\r\n", static_cast<long long>(rx_ns / 1'000'000'000),
-           static_cast<long long>(rx_ns % 1'000'000'000 / 1000));
-  std::string h = buf;
-  if (capture_ns >= 0) h += "X-Timestamp-Ns: " + std::to_string(capture_ns) + "\r\n";
-  if (sensor_ns >= 0) h += "X-Sensor-Boot-Ns: " + std::to_string(sensor_ns) + "\r\n";
+  snprintf(buf, sizeof buf, "X-Timestamp: %lld.%06lld\r\n", static_cast<long long>(f.rx_ns / 1'000'000'000),
+           static_cast<long long>(f.rx_ns % 1'000'000'000 / 1000));
+  std::string h = "X-Frame-Seq: " + std::to_string(f.seq) + "\r\nX-Stream-Id: " + std::to_string(stream_id) + "\r\n";
+  h += buf;
+  if (f.capture_ns >= 0) h += "X-Timestamp-Ns: " + std::to_string(f.capture_ns) + "\r\n";
+  if (f.sensor_ns >= 0) h += "X-Sensor-Boot-Ns: " + std::to_string(f.sensor_ns) + "\r\n";
   return h;
 }
 
+// One multipart part: the boundary, the frame's headers and its JPEG. False once the reader is gone (or
+// took nothing for SO_SNDTIMEO).
+bool send_part(int fd, const frame_ring::Frame& f) {
+  char head[96];
+  snprintf(head, sizeof head, "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %zu\r\n", f.jpeg->size());
+  return send_all(fd, head + frame_headers(f) + "\r\n") && send_all(fd, *f.jpeg) && send_all(fd, "\r\n");
+}
+
+// The request's query: from=<seq> and stream=<id>, each a decimal number. False when one of them is not.
+struct Query {
+  bool has_from = false, has_stream = false;
+  uint64_t from = 0, stream = 0;
+};
+
+bool parse_number(const std::string& s, uint64_t& out) {
+  if (s.empty() || s.size() > 20 || s.find_first_not_of("0123456789") != std::string::npos) return false;
+  errno = 0;
+  out = strtoull(s.c_str(), nullptr, 10);
+  return errno == 0;
+}
+
+bool parse_query(const std::string& req, Query& q) {
+  const size_t end = req.find_first_of(" \r\n", 4);  // the request line is "GET <target> HTTP/1.x"
+  const std::string target = req.substr(4, end == std::string::npos ? std::string::npos : end - 4);
+  const size_t mark = target.find('?');
+  if (mark == std::string::npos) return true;
+  const std::string query = target.substr(mark + 1);
+  for (size_t at = 0; at <= query.size();) {
+    size_t amp = query.find('&', at);
+    if (amp == std::string::npos) amp = query.size();
+    const std::string item = query.substr(at, amp - at);
+    const size_t eq = item.find('=');
+    const std::string name = item.substr(0, eq), value = eq == std::string::npos ? "" : item.substr(eq + 1);
+    if (name == "from") {
+      q.has_from = parse_number(value, q.from);
+      if (!q.has_from) return false;
+    }
+    if (name == "stream") {
+      q.has_stream = parse_number(value, q.stream);
+      if (!q.has_stream) return false;
+    }
+    at = amp + 1;
+  }
+  return true;
+}
+
 void serve(int fd) {
+  // A reader that takes nothing for 10 s (a Wi-Fi stall) is closed; one reading ?from= reconnects from
+  // the frame after its last.
   timeval tv = {10, 0};
   setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
@@ -280,32 +329,40 @@ void serve(int fd) {
     req.append(buf, (size_t)n);
   }
   const bool snap = req.compare(0, 14, "GET /snap.jpg ") == 0 || req.compare(0, 14, "GET /snap.jpg?") == 0;
-  std::shared_ptr<const std::string> jpeg;
-  int64_t rx = 0, cap = -1, sensor = -1;
-  unsigned long seen;
-  {
-    std::lock_guard<std::mutex> lock(latest.mu);
-    seen = latest.seq;
-  }
+  Query q;
+  frame_ring::Frame f;
+  uint64_t oldest = 0, next = 0;
+  ring->bounds(oldest, next);
+  const uint64_t seen = next - 1;  // the newest frame when the request came (0: none yet)
   char head[256];
-  if (req.compare(0, 4, "GET ") != 0) {
+  if (req.compare(0, 4, "GET ") != 0 || (!snap && !parse_query(req, q))) {
     send_all(fd, "HTTP/1.0 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
   } else if (snap) {
-    if (next_frame(seen, jpeg, rx, cap, sensor)) {
+    if (ring->wait_newest(seen, f, kFrameWait)) {
       snprintf(head, sizeof head, "HTTP/1.0 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: %zu\r\n",
-               jpeg->size());
-      send_all(fd, head + time_headers(rx, cap, sensor) + "Cache-Control: no-cache\r\n\r\n") && send_all(fd, *jpeg);
+               f.jpeg->size());
+      send_all(fd, head + frame_headers(f) + "Cache-Control: no-cache\r\n\r\n") && send_all(fd, *f.jpeg);
     } else {
       send_all(fd, "HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
     }
-  } else if (send_all(fd, "HTTP/1.0 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n"
-                          "Cache-Control: no-cache\r\n\r\n")) {
+  } else if (!q.has_from) {
     // A viewer slower than the camera gets the newest frame each time, not a growing queue.
-    while (next_frame(seen, jpeg, rx, cap, sensor)) {
-      snprintf(head, sizeof head, "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %zu\r\n", jpeg->size());
-      if (!send_all(fd, head + time_headers(rx, cap, sensor) + "\r\n") || !send_all(fd, *jpeg) ||
-          !send_all(fd, "\r\n"))
-        break;
+    if (send_all(fd, "HTTP/1.0 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n"
+                     "Cache-Control: no-cache\r\n\r\n")) {
+      for (uint64_t had = seen; ring->wait_newest(had, f, kFrameWait) && send_part(fd, f);) had = f.seq;
+    }
+  } else {
+    // Every frame from the one asked for, in order: out of the ring, then live. The response's head says
+    // where it starts and why (frame_ring::resolve_from); a reader that falls more than the ring behind
+    // jumps to the oldest frame held, and the jump in X-Frame-Seq is its hole.
+    const frame_ring::Start start = frame_ring::resolve_from(stream_id, q.has_stream, q.stream, q.from, oldest, next);
+    snprintf(head, sizeof head,
+             "HTTP/1.0 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nCache-Control: no-cache\r\n"
+             "X-Stream-Id: %llu\r\nX-Ring-Oldest: %llu\r\nX-First-Seq: %llu\r\nX-From-Status: %s\r\n\r\n",
+             static_cast<unsigned long long>(stream_id), static_cast<unsigned long long>(oldest),
+             static_cast<unsigned long long>(start.first), frame_ring::from_status_name(start.status));
+    if (send_all(fd, head)) {
+      for (uint64_t want = start.first; ring->wait_from(want, f, kFrameWait) && send_part(fd, f);) want = f.seq + 1;
     }
   }
   close(fd);
@@ -336,12 +393,21 @@ int main(int argc, char**) {
     return 1;
   }
 
+  // The ring, allocated once: stream_ring_s seconds at stream_fps, at most stream_ring_mib.
+  const size_t ring_frames = static_cast<size_t>(std::stoi(c["stream_ring_s"])) *
+                             static_cast<size_t>(std::max(1, std::stoi(c["stream_fps"])));
+  const size_t ring_mib = static_cast<size_t>(std::stoi(c["stream_ring_mib"]));
+  static frame_ring::Ring the_ring(ring_frames, ring_mib << 20);
+  ring = &the_ring;
+  stream_id = static_cast<uint64_t>(clock_ns(CLOCK_REALTIME) / 1000);
+
   const bool stamps = c["stream_capture_times"] == "1" && camera_has_metadata();
-  fprintf(stderr, "rovercam: port %s, %sx%s at %s fps, capture times %s\n", c["stream_port"].c_str(),
-          c["stream_width"].c_str(), c["stream_height"].c_str(), c["stream_fps"].c_str(),
+  fprintf(stderr, "rovercam: port %s, %sx%s at %s fps, capture times %s; stream %llu, ring %zu frames (%s s), at most %zu MiB\n",
+          c["stream_port"].c_str(), c["stream_width"].c_str(), c["stream_height"].c_str(), c["stream_fps"].c_str(),
           stamps ? "from the camera's metadata"
                  : c["stream_capture_times"] == "1" ? "off (this rpicam-vid has no --metadata-format)"
-                                                    : "off (stream_capture_times = 0)");
+                                                    : "off (stream_capture_times = 0)",
+          static_cast<unsigned long long>(stream_id), ring_frames, c["stream_ring_s"].c_str(), ring_mib);
   std::thread(camera_loop, c, stamps).detach();
   for (;;) {
     int fd = accept(srv, nullptr, nullptr);
