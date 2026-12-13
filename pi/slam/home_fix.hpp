@@ -117,6 +117,7 @@ struct HomeFixRow {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::uint32_t id = 0;
   int n_finds = 0, n_point = 0;
   bool heading = false, applied = false;
+  bool start = false;             // a fix of the start window (open_start): it was not held to the gate
 };
 
 struct HomeFixStats {
@@ -157,6 +158,10 @@ class HomeFixer {
 
   // Every frame's pose (valid ones), in time order, before the finds of that frame. Tracks the path, stillness and the pose's uncertainty.
   void on_pose(const HomePoseIn& p) {
+    if (start_open_) {
+      if (start_deadline_ns_ == 0) start_deadline_ns_ = p.t_ns + start_window_ns_;
+      else if (p.t_ns > start_deadline_ns_ && !(have_pending_ && pending_row_.start)) start_open_ = false;  // (a start fix held for the rover to stand is kept)
+    }
     if (have_prev_ && !frame_moved_) path_since_ += std::hypot(p.x - prev_x_, p.y - prev_y_);
     prev_x_ = p.x;
     prev_y_ = p.y;
@@ -253,6 +258,10 @@ class HomeFixer {
     stats_.max_err_m = std::max(stats_.max_err_m, pending_row_.err_m);
     stats_.applied_err_sum_m += pending_row_.err_m;
     if (pending_row_.heading) ++stats_.heading_applied;
+    if (pending_row_.start) {
+      start_applied_ = true;
+      start_open_ = false;
+    }
     if (fix_sink_) fix_sink_(pending_row_);
     last_ = pending_row_;
     for (int i = 0; i < n_pend_rows_; ++i) {
@@ -286,6 +295,20 @@ class HomeFixer {
 
   bool have_fix() const { return have_fix_; }
   double path_since_fix_m() const { return path_since_; }
+
+  // THE START WINDOW (rover-bot#198, start_rule.hpp). A continued map whose origin is the marker, at a start that cannot trust the saved pose (a
+  // power cut, a rover set down by hand): for `window_s` from the first pose after this call, a cluster of finds that agree AND read the point
+  // places the rover whatever the saved pose said: neither the gate nor the guard holds it (they bound a fix against the filter's dead reckoning,
+  // and at a start there is none), the heading is applied however large, and a fix that moves nothing still counts (it is the measurement). A
+  // cluster without the point is judged as always. The window closes at its end, or when its fix is applied.
+  void open_start(double window_s) {
+    start_window_ns_ = static_cast<std::int64_t>(window_s * 1e9);
+    start_open_ = window_s > 0;
+    start_deadline_ns_ = 0;
+  }
+  bool start_open() const { return start_open_; }
+  // Whether a fix of the start window was applied (the rover was placed by the marker at the start).
+  bool start_fix_applied() const { return start_applied_; }
 
  private:
   static constexpr int kWin = 64;
@@ -409,8 +432,10 @@ class HomeFixer {
     const double rc = std::cos(ph), rs = std::sin(ph);
     const double ox = cx - px, oy = cy - py;
     const double fwd = rc * ox + rs * oy, left = -rs * ox + rc * oy;  // the triangle in the rover's frame (from the pose's own frame)
+    // The start window (open_start): with the point read, the cluster places the rover outright.
+    const bool start = start_open_ && heading && (start_deadline_ns_ == 0 || newest.row.t_ns <= start_deadline_ns_);
     double turn = 0;
-    if (heading && std::fabs(dturn) >= cfg_.min_turn_rad && std::fabs(dturn) <= heading_gate_rad(newest.sd_head)) turn = dturn;
+    if (start || (heading && std::fabs(dturn) >= cfg_.min_turn_rad && std::fabs(dturn) <= heading_gate_rad(newest.sd_head))) turn = dturn;
     else if (heading && std::fabs(dturn) > heading_gate_rad(newest.sd_head)) {
       count_refusal(newest.row.t_ns, &stats_.heading_refused);
     }
@@ -432,13 +457,14 @@ class HomeFixer {
     fx.n_finds = n;
     fx.n_point = np;
     fx.heading = turn != 0;
+    fx.start = start;
     const bool guarded = (cfg_.guard_base_m > 0 || cfg_.guard_per_m > 0) && err > cfg_.guard_base_m + cfg_.guard_per_m * path_since_;
-    if (err > gate || guarded) {
+    if (!start && (err > gate || guarded)) {
       count_refusal(newest.row.t_ns, &stats_.refused_gate);
       for (int k = 0; k < n; ++k) win_[in[k]].row.note = err > gate ? "outside the gate" : "outside the guard";
       return;
     }
-    if (err < cfg_.min_move_m && turn == 0) {
+    if (!start && err < cfg_.min_move_m && turn == 0) {
       count_refusal(newest.row.t_ns, &stats_.too_small);
       for (int k = 0; k < n; ++k) win_[in[k]].row.note = "agrees, no move";
       return;
@@ -516,6 +542,8 @@ class HomeFixer {
   double prev_x_ = 0, prev_y_ = 0, path_since_ = 0;
   std::int64_t still_since_ = 0, still_ns_ = 0, last_refusal_ns_ = 0;
   std::uint32_t fix_seq_ = 0;
+  bool start_open_ = false, start_applied_ = false;  // the start window (open_start)
+  std::int64_t start_window_ns_ = 0, start_deadline_ns_ = 0;
 };
 
 }  // namespace slam

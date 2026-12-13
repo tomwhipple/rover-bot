@@ -200,6 +200,7 @@ pi-test: ##pi/rover's argument and config handling and pi/rovercam's (its captur
 	@build/test/test_keyframe
 	@build/test/test_view_keyframe
 	@build/test/test_map_dir
+	@build/test/test_power_cut
 	@build/test/test_station_publish
 	@build/test/test_keyframe_http
 	@build/test/test_breakaway

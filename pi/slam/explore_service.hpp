@@ -162,6 +162,13 @@ class ExploreService : private ExploreSink {
   void set_run_observer(RunObserver* o) { observer_ = o; }
   // Words for the status while no run is on ("" = none): "mapping (driven by hand): ..." (hand_drive.hpp). rs-map's thread, as step().
   void set_note(const char* text) { map_wire::set_text(note_, map_wire::kMaxText, text); }
+  // How this start went with the saved map (rover-bot#198; the line of start-status.txt: "continuing map X ...", "NEW map ...: why"), for the
+  // console: MapStatus.end_text while the mapper is idle and no run or refusal has been since the start (their words replace it; a hand drive's
+  // note shows over it and gives it back). rs-map's thread, or before the thread starts.
+  void set_start_note(const char* text) {
+    if (status_.state != map_wire::kStateIdle || status_.end_reason != map_wire::kEndNone) return;
+    map_wire::set_text(note_shown_ ? saved_end_text_ : status_.end_text, map_wire::kMaxText, text);
+  }
   // The map's layers (read by the planner as a soft cost) and where a STUCK or blocked leg is marked (the mapper's stuck layer). Before
   // the thread starts; all of it is rs-map's. Each run's Explorer is given them as it is made.
   void set_layers(const TileGrid* surface, const TileGrid* stuck) {

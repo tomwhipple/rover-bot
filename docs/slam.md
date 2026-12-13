@@ -496,8 +496,8 @@ it reports, so each run measures its own drift. The record: `home_run_*` keys in
 
 ## Keeping the map
 
-The map (station graph, tiles, layers, keyframes, labels) is saved on the Pi at each station and
-at shutdown, under `/var/lib/rover/maps`, and each saved revision is copied to the lab server.
+The map (station graph, tiles, layers, keyframes, labels) is saved on the Pi at each station, at most every 30 s while the rover moves,
+when it settles after a move and at shutdown (the start rule below says why), under `/var/lib/rover/maps`, and each saved revision is copied to the lab server.
 The console can name a map, load one and start a new one.
 
 *Status 2026-12-06 (first slice of #45): built, tiles, stations and keyframes (with ORB descriptors), not yet labels
@@ -538,13 +538,35 @@ frame does not move them.
 
 *The start rule (rover-bot#46, 2026-12-10).* A restart no longer throws the map away. `slam_map_start` is `verified` by default:
 
-1. The newest saved map is the candidate, and only when its newest revision was saved at a clean shutdown (`clean 1`: a kill in mid-run or a
-   console save leaves no knowledge of where the rover stood). Every clean shutdown, and every save made while the rover stood still,
-   writes a **rest record** beside the revision: `rest.jpg` (the newest frame taken with the head steady) and `rest.txt` (the head's pan, the
-   pose and its variances, the time, the Pi's `boot_id`, and what roverd said: its State count `header.seq`, its clock's `synced`, its
-   `last_intent_seq`, State's rate).
-2. The map is continued **provisionally**, as `--continue-map` does (the pose as saved, poses flagged `MAP_UNVERIFIED`), and the first
-   frame taken at rest with the head within 20 degrees of the saved pan is compared with `rest.jpg` (`pi/slam/rest_check.hpp`).
+1. The newest saved map is the candidate (`pi/slam/start_rule.hpp` decides what can check it). Every clean shutdown, every save made while
+   the rover stood still, and every **settle save** writes a **rest record** beside the revision: `rest.jpg` (the newest frame taken with the
+   head steady) and `rest.txt` (the head's pan, the pose and its variances, the time, the Pi's `boot_id`, what roverd said: its State count
+   `header.seq`, its clock's `synced`, its `last_intent_seq`, State's rate; and the frame's size and CRC-32, so that a cut between the two
+   files leaves no record rather than a wrong one). The record checks the map only when it is for the newest revision.
+   *Power cuts (rover-bot#198).* The rover is switched off at the switch, so a clean shutdown is the exception. The map is saved at each
+   station of a run, at most every 10 s by a hand drive's view keyframes, **at most every 30 s while the rover moves** when the map has
+   changed (`kDriveCommitNs`; before this a run's legs between stations were not saved at all), and in the **settle save**: when the rover
+   has stood still for 3 s after it moved and no run is on (the end of every run and of every hand drive), a revision and its rest record.
+   A cut while idle therefore loses nothing; a cut while driving loses at most 30 s. A revision is complete or not there (`map_dir.hpp`), so
+   a cut in mid-write leaves the previous one whole. None of these is made while the pose is unverified.
+   What the start does with the newest revision:
+
+   | newest revision | rest record for it | map begun on the marker, `slam_home_marker = fix` | the start |
+   |---|---|---|---|
+   | clean | yes | either | continued provisionally, the view check decides (below) |
+   | not clean (power cut, kill) | yes | either | the same, the saved pose's sd raised by 0.10 m and 3 degrees; the Pi rebooted, so the tight bound |
+   | either | no | yes | continued provisionally; only the home marker (below) can place it |
+   | clean | no | no | NEW map: "cannot be checked against the rover's view: ..." |
+   | not clean | no | no | NEW map, saying which check could not be made (no saved view for the newest revision and why; not begun on the marker, or its fix off) |
+
+   *The home marker at the start.* On a map begun on the marker with its fix on, for the first 20 s (`kHomeStartWindowS`) a cluster of
+   agreeing finds that reads the point places the rover on the map whatever the saved pose was (`HomeFixer::open_start`: neither the gate
+   nor the guard holds it; a cluster without the point is judged as always), and a view that differs waits for that window before it ends
+   the map. The camera is blind nearer than about 0.55 m, so a rover parked ON the triangle does not see it: that case is the view check's,
+   against the record the end of its run left.
+2. The map is continued **provisionally**, as `--continue-map` does (the pose as saved, poses flagged `MAP_UNVERIFIED`; under `verified`
+   the mapper draws nothing until the check has an outcome or a home fix measures the pose, as at a LOST pose: `MapWorker::hold_drawing`),
+   and the first frame taken at rest with the head within 20 degrees of the saved pan is compared with `rest.jpg` (`pi/slam/rest_check.hpp`).
    Both are described with ORB (500 features); each match is two rays (`geom::ray_from_pixel`, the head's pan taken into account), and
    if the rover has not moved, every ray of the second view is the first one turned by the same small rotation. The test is
    the **consensus shift**: the rotation (azimuth and elevation) that most matches agree on, the share of matches within `tol` of it,
@@ -555,11 +577,13 @@ frame does not move them.
    consensus, 40 % of the matches, the consensus within 1.5 degrees of the saved view. *Tight bound*, when that evidence is missing (roverd
    restarted, the Pi was power-cycled, the clock was not synchronised): 30 agreeing within 0.7 degree, 50 %, a shift of at most 0.8
    degree. The frame alone then decides, so it must agree more closely.
-4. Agreed: one log line and `start-status.txt` say `continuing map X, pose verified (<the numbers>)`; the poses lose `MAP_UNVERIFIED`, Explore
-   and Go home are allowed. Differed (three tries on different frames), or no frame at rest within 30 s: a start under `verified` ends
-   roverslam (exit 75, as a new map does), saving nothing more into the map, and the next start is a NEW map with the reason and the numbers
-   in the log and `start-status.txt`: *"NEW map: the saved pose is not where the rover is (...); load it with --at-home if the rover is on
-   the marker"*. Never a continued guess.
+4. Agreed: one log line and `start-status.txt` say `continuing map X, pose verified (<the numbers>)` (`continuing map X after a power cut
+   (it was not closed cleanly), pose verified (...)` after a cut; `continuing map X at home, pose verified: the home marker was found at the
+   start ...` when the marker placed it); the poses lose `MAP_UNVERIFIED`, Explore and Go home are allowed. Differed (three tries on different
+   frames), or no frame at rest within 30 s: a start under `verified` ends roverslam (exit 75, as a new map does), saving nothing more into
+   the map, and the next start is a NEW map with the reason and the numbers in the log and `start-status.txt`: *"NEW map: the saved pose is
+   not where the rover is (...); load it with --at-home if the rover is on the marker"*. Never a continued guess. The same line is
+   `MapStatus.end_text` while the mapper is idle and no run or refusal has been since the start (a hand drive's note shows over it).
 5. `slam_map_start = new` always starts a new map; `continue` is the old `--continue-map` (always continues, the check only ends
    "unverified" when it agrees); `--new-map` and the console's New map stay.
 

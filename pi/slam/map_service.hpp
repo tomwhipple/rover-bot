@@ -255,6 +255,11 @@ class MapWorker : private MapSink {
     free_driving_ = free;
     if (view_) view_->set_free(free);
   }
+  // While a verified start's check of a continued map runs (rover-bot#198), the pose is the saved one taken on trust and may be metres off (a rover
+  // carried while it was off, until the home marker places it): the mapper draws nothing at it, as at a LOST pose. Before the thread starts, then
+  // rs-map's thread (the check's outcome, a home fix).
+  void hold_drawing(bool hold) { hold_drawing_ = hold; }
+  bool drawing_held() const { return hold_drawing_; }
   const ViewKeyframer* views() const { return view_.get(); }
 
   // One pass: the events that are waiting go to the mapper, and a batch goes to the bus thread when one is due
@@ -295,7 +300,13 @@ class MapWorker : private MapSink {
         }
         FrameOrigin ask;
         const bool asked = observer_ != nullptr && p.valid && observer_->on_pose(p, &ask);
-        mapper_.on_pose(p);
+        if (hold_drawing_) {  // (hold_drawing: the mapper's copy only)
+          PoseIn h = p;
+          h.flags |= kFlagLost;
+          mapper_.on_pose(h);
+        } else {
+          mapper_.on_pose(p);
+        }
         if (p.valid && (p.flags & kFlagLost) == 0) trail_.add(p.x, p.y, p.heading, p.t_ns, free_driving_);  // (nothing while the pose is LOST)
         if (p.valid) last_pose_ = p;
         if (view_ && p.valid) view_->on_pose(p);
@@ -576,6 +587,7 @@ class MapWorker : private MapSink {
   MapWorkerStats stats_;
   TrailFeed trail_;
   bool free_driving_ = false;  // no run is on (set before each pass): a person drives, and the trail's points say so
+  bool hold_drawing_ = false;  // hold_drawing()
 };
 
 // Every tile the grid holds, to a sink (a debugging dump: slam-replay's tile files), with the map's revision.

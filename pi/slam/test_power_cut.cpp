@@ -1,0 +1,530 @@
+// Host test of a map that survives a power cut (rover-bot#198; start_rule.hpp, station_keeper.hpp's saves, home_fix.hpp's start window, the
+// rest record's frame check in rest_check.hpp). No OpenCV: the corner features are a fake describer's (a fixed scene of 80 corners whose
+// descriptors are unique, seen turned by 40 pixels when the frame says the rover was turned), so the verdicts are the real rule's on known input.
+//
+//   the plan            each row of start_rule.hpp's table, and the words of a new map (which check could not be made)
+//   the saves           a revision every 30 s while moving with a changed map; nothing more while a run is on; the settle save (a revision
+//                       and its rest record) once the rover has stood 3 s after a move; nothing of an unverified pose
+//   power cut, verified      the next start (no clean shutdown, the Pi rebooted: the tight bound) continues, after_cut, when the view agrees
+//   power cut, not verified  the same with the rover turned: the views differ, and the start ends the map for a new one (new_on_differ)
+//   home marker         a view that differs waits for the home window; a fix of the window (the marker found, its point read) ends it as
+//                       measured; the fixer's start window places the rover whatever the saved pose was, where the normal gate refuses it
+//   torn writes         a cut between the rest record's two files leaves no record (not a wrong one); a cut in mid-revision leaves the
+//                       previous revision whole, and its rest record still checks; a revision committed without its rest record is a new
+//                       map that says why (or the home check, on a home map)
+#include <ftw.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "home_fix.hpp"
+#include "rest_check.hpp"
+#include "start_rule.hpp"
+#include "station_keeper.hpp"
+
+namespace {
+
+using namespace rover::slam;
+
+int failures = 0;
+
+void check(bool ok, const char* what, double got = 0, double want = 0) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s (got %g, want %g)\n", what, got, want);
+    ++failures;
+  }
+}
+
+bool has(const std::string& s, const char* sub) { return s.find(sub) != std::string::npos; }
+
+constexpr std::int64_t kS = 1000000000LL;
+constexpr std::int64_t kMs = 1000000LL;
+
+std::string temp_root() {
+  const char* base = std::getenv("TMPDIR");
+  if (base == nullptr || *base == '\0') base = "/tmp";
+  std::string t = std::string(base) + "/rover-powercut-XXXXXX";
+  std::vector<char> buf(t.begin(), t.end());
+  buf.push_back('\0');
+  if (mkdtemp(buf.data()) == nullptr) std::exit(1);
+  return buf.data();
+}
+
+int rm_cb(const char* p, const struct stat*, int, struct FTW*) { return ::remove(p); }
+void rm_tree(const std::string& root) { nftw(root.c_str(), rm_cb, 16, FTW_DEPTH | FTW_PHYS); }
+
+bool write_file(const std::string& path, const std::string& bytes) {
+  std::FILE* f = std::fopen(path.c_str(), "wb");
+  if (f == nullptr) return false;
+  const bool ok = std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+  return std::fclose(f) == 0 && ok;
+}
+
+// ---- the plan (start_rule.hpp) ----
+void the_plan() {
+  StartFacts f;
+  f.map_id = "map-a";
+  f.clean = true;
+  f.have_rest = true;
+  StartPlan p = plan_verified_start(f);
+  check(p.go_on && p.rest_check && !p.home_check && !p.after_cut && p.sd_pos_m == 0 && p.sd_heading_rad == 0, "clean, with a rest record: the view check, as before");
+  f.have_rest = false;
+  f.rest_why = "the map has no rest record";
+  p = plan_verified_start(f);
+  check(!p.go_on && p.why_new == "map map-a cannot be checked against the rover's view: the map has no rest record", "clean, no record, no marker: a new map, in the words of before");
+  f.clean = false;
+  f.have_rest = true;
+  p = plan_verified_start(f);
+  check(p.go_on && p.rest_check && !p.home_check && p.after_cut, "not closed cleanly, with a rest record for its newest revision: the view check");
+  check(p.sd_pos_m == kCutSdPosM && p.sd_heading_rad == kCutSdHeadingRad, "... with the saved pose's sd raised", p.sd_pos_m, kCutSdPosM);
+  f.have_rest = false;
+  f.rest_why = "the rest record is for revision 3, not the saved revision 4";
+  p = plan_verified_start(f);
+  check(!p.go_on && has(p.why_new, "was not closed cleanly") && has(p.why_new, "revision 3, not the saved revision 4") && has(p.why_new, "not begun on the home marker"),
+        "not closed cleanly, nothing to check with: a new map that says which checks could not be made");
+  f.home_map = true;
+  p = plan_verified_start(f);
+  check(!p.go_on && has(p.why_new, "home marker's fix is off"), "a home map with the fix off: the same, and says the fix is off");
+  f.home_fix_on = true;
+  p = plan_verified_start(f);
+  check(p.go_on && !p.rest_check && p.home_check && p.after_cut && has(p.checks, "home marker"), "a home map, no record: continued while the marker may place it");
+  f.have_rest = true;
+  p = plan_verified_start(f);
+  check(p.go_on && p.rest_check && p.home_check, "a home map with a record: both checks");
+  f.clean = true;
+  p = plan_verified_start(f);
+  check(p.go_on && p.rest_check && p.home_check && !p.after_cut && p.sd_pos_m == 0, "a clean home map: both, the pose's sd as saved");
+}
+
+// ---- a keeper with fake frames ----
+struct FakeDecoder : GreyDecoder {
+  bool decode_half_grey(const unsigned char*, std::size_t, unsigned char*, std::size_t, int*, int*) override { return false; }
+  bool decode_full_grey(const unsigned char* jpeg, std::size_t n, unsigned char* out, std::size_t cap, int* w, int* h) override {
+    if (n == 0 || cap < 648u * 486u) return false;
+    out[0] = jpeg[0];
+    *w = 648;
+    *h = 486;
+    return true;
+  }
+};
+// The lab as the camera sees it: 80 corners with unique descriptors. A frame whose first byte is 1 was taken with the rover turned: every corner
+// 40 pixels across (about 3.6 degrees at the camera's focal length): the consensus forms, and it is past the tight bound's 0.8 degree.
+struct FakeDescriber : KeyframeDescriber {
+  bool describe(const unsigned char* grey, int w, int h, FeatureSet* out) override {
+    std::mt19937 rng(7);
+    out->points.clear();
+    out->descriptors.clear();
+    out->width = w;
+    out->height = h;
+    const float dx = grey[0] == 1 ? 40.0f : 0.0f;
+    for (int i = 0; i < 80; ++i) {
+      KeyPointRec k;
+      k.x = 60.0f + static_cast<float>(i % 10) * 50.0f + dx;
+      k.y = 60.0f + static_cast<float>(i / 10) * 45.0f;
+      out->points.push_back(k);
+      for (std::size_t b = 0; b < kDescriptorBytes; ++b) out->descriptors.push_back(static_cast<unsigned char>(rng() & 0xff));
+    }
+    return true;
+  }
+};
+
+struct Rig {
+  FakeDecoder dec;
+  FakeDescriber desc;
+  SpscRing<KeyFrameSlot> frames{8};
+  SpscRing<KeepMsg> out{256};
+  Mapper mapper{MapConfig()};
+  std::unique_ptr<Keeper> keeper;
+  std::int64_t t = 0;              // the clock of the poses, the States and on_idle
+  unsigned char scene = 0;         // what the camera sees (0: the lab as saved, 1: the lab turned)
+  std::int64_t last_frame = -kS, last_state = -kS;
+  PoseIn pose;
+
+  Rig(const std::string& root, const std::string& id, const std::string& boot_id) {
+    KeeperConfig kc;
+    kc.root = root;
+    kc.map_id = id;
+    kc.boot_id = boot_id;
+    keeper.reset(new Keeper(kc, &dec, &desc, &frames, &out));
+    pose.valid = true;
+  }
+  // The clock runs on to `to`: a State (pan 0) every 100 ms, a frame every 200 ms, and the keeper's pass every 100 ms (`idle`).
+  void run_to(std::int64_t to, bool moving, bool idle = true) {
+    while (t < to) {
+      t += 100 * kMs;
+      if (t - last_state >= 100 * kMs) {
+        mapper.on_state(t, true, 0.0, false, 0.0);
+        last_state = t;
+      }
+      if (t - last_frame >= 200 * kMs) {
+        KeyFrameSlot* s = frames.claim();
+        if (s != nullptr) {
+          s->sensor_boot_ns = t;
+          s->arrival_ns = t;
+          s->index = static_cast<std::uint64_t>(t / kMs);
+          s->sharpness = 10;
+          s->size = 200;
+          for (std::uint32_t k = 0; k < s->size; ++k) s->data[k] = static_cast<unsigned char>(k == 0 ? scene : (k + static_cast<std::uint32_t>(t / kMs)) & 0xff);
+          frames.publish();
+        }
+        last_frame = t;
+        keeper->drain_frames();
+      }
+      pose.t_ns = t;
+      pose.driven = moving;
+      pose.v = moving ? 0.1 : 0.0;
+      if (moving) pose.x += 0.01;
+      if (idle) keeper->on_idle(mapper, pose, true, t);
+    }
+  }
+  // A view keyframe (Keeper::on_view): the map gains something to keep.
+  void view() {
+    ViewRequest v;
+    v.t_ns = last_frame;
+    v.x = pose.x;
+    v.y = pose.y;
+    v.heading = pose.heading;
+    v.why = "moving";
+    keeper->on_view(v, mapper, pose, true);
+  }
+};
+
+// The saves, then a power cut (no on_finish): what the next start finds.
+void the_saves(const std::string& root) {
+  Rig r(root, "map-cut", "boot-1");
+  std::string err;
+  check(r.keeper->start(nullptr, &err), "the keeper opens its directory");
+  bool busy = false;
+  r.keeper->set_busy([&busy]() { return busy; });
+  r.run_to(2 * kS, true);
+  r.view();  // (the first view commits: revision 1)
+  check(r.keeper->stats().saves == 1, "the first view commits the map", static_cast<double>(r.keeper->stats().saves), 1);
+  r.run_to(4 * kS, true);
+  r.view();  // (within 10 s of the first: not committed, the map is changed)
+  check(r.keeper->stats().saves == 1, "a second view within 10 s does not commit");
+  r.run_to(31 * kS, true);
+  check(r.keeper->stats().drive_commits == 0, "no interval commit before 30 s of driving", static_cast<double>(r.keeper->stats().drive_commits), 0);
+  r.run_to(33 * kS, true);
+  check(r.keeper->stats().drive_commits == 1, "a changed map is committed 30 s after the last commit while the rover moves", static_cast<double>(r.keeper->stats().drive_commits), 1);
+  r.run_to(40 * kS, true);
+  check(r.keeper->stats().drive_commits == 1, "an unchanged map is not committed again");
+  // a run is on: the interval waits for a stop, and its stops are not its end
+  busy = true;
+  r.run_to(45 * kS, true);
+  r.view();  // (the map changes again)
+  r.run_to(70 * kS, true);
+  check(r.keeper->stats().drive_commits == 1, "in a run, no commit in mid-leg", static_cast<double>(r.keeper->stats().drive_commits), 1);
+  r.run_to(70 * kS + 200 * kMs, false);
+  check(r.keeper->stats().drive_commits == 2, "... it is made at the run's next stop", static_cast<double>(r.keeper->stats().drive_commits), 2);
+  r.run_to(80 * kS, false);
+  check(r.keeper->stats().settle_saves == 0, "no settle save while a run is on", static_cast<double>(r.keeper->stats().settle_saves), 0);
+  busy = false;
+  r.run_to(82 * kS, false);
+  check(r.keeper->stats().settle_saves == 1 && r.keeper->stats().rest_records == 1, "the run over and the rover standing 3 s: a revision and its rest record",
+        static_cast<double>(r.keeper->stats().rest_records), 1);
+  r.run_to(90 * kS, false);
+  check(r.keeper->stats().settle_saves == 1 && r.keeper->stats().rest_records == 1, "once: no more while it stands");
+  // a revision committed while it stands (a station from a stop, a view at the pause: the twin's tour ends with a sweep) has no record: settled again
+  r.view();
+  r.keeper->on_view_idle(r.mapper, r.pose, true);
+  const std::uint64_t saves = r.keeper->stats().saves;
+  r.run_to(91 * kS, false);
+  check(r.keeper->stats().settle_saves == 2 && r.keeper->stats().rest_records == 2 && r.keeper->stats().saves == saves + 1,
+        "a revision without a rest record while standing: settled again at once", static_cast<double>(r.keeper->stats().settle_saves), 2);
+  r.run_to(100 * kS, false);
+  check(r.keeper->stats().settle_saves == 2, "and only once", static_cast<double>(r.keeper->stats().settle_saves), 2);
+  // ... and the rover is switched off: no on_finish
+  r.keeper.reset();
+  LoadedMap lm;
+  std::string why;
+  check(load_map(root, "map-cut", 64, &lm, &why), "the map loads after the cut");
+  check(!lm.info.clean, "its newest revision is not a clean one");
+  RestRecord rec;
+  std::vector<unsigned char> jpeg;
+  why.clear();
+  const bool rest_ok = load_rest_record(root + "/map-cut", lm.info.seq, &rec, &jpeg, &why);
+  check(rest_ok, "the settle save's rest record belongs to the newest revision");
+  if (!rest_ok) std::fprintf(stderr, "  (%s)\n", why.c_str());
+  check(rec.how == "settle" && rec.have_jpeg && rec.jpeg_size == jpeg.size(), "it says so, and names its frame");
+  check(std::fabs(rec.x - lm.info.last_x) < 1e-9 && std::fabs(rec.y - lm.info.last_y) < 1e-9, "the revision's last pose is the record's (the pose the start takes)", rec.x, lm.info.last_x);
+  StartFacts f;
+  f.map_id = "map-cut";
+  f.clean = lm.info.clean;
+  f.have_rest = rest_ok;
+  const StartPlan p = plan_verified_start(f);
+  check(p.go_on && p.rest_check && p.after_cut, "the next start's plan: the view check, after a cut");
+}
+
+// The second boot: the start rule's check on the keeper, armed as main.cpp arms it.
+RestOutcome second_boot(const std::string& root, unsigned char scene, std::int64_t home_window_ns, bool* measured_flag = nullptr, int* attempts_out = nullptr) {
+  LoadedMap lm;
+  std::string why;
+  RestOutcome o;
+  if (!load_map(root, "map-cut", 64, &lm, &why)) return o;
+  RestRecord rec;
+  std::vector<unsigned char> jpeg;
+  if (!load_rest_record(root + "/map-cut", lm.info.seq, &rec, &jpeg, &why)) return o;
+  StartFacts f;
+  f.map_id = "map-cut";
+  f.clean = lm.info.clean;
+  f.have_rest = true;
+  const StartPlan p = plan_verified_start(f);
+  Rig r(root, "map-cut", "boot-2");  // (the Pi rebooted: no roverd evidence carries over)
+  r.scene = scene;
+  std::string err;
+  r.keeper->start(&lm, &err);
+  RestArm a;
+  a.armed = true;
+  a.have_ref = p.rest_check;
+  a.rec = rec;
+  a.jpeg = jpeg;
+  a.new_on_differ = true;
+  a.how = "start";
+  a.after_cut = p.after_cut;
+  a.home_window_ns = home_window_ns;
+  r.keeper->arm_rest_check(a);
+  bool trusted = false;
+  r.keeper->set_pose_trusted([&trusted]() { return trusted; });
+  int passes = 0;
+  while (!r.keeper->take_rest_outcome(&o) && passes < 400) {
+    r.run_to(r.t + 100 * kMs, false);
+    ++passes;
+    if (measured_flag != nullptr && r.t >= 5 * kS) trusted = true;  // the home marker's fix is applied 5 s in
+  }
+  if (attempts_out != nullptr) *attempts_out = passes;
+  r.keeper->abandon_final_save();
+  return o;
+}
+
+void the_second_boot(const std::string& root) {
+  int passes = 0;
+  RestOutcome o = second_boot(root, 0, 0, nullptr, &passes);
+  check(o.kind == RestOutcome::kAgree, "power cut, rover where it stood: the view agrees", o.kind, RestOutcome::kAgree);
+  check(o.after_cut && has(o.text, "tight bound"), "after a cut, and on the tight bound (the Pi rebooted)");
+  o = second_boot(root, 1, 0);
+  check(o.kind == RestOutcome::kDiffer && o.new_on_differ && o.after_cut, "power cut, rover turned while off: the views differ, and the start drops the map", o.kind, RestOutcome::kDiffer);
+  check(has(o.text, "moved more than"), "and says by what rule");
+  // the home window: a differing view waits for it
+  o = second_boot(root, 1, 8 * kS, nullptr, &passes);
+  check(o.kind == RestOutcome::kDiffer && passes >= 80, "with the home window, the differing view's verdict waits for its end (8 s)", passes, 80);
+  bool measured = true;
+  o = second_boot(root, 1, 8 * kS, &measured, &passes);
+  check(o.kind == RestOutcome::kMeasured && passes < 80, "a fix of the home window ends the check as measured", o.kind, RestOutcome::kMeasured);
+}
+
+// The torn writes.
+void the_torn_writes(const std::string& root) {
+  LoadedMap lm;
+  std::string why;
+  check(load_map(root, "map-cut", 64, &lm, &why), "the map loads");
+  const std::string dir = root + "/map-cut";
+  RestRecord rec;
+  std::vector<unsigned char> jpeg;
+  check(load_rest_record(dir, lm.info.seq, &rec, &jpeg, &why), "the record loads before the cut");
+  const std::string good_jpeg(jpeg.begin(), jpeg.end());
+  // a cut after the frame was replaced and before the record was: a frame the record does not name
+  check(good_jpeg.size() > 5, "the saved frame has bytes", static_cast<double>(good_jpeg.size()), 200);
+  std::string other = good_jpeg + "x";  // (a frame of another size, and other bytes)
+  other.back() = static_cast<char>(other.size() & 0x7f);
+  check(write_file(dir + "/rest.jpg", other), "a new frame written");
+  why.clear();
+  check(!load_rest_record(dir, lm.info.seq, &rec, &jpeg, &why) && has(why, "not the one its record names"), "a frame the record does not name: no record, and why");
+  // a record written before the frame was named (rest_check.hpp's older records) is taken as it is
+  RestRecord old = rec;
+  old.have_jpeg = false;
+  check(write_file(dir + "/rest.txt", old.to_text()), "an older record written");
+  why.clear();
+  check(load_rest_record(dir, lm.info.seq, &rec, &jpeg, &why) && !rec.have_jpeg, "an older record without the frame's name still loads");
+  RestRecord named = old;
+  named.have_jpeg = true;
+  named.jpeg_size = good_jpeg.size();
+  named.jpeg_crc = crc32(good_jpeg.data(), good_jpeg.size());
+  check(write_file(dir + "/rest.jpg", good_jpeg) && write_file(dir + "/rest.txt", named.to_text()), "the whole record put back");
+  // a cut in mid-revision: rev-N+1.tmp with half a manifest. The previous revision is the one loaded, whole, and its record still checks.
+  const std::string tmp = dir + "/" + map_dir_detail::rev_name(lm.info.seq + 1) + ".tmp";
+  check(::mkdir(tmp.c_str(), 0755) == 0 && write_file(tmp + "/manifest", "map 1\nid map-cut\nseq "), "a revision cut in mid-write");
+  LoadedMap lm2;
+  check(load_map(root, "map-cut", 64, &lm2, &why) && lm2.info.seq == lm.info.seq, "the load takes the previous revision, whole", static_cast<double>(lm2.info.seq), static_cast<double>(lm.info.seq));
+  check(load_rest_record(dir, lm2.info.seq, &rec, &jpeg, &why), "and its rest record still checks");
+  // a revision committed after the record (a cut before its own record was written): nothing to compare with
+  {
+    Rig r(root, "map-cut", "boot-3");
+    std::string err;
+    r.keeper->start(&lm2, &err);  // (opening the directory removes the leftover)
+    r.run_to(1 * kS, true, false);
+    r.view();  // a committed revision, no rest record for it
+  }
+  struct stat sb;
+  check(::stat(tmp.c_str(), &sb) != 0, "the leftover of the cut write was removed at the next open");
+  LoadedMap lm3;
+  check(load_map(root, "map-cut", 64, &lm3, &why) && lm3.info.seq == lm.info.seq + 1, "the newer revision loads", static_cast<double>(lm3.info.seq), static_cast<double>(lm.info.seq + 1));
+  why.clear();
+  StartFacts f;
+  f.map_id = "map-cut";
+  f.clean = lm3.info.clean;
+  f.have_rest = load_rest_record(dir, lm3.info.seq, &rec, &jpeg, &why);
+  f.rest_why = why;
+  StartPlan p = plan_verified_start(f);
+  check(!f.have_rest && !p.go_on && has(p.why_new, "not closed cleanly") && has(p.why_new, "rest record is for revision"), "no record for the newest revision: a new map, saying why");
+  f.home_map = true;
+  f.home_fix_on = true;
+  p = plan_verified_start(f);
+  check(p.go_on && p.home_check && !p.rest_check, "on a home map: the home marker alone may place it");
+}
+
+// ---- the home fixer's start window ----
+HomePoseIn standing(std::int64_t t, double x, double y, double h) {
+  HomePoseIn p;
+  p.t_ns = t;
+  p.x = x;
+  p.y = y;
+  p.h = h;
+  p.var_x = p.var_y = kCutSdPosM * kCutSdPosM;
+  p.var_h = kCutSdHeadingRad * kCutSdHeadingRad;
+  return p;
+}
+// The triangle 0.9 m ahead, its point straight ahead: the rover truly stands at (-0.9, 0) facing +x. The saved pose says (2, 1) at 1 rad.
+HomeMarkerResult ahead() {
+  HomeMarkerResult r;
+  r.found = true;
+  r.fwd_m = 0.9;
+  r.left_m = 0;
+  r.range_m = 0.9;
+  r.sigma_m = 0.03;
+  r.point_known = true;
+  r.point_dir_rad = 0;
+  return r;
+}
+
+bool cluster(HomeFixer* fx, std::int64_t* t, HomeShift* sh, HomeFixRow* row) {
+  for (int i = 0; i < 6; ++i) {
+    *t += 200 * kMs;
+    const HomePoseIn p = standing(*t, 2.0, 1.0, 1.0);
+    fx->on_pose(p);
+    fx->on_find(p, ahead());
+  }
+  for (int i = 0; i < 6; ++i) {
+    *t += 100 * kMs;
+    fx->on_pose(standing(*t, 2.0, 1.0, 1.0));
+  }
+  return fx->poll(standing(*t, 2.0, 1.0, 1.0), sh, row);
+}
+
+void the_home_window() {
+  HomeFixConfig cfg;
+  {
+    HomeFixer fx(cfg);
+    std::int64_t t = kS;
+    HomeShift sh;
+    HomeFixRow row;
+    check(!cluster(&fx, &t, &sh, &row), "without the start window, a fix 3 m and 57 degrees from the saved pose is refused (the gate)");
+  }
+  {
+    HomeFixer fx(cfg);
+    fx.open_start(kHomeStartWindowS);
+    std::int64_t t = kS;
+    HomeShift sh;
+    HomeFixRow row;
+    check(cluster(&fx, &t, &sh, &row) && row.start, "in the start window the marker places the rover");
+    double x = 2.0, y = 1.0, h = 1.0;
+    sh.apply(&x, &y, &h);
+    check(std::fabs(x + 0.9) < 0.01 && std::fabs(y) < 0.01 && std::fabs(h) < 0.01, "where the triangle says: 0.9 m before it, facing its point", x, -0.9);
+    fx.on_applied();
+    check(fx.start_fix_applied() && !fx.start_open(), "the window's fix is applied, and the window closes");
+  }
+  {
+    HomeFixer fx(cfg);
+    fx.open_start(5.0);
+    std::int64_t t = kS;
+    fx.on_pose(standing(t, 2.0, 1.0, 1.0));
+    t += 6 * kS;
+    HomeShift sh;
+    HomeFixRow row;
+    check(!cluster(&fx, &t, &sh, &row) && !fx.start_open(), "after the window the gate holds again");
+  }
+  {
+    HomeFixer fx(cfg);
+    fx.open_start(kHomeStartWindowS);
+    std::int64_t t = kS;
+    HomeShift sh;
+    HomeFixRow row;
+    bool got = false;
+    for (int i = 0; i < 6; ++i) {
+      t += 200 * kMs;
+      const HomePoseIn p = standing(t, 2.0, 1.0, 1.0);
+      fx.on_pose(p);
+      HomeMarkerResult r = ahead();
+      r.point_known = false;
+      fx.on_find(p, r);
+    }
+    for (int i = 0; i < 6; ++i) {
+      t += 100 * kMs;
+      fx.on_pose(standing(t, 2.0, 1.0, 1.0));
+    }
+    got = fx.poll(standing(t, 2.0, 1.0, 1.0), &sh, &row);
+    check(!got, "a cluster that does not read the point is not a start placement (the gate holds)");
+  }
+}
+
+// ---- nothing drawn at the provisional pose while the start's check runs (map_service.hpp hold_drawing) ----
+void push_range_and_pose(MapWorker* w, std::int64_t t) {
+  if (MapEvent* e = w->events().claim()) {
+    e->t_ns = t;
+    e->is_pose = false;
+    e->have_pan = true;
+    e->pan_deg = 0;
+    e->have_range = true;
+    e->range_cm = 150;
+    w->events().publish();
+  }
+  if (MapEvent* e = w->events().claim()) {
+    e->t_ns = t + 10 * kMs;
+    e->is_pose = true;
+    e->pose = PoseIn();
+    e->pose.t_ns = e->t_ns;
+    e->pose.valid = true;
+    e->pose.var_x = e->pose.var_y = e->pose.var_h = 1e-6;
+    w->events().publish();
+  }
+}
+
+void the_held_drawing() {
+  MapConfig cfg;
+  MapWorker w(cfg, 4096, 1000000000);
+  w.hold_drawing(true);
+  std::int64_t t = kS;
+  for (int k = 0; k < 60; ++k, t += 66 * kMs) push_range_and_pose(&w, t);
+  w.step(t, false);
+  check(w.mapper().grid().tiles() == 0 && w.mapper().stats().skip_lost > 0, "while held, the readings are dropped as at a LOST pose",
+        static_cast<double>(w.mapper().grid().tiles()), 0);
+  w.hold_drawing(false);
+  for (int k = 0; k < 60; ++k, t += 66 * kMs) push_range_and_pose(&w, t);
+  w.step(t, false);
+  check(w.mapper().grid().tiles() > 0, "released, they are drawn", static_cast<double>(w.mapper().grid().tiles()), 1);
+}
+
+}  // namespace
+
+int main() {
+  the_plan();
+  the_held_drawing();
+  const std::string root = temp_root();
+  the_saves(root);
+  the_second_boot(root);
+  the_torn_writes(root);
+  rm_tree(root);
+  the_home_window();
+  if (failures != 0) {
+    std::fprintf(stderr, "test_power_cut: %d failure(s)\n", failures);
+    return 1;
+  }
+  std::puts("test_power_cut: ok");
+  return 0;
+}

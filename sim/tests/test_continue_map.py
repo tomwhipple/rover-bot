@@ -62,9 +62,10 @@ class ConsoleTap(Tap):
         return None
 
 
-def _wait_still_then_stop(rig, tap, t0, box, maps):
+def _wait_still_then_stop(rig, tap, t0, box, maps, power_cut=False):
     """The tour (tour_a) is over some time after 50 s (its length varies with the machine's load): wait until the pose has stood still
-    for 7 s, so the head has settled too, then stop roverslam as a deploy does."""
+    for 7 s, so the head has settled too, then stop roverslam as a deploy does (with `power_cut`, SIGKILL: no handler runs, as when the
+    rover is switched off)."""
     still_since = time.monotonic()
     ref = None
     while time.monotonic() - t0 < 120.0:
@@ -78,8 +79,20 @@ def _wait_still_then_stop(rig, tap, t0, box, maps):
             ref, still_since = here, time.monotonic()
         elif time.monotonic() - still_since > 7.0:
             break
-    rig.current.send_signal(signal.SIGTERM)
-    box["exit1"] = rig.current.wait(30)         # a clean shutdown: well inside the unit's TimeoutStopSec
+    if power_cut:
+        # the switch goes off some seconds after the rover stopped: by then the settle save has recorded the newest revision (up to 15 s more here)
+        end = time.monotonic() + 15.0
+        while time.monotonic() < end:
+            dirs = [p for p in maps.iterdir() if p.is_dir()] if maps.is_dir() else []
+            revs = sorted(int(r.name[4:]) for d in dirs for r in d.glob("rev-*") if r.name[4:].isdigit())
+            rest = _read(dirs[0] / "rest.txt") if len(dirs) == 1 else ""
+            if revs and ("revision %d\n" % revs[-1]) in rest:
+                break
+            time.sleep(0.2)
+        box["exit1"] = rig.kill()
+    else:
+        rig.current.send_signal(signal.SIGTERM)
+        box["exit1"] = rig.current.wait(30)     # a clean shutdown: well inside the unit's TimeoutStopSec
     box["maps1"] = [p.name for p in maps.iterdir() if p.is_dir()]
     box["rest"] = {p.name: _read(p / "rest.txt") for p in maps.iterdir() if p.is_dir()}
 
@@ -199,6 +212,40 @@ def test_a_rover_turned_while_off_starts_a_new_map_and_says_why(tools, tmp_path)
     assert "rest 1" in _read(maps / map_id / "rest.txt")
     log3 = _read(drive["out"] / "roverslam.3.log")
     assert "continuing map %s" % map_id not in log3, log3[:1500]
+
+
+def test_a_power_cut_at_rest_continues_the_map_verified(tools, tmp_path):
+    """rover-bot#198: the rover is switched off, not stopped. The tour ends, the rover stands, and roverslam's settle save (3 s after the
+    move) writes a revision and its rest record; then SIGKILL, so nothing runs at the end. The next start finds the newest revision not
+    closed cleanly, checks the view against that record all the same, and continues the map, saying it was after a power cut."""
+    port = free_port()
+    maps = tmp_path / "maps"
+    slam_args = ("--maps-dir", str(maps), "--http-port", str(port), "--keyframe-host", "127.0.0.1")
+    tap = Tap()
+    box: dict = {}
+
+    def during(rig):
+        t0 = time.monotonic()
+        try:
+            _wait_still_then_stop(rig, tap, t0, box, maps, power_cut=True)
+            rig.launch(list(slam_args))
+            box["status"] = _wait_status(maps, lambda t: "pose verified" in t or t.startswith("NEW map"), 60)
+            time.sleep(1.0)
+        except Exception as e:  # noqa: BLE001
+            box["error"] = repr(e)
+
+    drive = _run(tmp_path, tap, slam_args, during)
+    assert "error" not in box, box.get("error")
+    assert box["exit1"] == -signal.SIGKILL, "roverslam was not killed: exit %s" % box["exit1"]
+    assert len(box["maps1"]) == 1, box["maps1"]
+    map_id = box["maps1"][0]
+    assert "how settle" in box["rest"][map_id], "no settle save before the cut: %r" % box["rest"]
+    log1 = _read(drive["out"] / "roverslam.log")
+    assert "rest record for revision" in log1 and "(settle)" in log1, log1[-2000:]
+    assert "continuing map %s after a power cut" % map_id in box["status"] and "pose verified" in box["status"], box["status"]
+    assert [p.name for p in maps.iterdir() if p.is_dir()] == [map_id], "a start after the cut that agreed made another map"
+    log2 = _read(drive["out"] / "roverslam.2.log")
+    assert "NOT closed cleanly" in log2, log2[:3000]
 
 
 def test_an_explore_is_accepted_straight_after_a_restart_on_the_same_spot(tools, tmp_path):

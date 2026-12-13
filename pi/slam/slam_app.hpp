@@ -250,6 +250,7 @@ struct KeepParts {
   ViewConfig view;                      // single-view keyframes while no run is on (view_keyframe.hpp): off unless view.enabled
   HandDriveConfig hand;                 // a hand drive as a recorded, announced episode (hand_drive.hpp)
   RestArm rest;                         // the start-up check of where the rover is (rest_check.hpp); armed when a saved map is continued and has a rest record
+  std::string start_note;               // how the start went with the saved map (start-status.txt's line), for MapStatus.end_text until a run (rover-bot#198)
 };
 
 // The home marker (home_service.hpp): the detector and the fix, for a map whose origin is the home marker. Needs the map and the camera's floor decoder.
@@ -257,6 +258,7 @@ struct HomeParts {
   bool map_at_home = false;  // this map's origin is the home marker (whatever the detector's mode): `confirm-pose --at-home` is allowed on it
   bool enabled = false;
   HomeServiceConfig cfg;
+  double start_window_s = 0;  // > 0: the marker may place the rover this long at the start (home_fix.hpp open_start; start_rule.hpp)
 };
 
 struct Parts {
@@ -316,13 +318,21 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
       if (home_on) {
         home_.reset(new HomeService(parts.home.cfg, &fix_slot_));
+        if (parts.home.start_window_s > 0) home_->open_start(parts.home.start_window_s);
         floor_feed_->set_home(home_.get());
         map_->set_observer(home_.get());
         if (explore_) {
-          home_->set_applied_sink([e = explore_.get(), h = home_.get()]() {
-            e->on_pose_measured("the home marker's fix was applied: the pose is measured");
+          home_->set_applied_sink([this, e = explore_.get(), h = home_.get()]() {
+            e->on_pose_measured(h->start_fix_applied() ? "the home marker, found at the start, placed the rover on the map" : "the home marker's fix was applied: the pose is measured");
             const HomeService::Applied a = h->applied();  // (under HomeService's lock: the count, when, and how far it moved the pose)
             e->on_home_fix(a.n, a.boot_ns, a.shift_m);
+            map_->hold_drawing(false);  // (the pose is measured: the mapper may draw at it)
+            if (h->start_fix_applied() && !home_start_said_) {  // (once: the start's own line)
+              home_start_said_ = true;
+              char b[160];
+              std::snprintf(b, sizeof b, " (the pose moved %.2f m)", a.shift_m);
+              say_start("continuing map " + parts_.keep.keeper.map_id + " at home, pose verified: the home marker was found at the start and places the rover on the map" + b);
+            }
           });
         }
         if (explore_) {  // (both on rs-map: go home's sightings, and its glimpses: single finds)
@@ -355,8 +365,15 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         ExploreService* e = explore_.get();
         keeper_->set_pose_trusted([e]() { return e != nullptr && !e->map_unverified(); });
       }
+      if (explore_) {  // a run's stops are not its end (the settle save waits for it to end)
+        ExploreService* e = explore_.get();
+        keeper_->set_busy([e]() { return !e->quiescent(); });
+      }
       keeper_->arm_rest_check(parts.keep.rest);
+      // A verified start's provisional pose draws nothing until the check has said where the rover is (map_service.hpp hold_drawing).
+      if (parts.keep.rest.armed && parts.keep.rest.new_on_differ) map_->hold_drawing(true);
     }
+    if (explore_ && !parts.keep.start_note.empty()) explore_->set_start_note(parts.keep.start_note.c_str());
   }
 
   // The recorder of each run's directory (run_recording.hpp RunRecorder), which a hand drive also begins and ends. Before start(). Without views
@@ -1114,42 +1131,58 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // What the start-up check came to (rs-map's thread). Agreed: the pose is measured and a start from the console is allowed. Differed, or no view
   // to compare: a start that went on with the newest map only if verified (new_on_differ) drops it for a NEW map, saying why (the map on disk
   // is left as it was saved: this run saves nothing more); a load, or --continue-map, goes on unverified as it always did.
+  // The start's line: start-status.txt (what `make deploy` and `make deployed` print) and MapStatus.end_text while idle (the console).
+  void say_start(const std::string& line) {
+    write_start_status(parts_.keep.keeper.root, line);
+    if (explore_) explore_->set_start_note(line.c_str());
+  }
+
   void apply_rest_outcome(const RestOutcome& ro) {
+    map_->hold_drawing(false);  // the check is over: drawing goes on (a map that is dropped for a new one is not saved again)
     const std::string& root = parts_.keep.keeper.root;
     const std::string& id = parts_.keep.keeper.map_id;
+    const std::string cont = "continuing map " + id + (ro.after_cut ? " after a power cut (it was not closed cleanly)" : "");
     if (ro.kind == RestOutcome::kAgree) {
-      const std::string line = "continuing map " + id + ", pose verified (" + ro.text + ")";
+      const std::string line = cont + ", pose verified (" + ro.text + ")";
       std::fprintf(stderr, "roverslam: %s\n", line.c_str());
-      write_start_status(root, line);
+      say_start(line);
       if (explore_) explore_->on_pose_measured("the first frame at rest agrees with the saved one");
       return;
     }
-    const char* what = ro.kind == RestOutcome::kDiffer ? "the views differ" : "no view to compare";
+    const char* what = ro.kind == RestOutcome::kDiffer ? "the views differ" : ro.kind == RestOutcome::kMeasured ? "not finished" : "no view to compare";
     if (explore_ && !explore_->map_unverified()) {  // the operator vouched for the pose or a home fix measured it while the check ran: that stands
-      const std::string line = "continuing map " + id + ", pose verified by the operator's word or a home fix (the check: " + std::string(what) + ": " + ro.text + ")";
+      if (home_start_said_) {  // (the home marker placed the rover at the start: its line is said already)
+        std::fprintf(stderr, "roverslam: the view check ended (%s: %s); the home marker's placement stands\n", what, ro.text.c_str());
+        return;
+      }
+      const std::string line = cont + ", pose verified by the operator's word or a home fix (the check: " + std::string(what) + ": " + ro.text + ")";
       std::fprintf(stderr, "roverslam: %s\n", line.c_str());
-      write_start_status(root, line);
+      say_start(line);
       return;
     }
     if (ro.new_on_differ && explore_) {
-      const std::string why = std::string("the saved pose is not where the rover is (") + what + ": " + ro.text + "); load it with --at-home if the rover is on the marker";
+      const std::string why = ro.after_cut && ro.kind == RestOutcome::kNoView
+                                  ? "the newest saved map " + id + " was not closed cleanly (a power cut or a kill) and nothing checked where the rover is (" + ro.text +
+                                        "); load it with --at-home if the rover is on the marker"
+                                  : std::string("the saved pose is not where the rover is (") + what + ": " + ro.text + ")" +
+                                        (ro.after_cut ? " after a power cut" : "") + "; load it with --at-home if the rover is on the marker";
       std::string err;
       const std::string text = why + "\n";
       std::fprintf(stderr, "roverslam: NEW map: %s\n", why.c_str());
       if (!map_dir_detail::atomic_write(root + "/" + kStartNewMarker, text.data(), text.size(), &err)) {
         std::fprintf(stderr, "roverslam: cannot write the marker for the new map (%s): this map goes on unverified\n", err.c_str());
-        write_start_status(root, "continuing map " + id + ", pose NOT verified: " + ro.text);
+        say_start("continuing map " + id + ", pose NOT verified: " + ro.text);
         return;
       }
       std::remove((root + "/" + kStartLoadMarker).c_str());
-      write_start_status(root, "NEW map: " + why + " (restarting)");
+      say_start("NEW map: " + why + " (restarting)");
       keeper_->abandon_final_save();
       explore_->request_restart();
       return;
     }
     const std::string line = "continuing map " + id + ", pose NOT verified (" + what + ": " + ro.text + "); confirm the position by hand, or let the home marker's fix measure it";
     std::fprintf(stderr, "roverslam: %s\n", line.c_str());
-    write_start_status(root, line);
+    say_start(line);
   }
 
   // ---- recorder thread ----
@@ -1192,6 +1225,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::unique_ptr<FloorFeed> floor_feed_;                // due() on the frame thread, the rest on rs-map
   bool floor_on_ = false;                                // the camera's floor is on (the ring may also carry the home marker's frames alone)
   std::unique_ptr<HomeService> home_;                    // due() on the frame thread, the rest on rs-map (null: no home marker)
+  bool home_start_said_ = false;                         // the home marker placed the rover at the start, and the start's line says so (rs-map's)
   std::uint64_t cam_range_seq_ = 0;                      // the last camera range given to the explorer (rs-map's)
   std::unique_ptr<SpscRing<TofFrame>> tof_ring_;         // the sensor's reader -> rs-map (null: no time-of-flight map)
   std::atomic<std::uint64_t> tof_frames_{0};

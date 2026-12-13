@@ -46,6 +46,7 @@
 #include "single_owner.hpp"
 #include "slam_app.hpp"
 #include "slam_config.hpp"
+#include "start_rule.hpp"
 #include "summary.hpp"
 #include "trail_wire.hpp"
 
@@ -211,8 +212,10 @@ const char* const kUsage =
     "  --continue-map      go on with the newest saved map (slam_map_start = continue), whatever the view says: it takes the rover to be where that\n"
     "                      map last had it. Every pose then carries MAP_UNVERIFIED until the first frame at rest agrees with the saved one, a home\n"
     "                      fix measures the pose, or the operator confirms it.\n"
-    "                      The default (slam_map_start = verified): continue the newest map saved at a clean shutdown when the first frame at rest\n"
-    "                      agrees with the one saved with it and roverd did not drive in between, else a NEW map, saying why.\n"
+    "                      The default (slam_map_start = verified): continue the newest saved map when the first frame at rest agrees with the\n"
+    "                      one saved with its newest revision (at a clean shutdown, or when the rover settled after a run: a power cut since\n"
+    "                      raises the pose's sd and uses the tight bound), or, on a map begun on the home marker, when the marker is found\n"
+    "                      in the first 20 s; else a NEW map, saying which check failed (docs/slam.md, \"The start rule\").\n"
     "  --maps-dir DIR      where maps are saved (default slam_maps_dir, /var/lib/rover/maps)\n"
     "  --corrections       match each new station against the earlier ones (keyframes' ORB features, the sonar sweeps as a veto), solve the\n"
     "                      station graph, redraw the grid from the stations' sweeps and move map_pose (live_correction.hpp; needs keyframes;\n"
@@ -977,6 +980,7 @@ int main(int argc, char** argv) {
   std::string at_home_by;         // who said, with load --at-home, that the rover is on the home marker
   bool at_home = false;           // ... and that it did
   bool pose_vouched = false;      // the pose is verified at the start by that word
+  StartPlan start_plan;           // a verified start's plan (start_rule.hpp); empty otherwise
   if (keep_on && !o.maps_dir.empty()) {
     {  // the console asked for a new map (MapCommand NEW_MAP; the run before this one saved its map and ended): begin one, whatever was configured
       const std::string marker = o.maps_dir + "/" + kStartNewMarker;
@@ -1043,17 +1047,49 @@ int main(int argc, char** argv) {
         note += (note.empty() ? "" : "; ") + id + ": " + why;
       }
       how_start = o.map_start == "load" ? "load" : verified_start ? "start" : "continue";
-      if (have_loaded && verified_start && !loaded.info.clean) {  // a map killed in mid-run, or a console save: where the rover stood is not known
-        new_why = "the newest saved map " + loaded.info.map_id + " was not saved at a clean shutdown (the rover may have been driven after it)";
-        have_loaded = false;
-        loaded = LoadedMap();
+      if (have_loaded && verified_start) {  // the start rule (start_rule.hpp): what can check where the rover is, clean shutdown or not
+        StartFacts f;
+        f.map_id = loaded.info.map_id;
+        f.clean = loaded.info.clean;
+        f.home_map = loaded.info.has_home && loaded.info.home_marker;
+        f.home_fix_on = map_on && rover_conf::home_marker_mode(o.home_setting, o.home_flag, conf.at("slam_odom_profile") == "twin", !o.sim_sensors.empty(), nullptr) == "fix";
+        RestRecord rec;
+        std::vector<unsigned char> jpeg;
+        rest_note.clear();
+        f.have_rest = load_rest_record(o.maps_dir + "/" + loaded.info.map_id, loaded.info.seq, &rec, &jpeg, &rest_note);
+        f.rest_why = rest_note;
+        start_plan = plan_verified_start(f);
+        if (!start_plan.go_on) {
+          new_why = start_plan.why_new;
+          have_loaded = false;
+          loaded = LoadedMap();
+        } else {
+          RestArm& ra = parts.keep.rest;
+          ra.armed = true;
+          ra.have_ref = start_plan.rest_check;
+          if (start_plan.rest_check) {
+            ra.rec = rec;
+            ra.jpeg = std::move(jpeg);
+          } else {
+            ra.no_ref_why = rest_note;
+          }
+          ra.new_on_differ = true;
+          ra.how = how_start;
+          ra.after_cut = start_plan.after_cut;
+          if (start_plan.home_check) {
+            ra.home_window_ns = static_cast<std::int64_t>(kHomeStartWindowS * 1e9);
+            parts.home.start_window_s = kHomeStartWindowS;
+          }
+          std::fprintf(stderr, "roverslam: the newest saved map %s was %s; what decides where the rover is: %s\n", loaded.info.map_id.c_str(),
+                       start_plan.after_cut ? "NOT closed cleanly (a power cut or a kill): its pose's sd is raised" : "saved at a clean shutdown", start_plan.checks.c_str());
+        }
       }
       if (have_loaded && at_home && !(loaded.info.has_home && loaded.info.home_marker)) {
         std::fprintf(stderr, "roverslam: --at-home: map %s was not begun on the home marker, so its origin says nothing about where the rover is: the saved pose is used, unverified\n",
                      loaded.info.map_id.c_str());
         at_home = false;
       }
-      if (have_loaded) {
+      if (have_loaded && !verified_start) {  // a load or --continue-map: the check only ends "unverified" (the verified start armed its own above)
         const std::string mapdir = o.maps_dir + "/" + loaded.info.map_id;
         rest_note.clear();
         if (!at_home) {
@@ -1063,12 +1099,8 @@ int main(int argc, char** argv) {
             parts.keep.rest.armed = true;
             parts.keep.rest.rec = rec;
             parts.keep.rest.jpeg = std::move(jpeg);
-            parts.keep.rest.new_on_differ = verified_start;
+            parts.keep.rest.new_on_differ = false;
             parts.keep.rest.how = how_start;
-          } else if (verified_start) {
-            new_why = "map " + loaded.info.map_id + " cannot be checked against the rover's view: " + rest_note;
-            have_loaded = false;
-            loaded = LoadedMap();
           }
         }
       }
@@ -1084,6 +1116,10 @@ int main(int argc, char** argv) {
           origin.y = loaded.info.last_y;
           origin.heading = loaded.info.last_heading;
         }
+        if (!at_home && start_plan.after_cut) {  // not closed cleanly: the rover may have been nudged while it was off (start_rule.hpp)
+          origin.sd_pos_m = start_plan.sd_pos_m;
+          origin.sd_heading_rad = start_plan.sd_heading_rad;
+        }
         std::fprintf(stderr,
                      "roverslam: continuing map %s: saved revision %llu (map revision %llu, %u tiles, %zu stations, %zu keyframes, %s); the rover is %s "
                      "x %.2f y %.2f heading %.0f deg%s%s%s\n",
@@ -1098,7 +1134,8 @@ int main(int argc, char** argv) {
           std::fprintf(stderr, "roverslam: the pose is verified: %s says the rover is on the home marker (load --at-home)\n", at_home_by.c_str());
           start_note = "continuing map " + o.map_id + ", pose verified by the operator's word: " + at_home_by + " says the rover is on the home marker";
         } else if (parts.keep.rest.armed) {
-          start_note = "continuing map " + o.map_id + ": the pose check is pending (" + how_start + ")";
+          start_note = "continuing map " + o.map_id + (start_plan.after_cut ? " after a power cut" : "") + ": the pose check is pending (" + how_start +
+                       (start_plan.go_on ? ": " + start_plan.checks : std::string()) + ")";
         } else {
           start_note = "continuing map " + o.map_id + ", pose NOT verified: " + rest_note;
           std::fprintf(stderr, "roverslam: no rest check for this map: %s\n", rest_note.c_str());
@@ -1133,6 +1170,7 @@ int main(int argc, char** argv) {
     if (!have_loaded) start_note = "NEW map " + o.map_id + (new_why.empty() ? ": no saved map to go on with" : ": " + new_why);
     write_start_status(o.maps_dir, start_note);
     std::fprintf(stderr, "roverslam: start: %s\n", start_note.c_str());
+    parts.keep.start_note = start_note;
   }
   if (parts.keep.rest.armed) {  // the check's camera: what the core's own settings describe
     RestCheckParams& rp = parts.keep.rest.params;
@@ -1841,6 +1879,9 @@ int main(int argc, char** argv) {
     kv.emplace_back("keyframe_orb_ms_mean", k.keyframes != 0 ? ms(k.describe_ns_sum / static_cast<std::int64_t>(k.keyframes)) : "0");
     kv.emplace_back("station_work_ms_max", ms(k.station_ns_max));
     kv.emplace_back("map_saves", num(k.saves));
+    kv.emplace_back("map_saves_while_driving", num(k.drive_commits));  // the 30 s interval's (station_keeper.hpp)
+    kv.emplace_back("map_settle_saves", num(k.settle_saves));          // the rover came to rest after a move: a revision and its rest record
+    kv.emplace_back("map_rest_records", num(k.rest_records));
     kv.emplace_back("map_save_failures", num(k.save_failures));
     kv.emplace_back("map_save_ms_max", ms(k.save_ns_max));
     kv.emplace_back("map_save_bytes_last", num(k.save_bytes_last));
