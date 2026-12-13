@@ -1,5 +1,5 @@
 ##@ roverslam (docs/slam.md): the recorder runs on the Pi, slam-info on recordings here; slam-record, slam-fetch and slam-list act on PI_HOST over ssh
-.PHONY: roverslam roverslam-test slam-cv-test slam-twin-data slam-rehearse map-accuracy slam-match map-accuracy-test slam-replay slam-home-marker slam-home-fix slam-landmarks-truth slam-landmarks-triangle slam-live range-study slam-info slam-record slam-fetch slam-list _roverslam_force
+.PHONY: roverslam roverslam-test slam-cv-test slam-twin-data slam-rehearse map-accuracy slam-match map-accuracy-test slam-replay slam-home-marker slam-home-fix slam-landmarks-truth slam-landmarks-triangle slam-live range-study slam-info slam-record slam-fetch slam-run slam-runs-lab slam-list _roverslam_force
 
 # roverslam is built like roverd: CMake, against robo-control's core/ (the bus session) and zenoh-cpp.
 # Here, where there is no turbojpeg.h, it builds without the JPEG decode; the cross-build (make
@@ -545,6 +545,25 @@ slam-fetch: build/slam-info ## copy the recording REC (a run's stamp, last, or a
 	  echo "slam-fetch: $(PI_HOST):$$src -> $(SLAM_LOCAL)/$$name" && \
 	  rsync -a --partial $(PI_HOST):"$$src"/ $(SLAM_LOCAL)/"$$name"/ && \
 	  build/slam-info $(SLAM_LOCAL)/"$$name" && echo "slam-fetch: report with: make slam-report REC=$$name"
+
+# slam-run: a run from the lab's sessions instead of the Pi (rover-bot#163 step 7, robo-control's `robo.logger.runs`): roverslam
+# publishes the run's record (rec/*), the lab's logger records it with the mast camera's video, and this writes the run's directory
+# into SLAM_LOCAL/<id> as slam-fetch does, so every tool here reads REC=<id> unchanged. It never writes over a run: when
+# SLAM_LOCAL/<id> is there (a slam-fetch copy) the lab's copy goes to SLAM_LOCAL/<id>-lab and the two are compared.
+# SESSION=auto (the default) reads the sessions spanning the run's time; REC=last the newest rover run of the newest sessions.
+# A run with holes is refused, naming them, unless ALLOW_HOLES=1. On mira the sessions are ~/lab-sessions/robo (SESSIONS_DIR=dir);
+# elsewhere (the Mac) the lab's session service fetches them with their video (LAB=bus). tools/slam_run.py has the details.
+_slam_run = PYTHONPATH=$(abspath $(ROBO_CONTROL_DIR)):$(abspath $(ROBO_CONTROL_DIR))/build/gen/py $(PY) tools/slam_run.py
+_slam_run_where = $(if $(SESSIONS_DIR),--sessions-dir $(abspath $(SESSIONS_DIR))) $(if $(LAB),--lab $(LAB)) $(if $(SESSION),--session "$(SESSION)")
+
+slam-run: build/slam-info ## extract the run REC (<id> or last) from the lab's sessions into ~/rover-data/recordings/REC (beside a slam-fetch copy as REC-lab, compared): SESSION=name|auto, ALLOW_HOLES=1, SESSIONS_DIR=dir, LAB=bus
+	@test -n "$(REC)" || { echo "slam-run: REC=<id> or last (make slam-runs-lab lists the lab's runs)"; exit 2; }
+	@out=$$($(_slam_run) extract "$(REC)" --dest $(SLAM_LOCAL) $(_slam_run_where) $(if $(ALLOW_HOLES),--allow-holes)) || exit $$?; \
+	  printf '%s\n' "$$out"; d=$$(printf '%s\n' "$$out" | sed -n 's/^slam-run: \(\/.*\)$$/\1/p' | head -1); \
+	  [ -n "$$d" ] && build/slam-info "$$d" && echo "slam-run: report with: make slam-report REC=$$(basename "$$d")"
+
+slam-runs-lab: ## the rover runs in the lab's newest sessions (ALL=1: every session; SESSION=name,...), with the holes in each
+	@$(_slam_run) list $(_slam_run_where) $(if $(ALL),--all)
 
 slam-report: ## a plain-text report of a fetched run (REC=<stamp> under ~/rover-data/recordings, or DIR=path): legs, pivots, stops, gyro, gains, and lab-camera frames beside it (tools/run_report.py; ARGS="--session NAME --no-frames")
 	@d='$(if $(DIR),$(DIR),$(if $(REC),$(SLAM_LOCAL)/$(REC)))'; \

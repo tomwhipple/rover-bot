@@ -98,6 +98,15 @@ afterwards from the recording (`tools/run_report.py`). Not a second `roverslam` 
   stuck and range stop with the readings that caused it, the gyro's gaps and the wheel gains, and, when a lab camera session covers the
   run (`~/lab-sessions/robo/<session>/video/lab-emeet-*`), writes the lab frames at each leg's start and end and at each stop beside it,
   so a claim of "stuck" can be checked by eye.
+- **From the lab's sessions, the same run** (rover-bot#163 step 7; `slam-fetch` stays until step 10). `roverslam` publishes the run's
+  record (`rec/*`) and the lab's logger records it with the mast camera's video, so `make slam-runs-lab` lists the rover runs in the
+  newest lab sessions (with any holes) and `make slam-run REC=<stamp>|last` writes the run's directory into
+  `~/rover-data/recordings/<stamp>/` with robo-control's reader (`python -m robo.logger.runs`), the same files `slam-fetch` copies:
+  every tool here reads `REC=<stamp>` unchanged. It never writes over a run: beside a `slam-fetch` copy it writes `<stamp>-lab` and
+  compares the two file by file. A run with holes is refused, naming them, unless `ALLOW_HOLES=1`. `SESSION=auto` (the default) reads
+  the sessions that span the run's time, `SESSION=name` one by name. On mira the sessions are `~/lab-sessions/robo`; on the Mac
+  (`LAB=bus`, the default where that directory is missing) the lab's session service fetches them, video included, into
+  `~/robo-sessions/lab/robo` first. `tools/slam_run.py` has the details; `tools/test_slam_run.sh` checks it in pi-test.
 
 ## Time
 
