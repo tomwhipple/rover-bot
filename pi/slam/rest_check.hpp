@@ -38,6 +38,7 @@
 #include <string>
 #include <vector>
 
+#include "crc32.hpp"
 #include "keyframe.hpp"
 #include "match_geometry.hpp"
 #include "roverd_witness.hpp"
@@ -60,15 +61,23 @@ struct RestRecord {
   std::uint64_t roverd_seq = 0, roverd_intent_seq = 0;
   std::int64_t roverd_source_ns = 0;
   double roverd_hz = 0;
-  std::string how;              // "shutdown" or "save"
+  std::string how;              // "shutdown", "save" or "settle" (the rover came to rest after it moved: station_keeper.hpp)
+  // The frame's size and CRC-32 (rover-bot#198): rest.jpg and rest.txt are two files, each replaced whole (atomic_write), so a cut between the
+  // two leaves one new and one old; the record names the frame it was written with and a load refuses a frame that is not that one. A record
+  // written before has none, and its frame is taken as it is.
+  bool have_jpeg = false;
+  std::uint64_t jpeg_size = 0;
+  std::uint32_t jpeg_crc = 0;
 
   std::string to_text() const {
     char b[1024];
-    std::snprintf(b, sizeof b,
-                  "rest 1\nrevision %llu\npan %.4f\npose %.5f %.5f %.6f\nvar %.6g %.6g %.6g\nwall_ns %lld\nboot_id %s\nroverd %d %d %llu %llu %lld %.4f\nhow %s\n",
-                  static_cast<unsigned long long>(revision), pan_left_deg, x, y, heading, var_x, var_y, var_h, static_cast<long long>(saved_wall_ns),
-                  boot_id.empty() ? "-" : boot_id.c_str(), have_roverd ? 1 : 0, roverd_synced ? 1 : 0, static_cast<unsigned long long>(roverd_seq),
-                  static_cast<unsigned long long>(roverd_intent_seq), static_cast<long long>(roverd_source_ns), roverd_hz, how.empty() ? "-" : how.c_str());
+    int n = std::snprintf(b, sizeof b,
+                          "rest 1\nrevision %llu\npan %.4f\npose %.5f %.5f %.6f\nvar %.6g %.6g %.6g\nwall_ns %lld\nboot_id %s\nroverd %d %d %llu %llu %lld %.4f\nhow %s\n",
+                          static_cast<unsigned long long>(revision), pan_left_deg, x, y, heading, var_x, var_y, var_h, static_cast<long long>(saved_wall_ns),
+                          boot_id.empty() ? "-" : boot_id.c_str(), have_roverd ? 1 : 0, roverd_synced ? 1 : 0, static_cast<unsigned long long>(roverd_seq),
+                          static_cast<unsigned long long>(roverd_intent_seq), static_cast<long long>(roverd_source_ns), roverd_hz, how.empty() ? "-" : how.c_str());
+    if (have_jpeg && n > 0 && static_cast<std::size_t>(n) < sizeof b)
+      std::snprintf(b + n, sizeof b - static_cast<std::size_t>(n), "jpeg %llu %08x\n", static_cast<unsigned long long>(jpeg_size), static_cast<unsigned>(jpeg_crc));
     return b;
   }
 
@@ -114,6 +123,16 @@ struct RestRecord {
       } else if (key == "how") {
         if (!(in >> r.how)) return false;
         if (r.how == "-") r.how.clear();
+      } else if (key == "jpeg") {
+        unsigned long long sz = 0;
+        std::string hex;
+        if (!(in >> sz >> hex) || hex.empty() || hex.size() > 8) return false;
+        char* end = nullptr;
+        const unsigned long c = std::strtoul(hex.c_str(), &end, 16);
+        if (end == nullptr || *end != '\0') return false;
+        r.have_jpeg = true;
+        r.jpeg_size = sz;
+        r.jpeg_crc = static_cast<std::uint32_t>(c);
       } else {
         std::string skip;
         std::getline(in, skip);
@@ -173,6 +192,10 @@ inline bool load_rest_record(const std::string& map_dir, std::uint64_t revision,
   std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(j)), std::istreambuf_iterator<char>());
   if (bytes.empty()) {
     *why = "the rest record's frame is missing";
+    return false;
+  }
+  if (r.have_jpeg && (bytes.size() != r.jpeg_size || crc32(bytes.data(), bytes.size()) != r.jpeg_crc)) {
+    *why = "the rest record's frame is not the one its record names (a save of the two was cut between them)";
     return false;
   }
   *rec = r;

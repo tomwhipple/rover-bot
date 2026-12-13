@@ -65,6 +65,10 @@ class HomeService : public MapObserver, public HomePicture, public RunExtras {
 
   void set_clock(MapClockFn c) { clock_ = c; }
   const HomeServiceConfig& config() const { return cfg_; }
+  // The start window (home_fix.hpp open_start, rover-bot#198): before the threads start.
+  void open_start(double window_s) { fixer_.open_start(window_s); }
+  // Whether the fix applied was the start window's (rs-map's thread: the applied sink's).
+  bool start_fix_applied() const { return fixer_.start_fix_applied(); }
 
   // ---- the frame thread ----
   // Is this frame for the detector? `late`: the pipeline is behind (the caller's test): never then, and counted.
@@ -177,8 +181,9 @@ class HomeService : public MapObserver, public HomePicture, public RunExtras {
     }
     if (applied_sink_ && cfg_.fix.act) applied_sink_();
     snapshot();
-    std::fprintf(stderr, "roverslam: home fix: the map frame moved by (%.3f, %.3f) m, the pose %.3f m, turn %.1f deg%s (%d finds agree, sigma %.3f m, gate %.2f m); the map is not redrawn\n", dxm, dym,
-                 asked_row_.err_m, asked_.turn * 180.0 / 3.14159265358979323846, asked_row_.heading ? "" : " (position only)", asked_row_.n_finds, asked_row_.sigma_m, asked_row_.gate_m);
+    std::fprintf(stderr, "roverslam: home fix: the map frame moved by (%.3f, %.3f) m, the pose %.3f m, turn %.1f deg%s (%d finds agree, sigma %.3f m, gate %.2f m%s); the map is not redrawn\n", dxm, dym,
+                 asked_row_.err_m, asked_.turn * 180.0 / 3.14159265358979323846, asked_row_.heading ? "" : " (position only)", asked_row_.n_finds, asked_row_.sigma_m, asked_row_.gate_m,
+                 asked_row_.start ? ", the start's: not held to it" : "");
   }
 
   void on_frame_changed() override { fixer_.frame_changed(); }

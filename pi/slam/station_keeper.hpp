@@ -11,7 +11,17 @@
 //
 // SAVING (map_dir.hpp has the order): at each station, after its objects are on disk, a new revision of the map is committed:
 // the tiles as the mapper has them, the station list, the keyframes. At a clean shutdown a last one is committed (flagged
-// clean) when the map has changed since the last. A power cut loses the work since the last station.
+// clean) when the map has changed since the last. Between those (rover-bot#198: the rover is powered off at the switch, so a clean
+// shutdown is the exception):
+//   - while the rover moves, a revision every kDriveCommitNs (30 s) when the map has changed since the last one (driven by hand: at once; in a
+//     run: at its next stop, so as not to hold the explorer's intents for the fsyncs). The stations of a run and a hand drive's view keyframes
+//     commit as well. A power cut while driving loses about that much;
+//   - the SETTLE SAVE: when the rover has stood still for kSettleNs (3 s) after it moved, and no run is on (the end of every run, the end of
+//     a hand drive), a revision and the rest record for it (rest_check.hpp), so that the next start, after a power cut, can check the view
+//     against it as a clean continue does (start_rule.hpp).
+// Each revision is written as map_dir.hpp says (complete or not there: a cut in mid-write leaves the previous revision whole), and the rest
+// record names its frame by size and CRC, so a cut between its two files leaves no record rather than a wrong one.
+// Neither of the two is made while the map's pose is unverified (a continued map not yet checked): a guess never becomes the next start's evidence.
 #ifndef ROVER_SLAM_STATION_KEEPER_HPP
 #define ROVER_SLAM_STATION_KEEPER_HPP
 
@@ -44,6 +54,11 @@ constexpr std::size_t kHistory = 224;  // frames kept: 15 s at the camera's 15 a
 constexpr std::size_t kMaxFullGrey = static_cast<std::size_t>(1280) * 960;
 constexpr std::int64_t kViewFrameWindowNs = 80000000;   // a view keyframe's frame is the one in the history within this of the pose's (it is the same frame's time)
 constexpr std::int64_t kViewCommitNs = 10000000000LL;   // view keyframes commit the map at most this often (the pause commits the rest)
+constexpr std::int64_t kDriveCommitNs = 30000000000LL;  // while the rover moves, a changed map is committed at least this often
+constexpr std::int64_t kSettleNs = 3000000000LL;        // standing this long after a move, with no run on: the settle save
+constexpr std::int64_t kSettleRetryNs = 500000000LL;    // its rest record is tried again this often (the head not yet steady) ...
+constexpr std::int64_t kSettleGiveUpNs = 15000000000LL; // ... for this long after its revision
+constexpr std::int64_t kSettleSteadyNs = 1500000000LL;  // its frame: the head's pan steady this long before it (a sweep's servo settles)
 
 struct KeeperConfig {
   std::string root;                  // the maps' directory; empty: nothing is saved and no keyframe is kept
@@ -63,14 +78,20 @@ struct RestArm {
   std::vector<unsigned char> jpeg;      // the saved frame
   bool new_on_differ = false;           // a start that went on with the newest map only if verified: the map is dropped for a new one when the views differ
   std::string how;                      // "start", "load" or "continue": for the log
+  // rover-bot#198 (start_rule.hpp):
+  bool have_ref = true;                 // false: no rest record to compare with; the check only waits out the home window (home_window_ns > 0)
+  std::string no_ref_why;               // ... and why there is none
+  std::int64_t home_window_ns = 0;      // > 0: the home marker may place the rover this long from the first pass; a view that differs waits for it
+  bool after_cut = false;               // the map was not closed cleanly: for the words
 };
 
-// What the check came to, for rs-map's loop to act on (once).
+// What the check came to, for rs-map's loop to act on (once). kMeasured: the pose was measured (a home fix) or vouched for while the check ran.
 struct RestOutcome {
-  enum Kind { kNone, kAgree, kDiffer, kNoView } kind = kNone;
+  enum Kind { kNone, kAgree, kDiffer, kNoView, kMeasured } kind = kNone;
   std::string text;  // the numbers and the rule applied, in words
   bool new_on_differ = false;
   std::string how;
+  bool after_cut = false;
 };
 
 struct KeeperStats {
@@ -84,6 +105,7 @@ struct KeeperStats {
   std::int64_t last_save_ns = 0;
   std::uint64_t corrections = 0, matches = 0, redraw_failures = 0, announce_dropped = 0;  // the corrector's (live_correction.hpp)
   std::uint64_t views = 0, views_no_frame = 0, views_off = 0, view_commits = 0;  // view keyframes (view_keyframe.hpp): kept, no frame in the history, keyframes off
+  std::uint64_t drive_commits = 0, settle_saves = 0, rest_records = 0;  // the interval's commits while moving, the settle saves, the rest records written
 };
 
 class Keeper : public StationHandler {
@@ -163,15 +185,104 @@ class Keeper : public StationHandler {
   // The run is being thrown away (the views disagreed, a new map follows): nothing more is saved, so the map on disk stays as it was saved.
   void abandon_final_save() { abandoned_ = true; }
 
-  // StationHandler: rs-map's loop, every pass. Compares the first frame at rest with the saved one.
+  // Whether a run is on (the explore service's; a run's stops are not its end: its stations save). Set by the app; unset: never.
+  void set_busy(std::function<bool()> f) { busy_ = std::move(f); }
+
+  // StationHandler: rs-map's loop, every pass. Compares the first frame at rest with the saved one; saves while driving and when the rover settles.
   void on_idle(const Mapper& m, const PoseIn& last_pose, bool have_last, std::int64_t now) override {
-    if (rest_done_ || !rest_.armed) return;
+    if (!rest_done_ && rest_.armed) rest_step(m, last_pose, have_last, now);
+    if (open_ && !abandoned_) save_step(m, last_pose, have_last, now);
+  }
+
+  // The interval commit while moving and the settle save (the file's head comment). Public for the tests; on_idle calls it.
+  void save_step(const Mapper& m, const PoseIn& last, bool have_last, std::int64_t now) {
+    if (stats_.saves != saves_seen_) {  // a commit since the last pass (a station's, a view's, ours): the interval counts from it
+      saves_seen_ = stats_.saves;
+      last_commit_now_ = now;
+    }
+    if (!have_last) return;
+    if (trusted_ && !trusted_()) {  // an unverified pose: nothing of it becomes a revision here (the stations of a run still save, as before)
+      still_since_ = 0;
+      return;
+    }
+    const bool moving = last.driven || std::fabs(last.v) > 0.02 || std::fabs(last.w) > 0.05;
+    const bool busy = busy_ && busy_();
+    if (moving) {
+      moved_ = true;
+      still_since_ = 0;
+      settle_commit_now_ = 0;
+      if (last_commit_now_ == 0) last_commit_now_ = now;  // (the interval counts from the first move of the process)
+    }
+    // The interval: a changed map at least every kDriveCommitNs while the rover is on the move. Driven by hand (or pushed), at once; in a run, at
+    // its next stop (a look, a pivot, a station: every few seconds), because a commit on rs-map in mid-leg would hold the explorer's intents
+    // for its fsyncs, and the firmware stops the wheels after 300 ms without one.
+    if (moved_ && last_commit_now_ != 0 && now - last_commit_now_ >= kDriveCommitNs && (moving ? !busy : busy) && dirty(m)) {
+      drain_frames();
+      const std::uint64_t fails = stats_.save_failures;
+      commit(m, last, have_last, false);
+      if (stats_.save_failures == fails) ++stats_.drive_commits;
+      last_commit_now_ = now;
+      saves_seen_ = stats_.saves;
+    }
+    // A revision of this run that has no rest record (a station made from a stop, a view, committed after the last settle save): the next start
+    // could not check it, so it is settled again (once: a give-up stands until the next commit).
+    const std::uint64_t newest = next_seq_ - 1;
+    const bool unrecorded = saved_once_ && settle_commit_now_ == 0 && newest != rest_seq_ && newest != gave_up_seq_;
+    if (moving || !(moved_ || unrecorded || settle_commit_now_ != 0)) return;
+    if (still_since_ == 0) still_since_ = now;
+    if (now - still_since_ < kSettleNs || busy) return;
+    drain_frames();
+    if (settle_commit_now_ == 0 && next_seq_ < 2 && !dirty(m)) {  // a new map with nothing in it yet: nothing to keep
+      moved_ = false;
+      return;
+    }
+    if (settle_commit_now_ == 0) {  // the revision, always a new one: its manifest's last pose is the pose the rest record is taken at
+      const std::uint64_t fails = stats_.save_failures;
+      commit(m, last, have_last, false);
+      saves_seen_ = stats_.saves;
+      last_commit_now_ = now;
+      if (stats_.save_failures != fails) {
+        moved_ = false;
+        gave_up_seq_ = next_seq_ - 1;
+        return;
+      }
+      ++stats_.settle_saves;
+      settle_commit_now_ = now;
+      settle_try_now_ = 0;
+    }
+    if (settle_try_now_ != 0 && now - settle_try_now_ < kSettleRetryNs) return;
+    settle_try_now_ = now;
+    const bool quiet_skip = now - settle_commit_now_ < kSettleGiveUpNs;  // (the log says it once, when it gives up)
+    if (write_rest(m, last, have_last, "settle", quiet_skip, kSettleSteadyNs) || !quiet_skip) {
+      if (rest_seq_ != next_seq_ - 1) gave_up_seq_ = next_seq_ - 1;
+      moved_ = false;
+      settle_commit_now_ = 0;
+    }
+  }
+
+  // The rest check, one pass (on_idle).
+  void rest_step(const Mapper& m, const PoseIn& last_pose, bool have_last, std::int64_t now) {
     if (rest_t0_ == 0) rest_t0_ = now;
     drain_frames();
+    const bool window = rest_.home_window_ns > 0;
+    if (window && trusted_ && trusted_())  // the home marker's fix (or the operator) measured the pose meanwhile: that decides
+      return finish_rest(RestOutcome::kMeasured, held_ ? held_text_ : "the pose was measured before the views were compared");
+    if (held_) {  // a verdict that waits for the home window
+      if (now - rest_t0_ >= rest_.home_window_ns) finish_rest(held_kind_, held_text_);
+      return;
+    }
+    if (!rest_.have_ref) {  // nothing to compare: only the home marker can place the rover
+      if (!window || now - rest_t0_ >= rest_.home_window_ns) {
+        char b[64];
+        std::snprintf(b, sizeof b, "; the home marker was not found within %.0f s", static_cast<double>(rest_.home_window_ns) / 1e9);
+        return finish_rest(RestOutcome::kNoView, "no saved view to compare (" + rest_.no_ref_why + ")" + (window ? b : ""));
+      }
+      return;
+    }
     if (now - rest_t0_ > kRestDeadlineNs)
-      return finish_rest(RestOutcome::kNoView, "no frame at rest near the saved pan within 30 s of the start (last obstacle: " + rest_block_ + ")");
+      return finish_or_hold(RestOutcome::kNoView, "no frame at rest near the saved pan within 30 s of the start (last obstacle: " + rest_block_ + ")", now);
     if (now - rest_try_ns_ < kRestEveryNs) return;
-    if (decoder_ == nullptr || describer_ == nullptr) return finish_rest(RestOutcome::kNoView, "this build has no JPEG decoder or ORB to compare frames");
+    if (decoder_ == nullptr || describer_ == nullptr) return finish_or_hold(RestOutcome::kNoView, "this build has no JPEG decoder or ORB to compare frames", now);
     if (!have_last || last_pose.driven || std::fabs(last_pose.v) > 0.02 || std::fabs(last_pose.w) > 0.05) {  // not at rest
       rest_block_ = have_last ? "the filter says the rover is moving" : "no pose yet";
       return;
@@ -200,7 +311,7 @@ class Keeper : public StationHandler {
     if (!rest_saved_ok_) {  // the saved frame's features, once
       int w = 0, h = 0;
       if (!decoder_->decode_full_grey(rest_.jpeg.data(), rest_.jpeg.size(), grey_.data(), grey_.size(), &w, &h) || !describer_->describe(grey_.data(), w, h, &rest_saved_)) {
-        return finish_rest(RestOutcome::kNoView, "the saved rest frame cannot be read");
+        return finish_or_hold(RestOutcome::kNoView, "the saved rest frame cannot be read", now);
       }
       rest_saved_ok_ = true;
     }
@@ -218,7 +329,7 @@ class Keeper : public StationHandler {
     std::snprintf(b, sizeof b, "; the check took %.0f ms", ms);
     text += b;
     if (v.agree) return finish_rest(RestOutcome::kAgree, text);
-    if (++rest_differ_ >= kRestDifferAttempts) return finish_rest(RestOutcome::kDiffer, text);
+    if (++rest_differ_ >= kRestDifferAttempts) return finish_or_hold(RestOutcome::kDiffer, text, now);
   }
 
   // The frame ring's frames into the history (rs-map, every pass).
@@ -621,33 +732,58 @@ class Keeper : public StationHandler {
   static constexpr std::int64_t kRestEveryNs = 400000000LL;       // a try at most this often
   static constexpr int kRestDifferAttempts = 3;                   // views that differ this many times (on different frames) are a verdict
 
-  // State's pan at the exposure of a frame (the head's pan then, lag taken off), when it was steady over the 0.3 s before (the head does not
-  // move between two frames that are compared).
-  bool steady_pan(const Mapper& m, std::int64_t frame_ns, double* pan) const {
-    double a = 0, b = 0;
+  // State's pan at the exposure of a frame (the head's pan then, lag taken off), when it was steady over the `window_ns` before (the head does
+  // not move between two frames that are compared). Sampled every 0.1 s, so that a sweep out and back within the window is seen.
+  bool steady_pan(const Mapper& m, std::int64_t frame_ns, double* pan, std::int64_t window_ns = 300000000LL) const {
+    double a = 0;
     const std::int64_t t = frame_ns - cfg_.pan_lag_ns;
-    if (!m.pan_at_time(t, &a) || !m.pan_at_time(t - 300000000LL, &b)) return false;
-    if (std::fabs(a - b) > 0.5) return false;
+    if (!m.pan_at_time(t, &a)) return false;
+    for (std::int64_t back = 100000000LL; back <= window_ns; back += 100000000LL) {
+      double b = 0;
+      if (!m.pan_at_time(t - back, &b) || std::fabs(a - b) > 0.5) return false;
+    }
     *pan = a;
     return true;
   }
 
   void finish_rest(RestOutcome::Kind k, const std::string& text) {
     rest_done_ = true;
+    held_ = false;
     outcome_.kind = k;
     outcome_.text = text;
     outcome_.new_on_differ = rest_.new_on_differ;
     outcome_.how = rest_.how;
+    outcome_.after_cut = rest_.after_cut;
     outcome_pending_ = true;
+  }
+  // A view that differs (or none to compare) while the home marker may still place the rover: the verdict waits for the window's end.
+  void finish_or_hold(RestOutcome::Kind k, const std::string& text, std::int64_t now) {
+    if (rest_.home_window_ns > 0 && now - rest_t0_ < rest_.home_window_ns) {
+      held_ = true;
+      held_kind_ = k;
+      held_text_ = text;
+      return;
+    }
+    finish_rest(k, text);
+  }
+
+  // Whether the map has changed since its newest revision (this run's, or the loaded one).
+  bool dirty(const Mapper& m) const {
+    if (views_dirty_) return true;
+    if (saved_once_) return m.grid().revision() != saved_revision_ || m.map_revision() != saved_map_revision_;
+    return m.grid().revision() != saved_revision_ && (m.grid().tiles() > 0 || !info_.stations.empty());
   }
 
   // The rest record of the revision just saved: the newest steady frame, the head's pan, the pose and what roverd said. Only when the pose is
-  // trusted and the rover stands. Best effort: a failure is a line in the log and the next start begins a new map.
-  void write_rest(const Mapper& m, const PoseIn& last, bool have_last, const char* how) {
+  // trusted and the rover stands. Best effort: a failure is a line in the log and the next start begins a new map. True when written.
+  // `quiet`: a skip for a reason that may pass (the head not steady yet) is not logged: the caller tries again.
+  // `steady_ns`: how long the head's pan must have been steady before the frame.
+  bool write_rest(const Mapper& m, const PoseIn& last, bool have_last, const char* how, bool quiet = false, std::int64_t steady_ns = 300000000LL) {
     const auto skip = [&](const char* why) {
-      std::fprintf(stderr, "roverslam: no rest record with this save (%s): the next start will not be able to check the view\n", why);
+      if (!quiet) std::fprintf(stderr, "roverslam: no rest record with this save (%s): the next start will not be able to check the view\n", why);
+      return false;
     };
-    if (!open_ || next_seq_ < 2) return;
+    if (!open_ || next_seq_ < 2) return false;
     if (count_ == 0) return skip("no camera frame was kept");
     if (!have_last) return skip("no pose yet");
     if (trusted_ && !trusted_()) return skip("the pose of this run is not verified");
@@ -655,7 +791,7 @@ class Keeper : public StationHandler {
     for (std::size_t k = 0; k < count_ && k < 30; ++k) {  // the newest frames first, a couple of seconds back at most
       const KeyFrameSlot& f = hist_[(head_ + count_ - 1 - k) % kHistory];
       double pan = 0;
-      if (!steady_pan(m, f.sensor_boot_ns, &pan)) {
+      if (!steady_pan(m, f.sensor_boot_ns, &pan, steady_ns)) {
         if (k + 1 == count_ || k + 1 == 30) return skip("the head was not steady, or State's pan is no longer held");
         continue;
       }
@@ -680,16 +816,25 @@ class Keeper : public StationHandler {
         r.roverd_hz = roverd_->hz;
       }
       r.how = how;
+      r.have_jpeg = true;
+      r.jpeg_size = f.size;
+      r.jpeg_crc = crc32(f.data, f.size);
       std::string err;
       const std::string t = r.to_text();
-      if (!map_dir_detail::atomic_write(md_.path() + "/rest.jpg", f.data, f.size, &err) || !map_dir_detail::atomic_write(md_.path() + "/rest.txt", t.data(), t.size(), &err)) {
-        std::fprintf(stderr, "roverslam: warning: the rest record was not written (%s): the next start begins a new map\n", err.c_str());
-      } else {
-        std::fprintf(stderr, "roverslam: rest record for revision %llu (%s): pan %+.1f deg, pose x %.2f y %.2f heading %.0f deg\n", static_cast<unsigned long long>(r.revision), how,
-                     r.pan_left_deg, r.x, r.y, r.heading * 180.0 / 3.14159265358979323846);
+      // The frame first, the record second (the record is what a load reads first, and it names the frame): each file is replaced whole, and
+      // the directory is synced so that a record said to be written survives a power cut straight after.
+      if (!map_dir_detail::atomic_write(md_.path() + "/rest.jpg", f.data, f.size, &err) || !map_dir_detail::atomic_write(md_.path() + "/rest.txt", t.data(), t.size(), &err) ||
+          !map_dir_detail::sync_dir(md_.path())) {
+        std::fprintf(stderr, "roverslam: warning: the rest record was not written (%s): the next start begins a new map\n", err.empty() ? "the directory cannot be synced" : err.c_str());
+        return false;
       }
-      return;
+      ++stats_.rest_records;
+      rest_seq_ = r.revision;
+      std::fprintf(stderr, "roverslam: rest record for revision %llu (%s): pan %+.1f deg, pose x %.2f y %.2f heading %.0f deg\n", static_cast<unsigned long long>(r.revision), how,
+                   r.pan_left_deg, r.x, r.y, r.heading * 180.0 / 3.14159265358979323846);
+      return true;
     }
+    return false;
   }
 
   static void copy_slot(KeyFrameSlot* d, const KeyFrameSlot& s) {
@@ -855,6 +1000,7 @@ class Keeper : public StationHandler {
       ++next_seq_;
       ++stats_.saves;
       saved_once_ = true;
+      views_dirty_ = false;  // (the revision lists every keyframe kept so far)
       saved_revision_ = info_.map_revision;
       saved_map_revision_ = mapper.map_revision();
       stats_.save_bytes_last = revision_bytes();
@@ -920,6 +1066,16 @@ class Keeper : public StationHandler {
   std::string rest_block_ = "nothing tried";  // what kept the check from a frame, for the log
   const RoverdWitness* roverd_ = nullptr;
   std::function<bool()> trusted_;
+  bool held_ = false;                    // a verdict waits for the home window (finish_or_hold)
+  RestOutcome::Kind held_kind_ = RestOutcome::kNone;
+  std::string held_text_;
+  // the interval commit and the settle save (save_step; on_idle's clock)
+  std::function<bool()> busy_;
+  std::uint64_t saves_seen_ = 0;
+  std::int64_t last_commit_now_ = 0, still_since_ = 0, settle_commit_now_ = 0, settle_try_now_ = 0;
+  bool moved_ = false;                   // the rover moved since the last settle save
+  std::uint64_t rest_seq_ = 0;           // the revision the last rest record written is for
+  std::uint64_t gave_up_seq_ = 0;        // a settle save that could not write its record gave up on this revision
 };
 
 // The corrector's run record as a RunExtras that asks the keeper for the corrector each time (the keeper drops it when a station cannot be kept).

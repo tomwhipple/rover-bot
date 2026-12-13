@@ -266,6 +266,27 @@ void test_idle_and_heartbeat() {
   check(std::strcmp(r.st().map_id, "map-test") == 0, "the map id is in it");
 }
 
+// rover-bot#198: how the start went with the saved map is MapStatus.end_text while the mapper is idle, until a run or a refusal says something else;
+// a hand drive's note shows over it and gives it back.
+void test_the_start_note() {
+  Rig r;
+  r.svc->set_start_note("continuing map map-test after a power cut, pose verified (test)");
+  r.run(0.1);
+  check(r.st().state == mw::kStateIdle && std::strcmp(r.st().end_text, "continuing map map-test after a power cut, pose verified (test)") == 0, "the start's line is the idle status's text");
+  r.svc->set_note("mapping (driven by hand): test");
+  r.run(2.1);
+  check(std::strstr(r.st().end_text, "driven by hand") != nullptr, "a hand drive's note shows over it");
+  r.svc->set_start_note("NEW map: the check said so (test)");  // (the check's verdict while the note shows)
+  r.svc->set_note("");
+  r.run(2.1);
+  check(std::strcmp(r.st().end_text, "NEW map: the check said so (test)") == 0, "and gives back the newest start line");
+  r.command(mw::kCmdExplore);  // (no ControlState: refused)
+  r.run(0.1);
+  r.svc->set_start_note("continuing map map-test, pose verified (late)");
+  r.run(2.1);
+  check(std::strstr(r.st().end_text, "late") == nullptr && r.st().end_reason == mw::kEndRefused, "after a refusal the start's line no longer replaces the status's words");
+}
+
 void test_refusals() {
   {
     Rig r;
@@ -1182,6 +1203,7 @@ int main() {
   test_the_director();
   test_the_observer_is_told();
   test_idle_and_heartbeat();
+  test_the_start_note();
   test_refusals();
   test_default_box();
   test_run_and_a_persons_take();
