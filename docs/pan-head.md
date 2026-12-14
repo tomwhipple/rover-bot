@@ -94,7 +94,9 @@ for the horn), two small cable ties.
   ([2026-12-06-mount-calibration.md](2026-12-06-mount-calibration.md),
   [2026-12-07-pan-mount.md](2026-12-07-pan-mount.md)). By design the lens is 27 mm ahead of the axis
   and level, and about 114 mm above the floor (165 mm on the old mast, which is
-  `pi/mounts/mast-2026-12-06.conf`). The settings' defaults are these design values since rover-bot#226,
+  `pi/mounts/mast-2026-12-06.conf`). Measured with the head fitted (the owner's ruler,
+  2026-12-14): the lens is 118.5 mm above the floor; the rover's `/etc/rover.conf` has
+  `slam_cam_height_mm = 119` and `slam_mount_height_mm = 119`. The settings' defaults are these design values since rover-bot#226,
   and everything that depends on the height is computed from them
   ([2026-12-14-new-head-geometry.md](2026-12-14-new-head-geometry.md)); what the mount is on the rover is the calibration's answer.
 - **The time-of-flight mount** in `tof_geometry.hpp` (`TofMount`): by design `ahead_m` 0.023,
