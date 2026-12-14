@@ -12,7 +12,8 @@
 // Under model v1 there is no soft state, so nothing qualifies: the v1 rule (wide, nothing upright, textured above) qualified 21 % of the corridor-foot
 // frames on the real recordings and 4 of 70 stops at real obstacles, and is gone (it stays in the seam log as a column, for comparison only).
 // MEASURED (docs/2026-12-14-probe-trigger.md): no share of soft bands separates the hallway's carpet from a real obstacle on the labelled stops of
-// 2026-12-11, so this is not a seam test; the time-of-flight sensor's "nothing standing there" is the one that would make `cross` safe (#123 Next).
+// 2026-12-11, so this is not a seam test; the time-of-flight sensor's "nothing standing there" is the one that would make `cross` safe (#123 Next):
+// with ExploreConfig::tof_range it is asked as well (tof_probe.hpp, docs/2026-12-14-probe-tof.md), and without the sensor the probe is this alone.
 // Everything else (not a place already probed, not toward a remembered foot or an off-limits area, the budget) is the explorer's.
 #ifndef ROVER_SLAM_SEAM_PROBE_HPP
 #define ROVER_SLAM_SEAM_PROBE_HPP

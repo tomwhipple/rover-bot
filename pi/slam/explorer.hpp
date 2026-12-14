@@ -88,6 +88,7 @@
 #include "home_sighting.hpp"
 #include "odometry.hpp"
 #include "retrace.hpp"
+#include "tof_probe.hpp"
 #include "tof_stop.hpp"
 #include "trail_feed.hpp"
 #include "view_gain.hpp"
@@ -226,7 +227,10 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // The creeping probe (seam_probe.hpp, docs/2026-12-14-probe-trigger.md): a leg stopped by a wide floor end the floor model calls "unknown, floor-like"
   // goes on at the creep for seam_probe.len_m, watching for contact; moved freely, the floor under it is learnt by the camera layer's driving-over rule.
   // Off by default: it assumes no drop can be reached.
+  // With tof_range the sensor's half of the trigger is asked too (tof_probe.hpp): nothing standing in the probe's reach, by the leg's frames and the
+  // newest one; tof_band is where the lowest row looks at the floor (main.cpp sets it from the sensor's mount).
   SeamProbeParams seam_probe;
+  TofFloorBand tof_band;
 
   // Legs and speeds.
   double leg_max_m = 1.0;
@@ -576,6 +580,7 @@ struct ExploreStats {
   std::uint64_t blind_creep_ticks = 0;  // drive ticks at the creep because the sonar had no echo ahead (camera mode: no frame vouched)
   std::uint64_t range_stops_camera = 0;  // the share of range_stops that came from the camera (range_stops is the total)
   std::uint64_t probes = 0, probes_crossed = 0, probes_contact = 0;  // creeping probes begun, moved freely the whole way, ended by contact (or the ladder's cap)
+  std::uint64_t probes_tof_refused = 0, probes_tof_halted = 0;  // probes the sensor did not allow (tof_probe.hpp), and ended by it while creeping
   std::uint64_t seam_legs = 0;          // legs ended at a seam, the end of certified floor (slam_floor_seam = cross; not an obstacle: no capsule, no give-up)
   std::uint64_t camera_blind_legs = 0;  // legs ended because the camera had not vouched for the way for camera.blind_travel_m
   std::uint64_t camera_frames_used = 0;  // camera frames the explorer was given that the follower followed (status "used")
@@ -2909,6 +2914,28 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     for (std::size_t k = 0; k < n_probed_; ++k)
       if (std::hypot(static_cast<double>(probed_[k].x) - pose_.x, static_cast<double>(probed_[k].y) - pose_.y) <= p.place_r_m) return false;  // one probe a place
     if (corridor_blocked(grid, pose_.x, pose_.y, leg_hdg_, std::max(0.0, probe_q_range_ - cfg_.camera.lens_ahead_m) + p.len_m + 0.05)) return false;  // a remembered foot, a marked capsule, an occupied cell or an off-limits area ahead
+    const double probe_d = std::max(0.0, probe_q_range_ - cfg_.camera.lens_ahead_m) + p.len_m;  // the leg goes on this far (below)
+    if (cfg_.tof_range) {
+      // The sensor's half (tof_probe.hpp): nothing standing in the probe's reach, by this leg's frames and the newest one.
+      const double front_s = along + cfg_.camera.body_front_m;
+      const double l2f = cfg_.camera.lens_ahead_m - cfg_.camera.body_front_m;
+      const double foot_g = mem_.foot ? mem_.foot_s : front_s + std::max(0.0, probe_q_range_ - l2f);
+      const double need_from = std::max(front_s, foot_g - kProbeFootErrM);
+      const double reach_g = along + probe_d + cfg_.camera.body_front_m + cfg_.tof.rest_gap_m;
+      const double sensor_g = along + cfg_.tof.sensor_ahead_m;
+      const bool fresh = have_tof_ && tof_usable(cfg_.tof, tof_, since(now, tof_rx_));
+      const TofProbeVerdict v = tof_probe_check(tof_sight_, fresh, tof_, sensor_g, need_from, reach_g, cfg_.tof_band);
+      if (v != TofProbeVerdict::kClear) {
+        ++stats_.probes_tof_refused;
+        say("explore: probe not begun, the time-of-flight sensor: %s (standing at %.0f cm, swept %.0f to %.0f cm, certified %.0f cm, needed %.0f to %.0f cm, from the sensor)",
+             tof_probe_verdict_name(v), tof_sight_.standing_g < 1e8 ? (tof_sight_.standing_g - sensor_g) * 100.0 : -1.0,
+             tof_sight_.swept_to > tof_sight_.swept_from ? (tof_sight_.swept_from - sensor_g) * 100.0 : -1.0,
+             tof_sight_.swept_to > tof_sight_.swept_from ? (tof_sight_.swept_to - sensor_g) * 100.0 : -1.0, fresh ? tof_.clear_to_m * 100.0 : -1.0,
+             (need_from - sensor_g) * 100.0, (reach_g - sensor_g) * 100.0);
+        return false;
+      }
+      probe_reach_g_ = reach_g;
+    }
     probed_[n_probed_].x = static_cast<float>(pose_.x);
     probed_[n_probed_].y = static_cast<float>(pose_.y);
     ++n_probed_;
@@ -2918,7 +2945,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     probe_along0_ = probe_prog_ = along;
     probe_prog_t_ = now;
     // to the line (the foot's range is from the lens) and p.len_m past it
-    leg_len_ = along + std::max(0.0, probe_q_range_ - cfg_.camera.lens_ahead_m) + p.len_m;
+    leg_len_ = along + probe_d;
     mem_.reset();
     nofloor_streak_ = 0;
     stop_by_ = "probe";
@@ -3052,6 +3079,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     vouch_along_ = 0;
     mem_.reset();
     along_hist_.clear();
+    tof_sight_.reset();
     hold_until_ = 0;
     nofloor_streak_ = 0;
     nofloor_stop_ = false;
@@ -3341,6 +3369,29 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         probe_prog_t_ = now;
         if (along - probe_along0_ >= 0.02) probe_moved_ = true;
       }
+      if (cfg_.tof_range) {
+        // The sensor keeps looking (tof_probe.hpp): a standing return nearer than the reach that is left, or no fresh frame, ends the probe as its stop.
+        const bool fresh = have_tof_ && tof_usable(cfg_.tof, tof_, since(now, tof_rx_));
+        if (tof_probe_halts(fresh, tof_, along + cfg_.tof.sensor_ahead_m, probe_reach_g_)) {
+          probe_active_ = false;
+          ++stats_.probes_tof_halted;
+          ++stats_.range_stops;
+          ++stats_.range_stops_tof;
+          const bool seen = fresh && tof_.answered && tof_.obstacle;
+          if (seen) note("explore: probe: the time-of-flight sensor sees something standing at %.0f cm: stopped, backing off and marking it", tof_.range_m * 100.0);
+          else note("explore: probe: no fresh time-of-flight frame: stopped, backing off and marking it");
+          range_backoff_ = true;
+          range_from_tof_ = seen;
+          mark_range(0.0);
+          range_from_tof_ = false;
+          tof_count_ = 0;
+          phase_ = Phase::kBackoff;
+          t_phase_ = now;
+          hold_until_ = cfg_.camera.near_approach ? now + static_cast<std::int64_t>(cfg_.camera.hold_s * 1e9) : 0;
+          set_cmd(0, 0, 0);
+          return;
+        }
+      }
       if (probe_moved_ && cmd_lin_ > 0 && since(now, probe_prog_t_) >= cfg_.seam_probe.still_s) {
         note("explore: probe: it moved %.0f cm and then stood still for %.1f s with the wheels driven: contact, backing off and marking it",
              (probe_prog_ - probe_along0_) * 100.0, cfg_.seam_probe.still_s);
@@ -3429,6 +3480,14 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       const double l2f = cfg_.camera.lens_ahead_m - cfg_.camera.body_front_m;  // the lens ahead of the front
       const double v_eff = effective_speed(cfg_.camera, pose_.v);
       along_hist_.push(now, along);
+      if (cfg_.tof_range && cfg_.seam_probe.enabled && have_tof_ && tof_.seq != tof_sight_seq_) {  // the probe's look at the way (tof_probe.hpp): each frame once
+        tof_sight_seq_ = tof_.seq;
+        if (tof_usable(cfg_.tof, tof_, since(now, tof_rx_))) {
+          const std::int64_t tage = now - tof_.t_ns;
+          const double a_t = (tof_.t_ns > 0 && tage >= 0 && tage < 1000000000) ? along_hist_.at(tof_.t_ns) : along;
+          tof_sight_.add(tof_, a_t + cfg_.tof.sensor_ahead_m, cfg_.tof_band);
+        }
+      }
       double stop_rng = cam_.range_m;  // the nearest foot, from the lens, that the stop is for
       bool cam_stop = false;
       bool by_nofloor = false;  // the stop is the no-floor rule's (not a remembered foot's): the words of the log say which
@@ -3765,6 +3824,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     note("explore: leg carried on %.2f m to heading %.0f deg", nl.length, nl.heading * 180.0 / kPi);
     vouch_along_ -= along;  // the origin moves to here: the distance since a frame last vouched stays what it was
     mem_.shift(along);      // ... and what the camera certified keeps its place in the world
+    tof_sight_.shift(along);  // ... and what the sensor looked at
     along_hist_.clear();
     leg_ = nl;
     leg_sx_ = pose_.x;
@@ -4235,6 +4295,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::int64_t tof_rx_ = 0;
   std::uint64_t tof_judged_seq_ = 0;
   int tof_count_ = 0;
+  TofProbeSight tof_sight_;          // what the leg's frames saw of the way, for the probe (tof_probe.hpp)
+  std::uint64_t tof_sight_seq_ = 0;
+  double probe_reach_g_ = 0;         // the probe's reach (its end's front plus the rest gap), along the leg
+  static constexpr double kProbeFootErrM = 0.10;  // the camera's foot error inside 1 m: the sensor's sweep must start this far short of it
 
   // The sensor sees the camera's foot as an obstacle of its own (tof_stop.hpp "who certifies what"): the camera's stop is then the sensor's.
   bool tof_takes_over_foot(std::int64_t now) const {

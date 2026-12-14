@@ -295,7 +295,7 @@ slam-pitch: build/tools/slam-pitch ## the body's pitch from the IMU in bins of t
 
 # The explorer with the camera as its only range sensor (slam_range_sensor = none, rover-bot#123): the stop rule's numbers and the explorer on
 # the kinematic stand-in with a sonar that says nothing and a camera range made from the plant's geometry; simulated time only.
-build/test/test_explorer_camera: pi/slam/test_explorer_camera.cpp pi/slam/testdata/real-bins-nofloor/status.inc pi/slam/camera_stop.hpp pi/slam/camera_range.hpp pi/slam/explorer.hpp pi/slam/gyro_watch.hpp pi/slam/explore_wire.hpp pi/slam/grid_planner.hpp pi/slam/frontier.hpp pi/vision/grid.hpp
+build/test/test_explorer_camera: pi/slam/test_explorer_camera.cpp pi/slam/testdata/real-bins-nofloor/status.inc pi/slam/tof_probe.hpp pi/slam/tof_map.hpp pi/slam/tof_world.hpp pi/slam/tof_stop.hpp pi/slam/camera_stop.hpp pi/slam/camera_range.hpp pi/slam/explorer.hpp pi/slam/gyro_watch.hpp pi/slam/explore_wire.hpp pi/slam/grid_planner.hpp pi/slam/frontier.hpp pi/vision/grid.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
@@ -311,7 +311,7 @@ build/test/test_tof: pi/slam/test_tof.cpp pi/slam/tof_frame.hpp pi/slam/tof_geom
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-build/test/test_explorer_tof: pi/slam/test_explorer_tof.cpp pi/slam/tof_stop.hpp pi/slam/tof_map.hpp pi/slam/camera_stop.hpp pi/slam/camera_range.hpp pi/slam/explorer.hpp pi/slam/gyro_watch.hpp pi/slam/explore_wire.hpp pi/slam/grid_planner.hpp pi/slam/frontier.hpp pi/vision/grid.hpp
+build/test/test_explorer_tof: pi/slam/test_explorer_tof.cpp pi/slam/tof_probe.hpp pi/slam/tof_stop.hpp pi/slam/tof_map.hpp pi/slam/camera_stop.hpp pi/slam/camera_range.hpp pi/slam/explorer.hpp pi/slam/gyro_watch.hpp pi/slam/explore_wire.hpp pi/slam/grid_planner.hpp pi/slam/frontier.hpp pi/vision/grid.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
