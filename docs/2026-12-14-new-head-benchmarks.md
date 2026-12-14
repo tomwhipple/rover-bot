@@ -23,8 +23,10 @@ edge, less the lens's lead) + 0.40 m. That already follows the mount: on the new
 new head the old mast's 0.55 - 0.13 m. With the new head's own numbers (strip 0.297 m, lens 0.107 m and sensor 0.103 m ahead of the axle) the probe is 0.59 m and needs 0.67 m
 from the sensor, which is within the 0.76 m it certifies (`probe_tof_new_head_test` in pi/slam/test_explorer_camera.cpp prints "nothing standing (certified 0.76 m, the
 probe needs 0.67 m)" and checks `kClear`; with the old strip's length on the new head it checks `kNotCertified`, needs 0.90 m, so the reason stays in the test). The old mast's
-tests are unchanged (they use the old numbers by default). No explorer code changed: starting the 0.40 m from the remembered foot (`mem_.foot_s`, the fix proposed in
-docs/2026-12-14-probe-tof.md) would change the old mast's lengths and was not needed.
+tests are unchanged (they use the old numbers by default). No explorer code changed in this part. Main's commit f8fe6d8 (rover-bot#123, merged while this was being
+built) then started the sensor's probe 0.40 m past the remembered foot (`mem_.foot_s`), the fix proposed in docs/2026-12-14-probe-tof.md; with the sensor and a measured foot
+the length no longer reads the strip's edge at all. The benchmarks below were run on 579dc9d, before that commit: the sensor arms of (b) and (c) did not have it, and
+with it the probe may well begin there (it was never offered in my 16 sensor runs). That is the first thing to rerun.
 
 In the twin the probe begins on the new head by the camera alone in 3 of 8 doorway runs (4 probes, 3 crossed, 0 ended by contact) and in 1 of 8 on the old mast (0 crossed);
 with the sensor in none of 16 runs, and none was refused by it ("probe not begun, the time-of-flight sensor" never appeared): with the sensor the probe is never offered,
