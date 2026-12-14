@@ -15,11 +15,15 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
 #include "camera_stop.hpp"
 #include "explorer.hpp"
+#include "tof_map.hpp"
+#include "tof_probe.hpp"
+#include "tof_world.hpp"
 
 namespace {
 
@@ -296,6 +300,62 @@ struct Run {
   std::int64_t nofloor_from = 0, nofloor_until = 0;  // frames in [from, until) say "no floor in the picture" (the floor model cannot describe them), as kSilent
   std::size_t stream_k = 0;
   int tick_no = 0;
+  // The time-of-flight sensor beside the camera (tof_on; slam_range_sensor = tof): frames from TofWorld (tof_world.hpp: the room's walls 1 m high, each
+  // pole tof_pole_h high and tof_pole_rho bright; the seams are flat and not in it), put through the mapper's TofLayer, whose corridor range the
+  // explorer is given, 15 a second.
+  bool tof_on = false;
+  double tof_pole_h = 0.30, tof_pole_rho = 0.5;
+  std::vector<TofObject> tof_extra;  // objects only the sensor's world has (a post beside the seam)
+  std::unique_ptr<TofLayer> tof_layer;
+  TofWorld tof_world;
+  std::mt19937_64 tof_rng{7};
+  std::int64_t tof_next = 0;
+  void start_tof() {
+    cfg.tof_range = true;
+    cfg.tof.rest_gap_m = cfg.camera.rest_gap_m;  // as main.cpp ties them
+    cfg.tof.body_front_m = cfg.camera.body_front_m;
+    cfg.tof.lead_s = cfg.camera.runon_s;
+    TofMapConfig mc;
+    mc.enabled = true;
+    mc.corridor_half_m = 0.10;
+    mc.corridor_centre_deg = std::atan(0.10) * 180.0 / kPi + 2.8125;
+    cfg.tof_band = tof_floor_band(mc.mount, 8);
+    tof_layer.reset(new TofLayer(mc, 0.05));
+    auto seg = [](double x0, double y0, double x1, double y1, double h, double rho) {
+      TofObject o;
+      o.x0 = x0;
+      o.y0 = y0;
+      o.x1 = x1;
+      o.y1 = y1;
+      o.height = h;
+      o.rho = rho;
+      return o;
+    };
+    const Plant& p = plant;
+    tof_world.objects.push_back(seg(p.room_x0, p.room_y0, p.room_x1, p.room_y0, 1.0, 0.5));
+    tof_world.objects.push_back(seg(p.room_x1, p.room_y0, p.room_x1, p.room_y1, 1.0, 0.5));
+    tof_world.objects.push_back(seg(p.room_x1, p.room_y1, p.room_x0, p.room_y1, 1.0, 0.5));
+    tof_world.objects.push_back(seg(p.room_x0, p.room_y1, p.room_x0, p.room_y0, 1.0, 0.5));
+    for (const Seg& s : p.poles) tof_world.objects.push_back(seg(s.x0, s.y0, s.x1, s.y1, tof_pole_h, tof_pole_rho));
+    for (const TofObject& o : tof_extra) tof_world.objects.push_back(o);
+  }
+  void feed_tof() {
+    if (!tof_on || now < tof_next) return;
+    tof_next = tof_next == 0 ? now + 66666667 : tof_next + 66666667;
+    const double pan = plant.pan * kPi / 180.0;
+    const double hx = plant.x + 0.08 * std::cos(plant.th), hy = plant.y + 0.08 * std::sin(plant.th);
+    const double sx = hx + 0.055 * std::cos(plant.th + pan), sy = hy + 0.055 * std::sin(plant.th + pan);
+    const TofFrame f = tof_world.frame(tof_layer->geometry(), sx, sy, plant.th + pan, static_cast<std::uint64_t>(now), &tof_rng);
+    TofContext ctx;
+    ctx.ok = true;
+    ctx.x = plant.x;
+    ctx.y = plant.y;
+    ctx.heading = plant.th;
+    ctx.pan_rad = pan;
+    ctx.rate_dps = std::fabs(plant.last_w) * 180.0 / kPi;
+    tof_layer->apply(f, ctx, [](int, int, int) {});
+    ex->on_tof_range(now, tof_layer->range());
+  }
 
   Run() {
     cfg.box_x0 = -0.2;
@@ -306,7 +366,10 @@ struct Run {
     cfg.camera_range = true;
     cfg.camera.near_approach = false;  // these tests are of the far stop (0.62 m from the lens); the close approach's are below (near_*_test)
   }
-  void start() { ex.reset(new Explorer(cfg, &sink)); }
+  void start() {
+    if (tof_on) start_tof();
+    ex.reset(new Explorer(cfg, &sink));
+  }
 
   double uniform() {  // [-1, 1)
     rng = rng * 1664525u + 1013904223u;
@@ -409,6 +472,7 @@ struct Run {
     if (n % 100 == 0) send_cs();
     feed_cam();
     deliver_cam();
+    feed_tof();
     const int takes_before = sink.takes;
     ex->tick(now, world.grid);
     if (sink.takes > takes_before && holder.empty()) {
@@ -926,6 +990,183 @@ void probe_run_test() {
   std::printf("  probe, flickering soft answer: %llu probes, x max %.2f m, %llu camera stops\n", static_cast<unsigned long long>(k.ex->stats().probes), k.plant.x,
               static_cast<unsigned long long>(k.ex->stats().range_stops_camera));
   check(k.ex->stats().probes == 0, "probe, flickering soft answer: never probed", static_cast<double>(k.ex->stats().probes), 0);
+}
+
+// ---- the probe's time-of-flight half (tof_probe.hpp): nothing standing in the probe's reach ----
+
+// A straight drive along +x at y = 0, the axle from x0 to x1 at 0.2 m/s, frames 15 a second from TofWorld through the mapper's corridor (the close
+// approach's corridor, 0.10 m each side); the leg's along is x. Then the test at the stop as begin_probe makes it: the camera's foot at seam_x, the probe
+// to the foot's last range (0.55 m from the lens: the blind strip) less the lens's 0.13 m plus 0.40 m, the rest gap 0.08 m.
+struct ProbeLook {
+  TofProbeVerdict v = TofProbeVerdict::kNoFrame;
+  TofRangeIn last;
+  TofProbeSight sight;
+  double sensor_g = 0, reach_g = 0;
+};
+
+ProbeLook probe_look(const std::vector<TofObject>& objs, double x0, double x1, double seam_x, double noise = 0.0) {
+  TofMapConfig mc;
+  mc.enabled = true;
+  mc.corridor_half_m = 0.10;
+  mc.corridor_centre_deg = std::atan(0.10) * 180.0 / kPi + 2.8125;
+  TofLayer layer(mc, 0.05);
+  TofWorld w;
+  w.objects = objs;
+  w.p.noise_scale = noise;
+  std::mt19937_64 rng(11);
+  const TofFloorBand band = tof_floor_band(mc.mount, 8);
+  ProbeLook r;
+  std::int64_t t = 1000000000;
+  for (double x = x0; x <= x1 + 1e-9; x += 0.2 / 15.0, t += 66666667) {
+    const TofFrame f = w.frame(layer.geometry(), x + 0.135, 0.0, 0.0, static_cast<std::uint64_t>(t), &rng);
+    TofContext ctx;
+    ctx.ok = true;
+    ctx.x = x;
+    layer.apply(f, ctx, [](int, int, int) {});
+    r.last = layer.range();
+    r.sight.add(r.last, x + 0.135, band);
+  }
+  r.sensor_g = x1 + 0.135;
+  const double probe_d = (0.55 - 0.13) + 0.40;
+  r.reach_g = x1 + probe_d + 0.10 + 0.08;
+  r.v = tof_probe_check(r.sight, true, r.last, r.sensor_g, std::max(x1 + 0.10, seam_x - 0.10), r.reach_g, band);
+  return r;
+}
+
+TofObject tof_box_face(double x, double half_w, double h, double rho = 0.5) {
+  TofObject o;
+  o.x0 = x;
+  o.y0 = -half_w;
+  o.x1 = x;
+  o.y1 = half_w;
+  o.height = h;
+  o.rho = rho;
+  return o;
+}
+
+TofObject tof_post(double x, double y, double r, double h) {
+  TofObject o;
+  o.post = true;
+  o.cx = x;
+  o.cy = y;
+  o.r = r;
+  o.height = h;
+  return o;
+}
+
+void probe_tof_rule_test() {
+  // The geometry (tof_geometry.hpp, 8 x 8, 0.165 m, level): the lowest row's cone reaches the floor from 0.40 m, its centre ray at 0.46 m.
+  const TofFloorBand band = tof_floor_band(TofMount(), 8);
+  std::printf("  probe tof: the lowest row looks at the floor from %.3f to %.3f m of the sensor\n", band.lo_m, band.hi_m);
+  check(std::fabs(band.lo_m - 0.398) < 0.003 && std::fabs(band.hi_m - 0.461) < 0.003, "probe tof: the lowest row's floor band is 0.40 to 0.46 m", band.lo_m, band.hi_m);
+  TofMount up;
+  up.pitch_deg = 2.0;
+  check(tof_floor_band(up, 8).hi_m > 0.50, "probe tof: a mount 2 degrees nose-up moves it past 0.50 m (the doc's bench item 3)", tof_floor_band(up, 8).hi_m, 0.50);
+
+  // The height that is "standing": a board across the corridor 1.6 m out, approached from 0.6 m to a stop at the rest gap (the axle at 1.354 m),
+  // no noise. The smallest that a frame of the approach calls an obstacle.
+  const double seam = 1.6, stop = seam - 0.146 - 0.10;
+  double seen_min = -1;
+  for (double h = 0.005; h <= 0.0801; h += 0.005) {
+    const ProbeLook r = probe_look({tof_box_face(seam, 0.3, h)}, 0.6, stop, seam);
+    if (r.sight.standing_g < r.reach_g && seen_min < 0) seen_min = h;
+  }
+  std::printf("  probe tof: the lowest board a frame of the approach calls standing: %.1f cm\n", seen_min * 100.0);
+  check(seen_min > 0 && seen_min <= 0.035, "probe tof: a board 3.5 cm high or more is standing", seen_min, 0.035);
+  check(seen_min >= 0.015, "probe tof: a carpet's edge (1 cm) is not", seen_min, 0.015);
+
+  // (a) a floor change with nothing standing (the second carpet is flat: not in the sensor's world): may trigger.
+  const ProbeLook flat = probe_look({}, 0.6, stop, seam);
+  check(flat.v == TofProbeVerdict::kClear, "probe tof: floor change, nothing standing: may begin", static_cast<double>(flat.v), 0);
+  const ProbeLook flat_n = probe_look({}, 0.6, stop, seam, 1.0);
+  check(flat_n.v == TofProbeVerdict::kClear, "probe tof: ... with the datasheet's noise too", static_cast<double>(flat_n.v), 0);
+  // (b) obstacles: a box 0.30 m high at the seam; a 4 cm board at the seam (the newest frame no longer sees it: under the lowest row's cone); a
+  // thin post (a chair leg: 2.5 cm across, 0.30 m high) in the corridor 0.25 m past the seam.
+  const ProbeLook box = probe_look({tof_box_face(seam, 0.3, 0.30)}, 0.6, stop, seam);
+  check(box.v == TofProbeVerdict::kStanding, "probe tof: a box at the seam: must not begin", static_cast<double>(box.v), 0);
+  const ProbeLook low = probe_look({tof_box_face(seam, 0.3, 0.04)}, 0.6, stop, seam);
+  check(low.v == TofProbeVerdict::kStanding, "probe tof: a 4 cm board at the seam: must not begin", static_cast<double>(low.v), 0);
+  check(!low.last.obstacle, "probe tof: ... though the frame at the stop no longer sees it (the leg's frames do)");
+  const ProbeLook leg = probe_look({tof_post(seam + 0.25, 0.04, 0.0125, 0.30)}, 0.6, stop, seam);
+  check(leg.v == TofProbeVerdict::kStanding, "probe tof: a thin post in the corridor past the seam: must not begin", static_cast<double>(leg.v), 0);
+  // (c) mixed zones: the same post outside the corridor (0.30 m to the side) is not in the way; a black box (2 % reflectance: its zones are
+  // silent) past the seam is not "nothing standing": the floor beyond is not certified.
+  // (0.30 m to the side: in the sensor's view while it is more than 0.72 m away, in a column whose cone never touches the corridor. At 0.20 m to the
+  // side the cone of the column that sees it touches the corridor from 1 m away, and that counts: what the zone says is anywhere in its cone.)
+  const ProbeLook side = probe_look({tof_post(seam + 0.25, 0.30, 0.0125, 0.30)}, 0.6, stop, seam);
+  check(side.v == TofProbeVerdict::kClear, "probe tof: a post beside the corridor: may begin", static_cast<double>(side.v), 0);
+  const ProbeLook side_in = probe_look({tof_post(seam + 0.25, 0.06, 0.0125, 0.30)}, 0.6, stop, seam);
+  check(side_in.v == TofProbeVerdict::kStanding, "probe tof: ... and 0.06 m to the side (inside the corridor's 0.10 m): must not", static_cast<double>(side_in.v), 0);
+  const ProbeLook dark = probe_look({tof_box_face(seam + 0.30, 0.3, 0.30, 0.005)}, 0.6, stop, seam);
+  std::printf("  probe tof: black box past the seam: %s (certified %.2f m)\n", tof_probe_verdict_name(dark.v), dark.last.clear_to_m);
+  check(dark.v != TofProbeVerdict::kClear, "probe tof: a black box past the seam: must not begin", static_cast<double>(dark.v), 0);
+  TofObject part = tof_box_face(seam + 0.1, 0.3, 0.30);
+  part.y0 = 0.03;  // a box over one side of the corridor only (the other side open)
+  const ProbeLook one_side = probe_look({part}, 0.6, stop, seam);
+  check(one_side.v == TofProbeVerdict::kStanding, "probe tof: a box over half the corridor: must not begin", static_cast<double>(one_side.v), 0);
+  // (d) a leg that starts too near the seam: the lowest row never looked at the floor there; and no fresh frame.
+  const ProbeLook close = probe_look({}, stop - 0.05, stop, seam);
+  check(close.v == TofProbeVerdict::kNotSwept, "probe tof: a leg begun 5 cm short of the stop: the seam was not looked at, refused", static_cast<double>(close.v), 0);
+  check(tof_probe_check(flat.sight, false, flat.last, flat.sensor_g, seam - 0.1, flat.reach_g, band) == TofProbeVerdict::kNoFrame, "probe tof: no fresh frame: refused");
+  // While creeping: a return nearer than the reach that is left halts it; the wall beyond does not.
+  TofRangeIn in;
+  in.answered = true;
+  in.obstacle = true;
+  in.range_m = 0.50;
+  check(tof_probe_halts(true, in, 1.5, 2.2), "probe tof: creeping, something at 0.50 m inside the reach: halts");
+  in.range_m = 0.80;
+  check(!tof_probe_halts(true, in, 1.5, 2.2), "probe tof: creeping, the wall past the reach: goes on");
+  check(tof_probe_halts(false, in, 1.5, 2.2), "probe tof: creeping, no fresh frame: halts");
+}
+
+void probe_tof_run_test() {
+  // The explorer with the sensor (cfg.tof_range): the probe_run_test scenes again.
+  auto run = [](bool seam, double pole_h, std::vector<TofObject> extra, double max_s, const char* name) {
+    Run r;
+    r.cfg.first_leg_m = 2.0;
+    r.cfg.first_leg_heading_rad = 0;
+    r.cfg.seam_probe.enabled = true;
+    r.cfg.camera.near_approach = true;
+    r.cfg.max_run_s = max_s;
+    r.wide_foot = true;
+    r.tof_on = true;
+    r.tof_pole_h = pole_h;
+    r.tof_extra = std::move(extra);
+    if (seam) r.plant.seams.push_back(Seg{1.6, 1.0, 1.6, 2.2});
+    else r.plant.poles.push_back(Seg{1.6, 1.0, 1.6, 2.2});
+    r.start();
+    for (int i = 0; i < static_cast<int>(max_s * 200) && !r.ex->ended() && r.plant.x < 2.2; ++i) r.tick();
+    const ExploreStats& st = r.ex->stats();
+    std::printf("  probe tof, %s: %llu probes (%llu crossed, %llu contact), %llu refused by the sensor, %llu halted by it, x %.2f m, %llu sensor stops, contact %s\n",
+                name, static_cast<unsigned long long>(st.probes), static_cast<unsigned long long>(st.probes_crossed), static_cast<unsigned long long>(st.probes_contact),
+                static_cast<unsigned long long>(st.probes_tof_refused), static_cast<unsigned long long>(st.probes_tof_halted), r.plant.x,
+                static_cast<unsigned long long>(st.range_stops_tof), r.plant.touched_wall || r.plant.contact_speed >= 0 ? "yes" : "no");
+    for (const std::string& l : r.sink.log_lines)
+      if (l.find("probe") != std::string::npos) std::printf("    %s\n", l.c_str());
+    return r.ex->stats();
+  };
+  // (a) the second carpet, nothing standing: probed and crossed.
+  {
+    const ExploreStats st = run(true, 0.30, {}, 200, "second carpet");
+    check(st.probes >= 1 && st.probes_crossed >= 1 && st.probes_contact == 0 && st.probes_tof_halted == 0, "probe tof, second carpet: probed and crossed",
+          static_cast<double>(st.probes_crossed), 1);
+  }
+  // (b) a box 0.30 m high under the same soft foot: never probed (the sensor's stop or its refusal), no contact.
+  {
+    const ExploreStats st = run(false, 0.30, {}, 200, "box");
+    check(st.probes == 0 && st.probes_contact == 0, "probe tof, box: never probed", static_cast<double>(st.probes), 0);
+  }
+  // (b') a board 4 cm high (the camera's foot, soft; under the sensor's rows when close): refused, never probed.
+  {
+    const ExploreStats st = run(false, 0.04, {}, 200, "4 cm board");
+    check(st.probes == 0 && st.probes_tof_refused >= 1, "probe tof, 4 cm board: refused by the sensor, never probed", static_cast<double>(st.probes_tof_refused), 1);
+  }
+  // (c) mixed: the second carpet with a thin post in the corridor 0.25 m past it (the camera's foot is the seam, the post is the sensor's only): refused.
+  // (A post beside the corridor is the rule test's: the stand-in's path wanders by a few degrees, which decides whether a post 0.2 m aside is in it.)
+  {
+    const ExploreStats st = run(true, 0.30, {tof_post(1.85, 1.52, 0.0125, 0.30)}, 200, "second carpet, post in the way");
+    check(st.probes == 0 && st.probes_tof_refused >= 1, "probe tof, post in the way past the seam: refused", static_cast<double>(st.probes), 0);
+  }
 }
 
 // ---- no camera evidence yet: an empty map is not an explored room ----
@@ -1594,6 +1835,8 @@ int main() {
   kerb_test();
   probe_decision_test();
   probe_run_test();
+  probe_tof_rule_test();
+  probe_tof_run_test();
   no_evidence_test();
   sonar_unchanged_test();
   if (failures != 0) {

@@ -931,6 +931,11 @@ int main(int argc, char** argv) {
         ts.rest_gap_m = cs.rest_gap_m;
         ts.body_front_m = cs.body_front_m;
         ts.lead_s = cs.runon_s;
+        // The probe's half of the trigger that is the sensor's (tof_probe.hpp): where its lowest row looks at the floor, from the mount.
+        parts.explore.config.tof_band = tof_floor_band(parts.map.config.tof.mount, 8);
+        if (parts.explore.config.seam_probe.enabled)
+          std::fprintf(stderr, "roverslam: probe: begun only when the time-of-flight sensor sees nothing standing in its reach (lowest row on the floor %.2f to %.2f m)\n",
+                       parts.explore.config.tof_band.lo_m, parts.explore.config.tof_band.hi_m);
         if (o.near_stop) {
           const double half = (o.body_half_mm + o.body_margin_mm) / 1000.0;
           parts.map.config.tof.corridor_half_m = half;
