@@ -39,11 +39,13 @@ CAM_LENS_HALF, CAM_LENS_H = 4.0, 5.5   # the lens holder, in front of the board 
 
 # The servo's horn (Parallax 900-00005, 25-tooth spline). Parallax's guides give no drawing of the
 # horn, so the head takes any horn with holes on two lines at right angles through the axis:
-# screws go down through radial slots into the horn's own holes.
+# screws go down through radial slots into the horn's own holes. The slots are on the diagonals:
+# the horn's arms lie at 45 degrees to the head's forward direction.
 HORN_SCREW_ACCESS_D = 9.0      # over the horn's centre screw: its head and a screwdriver   MEASURE
 SLOT_W = 2.3                   # an M2 self-tapping screw
 SLOT_R = (6.0, 14.0)           # the horn's holes anywhere in this range of radius          MEASURE
 SCREW_HEAD_D = 4.0             # M2 pan head
+SLOT_ANGLES = (45, 135, 225, 315)   # from forward, about the pan axis
 
 PILOT_D = 1.8                  # an M2 screw cuts its own thread
 BASE_T = 3.0
@@ -53,7 +55,7 @@ PLATE_X1 = 20.4                # the face plate's front
 PLATE_X0 = PLATE_X1 - PLATE_T
 PLATE_Y = (-19.0, 31.0)
 CAM_STANDOFF = 3.0             # camera board behind its rails: room for the connector (2.6)
-RAIL_W = 4.2
+RAIL_Y = (9.0, 13.0)           # a rail's inner and outer face from the lens's line; the screw is at 10.5
 CAM_Z0 = BASE_T + 1.0          # the camera board's lower edge
 GAP = 2.0                      # camera board to ToF board
 PIN_CLEAR = 0.3                # around a header's housing (2.54 wide) in its window
@@ -84,7 +86,7 @@ ROW9_WIN_Z0 = TOF_Z0 + TOF_ROW9_V[0] - HALF_PIN
 ROW4_WIN_Y = (TOF_Y0 + TOF_ROW4_U - HALF_PIN, TOF_Y0 + TOF_W + PIN_CLEAR)
 ROW4_WIN_Z = (TOF_Z0 + TOF_ROW4_V[0] - HALF_PIN, TOF_Z0 + TOF_ROW4_V[1] + HALF_PIN)
 GUSSET_Y = ((PLATE_Y[0], PLATE_Y[0] + GUSSET_T), (PLATE_Y[1] - GUSSET_T, PLATE_Y[1]))
-SLOT_DIRS = ((1, 0), (0, 1), (-1, 0), (0, -1))
+SLOT_DIRS = tuple((math.cos(math.radians(a)), math.sin(math.radians(a))) for a in SLOT_ANGLES)
 
 
 def box(x0, x1, y0, y1, z0, z1):
@@ -109,9 +111,8 @@ def head():
     part -= box(PLATE_X0 - 1, PLATE_X1 + 1, ROW4_WIN_Y[0], ROW4_WIN_Y[1], ROW4_WIN_Z[0],
                 ROW4_WIN_Z[1])
     # Camera rails: upright, so they print without overhang; the board's back lies on their fronts.
-    for sy in (-1, 1):
-        y = sy * CAM_HOLE_DY / 2
-        part += box(PLATE_X1, CAM_SEAT_X, y - RAIL_W / 2, y + RAIL_W / 2, 0, CAM_PLATE_TOP)
+    for y0, y1 in ((-RAIL_Y[1], -RAIL_Y[0]), RAIL_Y):
+        part += box(PLATE_X1, CAM_SEAT_X, y0, y1, 0, CAM_PLATE_TOP)
     for y0, y1 in GUSSET_Y:
         tri = Polygon((PLATE_X0 - GUSSET_LEG, BASE_T), (PLATE_X0, BASE_T),
                       (PLATE_X0, BASE_T + GUSSET_LEG), align=None)
@@ -123,22 +124,27 @@ def head():
         y, z = tof_yz(u, v)
         part -= xcyl(PLATE_X0 - 1, PLATE_X1 + 1, y, z, PILOT_D)
     part -= Pos(0, 0, BASE_T / 2) * Cylinder(HORN_SCREW_ACCESS_D / 2, BASE_T + 1)
-    for dx, dy in SLOT_DIRS:
-        mid, length = (SLOT_R[0] + SLOT_R[1]) / 2, SLOT_R[1] - SLOT_R[0]
-        part -= Pos(dx * mid, dy * mid, BASE_T / 2) * Box(length if dx else SLOT_W,
-                                                         length if dy else SLOT_W, BASE_T + 1)
+    mid, length = (SLOT_R[0] + SLOT_R[1]) / 2, SLOT_R[1] - SLOT_R[0]
+    for a in SLOT_ANGLES:
+        slot = Pos(mid, 0, BASE_T / 2) * Box(length, SLOT_W, BASE_T + 1)
         for r in SLOT_R:
-            part -= Pos(dx * r, dy * r, BASE_T / 2) * Cylinder(SLOT_W / 2, BASE_T + 1)
+            slot += Pos(r, 0, BASE_T / 2) * Cylinder(SLOT_W / 2, BASE_T + 1)
+        part -= Rot(0, 0, a) * slot
     return part
 
 
 def checks():
     """What the layout has to keep true, on the nominal geometry. Returns the lines to print."""
     head_r = SCREW_HEAD_D / 2
-    assert SLOT_R[1] + head_r < PLATE_X0 - 0.5, "a horn screw's head meets the face plate"
-    assert SLOT_R[1] + head_r < -GUSSET_Y[0][1], "a horn screw's head meets the gusset"
+    for dx, dy in SLOT_DIRS:
+        x, y = dx * SLOT_R[1], dy * SLOT_R[1]
+        assert x + head_r < PLATE_X0 - 0.5, "a horn screw's head meets the face plate"
+        assert y - head_r > GUSSET_Y[0][1] or x + head_r < PLATE_X0 - GUSSET_LEG, \
+            "a horn screw's head meets the gusset"
     assert SLOT_R[1] + SLOT_W / 2 + 2.0 <= BASE_R, "a slot too near the base's edge"
-    assert CAM_HOLE_DY / 2 + RAIL_W / 2 < ROW9_WIN_Y[0], "a camera rail in the 9-pin window"
+    assert RAIL_Y[1] < ROW9_WIN_Y[0], "a camera rail in the 9-pin window"
+    assert min(CAM_HOLE_DY / 2 - PILOT_D / 2 - RAIL_Y[0], RAIL_Y[1] - CAM_HOLE_DY / 2 - PILOT_D / 2) >= 0.6 - 1e-9, \
+        "too little rail beside a camera screw"
     lo, hi = (tof_yz(*h)[1] for h in TOF_HOLES)
     assert ROW4_WIN_Z[0] - (lo + PILOT_D / 2) >= 1.0 and (hi - PILOT_D / 2) - ROW4_WIN_Z[1] >= 1.0, \
         "too little plate between a ToF screw and the 4-pin window"
@@ -159,6 +165,8 @@ def checks():
         f"lens's height",
         f"lens holder is {off_axis:.0f} degrees off the sensor's axis (field half diagonal "
         f"{TOF_FOV_HALF_DIAG})",
+        f"camera rails: {2 * RAIL_Y[0]:.1f} mm apart, {CAM_HOLE_DY / 2 - PILOT_D / 2 - RAIL_Y[0]:.1f} mm of rail "
+        f"inside each screw's pilot",
         f"sweep radius about the pan axis: {reach:.1f} mm",
     ]
 
@@ -198,7 +206,7 @@ def mocks():
     for i, (y, z) in enumerate(CAM_HOLES):
         parts.append((f"cam_screw{i}", xcyl(cx1, cx1 + 1.3, y, z, 3.8), steel))
     horn = Pos(0, 0, -1.0) * Cylinder(5.5, 2.0)
-    for a in (0, 90):
+    for a in SLOT_ANGLES[:2]:
         horn += Rot(0, 0, a) * box(-19, 19, -3, 3, -2, 0)
     parts.append(("horn_standin", horn, (0.12, 0.12, 0.12)))
     for i, (dx, dy) in enumerate(SLOT_DIRS):

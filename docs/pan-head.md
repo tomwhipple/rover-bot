@@ -18,7 +18,7 @@ FreeCAD) and re-renders the three pictures.
 
 ## The part
 
-`cad/pan_head.py` builds it: 42.4 x 50.0 x 31.5 mm, 7.8 cm3. It is modelled as it is mounted and as
+`cad/pan_head.py` builds it: 42.4 x 50.0 x 31.5 mm, 7.7 cm3. It is modelled as it is mounted and as
 it prints, base down: every wall is upright; the only spans are the top of the 4-pin window (3.2 mm)
 and the small cross holes.
 `make slice-pan-head` slices it with the robot repo's OrcaSlicer driver and
@@ -27,15 +27,15 @@ about 27 minutes and 8.7 g, no supports.
 
 - **Base**, 3 mm, flat underneath, lies on the horn's top face. A 9 mm hole over the pan axis leaves
   the horn's centre screw reachable, so the head and the horn come off the servo as one piece.
-- **Four radial slots** in the base, 2.3 mm wide, from 6 to 14 mm out from the axis, forward, back,
-  left and right. An M2 self-tapping screw goes down through each into one of the horn's own holes,
+- **Four radial slots** in the base, 2.3 mm wide, from 6 to 14 mm out from the axis, on the
+  diagonals (45 degrees from forward): the horn's arms lie across the head's corners. An M2 self-tapping screw goes down through each into one of the horn's own holes,
   at whatever radius that hole is. The slots also allow about a degree of turn before the screws are
   tightened, to square the head on the horn.
 - **Face plate**, 2.8 mm, upright across the front of the base, with a gusset at each end. Each
   gusset has a 3.5 mm hole for a cable tie: the ribbon's and the sensor's wires are tied to the head
   there, so the pan pulls on the loop behind the mast and not on a connector.
-- **Camera seat.** Two upright rails, 3 mm proud of the plate, with 1.8 mm pilot holes on the
-  camera's 21 x 12.5 mm pattern. The camera goes on connector up, as `camera_rotation = 180` in
+- **Camera seat.** Two upright rails, 3 mm proud of the plate and 18 mm apart, with 1.8 mm pilot
+  holes on the camera's 21 x 12.5 mm pattern (0.6 mm of rail inside each pilot, 1.6 mm outside). The camera goes on connector up, as `camera_rotation = 180` in
   `pi/rover.conf` has it; the plate is low behind it, so the ribbon folds back over the plate's top.
   The lens is on the pan axis sideways, 27 mm ahead of it and 18.5 mm above the horn's top face.
 - **Time-of-flight seat.** The carrier stands upright to the left of the camera, its back flat on
@@ -54,7 +54,7 @@ radius about the pan axis.
 Parallax's guides give the spline and the case's overall size but no drawing of the horn. Three
 things are assumed (`MEASURE` in the script):
 
-1. **The horn.** It must have a hole on each of two lines at right angles through the axis, between
+1. **The horn.** It must have a hole on each arm of two lines at right angles through the axis, between
    6 and 14 mm from it (`SLOT_R`), and a top face that is flat out to 19 mm, or smaller than the
    base. The four-arm horn in Parallax's photos has several holes along each arm. Measure the
    holes' radius and diameter: an M2 screw must bite in them.
@@ -69,7 +69,8 @@ things are assumed (`MEASURE` in the script):
    without the sensor), the plastic on the back.
 2. Unscrew the horn's centre screw and lift the horn off with the bracket. Take the bracket off the
    horn.
-3. Lay the head on the horn, face plate forward along one arm, and screw four M2 x 6 self-tapping
+3. Lay the head on the horn, the face plate square between two arms (the arms under the slots,
+   at 45 degrees), and screw four M2 x 6 self-tapping
    screws down through the slots into the horn's holes. Check that none comes out of the underside
    of the horn far enough to touch the servo's case; use M2 x 5 if one does.
 4. Screw the carrier to its seat with two M2 x 5 or 6 self-tapping screws, pins through the windows,

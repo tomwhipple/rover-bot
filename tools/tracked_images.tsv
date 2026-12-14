@@ -37,9 +37,9 @@ docs/img/imu-witness-roc.png	c396223e60bca107d74ba45543c8842ffd69420d289d964e259
 docs/img/imu-witness-traces.png	3714b133d26b7f8faf14fef37275a322d65cd28653a3dbb2ca76d79fe032bc4d	plot	plot drawn by code from IMU data; content measure: not photograph-like
 docs/img/lab-rehearsal-seed3-path.png	3ffe775461972f0c2924df1abdbdff84985ed8342ea31af0b7fd82731c61e640	plot	path plot of a twin run (docs/2026-12-07-lab-rehearsal.md); content measure: not photograph-like
 docs/img/lab-rehearsal-seed5-path.png	29265ab079618c5c796d7ffd9978bf04384ed3bad26814d84d40598f2c7212bd	plot	path plot of a twin run (docs/2026-12-07-lab-rehearsal.md); content measure: not photograph-like
-docs/img/pan-head-part.png	5cf754b41b4d0e7ad7afa5752b6fac9bb0f4e985ec27d80ad7d7a846a8dc083a	diagram	CAD render of a printed part (docs/pan-head.md); content measure: not photograph-like
-docs/img/pan-head-rear.png	85ebccaa9d7fc471e25e7575210afae4620f7e311c688b54a05c3cb4f4a67095	diagram	CAD render of a printed part (docs/pan-head.md); content measure: not photograph-like
-docs/img/pan-head.png	2e741fc4647ef88f69749515db16dd7b3df9ba71f6cffb00f0e1e2f41e2a2fd1	diagram	CAD render of a printed part (docs/pan-head.md); content measure: not photograph-like
+docs/img/pan-head-part.png	acb1eeb6cb78b2d91e57d2c6555a2f16e95bd22c636ec7e5741cec88a792a184	diagram	CAD render of a printed part (docs/pan-head.md); content measure: not photograph-like
+docs/img/pan-head-rear.png	8a8034b0cef4d7463011f5c39c5d7deb7a49d18d495adc61419288b22ecffbf7	diagram	CAD render of a printed part (docs/pan-head.md); content measure: not photograph-like
+docs/img/pan-head.png	38fc9a8988a40fe667dc2d142188978ff6482498076c874c561ce08adc6a745b	diagram	CAD render of a printed part (docs/pan-head.md); content measure: not photograph-like
 pi/slam/testdata/floor-set/floor_set.bin	8c243642c4beda385212b151634884be708442d6940eb6159b02c3534fd325b3	camera	before-rule 2026-12-11; JPEG patches cut from floor-session recordings (tools/floor_set_build.py)
 pi/slam/testdata/floor-set/floor_set_crops.npz	56545705ba87c014abbe77c7ef91b48a3a33d6196d3d06b44be506985340c5a7	camera	before-rule 2026-12-11; 6x32 pixel strips cut from floor-session frames (tools/floor_set_build.py)
 pi/slam/testdata/pan-sweep-3s/events.bin	20cb72841af3150be240672d3788ba5dcca7f3d7ff69f3bc4b3e0d02329aa440	data-not-image	odometry, IMU, sonar and bus events of a clip; no JPEG or PNG bytes; same clip as frames.bin
