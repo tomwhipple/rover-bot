@@ -251,6 +251,10 @@ struct OdomConfig {
   double fwd_sign_min_speed = 0.03;  // the model's target speed over this: the sign the measurement must agree with
   double fwd_prior_sigma_max_m = 0.008;  // the gate never opens wider than this much of the model's own uncertainty (metres a frame)
   bool drop_floor_on_pan = false;  // the filter's behaviour before the pan correction: no floor fit while the head turns (for comparison)
+  // A fit whose sideways check fails still offers its forward motion (its turn is dropped). Off: in the twin the refused fits' forward motion is
+  // right (0.95 of the truth, 1.8 mm a frame) and using it takes 8 to 9 points more frames, yet the end error grew (207 to 221 and 350 to 376 mm);
+  // on the taped legs the check refuses nothing (docs/2026-12-14-floor-fit-gate.md). slam-replay --odom-param fwd_after_left_refusal=1.
+  bool fwd_after_left_refusal = false;
   double pan_still_rad = 0.005;  // the head "pans" over a frame when it turned this much (0.3 deg): for the stuck test's evidence
   // The head's turn in the camera's motion. While the head pans, the image moves with it: the far field's turn is the
   // body's plus the head's (a gain of 1, to 2 % on a sweep: docs/2026-12-06-slam-front-end.md), and the floor fit's
@@ -1152,6 +1156,7 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const double rms_f = in.floor_rms_px > cfg_.floor_rms_ok_px ? in.floor_rms_px / cfg_.floor_rms_ok_px : 1.0;
     const double scale = std::sqrt(inl > 1.0 ? inl : 1.0) * (1.0 + 2.0 * (1.0 - in.floor_quality)) *
                          (rms_f * rms_f * rms_f < 30.0 ? rms_f * rms_f * rms_f : 30.0);
+    bool left_ok = true;
     {
       const double dth = dt * 0.5 * (w_prev_ + x_[kW]);
       const double s = dt * 0.5 * (v_prev_ + x_[kV]);
@@ -1164,9 +1169,10 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
       // gated, never let in after refusals: a fit that fails the check is dropped
       const bool ok = update(h, in.floor_left_m - m.left - cfg_.pan_lever_left_m * pc, r, -1, true, false);
       mark(kMeasFloorLeft, ok);
-      if (!ok) return used_any;
+      left_ok = ok;
+      if (!ok && !cfg_.fwd_after_left_refusal) return used_any;
     }
-    {
+    if (left_ok) {
       double h[kOdomN] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
       h[kW] = 0.5 * dt;
       const double pred = 0.5 * dt * (w_prev_ + x_[kW]);

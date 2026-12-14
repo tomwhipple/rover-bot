@@ -417,6 +417,13 @@ SWEEP_ARGS ?=
 drive-scale-sweep: $(ROVERSLAM_BUILD)/.replay.stamp ## the taped legs replayed with settings changed, floor scale 1000: SWEEP_ARGS="OUT_DIR TAG KEY=VALUE ..."
 	@sh tools/drive_scale_sweep.sh $(SWEEP_ARGS)
 
+# floor-gate-sweep: the floor fit's gate on the taped legs and on twin benchmark runs, replayed with settings changed and scored (tools/floor_gate_sweep.sh,
+# docs/2026-12-14-floor-fit-gate.md): make floor-gate-sweep GATE_ARGS='/tmp/out rms06 "build/ma/lab build/ma/door" odom:fwd_max_rms_px=0.6'
+GATE_ARGS ?=
+.PHONY: floor-gate-sweep
+floor-gate-sweep: $(ROVERSLAM_BUILD)/.replay.stamp ## the floor fit's gate replayed on the taped legs and twin runs: GATE_ARGS='OUT TAG "MA_OUT ..." odom:K=V ...'
+	@sh tools/floor_gate_sweep.sh $(GATE_ARGS)
+
 .PHONY: twin-geom
 twin-geom: ## where the twin's mast camera is once the model has settled (height, optical axis elevation, body pitch): make twin-geom GEOM_ARGS="--cam-height-m 0.165 --cam-tilt-up-deg 4.7"
 	MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 $(PY) sim/twin_geom_probe.py $(GEOM_ARGS)
