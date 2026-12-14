@@ -31,6 +31,8 @@ struct RunEnd {
   double elapsed_s = 0, path_m = 0;
   std::uint64_t legs = 0, legs_done = 0, stations = 0, stucks = 0, range_stops = 0, plans = 0;
   std::uint64_t range_stops_camera = 0, camera_blind_legs = 0, camera_nofloor_stops = 0;  // (range_stops is the total)
+  // rover-bot#159: camera marks lifted by frames that followed the floor through them, no-floor faces remembered, and those the run started with.
+  std::uint64_t marks_lifted = 0, faces_marked = 0, faces_carried = 0;
   // The tilt backstop and the push stop (explorer.hpp, tilt_watch.hpp): trips of the IMU's tilt watch during the run, the legs and pivots they stopped,
   // the harder second back-offs, and the legs the push stop ended. (A STUCK is `stucks`: these are counted apart.)
   std::uint64_t tilt_trips = 0, tilt_stops = 0, tilt_retries = 0, stall_stops = 0;

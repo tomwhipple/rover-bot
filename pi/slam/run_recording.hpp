@@ -693,6 +693,9 @@ class RunRecorder : public RunObserver {
     put("range_stops_camera", std::to_string(e.range_stops_camera));
     put("camera_blind_legs", std::to_string(e.camera_blind_legs));
     put("camera_nofloor_stops", std::to_string(e.camera_nofloor_stops));
+    put("marks_lifted", std::to_string(e.marks_lifted));
+    put("faces_marked", std::to_string(e.faces_marked));
+    put("faces_carried", std::to_string(e.faces_carried));
     put("tilt_trips", std::to_string(e.tilt_trips));
     put("tilt_stops", std::to_string(e.tilt_stops));
     put("tilt_retries", std::to_string(e.tilt_retries));
