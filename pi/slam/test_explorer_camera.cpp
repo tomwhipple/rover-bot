@@ -302,6 +302,21 @@ struct Run {
   std::int64_t cam_delay_ns = 0;         // frames reach the explorer this long after they were taken (0: at once)
   std::vector<CameraRangeIn> pending;
   bool blind_strip = false;   //a foot nearer than 0.55 m reads 0.55 m on the bottom row (the real camera), not its true range
+  // The twin's order at a seam (rover-bot#123 Next 1c): once the seam (the second carpet, not a wall or pole) is nearer than this from the lens, the
+  // picture's bottom row is on the carpet the model does not describe, and the frame says "model does not describe the floor" (0: never). The twin's
+  // bottom row is 0.69 m from the lens, so its no-floor rule stops a leg about 0.8 m before the close approach would.
+  double seam_nofloor_m = 0;
+  // Cells the map marks occupied once the first probe has begun (the mapper's camera layer writing the foot it creeps toward, rover-bot#123): each a
+  // point, drawn after the stand-in's reveal so that it holds.
+  std::vector<std::pair<double, double>> probe_cells;
+  void mark_probe_cells() {
+    if (probe_cells.empty() || ex->stats().probes == 0) return;
+    for (const auto& c : probe_cells) {
+      const int cx = static_cast<int>(std::floor(c.first / 0.05)), cy = static_cast<int>(std::floor(c.second / 0.05));
+      const int have = world.grid.get(cx, cy);
+      if (have != 30) world.grid.add(cx, cy, 30 - have);
+    }
+  }
   std::uint64_t cam_frames = 0;
   std::string stream;         // kReal: one character per frame ('n' no floor, 'b' blur, 'u' used, nothing answered); the last one holds
   std::int64_t nofloor_from = 0, nofloor_until = 0;  // frames in [from, until) say "no floor in the picture" (the floor model cannot describe them), as kSilent
@@ -400,7 +415,9 @@ struct Run {
     in.pan_rad = plant.pan * kPi / 180.0;
     in.status = "used";
     ++cam_frames;
-    if (cam == CamMode::kSilent || (now >= nofloor_from && now < nofloor_until)) {
+    const bool seam_bottom = seam_nofloor_m > 0 && cam == CamMode::kGeometry && plant.corridor_foot() < seam_nofloor_m &&
+                             plant.corridor_foot(false) > plant.corridor_foot() + 0.015;
+    if (cam == CamMode::kSilent || (now >= nofloor_from && now < nofloor_until) || seam_bottom) {
       in.status = "model does not describe the floor";
     } else if (cam == CamMode::kReal) {
       const char c = stream.empty() ? 'n' : stream[std::min(stream_k++, stream.size() - 1)];
@@ -476,6 +493,7 @@ struct Run {
       st.pack_v = static_cast<float>(plant.pack);
       ex->on_state(now, s, st);
       if (reveal) world.reveal(plant, 1.2);
+      mark_probe_cells();
     }
     if (n % 100 == 0) send_cs();
     feed_cam();
@@ -1208,6 +1226,125 @@ void probe_tof_run_test() {
   }
 }
 
+// ---- the probe at a no-floor stop (rover-bot#123 Next 1b, 1c): the twin's order of events ----
+// The picture's bottom row reaches the seam (the second carpet at x = 1.6 m) before the close approach would stop: from 0.69 m from the lens (the twin's
+// bottom row) every frame says "model does not describe the floor", so the leg stops on the no-floor rule about 0.6 m before the seam, with the seam's
+// foot remembered and the probe's camera trigger held up to the stop. The stand-in has the real camera's blind strip as well.
+struct NofloorProbe {
+  ExploreStats st;
+  double begin_x = -1, end_x = -1;  // the axle where the first probe began and where it ended (-1: did not)
+  double foot_x = -1;               // the remembered foot the first probe was begun for (from its log line)
+  bool at_nofloor = false;          // the first probe was begun at a no-floor stop (its log line says so)
+  bool first_abandoned = false;     // the first probe ended by "the map changed under the leg"
+  bool contact = false;
+  int nofloor_stops = 0;            // camera stops by the no-floor rule
+};
+
+NofloorProbe nofloor_probe_run(bool cross, bool tof, double nofloor_m, std::vector<TofObject> extra, std::vector<std::pair<double, double>> cells,
+                               double max_s, const char* name) {
+  Run r;
+  r.cfg.first_leg_m = 2.0;
+  r.cfg.first_leg_heading_rad = 0;
+  r.cfg.seam_probe.enabled = cross;
+  r.cfg.camera.near_approach = true;
+  r.cfg.max_run_s = max_s;
+  r.wide_foot = true;
+  r.blind_strip = true;
+  r.cam_noise = 0.03;
+  r.seam_nofloor_m = nofloor_m;
+  r.tof_on = tof;
+  r.tof_extra = std::move(extra);
+  r.probe_cells = std::move(cells);
+  r.plant.seams.push_back(Seg{1.6, 1.0, 1.6, 2.2});
+  r.start();
+  NofloorProbe o;
+  for (int i = 0; i < static_cast<int>(max_s * 200) && !r.ex->ended() && r.plant.x < 2.4; ++i) {
+    const std::uint64_t probes = r.ex->stats().probes, ended = r.ex->stats().probes_crossed + r.ex->stats().probes_contact;
+    const std::size_t lines = r.sink.log_lines.size();
+    r.tick();
+    if (probes == 0 && r.ex->stats().probes == 1) o.begin_x = r.plant.x;
+    if (o.end_x < 0 && o.begin_x >= 0 && r.ex->stats().probes_crossed + r.ex->stats().probes_contact > ended) o.end_x = r.plant.x;
+    for (std::size_t k = lines; k < r.sink.log_lines.size(); ++k)
+      if (o.begin_x >= 0 && o.end_x < 0 && r.sink.log_lines[k].find("the map changed under the leg") != std::string::npos) {
+        o.first_abandoned = true;
+        o.end_x = r.plant.x;
+      }
+  }
+  o.st = r.ex->stats();
+  o.contact = r.plant.touched_wall || r.plant.contact_speed >= 0;
+  for (const std::string& l : r.sink.log_lines) {
+    if (l.find("explore: camera stop: no floor in the picture") == 0) ++o.nofloor_stops;  // (with a foot remembered too: camera_nofloor_stops does not count those)
+    double px = 0, py = 0, ahead = 0;
+    const std::size_t at = l.find("past the remembered foot, ");
+    const std::size_t from = l.find(" from (");
+    if (l.find("explore: probe 1:") == 0 && at != std::string::npos && from != std::string::npos &&
+        std::sscanf(l.c_str() + at, "past the remembered foot, %lf cm ahead of the front", &ahead) == 1 && std::sscanf(l.c_str() + from, " from (%lf, %lf)", &px, &py) == 2) {
+      o.foot_x = px + r.cfg.camera.body_front_m + ahead / 100.0;
+      o.at_nofloor = l.find("at a no-floor stop") != std::string::npos;
+    }
+  }
+  std::printf("  probe at a no-floor stop, %s: %llu probes (%llu crossed, %llu contact, %llu refused by the sensor), %d no-floor stops, %llu map abandons, "
+              "probe from x %.2f to %.2f m (foot %.2f m), contact %s\n",
+              name, static_cast<unsigned long long>(o.st.probes), static_cast<unsigned long long>(o.st.probes_crossed),
+              static_cast<unsigned long long>(o.st.probes_contact), static_cast<unsigned long long>(o.st.probes_tof_refused), o.nofloor_stops,
+              static_cast<unsigned long long>(o.st.map_abandons), o.begin_x, o.end_x, o.foot_x, o.contact ? "yes" : "no");
+  for (const std::string& l : r.sink.log_lines)
+    if (l.find("probe") != std::string::npos || l.find("no floor in the picture") != std::string::npos || l.find("map changed") != std::string::npos)
+      std::printf("    %s\n", l.c_str());
+  return o;
+}
+
+void probe_nofloor_test() {
+  const double body_front = CameraStopConfig().body_front_m, len = SeamProbeParams().len_m;
+  // (a) cross, the sensor, the seam's foot remembered: the no-floor stop begins the probe; the front goes no more than 0.40 m past the remembered foot,
+  // and the axle over the seam.
+  {
+    const NofloorProbe o = nofloor_probe_run(true, true, 0.69, {}, {}, 120, "cross");
+    check(o.st.probes >= 1 && o.at_nofloor, "probe at a no-floor stop: begun there", static_cast<double>(o.st.probes), 1);
+    check(o.begin_x > 0 && o.begin_x < 1.6 - 0.45, "probe at a no-floor stop: begun before the close approach's place", o.begin_x, 1.6 - 0.45);
+    check(o.foot_x > 1.6 - 0.10 && o.foot_x < 1.6 + 0.10, "probe at a no-floor stop: the remembered foot is the seam", o.foot_x, 1.6);
+    check(o.end_x > 0 && o.end_x + body_front <= o.foot_x + len + 0.02 && o.end_x + body_front >= o.foot_x + len - 0.05,
+          "probe at a no-floor stop: the front 0.40 m past the remembered foot, no more", o.end_x + body_front - o.foot_x, len);
+    check(o.st.probes_crossed >= 1 && o.end_x > 1.6, "probe at a no-floor stop: crossed, the axle over the seam", o.end_x, 1.6);
+    check(!o.contact && o.st.probes_contact == 0, "probe at a no-floor stop: no contact");
+  }
+  // (b) observe: the same no-floor stop, no probe.
+  {
+    const NofloorProbe o = nofloor_probe_run(false, true, 0.69, {}, {}, 60, "observe");
+    check(o.st.probes == 0 && o.nofloor_stops >= 1, "probe at a no-floor stop, observe: stopped by the no-floor rule, no probe", static_cast<double>(o.st.probes), 0);
+  }
+  // (c) no remembered foot: the bottom row is on the seam from 1.05 m (beyond trust_m, so no foot is remembered; the trigger still holds): no probe.
+  {
+    const NofloorProbe o = nofloor_probe_run(true, true, 1.05, {}, {}, 60, "no remembered foot");
+    check(o.st.probes == 0 && o.nofloor_stops >= 1, "probe at a no-floor stop, no remembered foot: no probe", static_cast<double>(o.st.probes), 0);
+  }
+  // (d) without the sensor (camera only, as before): a no-floor stop is not offered the probe.
+  {
+    const NofloorProbe o = nofloor_probe_run(true, false, 0.69, {}, {}, 60, "no sensor");
+    check(o.st.probes == 0 && o.nofloor_stops >= 1, "probe at a no-floor stop, no sensor: no probe", static_cast<double>(o.st.probes), 0);
+  }
+  // (e) the sensor does not vouch (a thin post in the corridor 0.25 m past the seam): refused, no probe.
+  {
+    const NofloorProbe o = nofloor_probe_run(true, true, 0.69, {tof_post(1.85, 1.5, 0.0125, 0.30)}, {}, 60, "post past the seam");
+    check(o.st.probes == 0 && o.st.probes_tof_refused >= 1, "probe at a no-floor stop, post past the seam: refused by the sensor", static_cast<double>(o.st.probes), 0);
+  }
+  // The map's marks of the probe's own seam (rover-bot#123): the mapper writes the seam's foot as it creeps. (f) cells on the seam across the corridor,
+  // occupied once the probe has begun: not abandoned, crossed. (g) a cell in the probe's way 0.25 m past the seam (not its seam): abandoned.
+  {
+    std::vector<std::pair<double, double>> seam_cells;
+    for (double y = 1.30; y <= 1.70; y += 0.05) seam_cells.emplace_back(1.61, y);
+    const NofloorProbe o = nofloor_probe_run(true, true, 0.69, {}, seam_cells, 120, "the map marks its seam");
+    check(o.st.probes >= 1 && !o.first_abandoned && o.st.probes_crossed >= 1 && o.end_x > 1.6, "probe, the map marks its own seam: not abandoned, crossed",
+          o.end_x, 1.6);
+  }
+  {
+    std::vector<std::pair<double, double>> past;
+    for (double y = 1.35; y <= 1.65; y += 0.05) past.emplace_back(1.86, y);
+    const NofloorProbe o = nofloor_probe_run(true, true, 0.69, {}, past, 60, "the map marks its way past the seam");
+    check(o.st.probes >= 1 && o.first_abandoned && o.end_x < 1.86 - body_front, "probe, the map marks its way past the seam: abandoned", o.end_x, 1.86 - body_front);
+  }
+}
+
 // ---- no camera evidence yet: an empty map is not an explored room ----
 
 void no_evidence_test() {
@@ -1877,6 +2014,7 @@ int main() {
   probe_tof_rule_test();
   probe_tof_new_head_test();
   probe_tof_run_test();
+  probe_nofloor_test();
   no_evidence_test();
   sonar_unchanged_test();
   if (failures != 0) {
