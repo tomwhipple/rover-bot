@@ -73,10 +73,31 @@ A's two right pairs lost (lab_home seed 1, stations 14 to 26 and 27) lie 0.67 an
 tables do not hold) the code may keep them. C: accepted 50 to 46, at 0.3 to 1.5 m 21 to 19; the table's wrong 4 to 4 (2 to 2 at 0.3 to 1.5 m); the 4
 refused were all over 3 degrees off its truth heading (7.6 to 11.8); within 2 sd at 0.3 to 1.5 m 16 of 21 to 16 of 19.
 
+## 4b. Re-measured with the code (2026-12-14, commit 542481b)
+
+Table A's recordings were gone, so the benchmark was run again on main (`map-accuracy`, 5 seeds each of lab_home and doorway_home, plain carpet, one sim at a
+time per world), then `slam-match --truth` over the 10 recordings with the gate off (`--knob odo_gate=0`) and on. These are new runs, not A's: same worlds
+and seeds, but not the same recordings. 2814 station pairs. Right is accepted minus wrong, as in the table above.
+
+| | lab_home gate off | lab_home gate on | doorway_home gate off | doorway_home gate on | both, gate off | both, gate on |
+|---|---|---|---|---|---|---|
+| accepted | 35 | 35 | 53 | 25 | 88 | 60 |
+| wrong | 2 | 2 | 30 | 4 | 32 | 6 |
+| right | 33 | 33 | 23 | 21 | 56 | 54 |
+
+The gate removes 26 of the 30 wrong accepts in doorway_home and loses 2 right pairs. In lab_home it changes nothing: the two wrong pairs there are
+a heading 5.6 degrees off (seed 3, stations 12 to 19) and a direction 49 degrees off (seed 3, stations 11 to 12), and neither disagrees with the estimate by
+more than the floors. Overall the wrong accepts fall from 32 of 88 to 6 of 60. That agrees with the re-judged 27 of 105 to 3 of 79 in kind (the gate takes
+away most of the wrong accepts and nearly all the right ones stay) but not in size: the wrong accepts that remain are 6, not 3, and doorway_home had far
+more of them before the gate (30 of 53) than lab_home (2 of 35). Heading within 2 claimed sd goes from 74 % to 88 %, direction from 60 % to 91 %.
+
+The 4 that remain in doorway_home are headings 6.1 to 7.1 degrees off (one also 22.8 degrees off in direction): the heading errors of 5 to 8 degrees of
+section 5, inside the estimate's own error.
+
 ## 5. What is left
 
 * Heading errors of 5 to 8 degrees with a claimed sd of 2.0 to 3.5 (A: 2, B: 7): the estimate's own heading is that far off on long legs, so the gate cannot see
   them; the head's pan is not the cause (with the true pans, B: 7 wrong of 39). The matches behind them are again mostly to repeated texture.
 * Directions at baselines under 0.2 m, 26 to 82 degrees off (A: 1, B: 3, two of them also 5 degrees off in heading): their place is within centimetres of the estimate's. The corrector uses no direction under
   0.1 m (`min_baseline_m`); declaring no direction under 0.25 m would remove 1 of B's 8 and cost 13 of its 33 directions: not done.
-* A re-measure of A with the code itself, which needs the benchmark's recordings again (a batch, daytime; the command is in #45).
+* The re-measure with the code is section 4b: 6 wrong of 60 accepted with the gate on. Of the 6, 5 are heading errors of 5.6 to 7.1 degrees; one is a direction 49 degrees off.
