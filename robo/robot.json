@@ -57,12 +57,14 @@
       },
       {
         "name": "mapper",
+        "optional": true,
         "env": {"ROVER_CONF": "{repo}/sim/slam_twin.conf"},
         "mkdir": ["{run_dir}/maps"],
         "ready_log": "bus on",
         "cmd": ["{build}/roverslam/roverslam", "--robot-id", "{robot_id}", "--no-record", "--require-bus", "--no-imu",
                 "--sim-sensors", "{run_dir}/sim_sensors.bin", "--url", "http://127.0.0.1:{port:camera}/mast.mjpg",
-                "--maps-dir", "{run_dir}/maps", "--no-keyframes", "--status", "0"]
+                "--maps-dir", "{run_dir}/maps", "--http-port", "{port:keyframes}", "--keyframe-host", "127.0.0.1",
+                "--status", "0"]
       }
     ],
     "sim_core": [
