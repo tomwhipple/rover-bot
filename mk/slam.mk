@@ -249,7 +249,7 @@ build/test/test_rehearsal_real: pi/slam/test_rehearsal_real.cpp pi/slam/test_whe
 # Station matching: the two-view geometry (synthetic planar rooms, noise, wrong matches), the descriptor matcher and the sonar
 # sweep check, and the station graph's robust solver. -mpopcnt on x86-64 (the Pi's NEON path is compiled there only).
 MATCH_TEST_FLAGS = $(SLAM_TEST_FLAGS) $(if $(filter x86_64,$(shell uname -m)),-mpopcnt)
-build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_attitude build/test/test_corrector build/test/test_corrector_anchor build/test/test_landmark_eval: build/test/%: pi/slam/%.cpp $(SLAM_HEADERS)
+build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_attitude build/test/test_corrector build/test/test_corrector_anchor build/test/test_landmark_eval build/test/test_map_join: build/test/%: pi/slam/%.cpp $(SLAM_HEADERS)
 	@mkdir -p $(@D)
 	$(CXX) $(MATCH_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
@@ -260,7 +260,7 @@ build/test/test_explorer_sonar: pi/slam/test_explorer_sonar.cpp pi/slam/test_son
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_rec_publish build/test/test_rec_ring build/test/test_power_cut build/test/test_floor_model_store build/test/test_retrace build/test/test_map_anchor build/test/test_map_trail build/test/test_landmark_eval build/test/test_corrector_anchor build/test/test_live_shadow build/test/test_camera_view build/test/test_explorer_home build/test/test_tof build/test/test_explorer_tof build/test/test_range_sensor build/test/test_explorer_camera build/test/test_map_command_wire build/test/test_explore_service build/test/test_attitude build/test/test_corrector build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_explorer_lopsided build/test/test_explorer_sonar build/test/test_rehearsal_real build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_trail build/test/test_trail_wire build/test/test_frame_source build/test/test_recorder build/test/test_run_recording build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_imu_witness build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_view_gain build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_view_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_pan_mount_accept build/test/test_pan_mount_fit_accept build/test/test_breakaway build/test/test_breakaway_accept build/test/test_off_limits_accept build/test/test_places_accept build/test/test_tilt_watch
+SLAM_TESTS := build/test/test_map_join build/test/test_rec_publish build/test/test_rec_ring build/test/test_power_cut build/test/test_floor_model_store build/test/test_retrace build/test/test_map_anchor build/test/test_map_trail build/test/test_landmark_eval build/test/test_corrector_anchor build/test/test_live_shadow build/test/test_camera_view build/test/test_explorer_home build/test/test_tof build/test/test_explorer_tof build/test/test_range_sensor build/test/test_explorer_camera build/test/test_map_command_wire build/test/test_explore_service build/test/test_attitude build/test/test_corrector build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_explorer_lopsided build/test/test_explorer_sonar build/test/test_rehearsal_real build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_trail build/test/test_trail_wire build/test/test_frame_source build/test/test_recorder build/test/test_run_recording build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_imu_witness build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_view_gain build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_view_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_pan_mount_accept build/test/test_pan_mount_fit_accept build/test/test_breakaway build/test/test_breakaway_accept build/test/test_off_limits_accept build/test/test_places_accept build/test/test_tilt_watch
 # The tilt watch (pi/slam/tilt_watch.hpp, rover-bot#123, docs/2026-12-11-tilt-stop.md): synthetic IMU streams, no OpenCV. `--bench` prints its cost per sample.
 build/test/test_tilt_watch: pi/slam/test_tilt_watch.cpp pi/slam/tilt_watch.hpp
 	@mkdir -p $(@D)
@@ -274,6 +274,15 @@ build/tools/slam-tilt: pi/slam/slam_tilt.cpp $(wildcard pi/slam/*.hpp) $(wildcar
 	$(CXX) $(SLAM_TEST_FLAGS) -mpopcnt -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 slam-tilt: build/tools/slam-tilt ## the tilt watch over recordings, or the pack voltage with ARGS="--pack DIR...": make slam-tilt ARGS="DIR..."
 	@build/tools/slam-tilt $(ARGS)
+
+# slam-join (pi/slam/slam_join.cpp, pi/slam/map_join.hpp): two saved maps joined into a new one (rover-bot#164, docs/2026-12-14-join-maps.md). No OpenCV:
+# the matcher reads the keyframes' saved features. make slam-join ARGS="--dry-run ~/rover-data/maps/map-A ~/rover-data/maps/map-B" (output on stdout).
+.PHONY: slam-join
+build/tools/slam-join: pi/slam/slam_join.cpp $(wildcard pi/slam/*.hpp) $(wildcard pi/vision/*.hpp) pi/rover_conf.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -pthread $(if $(filter x86_64,$(shell uname -m)),-mpopcnt) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+slam-join: build/tools/slam-join ## two saved maps joined into a new one, or refused with the numbers: make slam-join ARGS="[--dry-run | --out ROOT] MAP_A_DIR MAP_B_DIR"
+	@build/tools/slam-join $(ARGS)
 
 # slam-pitch (pi/slam/slam_pitch.cpp): the body's pitch from the accelerometer and the game rotation vector over recordings, in bins of time
 # (docs/2026-12-12-drive-scale.md). No OpenCV. make slam-pitch ARGS="--bin-ms 100 DIR..." (output on stdout).

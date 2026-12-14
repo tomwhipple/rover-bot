@@ -93,7 +93,7 @@ What the tests share, checked one by one (pi/, the shell tests of pi/ and tools/
 
 | what | tests | how they stay apart |
 |---|---|---|
-| scratch directories | the shell tests, test_recording, test_map_store(_accept), test_map_dir, test_power_cut, test_keyframe_http, test_view_keyframe, test_recorder, test_run_recording, test_gate_plan | `mktemp -d`, `mkdtemp` or `tempfile`, under `$TMPDIR` or `build/test/` |
+| scratch directories | the shell tests, test_recording, test_map_store(_accept), test_map_dir, test_map_join, test_power_cut, test_keyframe_http, test_view_keyframe, test_recorder, test_run_recording, test_gate_plan | `mktemp -d`, `mkdtemp` or `tempfile`, under `$TMPDIR` or `build/test/` |
 | scratch files that ignored `$TMPDIR` | test_mapper, test_live_shadow, test_single_owner (`/tmp/...XXXXXX`, unique but left behind when a test died: 471 of them in mira's /tmp) | now under `$TMPDIR` |
 | one fixed file | test_explore_service wrote `build/test/explore-trace.csv` (and left `explore-decisions.csv`) | now a directory of its own under `$TMPDIR`, removed |
 | a build root that must not be in a git repository | test_build_opencv | the scratch directories are under the caller's `${TMPDIR:-/tmp}`, not under build/ |

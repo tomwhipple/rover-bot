@@ -631,6 +631,22 @@ hand placement), verified by that word, logged with who sent it. It applies only
 ends with `deploy: map: continuing map X, pose verified (...)` or `deploy: map: NEW map: <why>`; `make deployed` prints the same line.
 The numbers on real frames and the rule's reasons: [2026-12-10-continue-map.md](2026-12-10-continue-map.md).
 
+*Joining two maps (rover-bot#164; offline, on the lab server).* `make slam-join ARGS="[--dry-run | --out ROOT [--id ID] [--name NAME]] MAP_A
+MAP_B"` (`pi/slam/slam_join.cpp`, `pi/slam/map_join.hpp`) reads two saved maps and writes a NEW one, B joined into A's frame (into B's when only B
+was begun on the home marker), or refuses and says why with the numbers (exit 3); A and B are only read. The transform from B's frame to A's comes
+from: the home marker (both maps begun on it: the identity, each origin good to 0.05 m and 2 degrees), `--handover` (B was begun where A ended: A's
+saved last pose, used only when matching A's last station with B's first agrees), and the corrector's matcher on B's stations against the A
+stations that look alike. An accepted match says the transform's heading, and a heading-only one that the cameras stood at one place (0.15 m); a
+match's direction is not trusted on real pictures and is used only with `--directions`. The transform is the one most matches agree with, refitted on
+them. A join is REFUSED when any accepted match contradicts it (`--max-contradicting` for studies), when the sources disagree (chi-square 14.2,
+3 dof), when fewer than 3 matches from 2 stations of B agree, or when its sd is over 0.30 m or 5.7 degrees. The join is one pose graph: both maps'
+stations and own edges, the home's or hand-over's edge and every agreeing match as a match edge, solved once. The grid is re-drawn from both maps'
+cells, not pasted: each cell moves with its nearest stations' corrections (joined o saved^-1), and the two maps' log-odds add; the surface layer
+averages, stuck marks keep the larger, off-limits rectangles move with their nearest station. Stations and keyframes are written again with B's ids
+after A's; the joined map is revision 1, not clean, so a start never takes its pose as verified. On the real maps of 12-09 to 12-11 every join is
+refused (20 % of the accepted cross-map matches contradict the rest, and the home maps have drifted 0.4 to 0.9 m from their origins):
+[2026-12-14-join-maps.md](2026-12-14-join-maps.md).
+
 ## On the bus
 
 Additive messages in robo-control's schema, none of them specific to this rover:
