@@ -1,0 +1,170 @@
+// slam-join: two saved maps joined into a new one (pi/slam/map_join.hpp, rover-bot#164). Runs on the lab server against copies of the
+// rover's maps (make pull-maps); it reads the two maps and writes only the new one. The matcher is roverslam's (the settings of the profile,
+// or of --conf FILE), the keyframes' features are read from the maps' .rvkf files: no picture is decoded.
+//
+//   slam-join [--conf FILE] [--handover] [--handover-unchecked] [--no-home] [--no-matches] [--matches-csv FILE] [--max-contradicting N] [--directions]
+//             (--dry-run | --out ROOT [--id ID] [--name NAME]) MAP_A_DIR MAP_B_DIR
+//
+// Exit 0: joined (or, with --dry-run, the transform found); 3: refused (the reason on stdout, with the numbers); 1: an error; 2: usage.
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+#include "corrector_setup.hpp"
+#include "map_join.hpp"
+#include "map_service.hpp"
+#include "slam_config.hpp"
+
+namespace {
+
+using namespace rover::slam;
+
+void usage(std::FILE* f) {
+  std::fputs(
+      "usage: slam-join [--conf FILE] [--handover] [--handover-unchecked] [--no-home] [--no-matches] [--matches-csv FILE] [--max-contradicting N] [--directions]\n"
+      "                 (--dry-run | --out ROOT [--id ID] [--name NAME]) MAP_A_DIR MAP_B_DIR\n"
+      "  joins saved map B into saved map A's frame (B's into A's when only B was begun on the home marker) and writes a NEW map\n"
+      "  ROOT/ID (default ID: join-<A>--<B>); A and B are only read. The transform comes from the home marker (both maps begun on it),\n"
+      "  --handover (B was begun where A ended: A's last pose, checked by matching A's last station with B's first) and the matcher\n"
+      "  on B's stations against A's; a join on evidence that disagrees or is too thin is refused, with the numbers (exit 3).\n"
+      "  --max-contradicting N lets N accepted matches disagree with the transform (default 0: none; for studies of the matcher).\n"
+      "  --directions: a match with parallax also says the direction between the cameras (not trusted on real pictures; default: its heading only).\n",
+      f);
+}
+
+// "<root>/<id>" -> root, id (a trailing '/' allowed).
+bool split_dir(std::string p, std::string* root, std::string* id) {
+  while (p.size() > 1 && p.back() == '/') p.pop_back();
+  const std::size_t s = p.find_last_of('/');
+  *root = s == std::string::npos ? "." : (s == 0 ? "/" : p.substr(0, s));
+  *id = s == std::string::npos ? p : p.substr(s + 1);
+  return valid_map_id(*id);
+}
+
+const char* kind_of(const JoinMatch& m) { return m.place ? "place" : (m.dir ? "direction" : "heading"); }
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::string conf_path, out_root, out_id, name, csv;
+  bool dry = false;
+  JoinConfig cfg;
+  std::string dirs[2];
+  int nd = 0;
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    const bool more = i + 1 < argc;
+    if (a == "--help" || a == "-h") {
+      usage(stdout);
+      return 0;
+    } else if (a == "--conf" && more) {
+      conf_path = argv[++i];
+    } else if (a == "--out" && more) {
+      out_root = argv[++i];
+    } else if (a == "--id" && more) {
+      out_id = argv[++i];
+    } else if (a == "--name" && more) {
+      name = argv[++i];
+    } else if (a == "--matches-csv" && more) {
+      csv = argv[++i];
+    } else if (a == "--max-contradicting" && more) {
+      cfg.max_contradicting = std::atoi(argv[++i]);
+    } else if (a == "--directions") {
+      cfg.use_directions = true;
+    } else if (a == "--dry-run") {
+      dry = true;
+    } else if (a == "--handover") {
+      cfg.handover = true;
+    } else if (a == "--handover-unchecked") {
+      cfg.handover = cfg.handover_unchecked_ok = true;
+    } else if (a == "--no-home") {
+      cfg.use_home = false;
+    } else if (a == "--no-matches") {
+      cfg.use_matches = false;
+    } else if (!a.empty() && a[0] != '-' && nd < 2) {
+      dirs[nd++] = a;
+    } else {
+      usage(stderr);
+      return 2;
+    }
+  }
+  if (nd != 2 || (!dry && out_root.empty())) {
+    usage(stderr);
+    return 2;
+  }
+  if (!conf_path.empty()) setenv("ROVER_CONF", conf_path.c_str(), 1);
+  const rover_conf::Conf conf = conf_path.empty() ? rover_conf::defaults() : rover_conf::read("slam-join");
+  const CoreConfig core = core_config_from(conf);
+  const MapConfig mapc = map_config_from(core);
+  corrector_config_from(core, mapc, std::stoi(conf.at("slam_pan_tau_ms")), &cfg.corr);
+  cfg.clamp_lo = mapc.clamp_lo;
+  cfg.clamp_hi = mapc.clamp_hi;
+
+  std::string root[2], id[2];
+  for (int k = 0; k < 2; ++k)
+    if (!split_dir(dirs[k], &root[k], &id[k])) {
+      std::fprintf(stderr, "slam-join: %s is not a map directory (<root>/<map id>)\n", dirs[k].c_str());
+      return 2;
+    }
+  if (out_id.empty()) out_id = "join-" + id[0] + "--" + id[1];
+  JoinSide A, B;
+  std::string why;
+  if (!open_join_side(root[0], id[0], cfg, &A, &why) || !open_join_side(root[1], id[1], cfg, &B, &why)) {
+    std::fprintf(stderr, "slam-join: %s\n", why.c_str());
+    return 1;
+  }
+  const auto describe = [](const char* tag, const JoinSide& s) {
+    std::size_t kf = 0;
+    for (const StationRec& r : s.recs) kf += r.kf.size();
+    std::printf("%s %s: revision %llu, %zu stations, %zu keyframes, %u tiles, %s%s\n", tag, s.id.c_str(), static_cast<unsigned long long>(s.map.info.seq), s.size(), kf,
+                static_cast<unsigned>(s.map.info.tile_count), s.home() ? "begun on the home marker" : "no home",
+                s.map.revisions_refused > 0 ? " (newer revisions refused)" : "");
+  };
+  describe("A", A);
+  describe("B", B);
+  const auto t0 = std::chrono::steady_clock::now();
+  const JoinTransform T = estimate_join(A, B, cfg);
+  const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  for (const JoinSource& s : T.sources) std::printf("  %-9s %s%s\n", s.kind.c_str(), s.usable ? "" : "(not used) ", s.note.c_str());
+  std::printf("  matching: %d pairs screened, %d matched, %.1f s\n", T.screened, T.tried, secs);
+  if (!csv.empty()) {
+    std::FILE* f = std::fopen(csv.c_str(), "w");
+    if (f == nullptr) {
+      std::fprintf(stderr, "slam-join: cannot write %s\n", csv.c_str());
+      return 1;
+    }
+    std::fputs("a_station,b_station,kind,delta_deg,sd_delta_deg,alpha_deg,sd_alpha_deg,inliers,agrees,head_dev_deg,place_dev_m,dir_dev_deg\n", f);
+    for (const JoinMatch& m : T.matches)
+      std::fprintf(f, "%u,%u,%s,%.3f,%.3f,%.3f,%.3f,%d,%d,%.3f,%.4f,%.3f\n", m.a_id, m.b_id, kind_of(m), m.delta * 180 / geom::kPi, m.sd_delta * 180 / geom::kPi,
+                   m.alpha * 180 / geom::kPi, m.sd_alpha * 180 / geom::kPi, m.inliers, m.agrees ? 1 : 0, m.head_dev_deg, m.place_dev_m, m.dir_dev_deg);
+    std::fclose(f);
+  }
+  if (!T.ok) {
+    std::printf("REFUSED: %s\n", T.why.c_str());
+    return 3;
+  }
+  std::printf("transform B -> A: (%.3f, %.3f) m, %.2f deg; sd %.3f m, %.2f deg\n", T.t.x, T.t.y, T.t.h * 180 / geom::kPi, std::sqrt(std::max(T.cov[0], T.cov[4])),
+              std::sqrt(T.cov[8]) * 180 / geom::kPi);
+  if (dry) return 0;
+  const std::int64_t now =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  const JoinResult R = join_maps(A, B, T, cfg, out_root, out_id, name, now);
+  if (!R.ok) {
+    std::printf("REFUSED: %s\n", R.why.c_str());
+    return 3;
+  }
+  std::printf("joined: %s/%s: %zu + %zu stations, %zu keyframes, %zu tiles (surface %zu, stuck %zu), %zu off-limits; %s\n", out_root.c_str(), out_id.c_str(), R.stations_a,
+              R.stations_b, R.keyframes, R.tiles, R.surface_tiles, R.stuck_tiles, R.off_limits,
+              R.home ? (R.frame_is_b ? "home: B's origin (the map is in B's frame)" : "home: A's origin") : "no home");
+  std::printf("graph: %d inter-map edges (%d rejected), %d iterations, cost %.1f -> %.1f; the solve moved A's stations up to %.3f m, B's up to %.3f m from T o saved;"
+              " %llu cells seen in both\n",
+              R.inter_edges, R.inter_rejected, R.iterations, R.cost_before, R.cost_after, R.max_move_a_m, R.max_move_b_m,
+              static_cast<unsigned long long>(R.cells_both));
+  const double occ = static_cast<double>(R.occ_agree + R.occ_conflict);
+  std::printf("overlap: of the cells one map has occupied and the other has seen, %llu occupied in both, %llu free in the other (%.1f %% conflict)\n",
+              static_cast<unsigned long long>(R.occ_agree), static_cast<unsigned long long>(R.occ_conflict), occ > 0 ? 100.0 * static_cast<double>(R.occ_conflict) / occ : 0.0);
+  return 0;
+}
