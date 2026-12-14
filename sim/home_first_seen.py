@@ -15,7 +15,8 @@ import sys
 
 def runs(out):
     for rec in sorted(glob.glob(os.path.join(out, "rec-seed*"))):
-        seed = re.search(r"rec-seed(\d+)", rec).group(1)
+        m = re.search(r"rec-seed(\d+)", rec)
+        seed = m.group(1) if m else "?"
         for d in sorted(glob.glob(os.path.join(rec, "*", "home.csv"))):
             rows = list(csv.DictReader(open(d)))
             rng = [float(r["range_m"]) for r in rows if r.get("range_m")]
