@@ -82,7 +82,8 @@ const char* kUsage =
     "  --tsv FILE           write one row per station pair (all of them) to FILE, with the truth columns when --truth is given;\n"
     "                       FILE.kf gets one row per keyframe with its pan against the true pan (needs --truth)\n"
     "  --knob NAME=VALUE    (repeat) a matcher parameter for this run: min_leverage, self_twin_factor, self_twin_slack, inlier_rad, max_dist, ratio,\n"
-    "                       min_az_span_deg, min_inliers, min_inlier_cells, max_sd_delta_deg, sd_floor_delta_deg, sd_floor_alpha_deg\n"
+    "                       min_az_span_deg, min_inliers, min_inlier_cells, max_sd_delta_deg, sd_floor_delta_deg, sd_floor_alpha_deg,\n"
+    "                       odo_gate (0: off), odo_head_floor_deg, odo_place_floor_m, odo_k\n"
     "  --true-pans          (with --truth) stamp every keyframe with the head's true pan at its frame: separates the pan's share of the errors\n"
     "  --scan I:J           the sonar comparison of stations I and J (indices in the order printed, from 0) at every length, at the matcher's heading and\n"
     "                       direction; --scan-delta D / --scan-alpha A (degrees) put others in\n"
@@ -307,6 +308,10 @@ int main(int argc, char** argv) {
     else if (k == "sd_floor_alpha_deg") mp.two_view.sd_floor_alpha_deg = v;
     else if (k == "max_dist") mp.desc.max_dist = static_cast<int>(v);
     else if (k == "ratio") mp.desc.ratio = v;
+    else if (k == "odo_gate") mp.odo_gate = v != 0.0;
+    else if (k == "odo_head_floor_deg") mp.odo_head_floor_deg = v;
+    else if (k == "odo_place_floor_m") mp.odo_place_floor_m = v;
+    else if (k == "odo_k") mp.odo_k = v;
     else {
       std::fprintf(stderr, "slam-match: unknown --knob %s\n", k.c_str());
       return 2;
@@ -426,7 +431,8 @@ int main(int argc, char** argv) {
     }
     std::fputs("run\tA\tB\ttrue_delta\ttrue_alpha\ttrue_len\ttrue_dx\ttrue_dy\todo_delta\todo_dx\todo_dy\tverdict\twhy\test_delta\tsd_delta\test_alpha\tsd_alpha\t"
                "err_delta\terr_delta_sd\terr_alpha\terr_alpha_sd\traw\tunique\tinliers\taz_span\trot_fraction\tsecond_inl\t"
-               "sonar_conclusive\tsonar_viol\tsonar_violated\tsonar_judged\tsonar_len\tsonar_peak\tsonar_supported\ttruth_inl\ttruth_rms_mrad\tcells\n",
+               "sonar_conclusive\tsonar_viol\tsonar_violated\tsonar_judged\tsonar_len\tsonar_peak\tsonar_supported\ttruth_inl\ttruth_rms_mrad\tcells\t"
+               "odo_sd_h_leg\todo_sd_p_leg\n",
                tsv);
     if (have_truth) {
       kftsv = std::fopen((tsv_path + ".kf").c_str(), "w");
@@ -510,8 +516,11 @@ int main(int argc, char** argv) {
         int tn = 0;
         double trms = 0;
         if (have_truth) count_at_truth(mp, pm, tp.delta, tp.cam_alpha, &tn, &trms);
-        std::fprintf(tsv, "%d\t%.3f\t%d\t%d\t%.2f\t%.1f\t%d\t%d\t%.2f\t%d\n", pm.sweep.conclusive ? 1 : 0, pm.sweep.violation, pm.sweep.violated, pm.sweep.judged_at_best, pm.sweep.lambda,
+        std::fprintf(tsv, "%d\t%.3f\t%d\t%d\t%.2f\t%.1f\t%d\t%d\t%.2f\t%d\t", pm.sweep.conclusive ? 1 : 0, pm.sweep.violation, pm.sweep.violated, pm.sweep.judged_at_best, pm.sweep.lambda,
                      pm.sweep.peak_margin, pm.sweep.supported, tn, trms, pm.inlier_cells);
+        double vh = 0, vp = 0;  // the leg's variance the odometry gate allows for (station_match.hpp odometry_disagrees)
+        leg_variance(A.cs.rec, B.cs.rec, &vh, &vp);
+        std::fprintf(tsv, "%.2f\t%.3f\n", deg(std::sqrt(vh)), std::sqrt(vp));
       }
       if (same && (all || pm.raw_matches >= 12)) {
         const SweepVerdict at_odo = check_pose(A.cs.rec.sweep, B.cs.rec.sweep, odo_delta, odx, ody, mp.sweep);

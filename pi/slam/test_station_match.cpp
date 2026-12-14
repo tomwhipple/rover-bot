@@ -252,6 +252,48 @@ void test_length_needs_margin() {
   check(!v.length_decided, "a margin of 30 decides no length");
 }
 
+
+// The odometry gate (station_match.hpp odometry_disagrees): a pair's heading change and direction against the estimate's own placement of b,
+// with the floors and the leg's uncertainty. On the twin's truth table its wrong accepts disagreed with the estimate by 9 to 32 degrees of
+// heading or put b's place 0.5 to 2.9 m off the claimed direction (docs/2026-12-14-wrong-accepts.md).
+void test_odometry_gate() {
+  const double r = 3.14159265358979323846 / 180.0;
+  StationMatchParams p;
+  geom::TwoView tv;
+  tv.delta = 30.0 * r;
+  tv.sd_delta = 2.0 * r;
+  tv.translation = true;
+  tv.alpha = 0.0;
+  // the estimate agrees: b 1 m straight ahead, turned 33 degrees (within the 8 degree floor)
+  check(odometry_disagrees(tv, p, 33.0 * r, 1.0, 0.0, 0.0, 0.0)[0] == '\0', "an estimate 3 degrees and 0 m off agrees");
+  check(std::strcmp(odometry_disagrees(tv, p, 42.0 * r, 1.0, 0.0, 0.0, 0.0), "heading disagrees with the estimate's") == 0, "12 degrees off, a short leg: the heading disagrees");
+  // a leg whose heading sd is 5 degrees allows 3 x hypot(2, 5) = 16 degrees
+  check(odometry_disagrees(tv, p, 42.0 * r, 1.0, 0.0, (5.0 * r) * (5.0 * r), 0.0)[0] == '\0', "12 degrees off, a leg of 5 degrees sd: agrees");
+  // the place: 0.8 m off the claimed direction (its ray along +x)
+  check(std::strcmp(odometry_disagrees(tv, p, 30.0 * r, 1.0, 0.8, 0.0, 0.0), "direction misses the estimate's place") == 0, "b 0.8 m off the claimed ray: disagrees");
+  check(odometry_disagrees(tv, p, 30.0 * r, 1.0, 0.3, 0.0, 0.0)[0] == '\0', "0.3 m off the ray: within the 0.4 m floor");
+  check(odometry_disagrees(tv, p, 30.0 * r, 1.0, 0.8, 0.3 * 0.3, 0.0)[0] != '\0', "the heading's leg variance does not widen the place");
+  check(odometry_disagrees(tv, p, 30.0 * r, 1.0, 0.8, 0.0, 0.3 * 0.3)[0] == '\0', "a leg of 0.3 m sd allows 0.9 m");
+  // behind a: the distance from a itself, however close to the ray's line
+  check(odometry_disagrees(tv, p, 30.0 * r, -0.5, 0.0, 0.0, 0.0)[0] != '\0', "b 0.5 m behind a, the claimed direction ahead: disagrees");
+  check(odometry_disagrees(tv, p, 30.0 * r, -0.3, 0.0, 0.0, 0.0)[0] == '\0', "0.3 m behind: within the floor");
+  // a heading-only claim: no place to check
+  tv.translation = false;
+  check(odometry_disagrees(tv, p, 30.0 * r, -2.0, 2.0, 0.0, 0.0)[0] == '\0', "no direction claimed: only the heading is checked");
+  // the leg's variance: the growth of the stations' covariances, none where it shrank
+  StationRec a, b;
+  a.cov[0] = 0.01;
+  a.cov[4] = 0.04;
+  a.cov[8] = 0.001;
+  b.cov[0] = 0.13;
+  b.cov[4] = 0.05;
+  b.cov[8] = 0.0005;
+  double vh = -1, vp = -1;
+  leg_variance(a, b, &vh, &vp);
+  check(std::fabs(vp - 0.09) < 1e-12, "the position's variance: the larger axis's growth", vp, 0.09);
+  check(vh == 0.0, "a heading variance that shrank (a fix in between): none", vh, 0.0);
+}
+
 }  // namespace
 
 int main() {
@@ -262,6 +304,7 @@ int main() {
   test_descriptor_matching();
   test_sweep_check();
   test_repeated_structure();
+  test_odometry_gate();
   if (failures == 0) std::puts("test_station_match: all passed");
   return failures == 0 ? 0 : 1;
 }

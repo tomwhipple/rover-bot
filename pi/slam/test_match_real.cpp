@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -114,6 +115,15 @@ void test_real_pairs() {
           check(deg(pm.tv.sd_alpha) >= 4.99, "the claimed direction sd is at least the 5 degree floor", deg(pm.tv.sd_alpha), 5.0);
           check(std::fabs(ea) < 3.0 * std::hypot(deg(pm.tv.sd_alpha), sd_alpha_true), "the direction within 3 sd of claimed and truth together", ea, deg(pm.tv.sd_alpha));
         }
+      }
+      if (pm.ok) {  // the odometry gate (station_match.hpp odometry_disagrees): the estimate at the truth agrees; one 15 degrees off in heading does not
+        const PairMatch at_truth = match_pair(ra, rb, mounted, &sc, true, tp.delta, tp.dx, tp.dy);
+        check(at_truth.ok, "the estimate at the board's truth: still accepted");
+        const PairMatch turned = match_pair(ra, rb, mounted, &sc, true, tp.delta + 15.0 * kRad, tp.dx, tp.dy);
+        check(!turned.ok && std::strcmp(turned.why, "heading disagrees with the estimate's") == 0, "an estimate 15 degrees off in heading: refused by the odometry gate");
+        StationMatchParams off = mounted;
+        off.odo_gate = false;
+        check(match_pair(ra, rb, off, &sc, true, tp.delta + 15.0 * kRad, tp.dx, tp.dy).ok, "the same with the gate off: accepted");
       }
       const PairMatch pl = match_pair(ra, rb, level, &sc, false, 0, 0, 0);
       std::printf("          level: %s %s, delta %+.2f (sd %.2f), %d inliers, span %.0f\n", pl.ok ? "accepted" : "refused", pl.ok ? "" : pl.why, deg(pl.tv.delta), deg(pl.tv.sd_delta),
