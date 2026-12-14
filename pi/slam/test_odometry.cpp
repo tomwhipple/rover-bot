@@ -632,6 +632,38 @@ void test_gating_and_reacquiring() {
   check(let_in >= 1, "then let in with raised noise", let_in, 1);
 }
 
+// A fit whose sideways motion fails its check is dropped whole; with fwd_after_left_refusal its forward motion is still offered, never its turn
+// (docs/2026-12-14-floor-fit-gate.md).
+void test_forward_after_a_sideways_refusal() {
+  for (int on = 0; on < 2; ++on) {
+    OdomConfig c = OdomConfig::twin_gyroless();
+    c.fwd_after_left_refusal = on != 0;
+    Rig r(c);
+    r.frame(0, 0);
+    r.drive(1.0, 0, 0);
+    r.drive(5.0, 90, 90);
+    OdomIn in = r.input(90, 90);
+    double fwd, left, turn;
+    r.p.run(r.dt, 90, 90, &fwd, &left, &turn);
+    in.have_prev = true;
+    in.floor_valid = true;
+    in.floor_fwd_m = fwd;
+    in.floor_left_m = left + 0.05;  // 5 cm sideways in a frame of a straight drive: fails the check
+    in.floor_turn_rad = turn;
+    in.floor_inliers = 60;
+    in.floor_quality = 0.9;
+    r.t += static_cast<std::int64_t>(r.dt * 1e9);
+    in.t_ns = r.t;
+    r.f.step(in, &r.out);
+    check(r.out.gated & kMeasFloorLeft, "the sideways check refuses 5 cm in a frame", r.out.gated, kMeasFloorLeft);
+    check(!(r.out.used & kMeasFloorTurn), "the refused fit's turn is not used", r.out.used, 0);
+    if (on)
+      check(r.out.used & kMeasFloorFwd, "with fwd_after_left_refusal its forward motion is", r.out.used, kMeasFloorFwd);
+    else
+      check(!(r.out.used & kMeasFloorFwd), "without, its forward motion is not", r.out.used, 0);
+  }
+}
+
 void test_gyro_bias_and_turn() {
   Rig r;
   r.use_gyro = true;
@@ -1826,6 +1858,7 @@ int main() {
   test_wheel_mismatch_is_a_gain_difference();
   test_covariance_grows_without_camera();
   test_gating_and_reacquiring();
+  test_forward_after_a_sideways_refusal();
   test_gyro_bias_and_turn();
   test_sonar_conditions();
   test_stuck();

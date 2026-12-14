@@ -12,6 +12,9 @@ not show any of this: its grain renders as a standard deviation of about one gre
 texture the camera can resolve is now a world option (`--carpet resolvable` of `make map-accuracy`, `--floor-preset resolvable-carpet-2026-12-12`
 of the twin) and the baseline is re-measured on it (section 4).
 
+Corrected by docs/2026-12-14-floor-fit-gate.md: read frame by frame against the truth, the frames the gate refuses read long, not right, and no setting of
+the gate (none at all included) moves the fused estimate at scale 1.00 off 0.91 to 0.94; the 1150 makes up for the best-weighted frames reading short.
+
 Everything here is numbers: no camera picture of the real rover was opened. The real recordings were read only by programs that print numbers.
 
 ## 1. The real ground truth: the taped legs
