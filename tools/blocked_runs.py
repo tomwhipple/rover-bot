@@ -86,6 +86,8 @@ def main():
             st = stops(os.path.join(root, name, "explore-trace.csv"))
             line = "    %s  %4.0f s %5.1f m  stops %2d (no floor %s)" % (name, float(m.get("run_seconds", 0)), float(m.get("path_m", 0)), len(st),
                                                                          m.get("camera_nofloor_stops", "?"))
+            if "marks_lifted" in m:  # (runs from #159's fix on: the marks frames lifted, the no-floor faces it started with)
+                line += "  marks lifted %s, faces carried %s" % (m["marks_lifted"], m.get("faces_carried", "?"))
             if replay and os.path.exists(os.path.join(replay, name, "seam.csv")):
                 rows = replay_rows(os.path.join(replay, name, "seam.csv"))
                 c = collections.Counter(judge(rows, s["ms"]) for s in st if s["by"] == "camera")

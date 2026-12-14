@@ -328,6 +328,20 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   bool fast_start_stops = false;
   double start_stop_m = 0.12;
   int second_looks = 0;
+  //   mark_contra_frames (rover-bot#159, camera mode): a mark the camera made (a camera stop's capsule, a leg's refusal mark, a carried face) is
+  //     lifted by the frames that contradict it: this many in a row, the head centred, each one with the picture's bottom row floor and the
+  //     floor followed clear past the mark's far edge (by mark_contra_margin_m, within trust_m of the lens), the mark's middle ahead of the
+  //     lens in the body's corridor (contra_of). A frame that looks at the mark and does not follow the floor through it (no floor in the
+  //     picture, a bound on the bottom row, a foot short of it) starts the count again. The mark is the floor model's reading from one place; a later frame that follows the floor through it
+  //     is a newer one. Only the plan is changed by it: the leg that then drives there is stopped by the camera as every leg is. A STUCK, a
+  //     push stop, the sonar's and the time-of-flight sensor's marks are never lifted by the camera. 0: a mark lasts until the second look.
+  //   carry_faces (rover-bot#159): a no-floor stop's face (the capsule it marked) is remembered for the next runs of this map (faces(),
+  //     seed_faces(); the service keeps them while it runs, with the floor model that refused the picture): an exploring run starts with them
+  //     as marks, so it does not plan the same leg into them again. The second look forgets them for its run only; a contradicting frame (or
+  //     a probe that crossed it) forgets them for good. A go-home or go-to run keeps them without planning round them.
+  int mark_contra_frames = 3;
+  double mark_contra_margin_m = 0.10;
+  bool carry_faces = true;
   //   object_giveup / object_r_m (close approach only, docs/2026-12-09-close-approach.md): the object_giveup-th camera stop at the same object (feet
   //     within object_r_m of each other) gives up the frontier the leg was for. 0 turns it off.
   int object_giveup = 2;
@@ -589,6 +603,9 @@ struct ExploreStats {
   std::uint64_t quick_stations = 0;      // ... the stations they made (settle, post, plan: the head did not sweep)
   std::uint64_t object_giveups = 0;      // frontiers given up because the camera had stopped legs at the same object before (ExploreConfig::object_giveup)
   std::uint64_t second_looks = 0;        // times "no leg could be driven" was put off for a second round (ExploreConfig::second_looks)
+  std::uint64_t marks_lifted = 0;        // camera marks lifted by frames that followed the floor through them (ExploreConfig::mark_contra_frames)
+  std::uint64_t faces_marked = 0;        // no-floor faces remembered for the next runs (ExploreConfig::carry_faces)
+  std::uint64_t faces_carried = 0;       // ... and those this run started with
   int frontiers_left = 0;           // at the end of a run that ended for want of certified floor: the frontiers there were
   std::uint64_t breakaways = 0;       // drives in which the level was raised and the rover then moved (a floor was learned)
   std::int64_t plan_ns_sum = 0, plan_ns_max = 0;
@@ -819,6 +836,9 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     cam_used_ = in.status != nullptr && std::strcmp(in.status, "used") == 0;
     // A sharp frame (not blur, a pose, a model) whose model does not describe the floor under the camera: no floor in the picture (docs/2026-12-09-close-approach.md).
     cam_nofloor_ = in.status != nullptr && std::strcmp(in.status, "model does not describe the floor") == 0;
+    // A mark the camera made does not outlive the frames that contradict it (rover-bot#159).
+    if (cfg_.mark_contra_frames > 0 && have_pose_ && (n_nogo_ > 0 || n_faces_ > 0) && std::fabs(in.pan_rad) <= cfg_.pan_centred_deg * kPi / 180.0)
+      contradict_marks(in);
     cam_rx_ = now;
     have_cam_ = true;
     if (cam_used_ && in.seam) seam_t_ = now;  // (seam_ahead(): the certified floor ends at a seam, docs/2026-12-10-floor-seam.md)
@@ -991,6 +1011,24 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double elapsed_s(std::int64_t now) const { return started_ ? static_cast<double>(now - t_start_) / 1e9 : 0; }
   std::size_t nogo_count() const { return n_nogo_; }
   const NoGo& nogo(std::size_t k) const { return nogo_[k]; }
+  // The no-floor faces of this map (ExploreConfig::carry_faces, rover-bot#159): what this run knows of them now, for the next run (copied into
+  // `out`, at most `max`, oldest first; the count is returned).
+  std::size_t faces(NoGo* out, std::size_t max) const {
+    const std::size_t n = std::min(max, n_faces_);
+    for (std::size_t k = 0; k < n; ++k) out[k] = faces_[n_faces_ - n + k];
+    return n;
+  }
+  std::size_t face_count() const { return n_faces_; }
+  // Before the run starts: the faces the runs before it left. An exploring run plans round them (as marks of its own camera stops); a go-home or go-to
+  // run only keeps them (a stale face must not cost the way home). Off with camera_range or carry_faces off.
+  void seed_faces(const NoGo* f, std::size_t n) {
+    if (!cfg_.camera_range || !cfg_.carry_faces) return;
+    for (std::size_t k = 0; k < n; ++k) {
+      const std::uint32_t id = add_face(f[k]);
+      if (cfg_.mode == ExploreMode::kExplore) push_nogo(f[k], true, true, id);
+    }
+    stats_.faces_carried += n;
+  }
   // The frontier the last plan goes for: the cell of it nearest its middle, in metres (until the leg is abandoned; for the tests).
   bool have_target() const { return have_target_; }
   double target_x() const { return target_x_; }
@@ -2913,11 +2951,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       const double s = (mx - x0) * ux + (my - y0) * uy, lat = -(mx - x0) * uy + (my - y0) * ux;
       if (nogo_range_[k] && s > -0.2 && s < cfg_.seam_probe.len_m + 0.6 && std::fabs(lat) < 0.4) {
         ++cleared;
+        if (nogo_face_[k] != 0) drop_face(nogo_face_[k]);  // driven over: the face is gone for good
         continue;
       }
-      nogo_[keep] = nogo_[k];
-      nogo_range_[keep] = nogo_range_[k];
-      ++keep;
+      move_nogo(keep++, k);
     }
     n_nogo_ = keep;
     // cppcheck-suppress wrongPrintfScanfArgNum
@@ -3073,6 +3110,111 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return (omega * cfg_.track_m / 2 / (steer_gain() * volts_per_pwm)) / cfg_.pwm_max_firmware;
   }
 
+  // ---- the marks (no-go capsules) and the faces ----
+  // A mark: `range` a stop's (the second look forgets it), `cam` the camera's (a frame can lift it), `face` the no-floor face it is (0: none).
+  void push_nogo(const NoGo& g, bool range, bool cam, std::uint32_t face) {
+    if (n_nogo_ >= kMaxNoGo) return;
+    nogo_range_[n_nogo_] = range;
+    nogo_cam_[n_nogo_] = cam;
+    nogo_contra_[n_nogo_] = 0;
+    nogo_face_[n_nogo_] = face;
+    nogo_[n_nogo_++] = g;
+  }
+  void move_nogo(std::size_t to, std::size_t from) {
+    nogo_[to] = nogo_[from];
+    nogo_range_[to] = nogo_range_[from];
+    nogo_cam_[to] = nogo_cam_[from];
+    nogo_contra_[to] = nogo_contra_[from];
+    nogo_face_[to] = nogo_face_[from];
+  }
+  // A face to remember (the oldest goes when there is no room); its id.
+  std::uint32_t add_face(const NoGo& g) {
+    if (n_faces_ >= kMaxFaces) {
+      for (std::size_t k = 0; k < n_nogo_; ++k)  // (the oldest face's mark, if the run has it, is a plain camera mark from now on)
+        if (nogo_face_[k] == face_id_[0]) nogo_face_[k] = 0;
+      for (std::size_t k = 1; k < n_faces_; ++k) {
+        faces_[k - 1] = faces_[k];
+        face_id_[k - 1] = face_id_[k];
+        face_contra_[k - 1] = face_contra_[k];
+      }
+      --n_faces_;
+    }
+    faces_[n_faces_] = g;
+    face_id_[n_faces_] = next_face_++;
+    face_contra_[n_faces_] = 0;
+    return face_id_[n_faces_++];
+  }
+  void drop_face(std::uint32_t id) {
+    std::size_t keep = 0;
+    for (std::size_t k = 0; k < n_faces_; ++k) {
+      if (face_id_[k] == id) continue;
+      faces_[keep] = faces_[k];
+      face_id_[keep] = face_id_[k];
+      face_contra_[keep] = face_contra_[k];
+      ++keep;
+    }
+    n_faces_ = keep;
+  }
+  // What a frame says of a mark (rover-bot#159, ExploreConfig::mark_contra_frames), from the pose now (a followed frame is a sharp one: the body was
+  // not turning): -1 the mark is not in this frame's view (beside the corridor, behind the lens, beyond trust_m, or the frame says nothing);
+  // 0 the frame looks at it and does not follow the floor through it (no floor in the picture, a bound on the bottom row, a foot short of it);
+  // 1 the picture's bottom row is floor and the floor is followed clear past the mark's far edge. A mark inside the blind strip (a no-floor stop's,
+  // 0.30 m from the lens) is judged by the bottom row as every leg's start is: a leg drives into its blind strip on a frame whose bottom row is
+  // floor, and a frame whose bottom row is not floor is a bound (camera_stop.hpp).
+  int contra_of(const NoGo& g, const CameraRangeIn& in) const {
+    const double ux = std::cos(pose_.heading), uy = std::sin(pose_.heading);
+    auto along = [&](double x, double y) { return (x - pose_.x) * ux + (y - pose_.y) * uy - cfg_.camera.lens_ahead_m; };
+    const double mx = 0.5 * (static_cast<double>(g.ax) + g.bx), my = 0.5 * (static_cast<double>(g.ay) + g.by);
+    const double lat = -(mx - pose_.x) * uy + (my - pose_.y) * ux;
+    if (std::fabs(lat) > cfg_.plan.body_radius_m + cfg_.plan.margin_m || along(mx, my) <= 0) return -1;
+    const double far = std::max(along(g.ax, g.ay), along(g.bx, g.by)) + g.r;
+    if (far + cfg_.mark_contra_margin_m > cfg_.camera.trust_m) return -1;
+    if (cam_nofloor_) return 0;
+    if (!cam_used_ || !in.answered) return -1;
+    if (in.foot && in.at_bottom) return 0;
+    const double reach = in.foot ? in.range_m : in.clear_to_m;
+    return far + cfg_.mark_contra_margin_m <= reach ? 1 : 0;
+  }
+  // A frame, the head centred: the camera's marks and the faces it contradicts mark_contra_frames times in a row are lifted.
+  void contradict_marks(const CameraRangeIn& in) {
+    const int need = cfg_.mark_contra_frames;
+    std::uint32_t lifted_faces[kMaxFaces];
+    std::size_t n_lifted_faces = 0;
+    std::size_t lifted = 0;
+    for (std::size_t k = 0; k < n_faces_;) {
+      const int c = contra_of(faces_[k], in);
+      if (c == 0) face_contra_[k] = 0;
+      if (c == 1 && ++face_contra_[k] >= need) {
+        lifted_faces[n_lifted_faces++] = face_id_[k];
+        drop_face(face_id_[k]);
+        ++lifted;
+        continue;
+      }
+      ++k;
+    }
+    std::size_t keep = 0;
+    for (std::size_t k = 0; k < n_nogo_; ++k) {
+      bool lift = false;
+      if (nogo_face_[k] != 0) {
+        for (std::size_t j = 0; j < n_lifted_faces; ++j) lift = lift || nogo_face_[k] == lifted_faces[j];
+      } else if (nogo_cam_[k]) {
+        const int c = contra_of(nogo_[k], in);
+        if (c == 0) nogo_contra_[k] = 0;
+        if (c == 1 && ++nogo_contra_[k] >= need) {
+          lift = true;
+          ++lifted;
+        }
+      }
+      if (lift) continue;
+      move_nogo(keep++, k);
+    }
+    n_nogo_ = keep;
+    if (lifted == 0) return;
+    stats_.marks_lifted += lifted;
+    note("explore: %.0f marks lifted: %.0f frames in a row from here followed the floor clear past them (the floor model's newer reading)",
+         static_cast<double>(lifted), static_cast<double>(need));
+  }
+
   // Whether a point is inside a no-go capsule.
   bool in_nogo(double x, double y) const {
     for (std::size_t k = 0; k < n_nogo_; ++k) {
@@ -3147,8 +3289,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     g.ax = g.bx = static_cast<float>(x);
     g.ay = g.by = static_cast<float>(y);
     g.r = static_cast<float>(cfg_.stuck_mark_r_m);
-    nogo_range_[n_nogo_] = true;
-    nogo_[n_nogo_++] = g;
+    push_nogo(g, true, cfg_.camera_range, 0);
     ++stats_.leg_refusal_marks;
   }
 
@@ -3417,7 +3558,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
           }
           camera_note_.say(now, lb);  // the same words, shorter, for the console's overlay
         }
-        mark_range(stop_rng);
+        mark_range(stop_rng, by_nofloor);
         set_cmd(0, 0, 0);
         if (start_stop) {
           // The rover is where it swept a few seconds ago and has not moved: nothing to back away from and nothing new to look at. Count it as
@@ -3677,10 +3818,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       range_in_row_ = 0;
       std::size_t keep = 0;
       for (std::size_t k = 0; k < n_nogo_; ++k) {
-        if (nogo_range_[k]) continue;
-        nogo_[keep] = nogo_[k];
-        nogo_range_[keep] = false;
-        ++keep;
+        if (nogo_range_[k]) continue;  // (a face is forgotten for this run only: faces_ keeps it)
+        move_nogo(keep++, k);
       }
       n_nogo_ = keep;
       n_ex_ = 0;
@@ -3702,16 +3841,13 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     g.bx = static_cast<float>(cx + uy * cfg_.stuck_mark_half_m);
     g.by = static_cast<float>(cy - ux * cfg_.stuck_mark_half_m);
     g.r = static_cast<float>(cfg_.stuck_mark_r_m);
-    if (n_nogo_ < kMaxNoGo) {
-      nogo_range_[n_nogo_] = false;
-      nogo_[n_nogo_++] = g;
-    }
+    push_nogo(g, false, false, 0);  // (found by contact: the camera never lifts it)
     have_target_ = false;
   }
 
   // What the sonar stopped at: a capsule across the line, at the reading (the sonar is 0.135 m ahead of the axle).
   // With the camera as the sensor the range is the foot's from the lens, and the lens is 0.13 m ahead of the axle.
-  void mark_range(double cam_range_m) {
+  void mark_range(double cam_range_m, bool face = false) {
     count_stop();
     const double ux = std::cos(pose_.heading), uy = std::sin(pose_.heading);
     const double d = range_from_tof_ ? tof_.range_m + cfg_.tof.sensor_ahead_m + 0.04
@@ -3726,10 +3862,12 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     g.bx = static_cast<float>(cx + uy * hw);
     g.by = static_cast<float>(cy - ux * hw);
     g.r = static_cast<float>(cfg_.stuck_mark_r_m);
-    if (n_nogo_ < kMaxNoGo) {
-      nogo_range_[n_nogo_] = true;
-      nogo_[n_nogo_++] = g;
-    }
+    // The camera's reading (not the time-of-flight sensor's, not the sonar's) can be lifted by a later frame; a no-floor stop's face is remembered
+    // for the next runs of the map (rover-bot#159).
+    const bool by_cam = cfg_.camera_range && !range_from_tof_;
+    const std::uint32_t id = face && by_cam && cfg_.carry_faces && n_nogo_ < kMaxNoGo ? add_face(g) : 0;
+    if (id != 0) ++stats_.faces_marked;
+    push_nogo(g, true, by_cam, id);
     // The sonar stops a leg that the map says is clear (a table's leg is a few cells, a wall less than the sonar's stop
     // distance away): the same frontier again, from a few centimetres off the same place, stops again. The second time in a
     // row, the frontier it was for is given up (looked at: the planner goes to another one).
@@ -4008,6 +4146,16 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool quick_stop_ = false;      // the station in progress follows a start stop: no sweep, no forward-look bookkeeping
   int looks_done_ = 0;           // second looks made (ExploreConfig::second_looks)
   bool nogo_range_[kMaxNoGo] = {};  // nogo_[k] was marked by a camera or sonar stop (not by STUCK): a second look forgets those
+  bool nogo_cam_[kMaxNoGo] = {};    // ... by the camera (a camera stop, a refusal in the camera mode, a carried face): a frame can lift it (rover-bot#159)
+  int nogo_contra_[kMaxNoGo] = {};  // ... contradicting frames in a row so far
+  std::uint32_t nogo_face_[kMaxNoGo] = {};  // ... the face it is (faces_; 0: none): it is lifted with the face
+  // The no-floor faces of this map (ExploreConfig::carry_faces): this run's and those it was started with, oldest first.
+  static constexpr std::size_t kMaxFaces = 32;
+  NoGo faces_[kMaxFaces];
+  std::uint32_t face_id_[kMaxFaces] = {};
+  int face_contra_[kMaxFaces] = {};
+  std::size_t n_faces_ = 0;
+  std::uint32_t next_face_ = 1;
   std::int64_t station_t_ = 0;   // when the last full station began (settle), and where: a start stop is quick only when it is a recent one
   double station_x_ = 0, station_y_ = 0;
   bool have_station_ = false;

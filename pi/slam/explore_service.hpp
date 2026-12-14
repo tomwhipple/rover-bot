@@ -344,6 +344,7 @@ class ExploreService : private ExploreSink {
       }
       ex_->tick(now, grid);
       ex_->floors(floors_);  // kept for the next run and the saved revisions (also after this run ends)
+      n_faces_ = ex_->faces(faces_, kMaxCarriedFaces);  // (and the no-floor faces, for the next run of this map)
       have_floors_ = true;
       holding_flag_.store(ex_->holding(), std::memory_order_release);
       if (ex_->holding()) granted_ = true;
@@ -649,6 +650,7 @@ class ExploreService : private ExploreSink {
     ex_.reset(new Explorer(cfg, this));  // (allocates: the planner's arrays; once a run, not in the tick)
     ex_->set_clock(clock_);
     if (have_floors_) ex_->set_floors(floors_);  // the breakaway controller starts from what it knew (the map's, or the last run's)
+    ex_->seed_faces(faces_, n_faces_);  // the no-floor faces the runs before it left (rover-bot#159): an exploring run plans round them
     ex_->set_layers(surface_, stuck_layer_);
     ex_->set_trail(trail_);
     // what the bus said last, as the new run's first inputs
@@ -840,6 +842,9 @@ class ExploreService : private ExploreSink {
       re.range_stops_camera = es.range_stops_camera;
       re.camera_blind_legs = es.camera_blind_legs;
       re.camera_nofloor_stops = es.camera_nofloor_stops;
+      re.marks_lifted = es.marks_lifted;
+      re.faces_marked = es.faces_marked;
+      re.faces_carried = es.faces_carried;
       re.tilt_trips = es.tilt_trips;
       re.tilt_stops = es.tilt_stops;
       re.tilt_retries = es.tilt_retries;
@@ -1089,6 +1094,11 @@ class ExploreService : private ExploreSink {
   const TileGrid* stuck_layer_ = nullptr;
   bool have_floors_ = false;
   float floors_[4] = {0, 0, 0, 0};
+  // The no-floor faces of this map that the runs have left and no frame has lifted (explorer.hpp carry_faces, rover-bot#159): kept while the
+  // service runs, as the floor model that refused the pictures is (neither is saved with the map).
+  static constexpr std::size_t kMaxCarriedFaces = 32;
+  NoGo faces_[kMaxCarriedFaces];
+  std::size_t n_faces_ = 0;
   ExploreParts parts_;
   RoverdWitness witness_;
   std::atomic<bool> unverified_flag_{false};  // map_unverified_ for the bus thread

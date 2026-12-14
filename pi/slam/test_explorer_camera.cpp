@@ -293,6 +293,7 @@ struct Run {
   bool blind_strip = false;   //a foot nearer than 0.55 m reads 0.55 m on the bottom row (the real camera), not its true range
   std::uint64_t cam_frames = 0;
   std::string stream;         // kReal: one character per frame ('n' no floor, 'b' blur, 'u' used, nothing answered); the last one holds
+  std::int64_t nofloor_from = 0, nofloor_until = 0;  // frames in [from, until) say "no floor in the picture" (the floor model cannot describe them), as kSilent
   std::size_t stream_k = 0;
   int tick_no = 0;
 
@@ -328,7 +329,7 @@ struct Run {
     in.pan_rad = plant.pan * kPi / 180.0;
     in.status = "used";
     ++cam_frames;
-    if (cam == CamMode::kSilent) {
+    if (cam == CamMode::kSilent || (now >= nofloor_from && now < nofloor_until)) {
       in.status = "model does not describe the floor";
     } else if (cam == CamMode::kReal) {
       const char c = stream.empty() ? 'n' : stream[std::min(stream_k++, stream.size() - 1)];
@@ -1375,7 +1376,204 @@ void bins_test() {
   }
 }
 
+// ---- rover-bot#159: a mark the camera made does not outlive the frames that contradict it, and a no-floor face is carried to the next run ----
+
+// The rule itself (Explorer::contra_of), on frames fed by hand at a fixed pose: a face 0.47 m ahead of the axle (a no-floor stop's mark, 0.34 m from the
+// lens: inside the blind strip) is lifted only by three frames in a row, head centred, whose bottom row is floor and whose floor is followed past it.
+void mark_lift_rule_test() {
+  Sink sink;
+  ExploreConfig cfg;
+  cfg.camera_range = true;
+  std::int64_t now = 1000000000;
+  std::uint64_t seq = 0;
+  NoGo face;
+  face.ax = face.bx = 0.47f;
+  face.ay = 0.083f;
+  face.by = -0.083f;
+  face.r = 0.05f;
+  auto pose = [&](Explorer& ex, double x, double y, double h) {
+    ExplorePose p;
+    p.t_ns = now;
+    p.valid = true;
+    p.x = x;
+    p.y = y;
+    p.heading = h;
+    ex.on_pose(now, p);
+  };
+  // c: 'n' no floor, 'c' followed clear to 1.5 m, 's' a foot at 0.45 m (short of the face's far edge and margin), 'b' a bound on the bottom row
+  // at 0.55 m, 'f' a foot at 0.75 m (past it); pan in degrees
+  auto frame = [&](Explorer& ex, char c, double pan_deg = 0) {
+    now += 66666667;
+    CameraRangeIn in;
+    in.seq = ++seq;
+    in.t_ns = now;
+    in.pan_rad = pan_deg * kPi / 180.0;
+    in.status = c == 'n' ? "model does not describe the floor" : "used";
+    in.answered = c != 'n';
+    if (c == 'c') {
+      in.range_m = in.clear_to_m = 1.5;
+      in.bands_clear = 5;
+    } else if (c == 's' || c == 'b' || c == 'f') {
+      in.foot = true;
+      in.range_m = c == 's' ? 0.45 : (c == 'b' ? 0.55 : 0.75);
+      in.at_bottom = c == 'b';
+    }
+    ex.on_camera_range(now, in);
+  };
+  auto feed = [&](Explorer& ex, const char* s, double pan_deg = 0) {
+    for (const char* p = s; *p != '\0'; ++p) frame(ex, *p, pan_deg);
+  };
+  {
+    Explorer ex(cfg, &sink);
+    pose(ex, 0, 0, 0);
+    ex.seed_faces(&face, 1);
+    check(ex.nogo_count() == 1 && ex.face_count() == 1 && ex.stats().faces_carried == 1, "lift rule: the carried face is a mark of the run",
+          static_cast<double>(ex.nogo_count()), 1);
+    feed(ex, "nnnnnn");
+    feed(ex, "ssssss");
+    feed(ex, "bbbbbb");
+    feed(ex, "cc");
+    feed(ex, "n");
+    feed(ex, "cc");
+    feed(ex, "cccccc", 40);  // the head turned away: says nothing of it
+    check(ex.nogo_count() == 1 && ex.face_count() == 1, "lift rule: no floor, a foot short of it, a bottom-row bound, two clear frames in a row, a "
+          "panned head: the face stays", static_cast<double>(ex.nogo_count()), 1);
+    pose(ex, 0, 0, 1.2);  // facing away (the face is beside the corridor)
+    feed(ex, "cccccc");
+    check(ex.nogo_count() == 1, "lift rule: frames of another heading do not lift it", static_cast<double>(ex.nogo_count()), 1);
+    pose(ex, 0.6, 0, 0);  // past it (it is behind the lens)
+    feed(ex, "cccccc");
+    check(ex.nogo_count() == 1, "lift rule: frames from beyond it do not lift it", static_cast<double>(ex.nogo_count()), 1);
+    pose(ex, 0, 0, 0);
+    feed(ex, "cff");
+    check(ex.nogo_count() == 0 && ex.face_count() == 0 && ex.stats().marks_lifted == 1, "lift rule: three frames that follow the floor past it lift it, "
+          "for this run and the next", static_cast<double>(ex.nogo_count()), 0);
+    check(sink.logged("marks lifted"), "lift rule: the line says it");
+  }
+  {  // more faces than are remembered: the oldest is forgotten as a face, and its mark in this run is still lifted as a camera mark
+    Explorer ex(cfg, &sink);
+    pose(ex, 0, 0, 0);
+    ex.seed_faces(&face, 1);
+    NoGo far[32];
+    for (int k = 0; k < 32; ++k) {
+      far[k] = face;
+      far[k].ax = far[k].bx = static_cast<float>(5.0 + 0.2 * k);
+    }
+    ex.seed_faces(far, 32);
+    check(ex.face_count() == 32 && ex.nogo_count() == 33, "faces: 32 remembered, the run's 33 marks kept", static_cast<double>(ex.face_count()), 32);
+    feed(ex, "ccc");
+    check(ex.nogo_count() == 32 && ex.face_count() == 32 && ex.stats().marks_lifted == 1, "faces: the forgotten face's mark is lifted by the frames",
+          static_cast<double>(ex.nogo_count()), 32);
+  }
+  {
+    ExploreConfig c0 = cfg;
+    c0.mark_contra_frames = 0;
+    Explorer ex(c0, &sink);
+    pose(ex, 0, 0, 0);
+    ex.seed_faces(&face, 1);
+    feed(ex, "cccccccc");
+    check(ex.nogo_count() == 1 && ex.stats().marks_lifted == 0, "lift rule off: the mark stays", static_cast<double>(ex.nogo_count()), 1);
+  }
+  {
+    ExploreConfig ch = cfg;
+    ch.mode = ExploreMode::kHome;
+    Explorer ex(ch, &sink);
+    ex.seed_faces(&face, 1);
+    check(ex.nogo_count() == 0 && ex.face_count() == 1, "carried faces: a go-home run keeps them without planning round them",
+          static_cast<double>(ex.nogo_count()), 0);
+    ExploreConfig cn = cfg;
+    cn.carry_faces = false;
+    Explorer en(cn, &sink);
+    en.seed_faces(&face, 1);
+    ExploreConfig cs = cfg;
+    cs.camera_range = false;
+    Explorer es(cs, &sink);
+    es.seed_faces(&face, 1);
+    check(en.nogo_count() == 0 && en.face_count() == 0 && es.nogo_count() == 0 && es.face_count() == 0,
+          "carried faces: none with carry_faces off or with the sonar");
+  }
+}
+
+// THE LOOP (rover-bot#159, the boxed-in record of 2026-12-11): the rover stood in the doorway corner, pivoted to a heading, and the first frames said "no
+// floor in the picture" (the corner's darker carpet), heading after heading: each stop left a mark 0.47 m ahead of the axle, five or six of them alive at
+// once, a ring round the rover. The floor then is one the model follows (the light, a model that has learnt, a heading the model does describe). With the
+// marks kept for the run, the planner finds no way out through its own marks and the run ends at once with open floor all round, every frontier left
+// (the same marks, met by a leg already under way, are "the map changed under the leg"). With the marks lifted by the frames that follow the floor
+// through them, the run goes on and explores the room. Both with the second look off and on (it forgets the marks only after six aborted legs, and
+// a run the planner ends has none).
+void stale_mark_loop_test() {
+  std::uint64_t legs_done[2][2] = {{0, 0}, {0, 0}}, lifted[2][2] = {{0, 0}, {0, 0}};
+  bool early[2][2] = {{false, false}, {false, false}}, explored[2][2] = {{false, false}, {false, false}};
+  for (int sl = 0; sl < 2; ++sl) {
+    for (int on = 0; on < 2; ++on) {
+      Run r;
+      r.cfg.camera.near_approach = true;
+      r.cfg.fast_start_stops = true;
+      r.cfg.second_looks = sl;
+      r.cfg.max_run_s = 200;
+      r.cfg.mark_contra_frames = on ? 3 : 0;
+      r.plant.x = 1.5;
+      r.plant.y = 1.5;
+      r.start();
+      // the ring: six no-floor marks (0.47 m ahead, as wide as the corridor) at headings 60 degrees apart
+      NoGo ring[6];
+      const double hw = r.cfg.plan.body_radius_m + r.cfg.plan.margin_m - r.cfg.stuck_mark_r_m;
+      for (int k = 0; k < 6; ++k) {
+        const double h = k * kPi / 3.0, ux = std::cos(h), uy = std::sin(h), cx = 1.5 + 0.47 * ux, cy = 1.5 + 0.47 * uy;
+        ring[k].ax = static_cast<float>(cx - uy * hw);
+        ring[k].ay = static_cast<float>(cy + ux * hw);
+        ring[k].bx = static_cast<float>(cx + uy * hw);
+        ring[k].by = static_cast<float>(cy - ux * hw);
+        ring[k].r = static_cast<float>(r.cfg.stuck_mark_r_m);
+      }
+      r.ex->seed_faces(ring, 6);
+      for (int i = 0; i < 40000 && !r.ex->ended(); ++i) r.tick();
+      const ExploreStats& st = r.ex->stats();
+      legs_done[sl][on] = st.legs_done;
+      lifted[sl][on] = st.marks_lifted;
+      early[sl][on] = r.ex->ended() && r.ex->elapsed_s(r.now) < 60 && r.ex->frontiers() > 0;
+      explored[sl][on] = r.ex->explored();
+      std::printf("  stale ring of marks, second looks %d, lifting %s: %s after %.0f s; legs done %llu, map-changed abandons %llu, refusal marks %llu, "
+                  "marks lifted %llu, second looks %llu, path %.1f m\n", sl, on ? "on" : "off", r.ex->ended() ? r.ex->reason() : "(still running)",
+                  r.ex->elapsed_s(r.now), static_cast<unsigned long long>(st.legs_done), static_cast<unsigned long long>(st.map_abandons),
+                  static_cast<unsigned long long>(st.leg_refusal_marks), static_cast<unsigned long long>(st.marks_lifted),
+                  static_cast<unsigned long long>(st.second_looks), r.plant.path);
+      check(!r.plant.touched_wall && r.plant.contact_speed < 0, "stale ring: no contact", r.plant.contact_speed, 0);
+    }
+  }
+  for (int sl = 0; sl < 2; ++sl) {
+    check(early[sl][0] && legs_done[sl][0] == 0 && lifted[sl][0] == 0, "stale ring, marks kept: the run ends at once with frontiers left, no leg driven (the loop)",
+          static_cast<double>(legs_done[sl][0]), 0);
+    check(!early[sl][1] && explored[sl][1] && legs_done[sl][1] >= 3 && lifted[sl][1] >= 1, "stale ring, marks lifted: the run drives its legs and explores the room",
+          static_cast<double>(legs_done[sl][1]), 3);
+  }
+
+  // The faces of a run that never saw floor go to the next run of the map, which plans round them from its start.
+  Run a;
+  a.cfg.camera.near_approach = true;
+  a.cfg.fast_start_stops = true;
+  a.cfg.second_looks = 1;
+  a.cfg.max_run_s = 120;
+  a.cam = CamMode::kSilent;
+  a.start();
+  for (int i = 0; i < 30000 && !a.ex->ended(); ++i) a.tick();
+  NoGo faces[32];
+  const std::size_t n = a.ex->faces(faces, 32);
+  std::printf("  carried faces: the first run %s with %llu no-floor stops, %zu faces kept\n", a.ex->reason(),
+              static_cast<unsigned long long>(a.ex->stats().camera_nofloor_stops), n);
+  check(n >= 1 && n == a.ex->stats().faces_marked, "carried faces: every no-floor stop's face is kept", static_cast<double>(n),
+        static_cast<double>(a.ex->stats().faces_marked));
+  Run b;
+  b.cfg.camera.near_approach = true;
+  b.start();
+  b.ex->seed_faces(faces, n);
+  check(b.ex->nogo_count() == n && b.ex->stats().faces_carried == n, "carried faces: the next run starts with them as marks",
+        static_cast<double>(b.ex->nogo_count()), static_cast<double>(n));
+}
+
 int main() {
+  mark_lift_rule_test();
+  stale_mark_loop_test();
   bins_test();
   near_rule_tests();
   near_wall_test();
