@@ -23,11 +23,13 @@ def row(d):
     vision = log.count("explore: VISION_LOST: stop and sweep")  # the front end lost the floor's texture: the leg ends, the rover sweeps and plans again
     ex = res.get("explorer", {})
     fin = res.get("final", {})
+    legs, done = ex.get("legs") or 0, ex.get("legs_done") or 0
+    other = legs - done - stops - nofloor - bottom - tof - vision  # legs ended by something else: a push, a stuck, the map changing under the leg, a carried-on leg
     conf = (d / "slam.conf").read_text() if (d / "slam.conf").exists() else ""
     mount = "old" if re.search(r"slam_cam_height_mm = 165\b", conf) else "new"
     return dict(run=str(d.parent.name), mount=mount, seed=res.get("seed"), sim_s=round(res.get("sim_total", 0)), cov=round(100 * fin.get("coverage", 0), 1), floor_cov=round(100 * fin.get("floor_cov", 0), 1),
                 false_free=round(100 * res.get("false_free", {}).get("share", 0), 1), path_m=round(res.get("true_path_m", 0), 1), legs=ex.get("legs"), done=ex.get("legs_done"),
-                floor_end=stops, no_floor=nofloor, bottom_row=bottom, tof_stops=tof, vision_lost=vision, probes=len(re.findall(r"explore: probe \d+:", log)), contacts=len(res.get("contacts", [])), end=ex.get("reason"))
+                floor_end=stops, no_floor=nofloor, bottom_row=bottom, tof_stops=tof, vision_lost=vision, other=other, probes=len(re.findall(r"explore: probe \d+:", log)), contacts=len(res.get("contacts", [])), end=ex.get("reason"))
 
 
 def main():
