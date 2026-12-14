@@ -14,7 +14,8 @@
 // or its table lookup here); a keyframe pair of 400 x 400 features is 160 000 of them. The tool reports what it measured.
 //
 // A CANDIDATE PASSES when: the pooled matches of its 25 keyframe pairs give a TwoView that is ok (match_geometry.hpp:
-// enough inliers over a wide enough band, a heading change with a small sd, no second motion that fits as well) and the sonar
+// enough inliers over a wide enough band, a heading change with a small sd, no second motion that fits as well), it agrees with the
+// estimate's own placement of the new station within what the leg allows (odometry_disagrees; when there is an estimate) and the sonar
 // check does not veto it. Of several candidates for one new station, two that both pass and do not agree with each other (their poses
 // for the new station differ by more than agree_m / agree_deg in the odometry frame) refuse each other: that is repeated structure.
 #ifndef ROVER_SLAM_STATION_MATCH_HPP
@@ -193,7 +194,43 @@ struct StationMatchParams {
   // Off (the default): the single level model of `cam`.
   bool mounted = false;
   PanMount mount;
+  // The pair against the estimate's own placement of b (match_pair's odo_*; only when there is one): a pair whose heading change or direction
+  // the estimate cannot have got that wrong is refused (odometry_disagrees). On the twin's truth table (docs/2026-12-14-wrong-accepts.md) the wrong
+  // accepts were not noisy right ones: the matches were mostly to repeated texture, which a wrong motion explains as well as the true one would, so
+  // the pair's own evidence (inliers, their share, the second motion, the sd) looked like a right pair's. What gave them away is where they put b.
+  // The tolerance is the larger of a floor and odo_k times the leg's sd (the growth of the filter's covariance from a to b, with the match's own sd
+  // for the heading). odo_gate false: not checked.
+  bool odo_gate = true;
+  double odo_head_floor_deg = 8.0;   // the twin's right pairs disagreed with the estimate by up to 7.5 degrees, its wrong ones by 9 to 32
+  double odo_place_floor_m = 0.4;    // how far the estimate's place for b may lie off the claimed direction (its ray from a)
+  double odo_k = 3.0;
 };
+
+// Whether the pair's claim (tv: heading change, and direction when `translation`) disagrees with the estimate's own placement of b in a's frame
+// (odo_delta, the camera's move tx, ty) beyond what the leg's uncertainty allows: the reason, or "" when it agrees. leg_var_h, leg_var_p: the variance
+// of the leg's heading (rad^2) and position (m^2, the larger axis). The estimate's place for b against the claimed direction: its distance from the
+// ray from a along the direction (behind a: its distance from a).
+inline const char* odometry_disagrees(const geom::TwoView& tv, const StationMatchParams& p, double odo_delta, double tx, double ty, double leg_var_h,
+                                      double leg_var_p) {
+  const double dev_h = std::fabs(geom::wrap(tv.delta - odo_delta));
+  const double tol_h = std::max(p.odo_head_floor_deg * geom::kPi / 180.0, p.odo_k * std::sqrt(tv.sd_delta * tv.sd_delta + std::max(leg_var_h, 0.0)));
+  if (dev_h > tol_h) return "heading disagrees with the estimate's";
+  if (tv.translation) {
+    const double ux = std::cos(tv.alpha), uy = std::sin(tv.alpha);
+    const double along = tx * ux + ty * uy;
+    const double off = along >= 0 ? std::fabs(tx * uy - ty * ux) : std::hypot(tx, ty);
+    const double tol_p = std::max(p.odo_place_floor_m, p.odo_k * std::sqrt(std::max(leg_var_p, 0.0)));
+    if (off > tol_p) return "direction misses the estimate's place";
+  }
+  return "";
+}
+
+// The variance the filter added between stations a and b (heading, and position on its larger axis): the growth of the covariance each was saved
+// with, 0 where it shrank (a fix in between).
+inline void leg_variance(const StationRec& a, const StationRec& b, double* var_h, double* var_p) {
+  *var_h = std::max(0.0, b.cov[8] - a.cov[8]);
+  *var_p = std::max(0.0, std::max(b.cov[0], b.cov[4]) - std::max(a.cov[0], a.cov[4]));
+}
 
 inline geom::CameraIntrinsics scaled_cam(const StationMatchParams& p, int width, int height) {
   geom::CameraIntrinsics k = p.cam;
@@ -425,6 +462,16 @@ inline PairMatch match_pair(const StationRec& a, const StationRec& b, const Stat
   if (pm.inlier_cells < p.min_inlier_cells) {
     pm.why = "inliers in too few places of the pictures";
     return pm;
+  }
+  if (has_odo && p.odo_gate) {  // where the pair puts b against where the estimate has it
+    const double c = std::cos(odo_delta), s = std::sin(odo_delta), h = p.sweep.head_ahead_m;
+    double vh = 0, vp = 0;
+    leg_variance(a, b, &vh, &vp);
+    const char* w = odometry_disagrees(pm.tv, p, odo_delta, odo_dx + (c - 1.0) * h, odo_dy + s * h, vh, vp);
+    if (w[0] != '\0') {
+      pm.why = w;
+      return pm;
+    }
   }
   // the sonar's check, at the lengths odometry allows
   double lo = p.sweep.lambda_lo, hi = p.sweep.lambda_hi;

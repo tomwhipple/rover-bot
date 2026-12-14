@@ -272,7 +272,10 @@ Odometry drifts. A pose graph over the stations is corrected by:
 
 - **Keyframe matches.** A station's keyframes are matched (ORB descriptors, checked
   geometrically) against those of stations nearby and of stations that look alike. A match gives
-  the bearing change, and with two or more matched stations the position.
+  the bearing change, and with two or more matched stations the position. A match that disagrees
+  with the estimate's own placement of the station by more than the leg's uncertainty allows (its
+  heading, or its place off the claimed direction) is refused (`station_match.hpp`
+  `odometry_disagrees`): in repeated texture a wrong motion fits the pictures as well as the true one.
 - **Sweep fit.** A station's arcs are fitted to the map built so far. Weak alone, useful to
   refuse a wrong keyframe match.
 - **Landmarks.** Things recognised with a known size give range and bearing. A tag (the lab's
@@ -299,6 +302,12 @@ UNCERTAIN and LOST are read off the covariance every frame, so a fix that lowers
 makes a station (`StationConfig::lost_ok`) so a match can find it again. Every refusal is counted with its reason (`pose_fix_refused: ...`
 in the status, the `fix_why` column of the corrections trace, `pose fix refused:` lines in the log). Evidence and limits:
 [2026-12-08-pose-corrections.md](2026-12-08-pose-corrections.md).
+
+*Status 2026-12-14 (#45, the twin's wrong accepts): they were matches to repeated texture that a wrong motion explains, and nothing in the pictures
+alone told them from right ones; their placement against the estimate's did. With the odometry gate the 2026-12-12 truth table's wrong accepts fall from
+27 of 105 to 3 of 79 (76 of 78 right ones kept, the table re-judged), a second twin corpus's from 17 of 46 to 8 of 37 (all 29 right ones kept). The rest
+are heading errors of 5 to 8 degrees and directions under 0.2 m. Not at the bar; corrections stay off:
+[2026-12-14-wrong-accepts.md](2026-12-14-wrong-accepts.md).*
 
 *Status 2026-12-10 (#45, real baselines and real drift): the five home-map runs (75 m, the pose 0.13 to 1.76 m off the triangle) are the first real
 truth at real baselines. Of 780 station pairs the matcher accepted 50, all with views under 15 degrees apart; at 0.3 to 1.5 m 21 of 473 (none at

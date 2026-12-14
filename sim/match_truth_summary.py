@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """The summary of the station matcher's truth table (docs/2026-12-07-match-truth.md).
 
-    match_truth_summary.py TSV [TSV ...] [--by-run] [--worst N]
+    match_truth_summary.py TSV [TSV ...] [--by-run] [--worst N] [--odo-gate HEAD_DEG,PLACE_M,K]
 
 Each TSV is slam-match's `--tsv` output for one recording (a row per station pair, with the twin's truth columns). Prints, over all
 the rows given: how many pairs, how many the matcher refused (and by which gate), how many it accepted (full: heading and direction
 claimed; heading: heading only), and for the accepted ones the error of the heading change (and of the direction for the full ones)
 in degrees and in units of the claimed sd: the share within 2 sd and within 3 sd, the worst error, and how many are WRONG (a heading
 error over WRONG_DELTA_DEG, or a direction error over WRONG_ALPHA_DEG). The wrong direction of a full match is counted as a wrong
-accept even when the heading is right: the graph uses it. Standard library only.
+accept even when the heading is right: the graph uses it. --odo-gate re-judges the accepted rows of a table made before the matcher had its
+odometry gate (pi/slam/station_match.hpp odometry_disagrees, docs/2026-12-14-wrong-accepts.md) with that gate: a row it refuses becomes a refusal.
+Tables without the odo_sd_h_leg / odo_sd_p_leg columns get the floors only (the strictest form). Standard library only.
 """
 import argparse
 import collections
@@ -51,6 +53,31 @@ def wrong(r):
 
 def good(r):
     return abs(fnum(r["err_delta"])) <= GOOD_DELTA_DEG and (r["verdict"] != "full" or abs(fnum(r["err_alpha"])) <= WRONG_ALPHA_DEG)
+
+
+HEAD_AHEAD_M = 0.08  # the matcher's sweep.head_ahead_m
+
+
+def odo_gate_refuses(r, head_floor_deg, place_floor_m, k):
+    """The reason pi/slam/station_match.hpp odometry_disagrees would refuse this accepted row for, or "" (the same arithmetic)."""
+    od = math.radians(fnum(r["odo_delta"]))
+    tx = fnum(r["odo_dx"]) + (math.cos(od) - 1.0) * HEAD_AHEAD_M
+    ty = fnum(r["odo_dy"]) + math.sin(od) * HEAD_AHEAD_M
+    sdh = fnum(r.get("odo_sd_h_leg", "0"))
+    sdp = fnum(r.get("odo_sd_p_leg", "0"))
+    sdh = 0.0 if math.isnan(sdh) else math.radians(sdh)
+    sdp = 0.0 if math.isnan(sdp) else sdp
+    sd = math.radians(fnum(r["sd_delta"]))
+    dev = abs(math.remainder(math.radians(fnum(r["est_delta"])) - od, 2 * math.pi))
+    if dev > max(math.radians(head_floor_deg), k * math.sqrt(sd * sd + sdh * sdh)):
+        return "heading disagrees with the estimate's"
+    if r["verdict"] == "full":
+        a = math.radians(fnum(r["est_alpha"]))
+        ux, uy = math.cos(a), math.sin(a)
+        off = abs(tx * uy - ty * ux) if tx * ux + ty * uy >= 0 else math.hypot(tx, ty)
+        if off > max(place_floor_m, k * sdp):
+            return "direction misses the estimate's place"
+    return ""
 
 
 def share(vals, k):
@@ -118,8 +145,16 @@ def main():
     ap.add_argument("--by-run", action="store_true", help="also one summary per run label")
     ap.add_argument("--accepted", action="store_true", help="also list every accepted pair with its numbers")
     ap.add_argument("--worst", type=int, default=6, help="list this many of the worst wrong accepts (default 6)")
+    ap.add_argument("--odo-gate", metavar="HEAD_DEG,PLACE_M,K", help="re-judge the accepted rows with the matcher's odometry gate (its defaults: 8,0.4,3)")
     args = ap.parse_args()
     rows = read(args.tsv)
+    if args.odo_gate:
+        hd, pm, k = (float(v) for v in args.odo_gate.split(","))
+        for r in rows:
+            if r["verdict"] in ("full", "heading"):
+                why = odo_gate_refuses(r, hd, pm, k)
+                if why:
+                    r["verdict"], r["why"] = "refused", why + " (re-judged)"
     keyframe_pans(args.tsv)
     summarise(rows, "all %d tables" % len(args.tsv), args.worst)
     groups: Any = collections.OrderedDict()

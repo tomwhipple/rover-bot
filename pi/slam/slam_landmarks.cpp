@@ -228,7 +228,7 @@ int main(int argc, char** argv) {
   std::vector<std::string> dirs;
   std::string conf_path, out_dir = ".", what = "truth,triangle";
   int threads = 4;
-  bool pose_fix_on = false, all_pairs = false;
+  bool pose_fix_on = false, all_pairs = false, odo_gate = true;
   lm::TruthRule rule;
   rule.max_path_m = 1.0;   // the rule used for the tables (docs/2026-12-10-landmark-matching-real.md): within 1 m of path of a sighting, or between two sightings
   rule.interp_gap_m = 4.0; // at most 4 m of path apart
@@ -244,10 +244,11 @@ int main(int argc, char** argv) {
     else if (a == "--pose-fix") pose_fix_on = std::string(val()) == "on";
     else if (a == "--rate") rate = std::atof(val());
     else if (a == "--all-pairs") all_pairs = true;
+    else if (a == "--no-odo-gate") odo_gate = false;  // the matcher without its odometry gate (station_match.hpp odometry_disagrees): the table before it
     else if (a == "--interp") rule.interp_gap_m = std::atof(val());
     else if (!a.empty() && a[0] != '-') dirs.push_back(a);
     else {
-      std::fputs("usage: slam-landmarks DIR [DIR ...] [--conf FILE] [--what truth,triangle] [--out DIR] [--threads N<=4] [--max-path M] [--pose-fix on]\n", stderr);
+      std::fputs("usage: slam-landmarks DIR [DIR ...] [--conf FILE] [--what truth,triangle] [--out DIR] [--threads N<=4] [--max-path M] [--pose-fix on] [--no-odo-gate]\n", stderr);
       return 2;
     }
   }
@@ -279,6 +280,7 @@ int main(int argc, char** argv) {
   const bool do_truth = what.find("truth") != std::string::npos, do_tri = what.find("triangle") != std::string::npos;
   const MapConfig mapc = map_config_from(core);
   CorrectorConfig cc;
+  cc.match.odo_gate = odo_gate;
   corrector_config_from(core, mapc, pan_tau_ms, &cc);
   const double head_ahead = mapc.head_ahead_m;
 
