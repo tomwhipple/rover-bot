@@ -77,6 +77,10 @@ materials; `rover.xml`: the rover, a copy of `rover.xml`'s with the real mast ca
 - `floor_clutter`: the doorway rooms and, in room B, what the sonar's beam passes over: the board's edge
   (3 cm), a cable (6 mm), a sheet of paper (slick), a footstool (0.15 m).
 - `home`: all of it.
+- `lab_hall_home`: the console's simulated rover (`robo/robot.json` `launch.sim`, robo-control#153): the lab of
+  `lab_2026_12_07.xml` with its furniture and the home triangle at the start, a doorway 0.80 m wide in the south wall and a hallway
+  1.2 m deep beyond it with a carpet of its own (the blue-grey pile, drawn only: the wheels feel the one floor), a shoe rack, a laundry
+  basket and a radiator; a bookcase and a waste bin in the room. Its sizes and places are guesses; the SLAM tests keep `lab_2026_12_07*`.
 
 Sensors in a world, and what each is tied to:
 - **Mast camera**: 648 x 486 and a vertical field of view of 42.06 degrees, so a focal length of 632 px and

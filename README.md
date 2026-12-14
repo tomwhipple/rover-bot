@@ -34,7 +34,7 @@ twin's tests, but has not run on the board: a bench check with a meter, and the 
   a pseudo serial port, so `roverd` drives it unchanged. See [sim/README.md](sim/README.md).
 - `robo/robot.json` describes the rover to the robo-control console. Its `launch.sim` starts the whole simulated rover for a
   console (New Connection, `make console`, the lab server's simulator service; robo-control#153): the twin in the lab world with the
-  home triangle (`sim/worlds/lab_2026_12_07_home.xml`, rendering its mast and overview cameras), `roverd --simulated`, and `roverslam`
+  home triangle, a doorway and the hallway beyond it (`sim/worlds/lab_hall_home.xml`, rendering its mast and overview cameras), `roverd --simulated`, and `roverslam`
   with the twin's settings (`sim/slam_twin.conf`, the gyro the twin simulates) and a maps directory in the run's directory; so the
   console has the camera pictures, the pose, the map, Explore and Go home as for the real rover. `roverslam` keeps keyframes and
   serves them on a port of the run (`{port:keyframes}`, announced on loopback; a console elsewhere fetches them at the simulator's

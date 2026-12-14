@@ -47,7 +47,7 @@ def make_twin(lib, tmp_path):
 
 
 def test_the_worlds_are_there():
-    assert WORLDS == ["doorway", "doorway_home", "doorway_lived", "floor_clutter", "home", "kerb", "lab_2026_12_07", "lab_2026_12_07_home", "lab_2026_12_07_home_mid", "lab_2026_12_07_home_wall", "lab_2026_12_07_panel", "patches", "patches_lived", "seam_carpets", "seam_mat", "seam_step", "softpanel", "surfaces_lived"]
+    assert WORLDS == ["doorway", "doorway_home", "doorway_lived", "floor_clutter", "home", "kerb", "lab_2026_12_07", "lab_2026_12_07_home", "lab_2026_12_07_home_mid", "lab_2026_12_07_home_wall", "lab_2026_12_07_panel", "lab_hall_home", "patches", "patches_lived", "seam_carpets", "seam_mat", "seam_step", "softpanel", "surfaces_lived"]
 
 
 def _canon(el, drop=()):
@@ -106,7 +106,8 @@ def test_mast_camera_is_the_real_ones():
         assert 625 <= f_px <= 646 and 53.3 <= hfov <= 54.8, (world, f_px, hfov)
 
 
-@pytest.mark.parametrize("world, centroid_x", [("lab_2026_12_07_home", -2.2), ("lab_2026_12_07_home_mid", -1.1), ("lab_2026_12_07_home_wall", -2.7)])
+@pytest.mark.parametrize("world, centroid_x", [("lab_2026_12_07_home", -2.2), ("lab_2026_12_07_home_mid", -1.1), ("lab_2026_12_07_home_wall", -2.7),
+                                               ("lab_hall_home", -2.2)])
 def test_the_home_triangle_is_on_the_lab_floor_at_the_start(world, centroid_x):
     """rover-bot#149: the lab world with the home marker: an equilateral triangle of 2 cm tape, 0.30 m a side, its centroid at the twin's start (the first
     world; the second has room behind it and is started there with --start), its point along the start's heading, a centre line from the middle of its base
@@ -117,7 +118,7 @@ def test_the_home_triangle_is_on_the_lab_floor_at_the_start(world, centroid_x):
     d = mujoco.MjData(m)
     mujoco.mj_forward(m, d)
     start = np.array([centroid_x, 0.0])
-    if world == "lab_2026_12_07_home":
+    if world in ("lab_2026_12_07_home", "lab_hall_home"):
         assert np.array(m.numeric("twin_start").data[:2]) == pytest.approx(start)
     ends = []
     for name in ("home_tape_side_l", "home_tape_side_r", "home_tape_base"):
@@ -144,6 +145,27 @@ def test_the_home_triangle_is_on_the_lab_floor_at_the_start(world, centroid_x):
     assert 0.0 < c[2] < 0.001  # on the floor, not in it
     mat = m.material("home_tape")
     assert m.mat_rgba[mat.id][0] > 0.8 and m.mat_rgba[mat.id][1] > 0.7 and m.mat_rgba[mat.id][2] < 0.35  # pale yellow: the chroma window of the detector (docs/2026-12-10-go-home.md)
+
+
+def test_the_console_lab_has_a_doorway_to_a_hallway_with_a_carpet_of_its_own():
+    """lab_hall_home (the console's simulated rover, robo/robot.json): the lab with a doorway in its south wall and a hallway beyond it. A ray
+    10 cm above the floor through the doorway's middle crosses the room's wall line and first meets what stands in the hallway; beside the
+    doorway it meets the wall. The hallway's carpet is drawn only (the wheels feel the one floor) and is not the room's."""
+    import mujoco
+    m = mujoco.MjModel.from_xml_path(str(SIM / "worlds" / "lab_hall_home.xml"))
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    geomid = np.zeros(1, dtype=np.int32)
+    down = np.array([0.0, -1.0, 0.0])
+    dist = mujoco.mj_ray(m, d, np.array([-2.4, -1.0, 0.1]), down, None, 1, m.body("rover").id, geomid)
+    assert dist > 1.0 and m.geom(int(geomid[0])).name in ("shoe_rack", "hall_wall_s"), (dist, m.geom(int(geomid[0])).name)
+    dist = mujoco.mj_ray(m, d, np.array([-1.6, -1.0, 0.1]), down, None, 1, m.body("rover").id, geomid)
+    assert dist == pytest.approx(0.7, abs=0.01) and m.geom(int(geomid[0])).name == "wall_s_e"
+    hall = m.geom("hall_floor")
+    assert hall.contype == 0 and hall.conaffinity == 0
+    assert m.geom("hall_floor").matid != m.geom("floor").matid
+    assert m.mat_texid[m.geom("hall_floor").matid[0]][1] != m.mat_texid[m.geom("floor").matid[0]][1]
+    assert np.array(m.numeric("twin_room").data) == pytest.approx([-3.0, -1.7, 0.8, 1.5])
 
 
 def fetch_frames(twin, name, n):
