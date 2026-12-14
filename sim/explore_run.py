@@ -753,6 +753,10 @@ def named_runs():
     # the modes the shared IMU bus will probably give (the Pi-side report): 8 x 8 at 5 Hz, and 4 x 4 at 10 Hz as the fallback
     runs["lab_tof_8x8_5hz"] = dict(runs["lab_tof"], twin_extra=tuple(runs["lab_tof"]["twin_extra"]) + ("--tof-mode", "8x8@5"))
     runs["lab_tof_4x4_10hz"] = dict(runs["lab_tof"], twin_extra=tuple(runs["lab_tof"]["twin_extra"]) + ("--tof-mode", "4x4@10"))
+    # The mount benchmarks (rover-bot#226, docs/2026-12-14-new-head-benchmarks.md): the lab, the twin's own odometry profile, no sonar, the camera alone or the
+    # sensor; `--mount old|new` (below) puts the real rover's old mast or the new pan head on the twin and in roverslam's settings.
+    runs["bench_cam"] = dict(world="lab_2026_12_07", start=LAB_START, sensors="gyro", twin_extra=("--range-model", "none"))
+    runs["bench_tof"] = dict(runs["bench_cam"], tof=True)
     # the targeted push: the same with a soft panel across the room 1.2 m from the start (the sonar never answers it)
     runs["lab_panel"] = dict(runs["lab_rehearsal"], world="lab_2026_12_07_panel", sim_limit_s=150.0)
     runs["mismatch"] = dict(world="doorway", start=STARTS["east"], mismatch=0.08)
@@ -783,6 +787,8 @@ def main():
                     help="roverslam --explore-blind N: legs on the wheels alone after VISION_LOST (default: none)")
     ap.add_argument("--twin-arg", action="append", default=[], metavar="ARG",
                     help="one more argument for rover_twin.py (repeat; e.g. --twin-arg=--world --twin-arg=...)")
+    ap.add_argument("--mount", choices=sorted(slam_drive.MOUNT_PROFILES), default=None,
+                    help="the real rover's mount on the twin: old (the mast to 2026-12-12) or new (the pan head), rover-bot#226")
     ap.add_argument("--roverd", default=str(REPO / "build/roverd/roverd"))
     ap.add_argument("--roverslam", default=str(REPO / "build/roverslam/roverslam"))
     ap.add_argument("--lib", default=str(REPO / "build/librover_core.so"))
@@ -825,6 +831,10 @@ def main():
         spec["twin_extra"] = tuple(args.twin_arg)
     if args.conf_set:
         spec["conf_set"] = tuple(args.conf_set)
+    if args.mount:  # the real rover's mount on the twin (slam_drive.mount_profile): its twin arguments and roverslam settings, under what is named above
+        mount_twin, mount_slam = slam_drive.mount_profile(args.mount)
+        spec["twin_extra"] = tuple(spec.get("twin_extra", ())) + tuple(mount_twin)
+        spec["conf_set"] = tuple("%s=%s" % kv for kv in mount_slam.items() if not (kv[0] == "slam_range_sensor" and spec.get("tof"))) + tuple(spec.get("conf_set", ()))
     if args.maps_dir:
         spec["maps_dir"] = pathlib.Path(args.maps_dir)
     if args.director_arg is not None:

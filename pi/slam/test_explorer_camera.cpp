@@ -36,6 +36,9 @@ using namespace rover::slam;
 TofMount old_mast_tof_mount() { return old_mast_tof(); }
 // The sensor's place the probe scenes use: the old mast's, but for probe_tof_new_head_test (the new head's design: TofMount's defaults).
 TofMount g_probe_mount = old_mast_tof();
+// ... and what follows from the mount in begin_probe (explorer.hpp): the foot's last range when it is in the blind strip (the strip's far edge from the lens), the lens
+// and the sensor ahead of the axle. The old mast's: 0.55 m (the stand-in's strip), 0.13 m, 0.135 m; the new head's: 0.297 m (docs/2026-12-14-new-head-geometry.md), 0.107 m, 0.103 m.
+double g_probe_blind_m = 0.55, g_probe_lens_m = 0.13, g_probe_sensor_m = 0.135;
 namespace ew = rover::slam::explore_wire;
 
 int failures = 0;
@@ -1045,16 +1048,16 @@ ProbeLook probe_look(const std::vector<TofObject>& objs, double x0, double x1, d
   ProbeLook r;
   std::int64_t t = 1000000000;
   for (double x = x0; x <= x1 + 1e-9; x += 0.2 / 15.0, t += 66666667) {
-    const TofFrame f = w.frame(layer.geometry(), x + 0.135, 0.0, 0.0, static_cast<std::uint64_t>(t), &rng);
+    const TofFrame f = w.frame(layer.geometry(), x + g_probe_sensor_m, 0.0, 0.0, static_cast<std::uint64_t>(t), &rng);
     TofContext ctx;
     ctx.ok = true;
     ctx.x = x;
     layer.apply(f, ctx, [](int, int, int) {});
     r.last = layer.range();
-    r.sight.add(r.last, x + 0.135, band);
+    r.sight.add(r.last, x + g_probe_sensor_m, band);
   }
-  r.sensor_g = x1 + 0.135;
-  const double probe_d = (0.55 - 0.13) + 0.40;
+  r.sensor_g = x1 + g_probe_sensor_m;
+  const double probe_d = (g_probe_blind_m - g_probe_lens_m) + 0.40;  // begin_probe: the foot's range (the blind strip's edge) less the lens's lead, plus the creep
   r.reach_g = x1 + probe_d + 0.10 + 0.08;
   r.v = tof_probe_check(r.sight, true, r.last, r.sensor_g, std::max(x1 + 0.10, seam_x - 0.10), r.reach_g, band);
   return r;
@@ -1151,6 +1154,9 @@ void probe_tof_rule_test() {
 // docs/2026-12-14-new-head-geometry.md.
 void probe_tof_new_head_test() {
   g_probe_mount = TofMount();
+  g_probe_blind_m = 0.297;
+  g_probe_lens_m = 0.107;
+  g_probe_sensor_m = 0.103;
   const TofFloorBand band = tof_floor_band(g_probe_mount, 8);
   std::printf("  probe tof, new head: the lowest row looks at the floor from %.3f to %.3f m of the sensor\n", band.lo_m, band.hi_m);
   check(std::fabs(band.lo_m - 0.275) < 0.004 && std::fabs(band.hi_m - 0.319) < 0.004, "probe tof, new head: the lowest row's floor band is 0.28 to 0.32 m", band.lo_m, band.hi_m);
@@ -1161,19 +1167,32 @@ void probe_tof_new_head_test() {
     if (r.sight.standing_g < r.reach_g && seen_min < 0) seen_min = h;
   }
   std::printf("  probe tof, new head: the lowest board a frame of the approach calls standing: %.2f cm (the old mast's: 1.5)\n", seen_min * 100.0);
-  // FINDING (rover-bot#226): with the probe's lengths as they are (0.40 m creep, the rest gap, the reach the sensor must have certified: 0.86 m from the sensor at
-  // the stop) the new head's sensor does not certify the floor that far (only its three lowest rows meet the floor inside 2.3 m: 0.32, 0.45 and 0.77 m), so on
-  // a floor change with nothing standing the verdict is "not certified" and the probe does not begin. A length to retune, or the sensor's reach to count
-  // differently: PR 2 of #226 measures it in the twin. Here: no false "clear" when something stands, and the numbers are printed.
+  // The probe's length follows the mount (rover-bot#226 PR 2): begin_probe makes it (the foot's last range less the lens's lead) + 0.40 m, and the foot's last range in
+  // the blind strip IS the strip's edge, 0.297 m here (0.55 m on the old mast). The earlier version of this test used the old mast's 0.55 - 0.13 for the new head too,
+  // which made the probe 0.82 m (0.87 m from the sensor): beyond the 0.76 m the sensor's three lowest rows (0.32, 0.45, 0.77 m) certify, "not certified" for ever.
+  // With the new head's own strip the probe is 0.59 m and needs 0.67 m from the sensor, which is certified.
   const ProbeLook flat = probe_look({}, 0.6, stop, seam);
   std::printf("  probe tof, new head: floor change, nothing standing: %s (certified %.2f m ahead of the sensor, the probe needs %.2f m)\n",
               tof_probe_verdict_name(flat.v), flat.last.clear_to_m, flat.reach_g - flat.sensor_g);
-  check(flat.v == TofProbeVerdict::kClear || flat.v == TofProbeVerdict::kNotCertified, "probe tof, new head: floor change, nothing standing: never 'standing'", static_cast<double>(flat.v), 0);
+  check(flat.v == TofProbeVerdict::kClear, "probe tof, new head: floor change, nothing standing: certified, the probe may begin", static_cast<double>(flat.v), 0);
+  check(flat.reach_g - flat.sensor_g <= flat.last.clear_to_m + 1e-9, "probe tof, new head: the probe's reach is within the certified reach", flat.reach_g - flat.sensor_g, flat.last.clear_to_m);
+  {  // what the old mast's strip would have asked of the new head's sensor: the earlier finding, kept as a number
+    g_probe_blind_m = 0.55;
+    g_probe_lens_m = 0.13;
+    const ProbeLook stale = probe_look({}, 0.6, stop, seam);
+    std::printf("  probe tof, new head with the old strip's length: %s (needs %.2f m)\n", tof_probe_verdict_name(stale.v), stale.reach_g - stale.sensor_g);
+    check(stale.v == TofProbeVerdict::kNotCertified, "probe tof, new head: the old strip's length is not certified (why the length follows the mount)", static_cast<double>(stale.v), 0);
+    g_probe_blind_m = 0.297;
+    g_probe_lens_m = 0.107;
+  }
   const ProbeLook box = probe_look({tof_box_face(seam, 0.3, 0.30)}, 0.6, stop, seam);
   check(box.v == TofProbeVerdict::kStanding, "probe tof, new head: a box at the seam: must not begin", static_cast<double>(box.v), 0);
   const ProbeLook low = probe_look({tof_box_face(seam, 0.3, 0.04)}, 0.6, stop, seam);
   check(low.v == TofProbeVerdict::kStanding, "probe tof, new head: a 4 cm board at the seam: must not begin", static_cast<double>(low.v), 0);
   g_probe_mount = old_mast_tof();
+  g_probe_blind_m = 0.55;
+  g_probe_lens_m = 0.13;
+  g_probe_sensor_m = 0.135;
 }
 
 void probe_tof_run_test() {

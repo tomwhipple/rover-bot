@@ -52,6 +52,10 @@ home-runs: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(ROVERD_BIN) $(ROVERSLAM
 # Opt-in, by hand, not part of `make test`: the explorer's long runs on the twin (rover-bot#46), real time, 3 to 8 minutes
 # each, written under build/explore-runs/ with a path picture and a result.json per run (docs/2026-12-06-explorer-twin.md).
 # EXPLORE_RUNS="doorway_east kerb" picks some. Do not run it beside the gate: the twin runs in real time (rover-bot#77).
+.PHONY: explore-run
+explore-run: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(ROVERD_BIN) $(ROVERSLAM_BIN) ## one exploring run on the twin, any arguments (opt-in, by hand; EXPLORE_RUN_ARGS="NAME OUTDIR --mount new --seed 1", rover-bot#226)
+	PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)) $(PY) sim/explore_run.py $(EXPLORE_RUN_ARGS)
+
 .PHONY: explore-twin
 explore-twin: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(ROVERD_BIN) $(ROVERSLAM_BIN) ## the explorer's long exploration runs on the twin (opt-in, by hand; EXPLORE_RUNS="names" picks some; output in build/explore-runs/)
 	PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 PYTHON=$(PY) ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)) sim/explore_matrix.sh build/explore-runs $(EXPLORE_RUNS)
