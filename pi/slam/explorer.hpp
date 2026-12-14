@@ -2907,14 +2907,25 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // The creeping probe (seam_probe.hpp). It begins where a camera stop would have been, when the floor end that stopped the leg qualifies (wide, soft, held
   // over the last frames), the place has not been probed, nothing remembered or marked lies on the way and the run's budget is not spent: the leg
   // becomes one of probe.len_m more at the probe's speed with the camera's stops off. The stop is then not made, so nothing is marked and no object is counted.
-  bool begin_probe(std::int64_t now, const TileGrid& grid, double along) {
+  bool begin_probe(std::int64_t now, const TileGrid& grid, double along, bool nofloor = false) {
     const SeamProbeParams& p = cfg_.seam_probe;
     if (probe_active_ || !probe_q_ || since(now, probe_q_t_) > p.qual_age_s) return false;
     if (stats_.probes >= static_cast<std::uint64_t>(p.max_probes) || n_probed_ >= kMaxProbes) return false;
     for (std::size_t k = 0; k < n_probed_; ++k)
       if (std::hypot(static_cast<double>(probed_[k].x) - pose_.x, static_cast<double>(probed_[k].y) - pose_.y) <= p.place_r_m) return false;  // one probe a place
-    if (corridor_blocked(grid, pose_.x, pose_.y, leg_hdg_, std::max(0.0, probe_q_range_ - cfg_.camera.lens_ahead_m) + p.len_m + 0.05)) return false;  // a remembered foot, a marked capsule, an occupied cell or an off-limits area ahead
-    const double probe_d = std::max(0.0, probe_q_range_ - cfg_.camera.lens_ahead_m) + p.len_m;  // the leg goes on this far (below)
+    // With the sensor and a measured foot remembered (rover-bot#123 Next 1b): the body's front goes len_m past the remembered foot. The last frame's
+    // range is not where the foot is on the real camera (a foot in the blind strip reads 0.55 m, which made the probe about 0.82 m). Its own seam
+    // (the foot's place, within the foot's error and a cell) is what the probe is there to test, so the map's marks of it do not refuse it
+    // (probe_own_seam()); contact and the sensor do. Without the sensor the probe is as it was.
+    probe_seam_ = cfg_.tof_range && mem_.foot && !mem_.foot_bound;
+    probe_seam_s_ = mem_.foot_s;
+    const double probe_d = probe_seam_ ? std::max(0.0, mem_.foot_gap(along + cfg_.camera.body_front_m)) + p.len_m
+                                       : std::max(0.0, probe_q_range_ - cfg_.camera.lens_ahead_m) + p.len_m;  // the leg goes on this far (below)
+    double skip0 = 0, skip1 = -1;
+    probe_own_seam(along, &skip0, &skip1);
+    if (corridor_blocked(grid, pose_.x, pose_.y, leg_hdg_, probe_d + 0.05, false, nullptr, nullptr, skip0, skip1)) return false;  // a remembered foot, a marked capsule, an occupied cell or an off-limits area ahead
+    if (probe_seam_ && corridor_blocked(grid, pose_.x, pose_.y, leg_hdg_, probe_d + 0.05))
+      say("explore: probe: the map marks the seam it is to probe (%.2f m ahead): not a refusal of the probe", probe_seam_s_ - along);
     if (cfg_.tof_range) {
       // The sensor's half (tof_probe.hpp): nothing standing in the probe's reach, by this leg's frames and the newest one.
       const double front_s = along + cfg_.camera.body_front_m;
@@ -2949,13 +2960,17 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     mem_.reset();
     nofloor_streak_ = 0;
     stop_by_ = "probe";
-    char lb[360];
+    char lb[420];
+    char seam[96] = "";
+    if (probe_seam_)
+      std::snprintf(seam, sizeof seam, " (%.0f cm past the remembered foot, %.0f cm ahead of the front%s)", p.len_m * 100.0,
+                    (probe_seam_s_ - along - cfg_.camera.body_front_m) * 100.0, nofloor ? ", at a no-floor stop" : "");
     // cppcheck-suppress wrongPrintfScanfArgNum
     std::snprintf(lb, sizeof lb,
                   "explore: probe %.0f: a floor end that is wide (%d bands in the corridor, none clear) and \"unknown, floor-like\" on every one, %d frames in a row; frame %.3f s; "
-                  "creeping %.0f cm at %.0f cm/s from (%.2f, %.2f) heading %.0f deg",
-                  static_cast<double>(stats_.probes), probe_q_bands_, probe_q_run_, static_cast<double>(probe_q_frame_ns_) / 1e9, p.len_m * 100.0, p.mps * 100.0, pose_.x,
-                  pose_.y, pose_.heading * 180.0 / kPi);
+                  "creeping %.0f cm%s at %.0f cm/s from (%.2f, %.2f) heading %.0f deg",
+                  static_cast<double>(stats_.probes), probe_q_bands_, probe_q_run_, static_cast<double>(probe_q_frame_ns_) / 1e9, probe_d * 100.0, seam, p.mps * 100.0,
+                  pose_.x, pose_.y, pose_.heading * 180.0 / kPi);
     sink_->log(lb);
     return true;
   }
@@ -3243,9 +3258,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
          static_cast<double>(lifted), static_cast<double>(need));
   }
 
-  // Whether a point is inside a no-go capsule.
-  bool in_nogo(double x, double y) const {
+  // Whether a point is inside a no-go capsule (not_cam: one that is not the camera's).
+  bool in_nogo(double x, double y, bool not_cam = false) const {
     for (std::size_t k = 0; k < n_nogo_; ++k) {
+      if (not_cam && nogo_cam_[k]) continue;
       const NoGo& g = nogo_[k];
       const double dx = static_cast<double>(g.bx) - g.ax, dy = static_cast<double>(g.by) - g.ay;
       const double l2 = dx * dx + dy * dy;
@@ -3266,8 +3282,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // the rover's own footprint at the start (the planner lets a rover that stands near an occupied cell or a stop's mark leave it: those cells are not
   // an obstacle to the leg that leaves), and in a go-home run the triangle's own cells (within home_tri_m of the marker). The first blocking sample's
   // centre-line point is returned in (*bx, *by).
+  //
+  // skip_s0..skip_s1 (m from the start, along hdg; empty by default): a probe's own seam (probe_own_seam()). There only an off-limits area and the marks
+  // that are not the camera's (a contact's, the sensor's) count; the grid's cells and the camera's marks there are the floor end being probed.
   bool corridor_blocked(const TileGrid& grid, double from_x, double from_y, double hdg, double len, bool leg_rules = false, double* bx = nullptr,
-                        double* by = nullptr) const {
+                        double* by = nullptr, double skip_s0 = 0, double skip_s1 = -1) const {
     const double step = 0.025;
     const double ux = std::cos(hdg), uy = std::sin(hdg);
     const double lat[3] = {-cfg_.plan.body_radius_m, 0.0, cfg_.plan.body_radius_m};
@@ -3283,7 +3302,17 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         if (leg_rules && std::hypot(x - from_x, y - from_y) <= foot) continue;
         if (tri && std::hypot(x - tmx, y - tmy) <= cfg_.home_tri_m) continue;
         const int cx = TileGrid::cell_of(static_cast<float>(x), grid.cell_m()), cy = TileGrid::cell_of(static_cast<float>(y), grid.cell_m());
-        if (grid.get(cx, cy) >= cfg_.plan.occupied_min || in_nogo(x, y) || (!leaving && cfg_.off_limits.near(x, y, 0.0))) {
+        const bool seam = s >= skip_s0 && s <= skip_s1;
+        if ((!seam && grid.get(cx, cy) >= cfg_.plan.occupied_min) || in_nogo(x, y, seam) || (!leaving && cfg_.off_limits.near(x, y, 0.0))) {
+          if (probe_active_ && leg_rules) {  // (a probe abandoned by the map: what refused it, for the record)
+            char db[300];
+            const bool cam_mark = in_nogo(x, y) && !in_nogo(x, y, true);
+            std::snprintf(db, sizeof db,
+                          "explore: probe: the map refuses its way %.2f m ahead, %+.2f m to the side, at (%.2f, %.2f): cell %d%s%s%s (its own seam %.2f to %.2f m ahead)", s,
+                          off, x, y, grid.get(cx, cy), cam_mark ? ", a camera mark" : "", in_nogo(x, y, true) ? ", a contact's or the sensor's mark" : "",
+                          cfg_.off_limits.near(x, y, 0.0) ? ", off limits" : "", skip_s0, skip_s1);
+            sink_->log(db);
+          }
           if (bx != nullptr) *bx = from_x + ux * s;
           if (by != nullptr) *by = from_y + uy * s;
           return true;
@@ -3302,9 +3331,18 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
   // Whether the map refuses a leg of `length` from (x, y) to `hdg` (the abandon check's predicate, asked of a leg before it is offered).
-  bool leg_refused(const TileGrid& grid, double x, double y, double hdg, double length, bool final_leg, double final_scale, double* bx, double* by) const {
+  bool leg_refused(const TileGrid& grid, double x, double y, double hdg, double length, bool final_leg, double final_scale, double* bx, double* by,
+                   double skip_s0 = 0, double skip_s1 = -1) const {
     const double len = leg_check_len(length, final_leg, final_scale);
-    return len > 0 && corridor_blocked(grid, x, y, hdg, len, cfg_.leg_one_predicate, bx, by);
+    return len > 0 && corridor_blocked(grid, x, y, hdg, len, cfg_.leg_one_predicate, bx, by, skip_s0, skip_s1);
+  }
+
+  // The probe's own seam (rover-bot#123): the remembered foot it was begun for, within the foot's error and a cell either side, as a stretch from the
+  // axle at `along` (for corridor_blocked's skip_s0..skip_s1). Empty unless the probe was begun with the sensor and a measured foot (begin_probe).
+  void probe_own_seam(double along, double* s0, double* s1) const {
+    if (!probe_seam_) return;
+    *s0 = probe_seam_s_ - kProbeSeamHalfM - along;
+    *s1 = probe_seam_s_ + kProbeSeamHalfM - along;
   }
 
   // A mark where a leg was refused (a small capsule on the line): the planner is asked again and keeps its way from the place; what was refused is
@@ -3449,8 +3487,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (since(now, corridor_t_) >= cfg_.corridor_check_s) {
       corridor_t_ = now;
       // (the triangle's own cells are not an obstacle: the last 0.35 m of a final leg is not looked at, nor the cells of the triangle in a go-home run)
-      double bx = 0, by = 0;
-      if (leg_refused(grid, pose_.x, pose_.y, leg_hdg_, remaining, final_leg_, final_scale_, &bx, &by)) {
+      // (a probe is not abandoned for the marks of the seam it is creeping over: probe_own_seam())
+      double bx = 0, by = 0, skip0 = 0, skip1 = -1;
+      if (probe_active_) probe_own_seam(along, &skip0, &skip1);
+      if (leg_refused(grid, pose_.x, pose_.y, leg_hdg_, remaining, final_leg_, final_scale_, &bx, &by, skip0, skip1)) {
         ++stats_.map_abandons;
         if (!final_leg_ && cfg_.leg_one_predicate) mark_refused(bx, by);  // what the leg maker is asked next is not the same leg again
         note("explore: the map changed under the leg: abandoned (the map refuses it at (%.2f, %.2f), %.2f m along)", bx, by, std::hypot(bx - pose_.x, by - pose_.y));
@@ -3559,7 +3599,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         cam_stop = stop_count_ >= 2;
       }
       camera_note_.update(now, cfg_.camera, mem_, front_s, v_eff, near ? mem_.streak : stop_count_);
-      if (cam_stop && cfg_.seam_probe.enabled && !by_nofloor && begin_probe(now, grid, along)) return;  // a floor end worth a creeping probe: not a stop
+      // A no-floor stop is offered the probe too when the sensor is there to vouch and the leg remembers a measured foot (rover-bot#123 Next 1c): the
+      // picture's bottom row reaches a seam before the close approach does (0.8 m before it on the twin), and the trigger held up to the stop.
+      const bool offer = !by_nofloor || (cfg_.tof_range && mem_.foot && !mem_.foot_bound && probe_q_);
+      if (cam_stop && cfg_.seam_probe.enabled && offer && begin_probe(now, grid, along, by_nofloor)) return;  // a floor end worth a creeping probe: not a stop
       if (cam_stop) {
         ++stats_.range_stops;
         ++stats_.range_stops_camera;
@@ -4299,6 +4342,9 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::uint64_t tof_sight_seq_ = 0;
   double probe_reach_g_ = 0;         // the probe's reach (its end's front plus the rest gap), along the leg
   static constexpr double kProbeFootErrM = 0.10;  // the camera's foot error inside 1 m: the sensor's sweep must start this far short of it
+  static constexpr double kProbeSeamHalfM = 0.15;  // the probe's own seam: the remembered foot, its error and a cell (0.05 m) either side
+  bool probe_seam_ = false;  // the probe was begun with the sensor and a measured foot remembered: its length is from the foot, its own seam is skipped
+  double probe_seam_s_ = 0;  // ... the foot, along the leg (the front's s at which the body would touch it)
 
   // The sensor sees the camera's foot as an obstacle of its own (tof_stop.hpp "who certifies what"): the camera's stop is then the sensor's.
   bool tof_takes_over_foot(std::int64_t now) const {
