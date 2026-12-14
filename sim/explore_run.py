@@ -753,10 +753,8 @@ def named_runs():
     # the modes the shared IMU bus will probably give (the Pi-side report): 8 x 8 at 5 Hz, and 4 x 4 at 10 Hz as the fallback
     runs["lab_tof_8x8_5hz"] = dict(runs["lab_tof"], twin_extra=tuple(runs["lab_tof"]["twin_extra"]) + ("--tof-mode", "8x8@5"))
     runs["lab_tof_4x4_10hz"] = dict(runs["lab_tof"], twin_extra=tuple(runs["lab_tof"]["twin_extra"]) + ("--tof-mode", "4x4@10"))
-    # The mount benchmarks (rover-bot#226, docs/2026-12-14-new-head-benchmarks.md): the lab, the twin's own odometry profile, no sonar, the camera alone or the
-    # sensor; `--mount old|new` (below) puts the real rover's old mast or the new pan head on the twin and in roverslam's settings.
-    runs["bench_cam"] = dict(world="lab_2026_12_07", start=LAB_START, sensors="gyro", twin_extra=("--range-model", "none"))
-    runs["bench_tof"] = dict(runs["bench_cam"], tof=True)
+    # The mount benchmarks (rover-bot#226, docs/2026-12-14-new-head-benchmarks.md) are lab_norange (the camera alone) and lab_tof (the sensor) with
+    # `--mount old|new` (below), which puts the real rover's old mast or the new pan head on the twin and in roverslam's settings.
     # the targeted push: the same with a soft panel across the room 1.2 m from the start (the sonar never answers it)
     runs["lab_panel"] = dict(runs["lab_rehearsal"], world="lab_2026_12_07_panel", sim_limit_s=150.0)
     runs["mismatch"] = dict(world="doorway", start=STARTS["east"], mismatch=0.08)

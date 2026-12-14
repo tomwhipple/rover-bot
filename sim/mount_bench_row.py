@@ -20,15 +20,18 @@ def row(d):
     nofloor = log.count("explore: camera stop: no floor in the picture")
     bottom = log.count("explore: camera stop: something at or inside the blind strip")
     tof = len(re.findall(r"explore: .*time-of-flight.*(?:stop|halt)", log))
+    vision = log.count("explore: VISION_LOST: stop and sweep")  # the front end lost the floor's texture: the leg ends, the rover sweeps and plans again
     ex = res.get("explorer", {})
     fin = res.get("final", {})
-    return dict(run=str(d), sim_s=round(res.get("sim_total", 0)), cov=round(100 * fin.get("coverage", 0), 1), floor_cov=round(100 * fin.get("floor_cov", 0), 1),
+    conf = (d / "slam.conf").read_text() if (d / "slam.conf").exists() else ""
+    mount = "old" if re.search(r"slam_cam_height_mm = 165\b", conf) else "new"
+    return dict(run=str(d.parent.name), mount=mount, seed=res.get("seed"), sim_s=round(res.get("sim_total", 0)), cov=round(100 * fin.get("coverage", 0), 1), floor_cov=round(100 * fin.get("floor_cov", 0), 1),
                 false_free=round(100 * res.get("false_free", {}).get("share", 0), 1), path_m=round(res.get("true_path_m", 0), 1), legs=ex.get("legs"), done=ex.get("legs_done"),
-                floor_end=stops, no_floor=nofloor, bottom_row=bottom, tof_stops=tof, contacts=len(res.get("contacts", [])), end=ex.get("reason"))
+                floor_end=stops, no_floor=nofloor, bottom_row=bottom, tof_stops=tof, vision_lost=vision, probes=len(re.findall(r"explore: probe \d+:", log)), contacts=len(res.get("contacts", [])), end=ex.get("reason"))
 
 
 def main():
-    rows = [row(d) for d in sys.argv[1:]]
+    rows = [row(d) for d in sys.argv[1:] if (pathlib.Path(d) / "result.json").exists()]  # a run not finished is left out
     if not rows:
         return 1
     keys = list(rows[0])
