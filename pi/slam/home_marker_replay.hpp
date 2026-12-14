@@ -25,6 +25,7 @@
 #include "frame_source.hpp"
 #include "home_marker.hpp"
 #include "messages.hpp"
+#include "mount_geometry.hpp"
 #include "slam_config.hpp"
 #include "state_decode.hpp"
 
@@ -115,7 +116,8 @@ struct HomeRunSummary {
 };
 
 // The camera for the real rover: the repo's defaults (pi/rover_conf.hpp), the same mounted camera the front end and the floor follower use.
-inline CoreConfig home_core_config() { return core_config_from(rover_conf::defaults()); }
+// (the old mast's mount: the tests' and tools' recordings of the marker were made with it; a tool given a recording reads its own, recording_mount.hpp)
+inline CoreConfig home_core_config() { return core_config_from(defaults_old_mast()); }
 
 // Runs the detector over the recording in `dir`; calls fn for each frame (the HomeFrame is valid during the call only).
 inline HomeRunSummary home_marker_run(const std::string& dir, GreyDecoder* dec, const CoreConfig& core, const HomeRunOptions& opt,

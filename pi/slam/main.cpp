@@ -45,6 +45,8 @@
 #include "pose_publisher.hpp"
 #include "rec_publish.hpp"
 #include "rec_ring.hpp"
+#include "mount_geometry.hpp"
+#include "recording_mount.hpp"
 #include "run_recording.hpp"
 #include "single_owner.hpp"
 #include "slam_app.hpp"
@@ -867,6 +869,17 @@ int main(int argc, char** argv) {
   parts.map.publish = map_on;
   parts.map.config = map_config_from(parts.core);
   parts.map.config.tof.enabled = o.tof && map_on;
+  // What follows from where the camera and the sensor stand (mount_geometry.hpp, rover-bot#226): worked out once, here, from the settings.
+  const MountGeometry mount_geo = MountGeometry::from(parts.core.camera, std::stoi(conf.at("stream_width")) / 2, std::stoi(conf.at("stream_height")) / 2);
+  parts.map.config.tof.mount = tof_mount_from(conf, parts.core.camera);
+  const TofDerived tof_geo = TofDerived::from(parts.map.config.tof.mount);
+  follow_mount(mount_geo, &parts.map.config.floor);
+  std::fprintf(stderr,
+               "roverslam: mount: lens %.0f mm up, %.1f deg %s at pan 0, blind strip to %.2f m (the old mast's was 0.56), learning patch reached after %.2f m; "
+               "sensor %.0f mm ahead of the pan axis, %.0f mm left, %.0f mm up, its lowest row on the floor %.2f to %.2f m\n",
+               1000.0 * mount_geo.lens_height_m, std::fabs(mount_geo.pitch_down_deg), mount_geo.pitch_down_deg >= 0 ? "down" : "up", mount_geo.blind_far_m,
+               mount_geo.drive_along_m(), 1000.0 * parts.map.config.tof.mount.ahead_m, 1000.0 * parts.map.config.tof.mount.left_m,
+               1000.0 * parts.map.config.tof.mount.height_m, tof_geo.band.lo_m, tof_geo.band.hi_m);
   parts.map.camera_view_hz = map_on ? o.camera_view_hz : 0;  // (the layer must be on for it to have anything to say: slam_app.hpp)
 
   // The explore service (explore_service.hpp): there whenever there is the bus (it is a controller) and the map (it plans on it), and
@@ -914,6 +927,8 @@ int main(int argc, char** argv) {
       cs.rest_gap_m = o.rest_gap_mm / 1000.0;
       cs.body_front_m = o.body_front_mm / 1000.0;
       cs.lens_ahead_m = std::stod(conf.at("slam_cam_ahead_mm")) / 1000.0;
+      follow_mount(mount_geo, &cs);  // the strip's far edge, the see-again distance and the no-floor mark move with the picture
+      parts.explore.config.home_blind_m = mount_geo.home_blind_m();
       if (!rest_gap_valid(cs.rest_gap_m)) {
         std::fprintf(stderr, "roverslam: the rest gap %d mm is over the owner's limit of 100 mm: refused\n", o.rest_gap_mm);
         return 2;
@@ -931,6 +946,7 @@ int main(int argc, char** argv) {
         ts.rest_gap_m = cs.rest_gap_m;
         ts.body_front_m = cs.body_front_m;
         ts.lead_s = cs.runon_s;
+        follow_mount(tof_geo, std::stod(conf.at("slam_cam_ahead_mm")) / 1000.0, std::stod(conf.at("slam_mount_lens_ahead_mm")) / 1000.0, parts.map.config.tof.mount.ahead_m, &ts);
         // The probe's half of the trigger that is the sensor's (tof_probe.hpp): where its lowest row looks at the floor, from the mount.
         parts.explore.config.tof_band = tof_floor_band(parts.map.config.tof.mount, 8);
         if (parts.explore.config.seam_probe.enabled)
@@ -1222,6 +1238,7 @@ int main(int argc, char** argv) {
   {
     HomeServiceConfig& hc = parts.home.cfg;
     hc.camera = parts.core.camera;
+    follow_mount(mount_geo, &hc.marker);  // the detector's range limits: the strip's edge and the tape's thickness in rows
     hc.pan_sign = parts.core.pan_sign;
     hc.pan_lag_ns = parts.map.config.pan_lag_ns;
     hc.rate_hz = static_cast<double>(o.home_rate_dhz) / 10.0;
@@ -1453,6 +1470,9 @@ int main(int argc, char** argv) {
   base_meta.emplace_back("imu_accel_interval_us", std::to_string(o.accel_us));
   base_meta.emplace_back("imu_poll_ms", std::to_string(poll_ms));
   base_meta.emplace_back("robot_id", o.robot_id);
+  // Where the camera and the sensor stand (the effective settings: what the front end and the floor layer used): the replay tools read the
+  // recording with its own mount, and a recording without these lines is an old-mast recording (recording_mount.hpp, rover-bot#226).
+  for (const auto& kv : mount_meta_lines(core_conf)) base_meta.emplace_back(kv.first, kv.second);
   base_meta.emplace_back("bus", o.bus ? "on" : "off");
   base_meta.emplace_back("frame_queue", std::to_string(parts.cap.rec_frames));
   base_meta.emplace_back("frontend_status", frontend_on ? "on" : "off");

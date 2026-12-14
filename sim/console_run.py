@@ -40,7 +40,8 @@ ROBOT = explore_run.ROBOT
 
 # roverslam's settings for a go-home run on the twin: the home fix on (auto is off on the twin). The twin's own mast camera is 0.267 m up and
 # level, its picture holds the floor only from about 0.71 m ahead and its detector finds the triangle only from 1.3 m (docs/2026-12-10-go-home.md);
-# go-home runs use the real rover's mount (slam_drive.REAL_MOUNT_TWIN and REAL_MOUNT_SLAM) with the shipped staging distance.
+# go-home runs use the real rover's mount (slam_drive.REAL_MOUNT_TWIN and REAL_MOUNT_SLAM: the new pan head since rover-bot#226; slam_drive.mount_profile("old")
+# is the mast to 2026-12-12) with the shipped staging distance.
 HOME_TWIN_CONF = {"slam_home_marker": "fix"}
 
 

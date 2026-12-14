@@ -2,6 +2,10 @@
 // docs/2026-12-07-camera-range.md). Pure functions of the numbers below and of what the camera said (camera_range.hpp): no clock, no
 // allocation. The explorer drives with them and the tests (the twin's, the real clips') ask them the same questions.
 //
+// THE MOUNT. The numbers below that are places on the floor in the picture (stop_m, see_near_m, nofloor_mark_m) are the OLD MAST's (lens 165 mm up, 4.7 degrees
+// up: the blind strip to 0.565 m); roverslam moves them with the mount (mount_geometry.hpp follow_mount, rover-bot#226: the new head's strip ends at 0.30 m).
+// trust_m, err_m and blind_travel_m are tuned on the old mast's foot error and have not been retuned (docs/2026-12-14-new-head-geometry.md).
+//
 // WHY THESE NUMBERS. The lens sees nothing nearer than 0.55 m (the blind strip); the foot of what is ahead is right to +-0.1 m inside
 // 1 m and not beyond. So the stop is at 0.62 m (the strip's edge and a margin) PLUS the run-on: the rover goes on for about lead_s after
 // the frame that should stop it (the layer's 10 frames a second, two frames in a row, the Intent period, the coast). The slow-down is

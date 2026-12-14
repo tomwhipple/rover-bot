@@ -463,11 +463,33 @@ MODEL_CAM_HEIGHT_M = 0.280  # the model's mast camera above the floor, level: th
                             # (TWIN_CAMERA says 267 mm: the front end reads the twin's floor 4.5 % long at 0.28, docs/2026-12-06-slam-odometry-twin.md)
 
 
-def set_mast_camera(model, height_m, tilt_up_deg):
-    """The mast camera at `height_m` (None: the model's) and pitched `tilt_up_deg` up from level (None: level), at pan 0. The camera
+# The two mounts of the real rover the twin can wear (rover-bot#226, docs/2026-12-14-new-head-geometry.md): the old mast (lens 165 mm up, 4.7 degrees up,
+# 50 mm ahead of the pan axis: the model's own place; no sensor) and the new pan head (114 mm up, level, 27 mm ahead of the axis; the simulated VL53L8CX
+# 23 mm ahead of the axis, 21 mm to its left, at the lens's height). `--mount old|new` fills in what the individual flags leave unset.
+MOUNTS: dict[str, dict[str, Any]] = {
+    "old": dict(cam_height_m=0.165, cam_tilt_up_deg=4.7, cam_ahead_m=None, tof_ahead_m=None, tof_left_m=None, tof_height_m=0.165),
+    "new": dict(cam_height_m=0.114, cam_tilt_up_deg=0.0, cam_ahead_m=0.027, tof_ahead_m=0.023, tof_left_m=0.021, tof_height_m=0.114),
+}
+
+
+def set_range_site(model, ahead_m, left_m):
+    """The range sensor's site (the sonar's, and the time-of-flight sensor's origin) on the pan body: `ahead_m` ahead of the pan axis and `left_m` to
+    its left (None: the model's own 0.055 m ahead, on the axis)."""
+    sid = model.site("range").id
+    if ahead_m is not None:
+        model.site_pos[sid][0] = ahead_m
+    if left_m is not None:
+        model.site_pos[sid][1] = left_m
+
+
+def set_mast_camera(model, height_m, tilt_up_deg, ahead_m=None):
+    """The mast camera at `height_m` (None: the model's) and pitched `tilt_up_deg` up from level (None: level), at pan 0, `ahead_m` ahead of the pan axis
+    (None: the model's 0.05). The camera
     rides on the pan body, whose axis is vertical, so its height is a shift of its local z and the tilt a turn about its own x axis.
     The model's camera looks along the body's +x with image up = +z (xyaxes 0 -1 0 0 0 1)."""
     cid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, "mast")
+    if ahead_m is not None:
+        model.cam_pos[cid][0] = ahead_m
     if height_m is not None:
         model.cam_pos[cid][2] += height_m - MODEL_CAM_HEIGHT_M
     if tilt_up_deg is not None:
@@ -602,6 +624,13 @@ def main():
     ap.add_argument("--tof-mode", choices=("8x8@15", "8x8@5", "4x4@10"), default="8x8@15",
                     help="the time-of-flight sensor's resolution and rate: 8x8@15 (the datasheet's), 8x8@5 and 4x4@10 (what the shared IMU bus will probably give)")
     ap.add_argument("--tof-pitch", type=float, default=0.0, metavar="DEG", help="the time-of-flight sensor's mount pitch (up positive): a mount error to study")
+    ap.add_argument("--mount", choices=sorted(MOUNTS), default=None,
+                    help="the real rover's mount: old (the mast to 2026-12-12: lens 0.165 m up, 4.7 degrees up) or new (the pan head: 0.114 m up, level, lens 27 mm "
+                         "and the time-of-flight sensor 23 mm ahead of the pan axis, 21 mm left of it); fills in the flags below that are not given")
+    ap.add_argument("--cam-ahead-m", type=float, default=None, metavar="M", help="the mast camera's lens ahead of the pan axis (the model's: 0.05)")
+    ap.add_argument("--tof-ahead-m", type=float, default=None, metavar="M", help="the range sensor's face ahead of the pan axis (the model's: 0.055)")
+    ap.add_argument("--tof-left-m", type=float, default=None, metavar="M", help="the range sensor to the left of the pan axis (default 0)")
+    ap.add_argument("--tof-height-m", type=float, default=None, metavar="M", help="the time-of-flight sensor's height above the floor (default 0.165, the old mast's lens)")
     ap.add_argument("--max-catchup", type=float, default=MAX_CATCHUP_S, metavar="S",
                     help="the most the twin's simulated time may fall behind the wall clock (a starved CPU) before "
                          "it drops the rest, so that sim time then lags wall time; it steps the missed time at once "
@@ -666,8 +695,15 @@ def main():
     rc = core.rc_host_new_calibrated(1)  # the twin's rail is exact: its hello says rail_cal=1
 
     model = mujoco.MjModel.from_xml_path(args.model)
-    if args.cam_height_m is not None or args.cam_tilt_up_deg is not None:
-        set_mast_camera(model, args.cam_height_m, args.cam_tilt_up_deg)
+    if args.mount:  # the named mount fills in what the flags leave unset
+        for k, v in MOUNTS[args.mount].items():
+            if getattr(args, k) is None:
+                setattr(args, k, v)
+    if args.cam_height_m is not None or args.cam_tilt_up_deg is not None or args.cam_ahead_m is not None:
+        set_mast_camera(model, args.cam_height_m, args.cam_tilt_up_deg, args.cam_ahead_m)
+    if args.tof_ahead_m is not None or args.tof_left_m is not None:
+        set_range_site(model, args.tof_ahead_m, args.tof_left_m)
+    tof_height_m = args.tof_height_m if args.tof_height_m is not None else 0.165  # (as it always was; --mount sets it to the lens's)
     if args.pan_kp is not None:
         act = model.actuator("act_pan").id
         model.actuator_gainprm[act, 0] = args.pan_kp
@@ -783,7 +819,7 @@ def main():
                          dropout_rate=args.gyro_dropouts, gaps=args.gyro_gaps, vibration=args.gyro_vibration) if args.sim_sensors else None
 
     tof = tof_model.TofSampler(model, data, site_id, rover_bid, args.sim_tof,
-                               tof_model.TofParams(ambient_klux=args.tof_ambient_klux, noise_scale=args.tof_noise, pitch_deg=args.tof_pitch,
+                               tof_model.TofParams(ambient_klux=args.tof_ambient_klux, noise_scale=args.tof_noise, pitch_deg=args.tof_pitch, height_m=tof_height_m,
                                                     side=int(args.tof_mode[0]), rate_hz=float(args.tof_mode.split("@")[1])),
                                args.seed) if args.sim_tof else None
 

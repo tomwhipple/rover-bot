@@ -108,6 +108,12 @@ build/test/test_geometry: pi/slam/test_geometry.cpp $(SLAM_HEADERS)
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
+# What follows from the mount (the strip's edge, the stops, the detector's range, the sensor's floor row) with the old mast and the new head, and a
+# recording's own mount in meta.txt (rover-bot#226, docs/2026-12-14-new-head-geometry.md). It reads pi/mounts/mast-2026-12-06.conf.
+build/test/test_mount_geometry: pi/slam/test_mount_geometry.cpp pi/mounts/mast-2026-12-06.conf $(SLAM_HEADERS)
+	@mkdir -p $(@D)
+	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
 build/test/test_inputs: pi/slam/test_inputs.cpp $(SLAM_HEADERS)
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
@@ -260,7 +266,7 @@ build/test/test_explorer_sonar: pi/slam/test_explorer_sonar.cpp pi/slam/test_son
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-SLAM_TESTS := build/test/test_map_join build/test/test_rec_publish build/test/test_keeper_anchor build/test/test_rec_ring build/test/test_power_cut build/test/test_floor_model_store build/test/test_retrace build/test/test_map_anchor build/test/test_map_trail build/test/test_landmark_eval build/test/test_corrector_anchor build/test/test_live_shadow build/test/test_camera_view build/test/test_explorer_home build/test/test_tof build/test/test_explorer_tof build/test/test_range_sensor build/test/test_explorer_camera build/test/test_map_command_wire build/test/test_explore_service build/test/test_attitude build/test/test_corrector build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_explorer_lopsided build/test/test_explorer_sonar build/test/test_rehearsal_real build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_trail build/test/test_trail_wire build/test/test_frame_source build/test/test_recorder build/test/test_run_recording build/test/test_geometry build/test/test_inputs build/test/test_odometry build/test/test_imu_witness build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_view_gain build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_view_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_pan_mount_accept build/test/test_pan_mount_fit_accept build/test/test_breakaway build/test/test_breakaway_accept build/test/test_off_limits_accept build/test/test_places_accept build/test/test_tilt_watch
+SLAM_TESTS := build/test/test_map_join build/test/test_rec_publish build/test/test_keeper_anchor build/test/test_rec_ring build/test/test_power_cut build/test/test_floor_model_store build/test/test_retrace build/test/test_map_anchor build/test/test_map_trail build/test/test_landmark_eval build/test/test_corrector_anchor build/test/test_live_shadow build/test/test_camera_view build/test/test_explorer_home build/test/test_tof build/test/test_explorer_tof build/test/test_range_sensor build/test/test_explorer_camera build/test/test_map_command_wire build/test/test_explore_service build/test/test_attitude build/test/test_corrector build/test/test_match_geometry build/test/test_station_match build/test/test_match_real build/test/test_pose_graph build/test/test_mount_calibration build/test/test_explorer build/test/test_explorer_lopsided build/test/test_explorer_sonar build/test/test_rehearsal_real build/test/test_planner_accept build/test/test_explore_wire build/test/test_spsc_ring build/test/test_trail build/test/test_trail_wire build/test/test_frame_source build/test/test_recorder build/test/test_run_recording build/test/test_geometry build/test/test_mount_geometry build/test/test_inputs build/test/test_odometry build/test/test_imu_witness build/test/test_pose_encode build/test/test_single_owner build/test/test_mapper build/test/test_frontier build/test/test_frontier_accept build/test/test_view_gain build/test/test_surface_layer build/test/test_surface_layer_accept build/test/test_map_store build/test/test_map_store_accept build/test/test_map_publish build/test/test_station build/test/test_keyframe build/test/test_view_keyframe build/test/test_map_dir build/test/test_station_publish build/test/test_keyframe_http build/test/test_pan_mount_accept build/test/test_pan_mount_fit_accept build/test/test_breakaway build/test/test_breakaway_accept build/test/test_off_limits_accept build/test/test_places_accept build/test/test_tilt_watch
 # The tilt watch (pi/slam/tilt_watch.hpp, rover-bot#123, docs/2026-12-11-tilt-stop.md): synthetic IMU streams, no OpenCV. `--bench` prints its cost per sample.
 build/test/test_tilt_watch: pi/slam/test_tilt_watch.cpp pi/slam/tilt_watch.hpp
 	@mkdir -p $(@D)
@@ -404,12 +410,13 @@ twin-floor-tune: $(ROVERSLAM_BIN) $(ROVERD_BIN) rover-core-lib $(_roverd_py)/rob
 # twin-leg: a straight 2 m drive on the twin at the real camera mount, the floor fit's statistics against the taped legs' and the twin's truth
 # (tools/twin_leg_stats.sh): make twin-leg LEG_LABEL=a LEG_ARGS="--floor-look blobs --carpet-grain 6 --carpet-blob 1.5". Real time, one twin, a minute.
 LEG_LABEL ?= leg
+LEG_MOUNT ?= new
 LEG_ARGS ?=
 LEG_SETS ?=
 .PHONY: twin-leg
 twin-leg: $(ROVERSLAM_BIN) $(ROVERD_BIN) rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(ROVERSLAM_BUILD)/.replay.stamp ## a straight drive on the twin at the real camera mount: the floor fit against the taped legs and the truth (LEG_LABEL, LEG_ARGS)
 	MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 \
-	  PY='$(PY)' REPLAY_SETS='$(LEG_SETS)' nice -n 10 sh tools/twin_leg_stats.sh '$(LEG_LABEL)' $(LEG_ARGS)
+	  PY='$(PY)' REPLAY_SETS='$(LEG_SETS)' LEG_MOUNT='$(LEG_MOUNT)' nice -n 10 sh tools/twin_leg_stats.sh '$(LEG_LABEL)' $(LEG_ARGS)
 
 # drive-scale-sweep: the taped legs of 2026-12-07 replayed with settings changed (tools/drive_scale_sweep.sh): make drive-scale-sweep SWEEP_ARGS="/tmp/out tag slam_mount_pitch_decideg=-17"
 SWEEP_ARGS ?=
@@ -425,7 +432,7 @@ floor-gate-sweep: $(ROVERSLAM_BUILD)/.replay.stamp ## the floor fit's gate repla
 	@sh tools/floor_gate_sweep.sh $(GATE_ARGS)
 
 .PHONY: twin-geom
-twin-geom: ## where the twin's mast camera is once the model has settled (height, optical axis elevation, body pitch): make twin-geom GEOM_ARGS="--cam-height-m 0.165 --cam-tilt-up-deg 4.7"
+twin-geom: ## where the twin's mast camera is once the model has settled (height, optical axis elevation, body pitch, lens and sensor place): make twin-geom GEOM_ARGS="--mount new" (or old, or --cam-height-m 0.165 --cam-tilt-up-deg 4.7)
 	MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 $(PY) sim/twin_geom_probe.py $(GEOM_ARGS)
 
 # slam-match: the station matcher over a recording (pi/slam/slam_match.cpp); with the twin's truth it says which pairs were right (sim/match_truth_summary.py reads

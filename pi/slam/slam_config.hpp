@@ -8,6 +8,8 @@
 
 #include "../rover_conf.hpp"
 #include "frame_result.hpp"
+#include "recording_mount.hpp"
+#include "tof_geometry.hpp"
 
 namespace rover {
 namespace slam {
@@ -44,8 +46,9 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
   c.camera.roll_deg = std::stod(conf.at("slam_cam_roll_decideg")) / 10.0;
   c.camera.calibrated = conf.at("slam_cam_calibrated") == "1";
   // The factor is the real rover's (fitted to its taped drives); the twin's camera is true by construction and keeps 1.
-  // The twin's own camera (0.28 m up, level) keeps 1; a twin with the real rover's low, tilted mount (rover_twin.py --cam-height-m 0.165 --cam-tilt-up-deg 4.7,
-  // sim/slam_drive.py REAL_MOUNT_SLAM) reads its floor short and says by how much in slam_twin_floor_scale_permille (docs/2026-12-10-go-home.md).
+  // The twin's own camera (0.28 m up, level) keeps 1; a twin with the real rover's low mount (rover_twin.py --cam-height-m 0.114, the new head; --mount old:
+  // 0.165 m and 4.7 degrees up, sim/slam_drive.py REAL_MOUNT_SLAM) reads its floor short and says by how much in slam_twin_floor_scale_permille
+  // (docs/2026-12-10-go-home.md, docs/2026-12-14-new-head-geometry.md).
   if (conf.at("slam_odom_profile") != "twin") c.camera.floor_scale = std::stod(conf.at("slam_floor_scale_permille")) / 1000.0;
   else c.camera.floor_scale = std::stod(conf.at("slam_twin_floor_scale_permille")) / 1000.0;
   c.odom.stuck_floor_speed *= c.camera.floor_scale;  // tuned in the level model's metres, with scale 1
@@ -102,6 +105,17 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
   }
   c.odom.head_ahead_m = std::stod(conf.at("slam_cam_ahead_mm")) / 1000.0 - c.odom.cam_ahead_of_head_m;
   return c;
+}
+
+// The time-of-flight sensor's place on the head, from slam_tof_ahead_mm and slam_tof_left_mm, at slam_tof_height_mm or (0) the lens's height: the
+// camera's pivot height with the pan mount, else its own (docs/pan-head.md; no pitch, roll or yaw: the design). Read once, at configuration.
+inline TofMount tof_mount_from(const rover_conf::Conf& conf, const CameraConfig& cam) {
+  TofMount m;
+  m.ahead_m = std::stod(conf.at("slam_tof_ahead_mm")) / 1000.0;
+  m.left_m = std::stod(conf.at("slam_tof_left_mm")) / 1000.0;
+  const double h = std::stod(conf.at("slam_tof_height_mm"));
+  m.height_m = h > 0 ? h / 1000.0 : (cam.mounted ? cam.mount.pivot_height_m : cam.height_m);
+  return m;
 }
 
 // What the floor scale says (nothing when it is 1): the factor, where it comes from and how uncertain it is.

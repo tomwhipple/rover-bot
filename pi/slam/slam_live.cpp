@@ -93,6 +93,7 @@ int main(int argc, char** argv) {
   }
   if (!conf_path.empty()) setenv("ROVER_CONF", conf_path.c_str(), 1);
   rover_conf::Conf conf = conf_path.empty() ? rover_conf::defaults() : rover_conf::read("slam-live");
+  if (!dirs.empty()) std::fprintf(stderr, "slam-live: mount: %s\n", rover::slam::apply_recording_mount(&conf, dirs[0]).c_str());  // the first run's own (an old one: the old mast's)
   const CoreConfig core = core_config_from(conf);
   const int pan_tau_ms = std::stoi(conf.at("slam_pan_tau_ms"));
 

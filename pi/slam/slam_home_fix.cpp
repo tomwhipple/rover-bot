@@ -176,7 +176,11 @@ int main(int argc, char** argv) {
   }
   if (!conf_path.empty()) setenv("ROVER_CONF", conf_path.c_str(), 1);
   rover_conf::Conf conf = conf_path.empty() ? rover_conf::defaults() : rover_conf::read("slam-home-fix");
+  std::fprintf(stderr, "slam-home-fix: mount: %s\n", rover::slam::apply_recording_mount(&conf, dirs[0]).c_str());  // the first recording's own (an old one: the old mast's)
   const CoreConfig core = core_config_from(conf);
+  HomeMarkerParams marker_params;  // the detector's range limits for this recording's mount
+  rover::slam::follow_mount(rover::slam::MountGeometry::from(core.camera, std::stoi(conf.at("stream_width")) / 2, std::stoi(conf.at("stream_height")) / 2),
+                            &marker_params);
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
   TjDecoder tj;
 #endif
@@ -199,7 +203,7 @@ int main(int argc, char** argv) {
   std::vector<std::vector<HomeObs>> runs(dirs.size());
   std::vector<std::int64_t> t0(dirs.size(), 0);
   for (std::size_t k = 0; k < dirs.size(); ++k) {
-    const HomeCollectSummary s = home_collect(dirs[k], dec, core, rate, HomeMarkerParams(), &runs[k]);
+    const HomeCollectSummary s = home_collect(dirs[k], dec, core, rate, marker_params, &runs[k]);
     if (!s.ok) {
       std::fprintf(stderr, "slam-home-fix: %s: %s\n", dirs[k].c_str(), s.error.c_str());
       return 1;

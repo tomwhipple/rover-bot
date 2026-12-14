@@ -57,9 +57,10 @@ BOXES = {"doorway_home": (-3.0, -2.0, 3.55, 2.0)}
 # procedural carpet and tiles are read 1.27 times too long at 1000 (drive scale 1.27 over 8.8 m, 2026-12-12), and 730 gives the lab's 0.93.
 # The twin's own floor scale: the plain carpet's fit reads 0.73 of the truth in the doorway world; the resolvable carpet's fit reads 1.3 times the truth with the
 # floor scale at 1000 (drive scale 1.32 in both worlds, docs/2026-12-12-drive-scale.md section 4), so 760 makes the drives right on average (--set overrides).
-WORLD_CONF: dict[Any, dict[str, str]] = {"doorway_home": {"slam_floor_scale_permille": "730"},
-                                         ("lab_home", "resolvable"): {"slam_floor_scale_permille": "760"},
-                                         ("doorway_home", "resolvable"): {"slam_floor_scale_permille": "760"}}
+# (760 is the OLD mast's: the resolvable carpet's scale depends on the mount, so it is kept by mount: RESOLVABLE_FLOOR_SCALE. The new head's is measured
+# in docs/2026-12-14-new-head-geometry.md.)
+RESOLVABLE_FLOOR_SCALE = {"old": "760", "new": "910"}  # new: 1000 / 1.10 (make twin-leg on the resolvable carpet reads 1.10 at 1000: 2 runs, docs/2026-12-14-new-head-geometry.md)
+WORLD_CONF: dict[Any, dict[str, str]] = {"doorway_home": {"slam_floor_scale_permille": "730"}}
 TILE_BYTES = 4116
 
 
@@ -557,15 +558,28 @@ def summary(results):
 # The resolvable carpet (docs/2026-12-12-drive-scale.md section 3): the floor of every world made of blobs the camera can track, seen from the REAL rover's
 # camera mount (0.165 m up, 4.7 degrees up: the level model at a tilt of -4.7 is exactly that camera in the twin), so the floor fit's numbers
 # are the real rover's kind. The plain look it replaces has texture finer than a pixel.
-RESOLVABLE_TWIN = ("--floor-preset", "resolvable-carpet-2026-12-12", "--cam-height-m", "0.165", "--cam-tilt-up-deg", "4.7", "--camera-shake")
+RESOLVABLE_FLOOR = ("--floor-preset", "resolvable-carpet-2026-12-12", "--camera-shake")
+RESOLVABLE_TWIN = RESOLVABLE_FLOOR + ("--cam-height-m", "0.165", "--cam-tilt-up-deg", "4.7")   # the old mast (kept by name; see resolvable())
 # The front end's mounted model (the real rover's: its lower corner threshold for the floor, the gyro's pitch and roll in the camera's frame) with the twin's
 # own mount in it: a vertical pan axis (no tilt), the camera 4.7 degrees up, no roll, the head's gain 1, the lens 50 mm ahead of the axis, the axis 165 mm up.
 RESOLVABLE_CONF = {"slam_cam_mount": "pan", "slam_mount_axis_pitch_decideg": "0", "slam_mount_axis_roll_decideg": "0", "slam_mount_pitch_decideg": "-47",
                    "slam_mount_roll_decideg": "0", "slam_mount_gain_permille": "1000", "slam_mount_lens_ahead_mm": "50", "slam_mount_height_mm": "165",
-                   "slam_cam_height_mm": "165", "slam_cam_tilt_decideg": "-47"}
+                   "slam_cam_height_mm": "165", "slam_cam_tilt_decideg": "-47", "slam_cam_ahead_mm": "130"}
+# The same for the new pan head (rover-bot#226): 114 mm up, level, the lens 27 mm ahead of the axis (the camera 107 mm ahead of the axle).
+RESOLVABLE_CONF_NEW = {"slam_cam_mount": "pan", "slam_mount_axis_pitch_decideg": "0", "slam_mount_axis_roll_decideg": "0", "slam_mount_pitch_decideg": "0",
+                       "slam_mount_roll_decideg": "0", "slam_mount_gain_permille": "1000", "slam_mount_lens_ahead_mm": "27", "slam_mount_height_mm": "114",
+                       "slam_cam_height_mm": "114", "slam_cam_tilt_decideg": "0", "slam_cam_ahead_mm": "107"}
 
 
-def run_args(world_key, seed, out, sim_limit, profile, sets, twin_args, range_sensor="sonar", sensors="gyro", drop_args=(), carpet="plain"):
+def resolvable(mount):
+    """(twin arguments, roverslam settings) of the resolvable carpet seen from the named mount ("old" or "new")."""
+    import slam_drive
+    if mount == "old":
+        return RESOLVABLE_FLOOR + slam_drive.OLD_MOUNT_TWIN, dict(RESOLVABLE_CONF, slam_floor_scale_permille=RESOLVABLE_FLOOR_SCALE["old"])
+    return RESOLVABLE_FLOOR + slam_drive.NEW_MOUNT_TWIN, dict(RESOLVABLE_CONF_NEW, slam_floor_scale_permille=RESOLVABLE_FLOOR_SCALE["new"])
+
+
+def run_args(world_key, seed, out, sim_limit, profile, sets, twin_args, range_sensor="sonar", sensors="gyro", drop_args=(), carpet="plain", mount="new"):
     """The arguments of explore_run.run_explore for one benchmark run."""
     import explore_run as er
     import slam_drive
@@ -582,13 +596,15 @@ def run_args(world_key, seed, out, sim_limit, profile, sets, twin_args, range_se
         conf = dict(slam_home_marker="fix") if sonar else dict(slam_range_sensor="none", slam_home_marker="fix")
         twin_extra = rehearsal
     else:                      # the twin's odometry profile at the real rover's camera mount (docs/2026-12-11-twin-drive-scale.md)
-        conf = dict(slam_drive.REAL_MOUNT_SLAM, slam_home_marker="fix")
+        mount_twin, mount_slam = slam_drive.mount_profile(mount)
+        conf = dict(mount_slam, slam_home_marker="fix")
         if sonar:
             conf["slam_range_sensor"] = "sonar"
-        twin_extra = list(slam_drive.REAL_MOUNT_TWIN) + rehearsal
+        twin_extra = list(mount_twin) + rehearsal
     if carpet == "resolvable":
-        twin_extra = list(twin_extra) + list(RESOLVABLE_TWIN)
-        conf.update(RESOLVABLE_CONF)
+        res_twin, res_conf = resolvable(mount)
+        twin_extra = list(twin_extra) + list(res_twin)
+        conf.update(res_conf)
     twin_extra = [a for a in twin_extra if a not in drop_args] + list(twin_args)
     conf.update(WORLD_CONF.get((world_key, carpet), WORLD_CONF.get(world_key, {}) if carpet == "plain" else {}))
     conf.update(dict(s.split("=", 1) for s in sets))
@@ -605,7 +621,7 @@ def cmd_run(a):
     results = []
     for seed in a.seeds:
         name = "seed%d" % seed
-        kw, start = run_args(a.world, seed, outdir, a.sim_limit, a.profile, a.set, a.twin_arg, a.range, a.sensors, a.drop_twin_arg, a.carpet)
+        kw, start = run_args(a.world, seed, outdir, a.sim_limit, a.profile, a.set, a.twin_arg, a.range, a.sensors, a.drop_twin_arg, a.carpet, a.mount)
         (outdir / name).mkdir(parents=True, exist_ok=True)
         kw["maps_dir"].mkdir(parents=True, exist_ok=True)
         # explore_run makes OUTDIR/NAME itself (and refuses an existing one): run in a sub directory
@@ -643,6 +659,8 @@ def main():
     r.add_argument("--sensors", choices=("gyro", "truth"), default="gyro", help="truth: the twin's true pose in place of the filter's (what the map's own drawing costs, with no pose error)")
     r.add_argument("--carpet", choices=("plain", "resolvable"), default="plain", help="plain: the rehearsal's floor looks (default, the baseline of 2026-12-12); resolvable: a floor of blobs "
                    "the camera can track, seen from the real rover's mount (rover_twin.py --floor-preset resolvable-carpet-2026-12-12)")
+    r.add_argument("--mount", choices=("new", "old"), default="new", help="the real rover's mount the twin wears (profile twin, and the resolvable carpet): new (the pan head, "
+                   "rover-bot#226: 0.114 m up, level) or old (the mast to 2026-12-12: 0.165 m up, 4.7 degrees up)")
     r.add_argument("--drop-twin-arg", action="append", default=[], metavar="ARG", help="one of the profile's own twin arguments to leave out (e.g. --gyro-vibration)")
     r.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="a rover.conf setting for the run")
     r.add_argument("--twin-arg", action="append", default=[], metavar="ARG", help="one more argument for rover_twin.py")

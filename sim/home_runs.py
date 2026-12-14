@@ -47,9 +47,10 @@ def one_seed(seed, out, args):
     lib = os.environ.get("ROVER_CORE_LIB", str(REPO / "build/librover_core.so"))
     conf = dict(console_run.HOME_TWIN_CONF, slam_explore_return_home="1" if args.return_home else "0")
     twin_extra = ["--seed", str(seed)]
-    if args.camera == "real":  # the real rover's mount: 0.165 m up, 4.7 degrees up (slam_drive.REAL_MOUNT_*)
-        twin_extra += list(slam_drive.REAL_MOUNT_TWIN)
-        conf.update(slam_drive.REAL_MOUNT_SLAM)
+    if args.camera == "real":  # the real rover's mount: --mount new (the pan head: 0.114 m up, level) or old (0.165 m up, 4.7 degrees up): slam_drive.mount_profile
+        mount_twin, mount_slam = slam_drive.mount_profile(args.mount)
+        twin_extra += list(mount_twin)
+        conf.update(mount_slam)
     if args.sonar:  # as sim/tests/test_go_home_twin.py runs it (the real rover has none)
         conf["slam_range_sensor"] = "sonar"
     if args.floor_preset:
@@ -127,7 +128,9 @@ def main():
     ap.add_argument("--world", default="lab_2026_12_07_home", help="the twin's world (lab_2026_12_07: the same lab without the triangle)")
     ap.add_argument("--explore-min", type=float, default=4.0, help="minutes of exploring (the twin's seconds) before going home")
     ap.add_argument("--camera", choices=("real", "model"), default="real",
-                    help="the twin's camera: the real rover's mount (0.165 m up, 4.7 degrees up) or the model's own (0.267 m, level)")
+                    help="the twin's camera: the real rover's mount (see --mount) or the model's own (0.267 m, level)")
+    ap.add_argument("--mount", choices=("new", "old"), default="new",
+                    help="the real rover's mount for --camera real: new (the pan head, rover-bot#226: 0.114 m up, level) or old (the mast to 2026-12-12: 0.165 m up, 4.7 degrees up)")
     ap.add_argument("--floor-preset", default="", help="rover_twin.py --floor-preset (plain-carpet-2026-12-07: a floor the camera can track, about as badly as the lab's)")
     ap.add_argument("--twin-floor-scale", type=int, default=0, help="slam_twin_floor_scale_permille (the twin's floor fit factor; 0: the default, 1000)")
     ap.add_argument("--stage-mm", type=int, default=0, help="slam_home_stage_mm (0: the shipped default)")

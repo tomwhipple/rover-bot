@@ -67,7 +67,8 @@ struct Lcg {
 // The pinhole the checks are written against: the level model of the half-size picture (324 x 243, focal 316, lens 0.165 m high).
 constexpr double kF = 316.0, kCx = 162.0, kCy = 121.5, kH = 0.165;
 FloorGeometry make_geometry() {
-  CameraConfig cc;  // the defaults: 632 px at 648, 0.165 m, level
+  CameraConfig cc;  // 632 px at 648, 0.165 m (the old mast's height: the checks are written for it), level
+  cc.height_m = 0.165;
   FloorGeometry g;
   g.set(CameraModel(cc, 324, 243), 324, 243, FloorParams());
   return g;

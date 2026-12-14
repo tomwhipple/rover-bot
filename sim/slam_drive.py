@@ -136,15 +136,37 @@ FAST_HEAD = {"slam_pan_lag_ms": "0", "slam_pan_tau_ms": "0"}
 # the model's own 0.280 m level camera (declared as 267 mm below) sees none nearer than 0.73 m. The twin's head has no tilted pan axis, so a level mount with a tilt that is
 # negative (down) is exactly this camera; the real rover's shipped slam_cam_mount = pan describes the same camera (up 4.7, rolled 2.1) with the pan's
 # tilted axis, which the twin does not have.
-REAL_MOUNT_TWIN = ("--cam-height-m", "0.165", "--cam-tilt-up-deg", "4.7")
+OLD_MOUNT_TWIN = ("--cam-height-m", "0.165", "--cam-tilt-up-deg", "4.7")
 # slam_twin_floor_scale_permille: the front end reads this twin's floor (and the filter its legs) 1.4 to 1.6 times too SHORT at the real mount (truth path over
 # the pose's, measured over the legs of 16 go-home runs); 1650 puts the legs of a go-home run within about 10 % of the truth. A calibration of the twin's camera like
 # TWIN_CAMERA's 267 mm, not the real rover's factor (slam_floor_scale_permille, 1150).
 # slam_range_sensor none: the real rover has no sonar (burned 2026-12-07); the twin's default simulated sonar would stop it 0.35 m short of a wall, which
 # the camera-only rover does not do.
-REAL_MOUNT_SLAM = {"slam_cam_height_mm": "165", "slam_cam_tilt_decideg": "-47", "slam_twin_floor_scale_permille": "1650", "slam_range_sensor": "none"}
+# Where the twin's camera and range sensor stand along the body and in height with rover_twin.py's own model (the pan axis 80 mm ahead of the axle, the lens 50 mm
+# and the range site 55 mm ahead of it, the sensor 165 mm up): since rover-bot#226 the shipped slam_cam_ahead_mm and slam_tof_* are the NEW pan head's, so a profile
+# of the old model's geometry says its own.
+OLD_PLACE = {"slam_cam_ahead_mm": "130", "slam_tof_ahead_mm": "55", "slam_tof_left_mm": "0", "slam_tof_height_mm": "165"}
+OLD_MOUNT_SLAM = dict(OLD_PLACE, slam_cam_height_mm="165", slam_cam_tilt_decideg="-47", slam_twin_floor_scale_permille="1650", slam_range_sensor="none")
 
-TWIN_CAMERA = {"slam_cam_height_mm": "267", "slam_cam_mount": "level", "slam_cam_calibrated": "1", "slam_pan_lag_ms": "10", "slam_pan_tau_ms": "190", "slam_odom_profile": "twin"}
+# THE NEW PAN HEAD (rover-bot#226, docs/pan-head.md, docs/2026-12-14-new-head-geometry.md): the lens 114 mm up, LEVEL, 27 mm ahead of the pan axis and on it sideways
+# (rover_twin.py --mount new); the simulated VL53L8CX at the lens's height, 21 mm to its left, 23 mm ahead of the axis. The camera is 80 + 27 = 107 mm ahead of the
+# axle (the shipped slam_cam_ahead_mm). The floor scale is the twin's calibration at this mount (docs/2026-12-14-new-head-geometry.md, "The twin's floor scale").
+NEW_MOUNT_TWIN = ("--mount", "new")
+NEW_FLOOR_SCALE_PERMILLE = "1650"  # measured 2026-12-14 (rover-bot#226): truth path / pose path 1.01 on the wall world, seed 3 at this value (docs/2026-12-14-new-head-geometry.md)
+NEW_MOUNT_SLAM = {"slam_cam_ahead_mm": "107", "slam_tof_ahead_mm": "23", "slam_tof_left_mm": "21", "slam_tof_height_mm": "114", "slam_cam_height_mm": "114",
+                  "slam_cam_tilt_decideg": "0", "slam_twin_floor_scale_permille": NEW_FLOOR_SCALE_PERMILLE, "slam_range_sensor": "none"}
+# The real rover's profile on the twin is the new head; the old mast stays as a named profile for runs that compare the two (--mount old).
+REAL_MOUNT_TWIN = NEW_MOUNT_TWIN
+REAL_MOUNT_SLAM = NEW_MOUNT_SLAM
+MOUNT_PROFILES = {"old": (OLD_MOUNT_TWIN, OLD_MOUNT_SLAM), "new": (NEW_MOUNT_TWIN, NEW_MOUNT_SLAM)}
+
+
+def mount_profile(name):
+    """(twin arguments, roverslam settings) of the named real-rover mount on the twin: "old" (the mast to 2026-12-12) or "new" (the pan head)."""
+    return MOUNT_PROFILES[name]
+
+
+TWIN_CAMERA = dict(OLD_PLACE, slam_cam_height_mm="267", slam_cam_mount="level", slam_cam_calibrated="1", slam_pan_lag_ms="10", slam_pan_tau_ms="190", slam_odom_profile="twin")
 
 
 def read_pose(path):
