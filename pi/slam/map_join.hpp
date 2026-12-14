@@ -12,15 +12,19 @@
 //      matches    the corrector's matcher (Corrector::MatchFn: station_match.hpp match_pair by default) on B's stations against the A stations
 //                 that look alike (screen_score, the best max_candidates); every accepted match says what T's heading is (its delta), and a
 //                 heading-only (or rotation-only) match that the two cameras stood at one place (within place_sd_m); a match with parallax
-//                 says the direction from one camera to the other (a line) only with use_directions (not trusted on real pictures). A consensus (every single place match and every pair of matches is a
-//                 hypothesis, the one most matches agree with wins, refitted on them) gives T and its covariance from the agreeing matches;
-//                 the others CONTRADICT it.
-//    Refused, with the numbers: a source that contradicts another (their T's further apart than agree_chi2 allows), any accepted match that
-//    contradicts the transform chosen (more than max_contradicting), matches that agree but are too few (min_support, from min_support_stations
-//    stations of B) or leave the place unfixed, a transform whose sd is over max_sd_m / max_sd_rad, and no evidence at all.
+//                 says the direction from one camera to the other (a line) only with use_directions (not trusted on real pictures).
+//    PAIRWISE (the default): the matches are judged against each other within the drift each map's legs allow between their stations (a
+//    map's saved poses are its odometry's: one rigid T for a whole map does not exist), the home as one more claim; the largest set that
+//    agrees is the evidence (JoinConfig pairwise). The anchors (home, hand-over) place B; the set's rigid fit only when there is none.
+//    Refused, with the numbers: the home outside the set, a rival set, over max_outlier_share outside it, and (join_maps) the matcher's
+//    placement gate against the first solve or the solved home edge.
+//    RIGID (pairwise false, PR #215): every single place match and every pair of matches is a hypothesis, the one most matches agree with wins,
+//    refitted on them; the others CONTRADICT it. Refused: any accepted match that contradicts the transform chosen (more than max_contradicting).
+//    Both: a source that contradicts another (their T's further apart than agree_chi2 allows), matches that agree but are too few (min_support,
+//    from min_support_stations stations of B) or leave the place unfixed, a transform whose sd is over max_sd_m / max_sd_rad, no evidence at all.
 //
 // 2. THE JOIN (join_maps). One graph: A's stations, B's (started at T o their pose), each map's own legs (as the keeper restores them: the
-//    saved poses, the saved legs' covariances) and its own kept match edges, and the INTER-MAP edges: the home's (A's first station to B's
+//    saved poses; the saved legs' covariances, pairwise at least the drift model, so the solve bends each map as its legs allow) and its own kept match edges, and the INTER-MAP edges: the home's (A's first station to B's
 //    first, a full relative pose), the hand-over's (A's last to B's first) and every agreeing match (a match edge as the corrector makes it:
 //    heading, "near" for a place match, the direction with use_directions). Solved once (pose_graph.hpp: robust, A's first station held).
 //    THE GRID IS RE-DRAWN, NOT PASTED: every cell of each map moves with the stations it was drawn from. A cell of the joined map takes, from
@@ -41,8 +45,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -70,12 +76,30 @@ struct JoinConfig {
   double place_sd_m = 0.15;   // a heading-only match: the cameras within this per axis (corrector.hpp FixGateConfig near_sd_m)
   int min_support = 3;        // agreeing matches the transform needs
   int min_support_stations = 2;  // ... from this many stations of B
-  int max_contradicting = 0;  // accepted matches that disagree with the transform: more refuses the join
+  int max_contradicting = 0;  // (rigid) accepted matches that disagree with the transform: more refuses the join
+  // PAIRWISE (the default; false: the one rigid transform of PR #215, kept for comparison). Matches are judged against each other, each pair
+  // within the drift each map's own legs allow between their stations (drift_*), not against one transform for a whole map; the home is one
+  // more such statement (A's origin and B's at one place, one heading). The largest set that agrees pairwise is kept, the rest are outliers.
+  // Refused: the home outside that set, a rival set (one that agrees within itself and holds a claim outside the first) with claims of its
+  // own at least max(min_support, ambiguous_share x the first set's claims the rival has not): ambiguous; outliers over max_outlier_share of the accepted, and after the solve, the matcher's own
+  // placement gate (#45, station_match.hpp odometry_disagrees, at its floors) against the joined estimate.
+  bool pairwise = true;
+  // A map's own drift a leg (its saved poses are the odometry's): position sd drift_floor_m + drift_m_per_m of the leg's length, heading
+  // drift_rad_leg + drift_rad_per_rad of its turn. The real lab maps of 12-09 to 12-11: two matches' headings of T differ by a median 3.1 deg at
+  // 2 legs apart and 5.8 deg at over 30 (docs/2026-12-14-join-maps.md section 6), so the corrector's own leg model (0.05 rad a leg, 10 % of the
+  // turn: for the twin's filter) is far too loose for the real rover's heading.
+  double drift_floor_m = 0.02, drift_m_per_m = 0.03, drift_rad_leg = 0.0105, drift_rad_per_rad = 0.0;
+  double max_outlier_share = 0.5;
+  double ambiguous_share = 0.5;
+  long clique_budget = 2000000;  // the largest-set search's steps (it reports when it stopped short)
   double gate_k = 3.0;        // a match agrees in heading and direction within this many sd
   double place_chi2 = 11.8;   // ... and in place within this chi-square (2 dof, 99.7 %)
   double agree_chi2 = 14.2;   // two sources of T agree within this chi-square (3 dof, 99.7 %)
   double max_sd_m = 0.30, max_sd_rad = 0.10;  // a transform less certain than this is too thin
   int clamp_lo = -50, clamp_hi = 100;          // the mapper's clamp (mapper.hpp MapConfig)
+  // The walls' agreement after a join (JoinResult walls_*): cells of log-odds at least this (the planner's occupied_min; the real camera-only
+  // maps of 12-09 to 12-11 have no cell over 30, test_map_join's wall count).
+  int wall_min = 8;
   double warp_soft_m = 0.5;
   int warp_nearest = 3;
   std::size_t max_tiles = 1024;                // per layer of a map read
@@ -148,6 +172,8 @@ struct JoinMatch {
   double delta = 0, sd_delta = 0;  // heading of b minus heading of a (sd inflated by sigma_inflate)
   bool place = false;              // heading-only or rotation-only: the cameras at one place
   bool dir = false;                // a direction from a's camera to b's is claimed
+  bool translation = false;        // the matcher claimed a direction (whether or not the join uses it)
+  double raw_sd_delta = 0, raw_sd_alpha = 0;  // the matcher's own sd (for its placement gate)
   double alpha = 0, sd_alpha = 0;  // in a's frame (sd inflated)
   int inliers = 0;
   // the geometry: the heading of T this match says, the cameras (a's in A's frame, b's in B's), the direction's angle in A's frame
@@ -174,6 +200,11 @@ struct JoinTransform {
   std::vector<JoinSource> sources;
   std::vector<JoinMatch> matches;  // every accepted match
   int screened = 0, tried = 0, accepted = 0, support = 0, contradicting = 0, support_stations = 0;
+  // pairwise: the rival (a set that agrees within itself and holds a claim outside the first set): its claims that are not in the first set, and
+  // the first set's claims that are not in it; whether the home is in the first set,
+  // whether the search finished
+  int second = 0, second_against = 0, consistent_pairs = 0, all_pairs = 0;
+  bool home_in_set = false, clique_exact = true;
   bool home = false, handover = false, handover_checked = false;
   int handover_match = -1;  // the hand-over check's match in `matches` (-1: none)
 };
@@ -336,6 +367,163 @@ inline std::string pose_text(const Pose2& t, const double* cov) {
   return fmt("(%.3f, %.3f) m, %.2f deg, sd %.3f m", t.x, t.y, deg(t.h), sdm) + fmt(" %.2f deg", deg(std::sqrt(std::max(cov[8], 0.0))));
 }
 
+// The noise of map M's leg k-1 -> k as the join models it (in the leg's own frame, station k-1's): the saved leg covariance when the manifest
+// has one, at least the drift model (JoinConfig drift_*) and the corrector's floors. The join graph's own edges and the pairwise test use it alike.
+inline void leg_noise(const JoinSide& M, std::size_t k, const JoinConfig& cfg, double* cov) {
+  const StationRow& row = M.map.info.stations[k];
+  for (int c = 0; c < 9; ++c) cov[c] = row.has_odom ? row.leg_cov[c] : 0.0;
+  const Pose2 leg = between(M.pose(k - 1), M.pose(k));
+  const double len = std::hypot(leg.x, leg.y);
+  const double fm = std::max(cfg.drift_floor_m, cfg.corr.odo_sd_floor_m);
+  const double vm = fm * fm + cfg.drift_m_per_m * cfg.drift_m_per_m * len * len;
+  const double fh = std::max(cfg.drift_rad_leg, cfg.corr.odo_sd_floor_rad);
+  const double vh = fh * fh + cfg.drift_rad_per_rad * cfg.drift_rad_per_rad * leg.h * leg.h;
+  cov[0] = std::max(cov[0], vm);
+  cov[4] = std::max(cov[4], vm);
+  cov[8] = std::max(cov[8], vh);
+}
+
+// Per station of a map, the legs' noise (station 0: none), rotated into the map's axes, and the legs' moves in the map's axes: what chain_cov walks.
+struct Chain {
+  std::vector<std::array<double, 9>> q;  // q[k]: leg k-1 -> k's noise, the map's axes
+  std::vector<std::array<double, 2>> d;  // d[k]: the leg's move, the map's axes
+};
+
+inline Chain make_chain(const JoinSide& M, const JoinConfig& cfg) {
+  Chain c;
+  c.q.assign(M.size(), std::array<double, 9>{});
+  c.d.assign(M.size(), std::array<double, 2>{});
+  for (std::size_t k = 1; k < M.size(); ++k) {
+    double n[9];
+    leg_noise(M, k, cfg, n);
+    rotate_cov(n, M.pose(k - 1).h, c.q[k].data());
+    c.d[k] = {M.pose(k).x - M.pose(k - 1).x, M.pose(k).y - M.pose(k - 1).y};
+  }
+  return c;
+}
+
+// The covariance of station j's pose relative to station i's along the map's own legs (the drift the map may have between them), the map's axes.
+inline void chain_cov(const Chain& c, int i, int j, double* S) {
+  for (int k = 0; k < 9; ++k) S[k] = 0;
+  if (i > j) std::swap(i, j);
+  for (int k = i + 1; k <= j; ++k) {
+    const double dx = c.d[static_cast<std::size_t>(k)][0], dy = c.d[static_cast<std::size_t>(k)][1];
+    // the earlier uncertainty carried through the leg: F = [1 0 -dy; 0 1 dx; 0 0 1]
+    const double F[9] = {1, 0, -dy, 0, 1, dx, 0, 0, 1};
+    double t[9], u[9];
+    for (int r = 0; r < 3; ++r)
+      for (int q = 0; q < 3; ++q) {
+        t[r * 3 + q] = 0;
+        for (int m = 0; m < 3; ++m) t[r * 3 + q] += F[r * 3 + m] * S[m * 3 + q];
+      }
+    for (int r = 0; r < 3; ++r)
+      for (int q = 0; q < 3; ++q) {
+        u[r * 3 + q] = 0;
+        for (int m = 0; m < 3; ++m) u[r * 3 + q] += t[r * 3 + m] * F[q * 3 + m];
+      }
+    for (int m = 0; m < 9; ++m) S[m] = u[m] + c.q[static_cast<std::size_t>(k)][static_cast<std::size_t>(m)];
+  }
+}
+
+// One statement about T for the pairwise test: an accepted match, or the home (A's origin and B's at one place and heading).
+struct Claim {
+  int match = -1;  // index in JoinTransform::matches; -1: the home
+  int a = 0, b = 0;
+  double th = 0, var_th = 0;  // the heading of T it says
+  bool place = false;         // ... and that the cameras stood at one place
+  double var_place = 0;       // per axis
+  double ax = 0, ay = 0, bx = 0, by = 0;
+};
+
+// Whether two claims agree: their headings of T within the matches' sd and each map's drift between their stations, and (both places) A's vector
+// between them against B's turned by T's heading, within the places' sd, the drift and the heading's uncertainty. The chi-square (heading's
+// alone, or the place's) into *q.
+inline bool claims_agree(const Claim& p, const Claim& r, const Chain& ca, const Chain& cb, const JoinConfig& cfg, double* q) {
+  double SA[9], SB[9];
+  chain_cov(ca, p.a, r.a, SA);
+  chain_cov(cb, p.b, r.b, SB);
+  const double dh = geom::wrap(p.th - r.th);
+  const double vh = p.var_th + r.var_th + SA[8] + SB[8];
+  *q = dh * dh / vh;
+  if (std::fabs(dh) > cfg.gate_k * std::sqrt(vh)) return false;
+  if (!p.place || !r.place) return true;
+  const double wp = 1.0 / p.var_th, wr = 1.0 / r.var_th;
+  const double th = geom::wrap(r.th + wp / (wp + wr) * dh), vth = 1.0 / (wp + wr);
+  const double c = std::cos(th), s = std::sin(th);
+  const double bdx = r.bx - p.bx, bdy = r.by - p.by;
+  const double dbx = c * bdx - s * bdy, dby = s * bdx + c * bdy;
+  const double ex = (r.ax - p.ax) - dbx, ey = (r.ay - p.ay) - dby;
+  double SBr[9];
+  rotate_cov(SB, th, SBr);
+  const double pv = p.var_place + r.var_place;
+  const double C0 = SA[0] + SBr[0] + pv + vth * dby * dby, C1 = SA[1] + SBr[1] - vth * dbx * dby, C3 = SA[4] + SBr[4] + pv + vth * dbx * dbx;
+  const double det = C0 * C3 - C1 * C1;
+  if (!(det > 0)) return false;
+  *q = (C3 * ex * ex - 2 * C1 * ex * ey + C0 * ey * ey) / det;
+  return *q <= cfg.place_chi2;
+}
+
+// The largest set of nodes that agree pairwise (a maximum clique: branch and bound with a greedy colouring's bound, Tomita's MCQ), within
+// `budget` steps (*exact false when it stopped short: the best found). `allowed`: the nodes it may use.
+class CliqueSearch {
+ public:
+  CliqueSearch(const std::vector<std::vector<char>>& adj, long budget) : adj_(adj), budget_(budget) {}
+  std::vector<int> run(const std::vector<int>& allowed, bool* exact) {
+    best_.clear();
+    cur_.clear();
+    steps_ = 0;
+    expand(allowed);
+    *exact = steps_ <= budget_;
+    return best_;
+  }
+
+ private:
+  void expand(const std::vector<int>& P) {
+    if (++steps_ > budget_) return;
+    // greedy colouring in P's order: the vertices sorted by colour, each with its colour (a bound on the clique among it and those before it)
+    std::vector<std::vector<int>> classes;
+    for (const int v : P) {
+      std::size_t k = 0;
+      for (; k < classes.size(); ++k) {
+        bool clash = false;
+        for (const int u : classes[k])
+          if (adj_[static_cast<std::size_t>(v)][static_cast<std::size_t>(u)]) {
+            clash = true;
+            break;
+          }
+        if (!clash) break;
+      }
+      if (k == classes.size()) classes.emplace_back();
+      classes[k].push_back(v);
+    }
+    std::vector<int> order, colour;
+    for (std::size_t k = 0; k < classes.size(); ++k)
+      for (const int v : classes[k]) {
+        order.push_back(v);
+        colour.push_back(static_cast<int>(k) + 1);
+      }
+    for (std::size_t i = order.size(); i-- > 0;) {
+      if (cur_.size() + static_cast<std::size_t>(colour[i]) <= best_.size()) return;
+      const int v = order[i];
+      cur_.push_back(v);
+      std::vector<int> next;
+      for (std::size_t k = 0; k < i; ++k)
+        if (adj_[static_cast<std::size_t>(v)][static_cast<std::size_t>(order[k])]) next.push_back(order[k]);
+      if (next.empty()) {
+        if (cur_.size() > best_.size()) best_ = cur_;
+      } else {
+        expand(next);
+      }
+      cur_.pop_back();
+      if (steps_ > budget_) return;
+    }
+  }
+  const std::vector<std::vector<char>>& adj_;
+  long budget_;
+  long steps_ = 0;
+  std::vector<int> best_, cur_;
+};
+
 }  // namespace join_detail
 
 // Step 1: the transform from B's frame to A's, or the refusal and why. `match`: the matcher (Corrector::MatchFn's signature; null: match_pair with
@@ -360,6 +548,9 @@ inline JoinTransform estimate_join(const JoinSide& A, const JoinSide& B, const J
     j.sd_delta = std::max(pm.tv.sd_delta, 1e-4) * cfg.corr.sigma_inflate;
     j.place = pm.tv.heading_only || pm.tv.rotation_only || !pm.tv.translation;
     j.dir = !j.place && cfg.use_directions;
+    j.translation = pm.tv.translation;
+    j.raw_sd_delta = pm.tv.sd_delta;
+    j.raw_sd_alpha = pm.tv.sd_alpha;
     j.alpha = pm.tv.alpha;
     j.sd_alpha = std::max(pm.tv.sd_alpha, 1e-4) * cfg.corr.sigma_inflate;
     j.inliers = pm.tv.n_inliers;
@@ -460,7 +651,128 @@ inline JoinTransform estimate_join(const JoinSide& A, const JoinSide& B, const J
   JoinSource ms;
   const double kExact[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
   ms.kind = "matches";
-  {
+  if (cfg.pairwise) {
+    // ---- pairwise: the largest set of claims (the matches, the home) that agree with each other within each map's drift ----
+    const std::size_t n = out.matches.size();
+    const Chain ca = make_chain(A, cfg), cb = make_chain(B, cfg);
+    std::vector<Claim> claims;
+    for (std::size_t k = 0; k < n; ++k) {
+      if (static_cast<int>(k) == out.handover_match) continue;  // (judged with the hand-over)
+      const JoinMatch& j = out.matches[k];
+      Claim c;
+      c.match = static_cast<int>(k);
+      c.a = j.a;
+      c.b = j.b;
+      c.th = j.th;
+      c.var_th = j.sd_delta * j.sd_delta;
+      c.place = j.place;
+      c.var_place = cfg.place_sd_m * cfg.place_sd_m;
+      c.ax = j.ax;
+      c.ay = j.ay;
+      c.bx = j.bx;
+      c.by = j.by;
+      claims.push_back(c);
+    }
+    const int n_match_claims = static_cast<int>(claims.size());
+    int home_node = -1;
+    if (out.home && A.size() > 0 && B.size() > 0) {  // A's origin and B's: one place, one heading (the chain from each map's first station)
+      Claim h;
+      h.var_th = 2.0 * cfg.home_sd_rad * cfg.home_sd_rad;
+      h.place = true;
+      h.var_place = 2.0 * cfg.home_sd_m * cfg.home_sd_m;
+      home_node = static_cast<int>(claims.size());
+      claims.push_back(h);
+    }
+    const std::size_t m = claims.size();
+    std::vector<std::vector<char>> adj(m, std::vector<char>(m, 0));
+    for (std::size_t p = 0; p < m; ++p)
+      for (std::size_t r = p + 1; r < m; ++r) {
+        double q = 0;
+        const bool ok = claims_agree(claims[p], claims[r], ca, cb, cfg, &q);
+        adj[p][r] = adj[r][p] = ok ? 1 : 0;
+        ++out.all_pairs;
+        out.consistent_pairs += ok ? 1 : 0;
+      }
+    CliqueSearch search(adj, cfg.clique_budget);
+    std::vector<int> all(m);
+    for (std::size_t k = 0; k < m; ++k) all[k] = static_cast<int>(k);
+    bool exact = true;
+    std::vector<int> best = search.run(all, &exact);
+    out.clique_exact = exact;
+    if (home_node >= 0 && std::find(best.begin(), best.end(), home_node) == best.end()) {  // as large a set with the home in it wins a tie
+      std::vector<int> with{home_node};
+      for (std::size_t k = 0; k < m; ++k)
+        if (adj[static_cast<std::size_t>(home_node)][k]) with.push_back(static_cast<int>(k));
+      bool ex2 = true;
+      const std::vector<int> hb = search.run(with, &ex2);
+      out.clique_exact = out.clique_exact && ex2;
+      if (hb.size() >= best.size()) best = hb;
+    }
+    out.home_in_set = home_node >= 0 && std::find(best.begin(), best.end(), home_node) != best.end();
+    {  // the rival: for each claim outside the set, the largest set that agrees with it in it; the one with the most claims the set has not
+       // (out.second) against the set's claims it has not (out.second_against). Heading-only matches agree with most places, so the rival
+       // shares them: what decides is the claims each has alone.
+      std::vector<char> in(m, 0);
+      for (const int k : best) in[static_cast<std::size_t>(k)] = 1;
+      for (std::size_t o = 0; o < m; ++o) {
+        if (in[o]) continue;
+        std::vector<int> nb;
+        for (std::size_t k = 0; k < m; ++k)
+          if (adj[o][k]) nb.push_back(static_cast<int>(k));
+        bool ex3 = true;
+        std::vector<int> r = search.run(nb, &ex3);
+        out.clique_exact = out.clique_exact && ex3;
+        r.push_back(static_cast<int>(o));
+        int own = 0, shared = 0;
+        for (const int k : r) (in[static_cast<std::size_t>(k)] ? shared : own) += 1;
+        const int against = static_cast<int>(best.size()) - shared;
+        if (own > out.second || (own == out.second && against < out.second_against)) {
+          out.second = own;
+          out.second_against = against;
+        }
+      }
+    }
+    std::vector<int> set;  // the matches (indices in out.matches) in the set
+    for (const int k : best)
+      if (k != home_node) set.push_back(claims[static_cast<std::size_t>(k)].match);
+    std::sort(set.begin(), set.end());
+    const Fit f = fit(out.matches, set, cfg);  // the rigid fit of the set: where B starts when there is no home (and what the report shows)
+    for (std::size_t k = 0; k < n; ++k) {
+      if (static_cast<int>(k) == out.handover_match) continue;
+      JoinMatch& j = out.matches[k];
+      if (f.ok) agrees(&j, f.t, kExact, cfg);  // (the deviations from the rigid fit, for the report)
+      j.agrees = std::binary_search(set.begin(), set.end(), static_cast<int>(k));
+    }
+    int places = 0;
+    std::vector<int> bs;
+    for (const int k : set) {
+      places += out.matches[static_cast<std::size_t>(k)].place ? 1 : 0;
+      bs.push_back(out.matches[static_cast<std::size_t>(k)].b);
+    }
+    std::sort(bs.begin(), bs.end());
+    out.support = static_cast<int>(set.size());
+    out.support_stations = static_cast<int>(std::unique(bs.begin(), bs.end()) - bs.begin());
+    out.contradicting = n_match_claims - out.support;
+    ms.note = fmt("%.0f pairs tried, %.0f accepted; pairwise within each map's drift: %.0f of %.0f pairs of claims agree; the largest set that agrees: %.0f matches",
+                  out.tried, out.accepted, out.consistent_pairs, out.all_pairs, out.support) +
+              fmt(" (%.0f of them one place) from %.0f stations of B", places, out.support_stations) +
+              (home_node >= 0 ? (out.home_in_set ? std::string(" and the home") : std::string(", NOT the home")) : std::string()) +
+              fmt("; %.0f outliers; the rival set: %.0f claims of its own against the set's %.0f", out.contradicting, out.second, out.second_against) +
+              (out.clique_exact ? std::string() : std::string(" (search stopped short)"));
+    if (f.ok) {
+      ms.t = f.t;
+      for (int k = 0; k < 9; ++k) ms.cov[k] = f.cov[k];
+      const double sdm = std::sqrt(std::max(f.cov[0], f.cov[4])), sdh = std::sqrt(f.cov[8]);
+      ms.usable = out.support >= cfg.min_support && out.support_stations >= cfg.min_support_stations && sdm <= cfg.max_sd_m && sdh <= cfg.max_sd_rad;
+      ms.note += "; the set's rigid fit T " + pose_text(f.t, f.cov);
+    } else {
+      ms.note += "; the set does not fix the place";
+    }
+    if (!ms.usable)
+      ms.note += fmt("; too thin alone (needs %.0f agreeing from %.0f stations that fix the place, sd within %.2f m and %.1f deg)", cfg.min_support, cfg.min_support_stations,
+                     cfg.max_sd_m, deg(cfg.max_sd_rad));
+    if (cfg.use_matches) out.sources.push_back(ms);
+  } else {
     const std::size_t n = out.matches.size();
     std::vector<int> best;  // the matches that agree with `f`, always the pair of them
     Fit f;
@@ -535,12 +847,36 @@ inline JoinTransform estimate_join(const JoinSide& A, const JoinSide& B, const J
   std::vector<const JoinSource*> use;
   for (const JoinSource& s : out.sources)
     if (s.usable) use.push_back(&s);
-  if (out.support > 0 && out.contradicting > cfg.max_contradicting) {
+  if (cfg.pairwise) {
+    const int claims = out.support + out.contradicting;
+    if (out.home && out.support > 0 && !out.home_in_set) {
+      out.why = fmt("the evidence disagrees: the home is outside the largest set of matches that agree (%.0f of %.0f, from %.0f stations of B)", out.support, claims,
+                    out.support_stations);
+      return out;
+    }
+    const int ambiguous = std::max(cfg.min_support, static_cast<int>(std::ceil(cfg.ambiguous_share * out.second_against)));
+    if (out.support > 0 && out.second >= ambiguous) {
+      out.why = fmt("the matches are ambiguous: a rival set that agrees within itself has %.0f claims the largest set (%.0f matches) has not, against %.0f of the largest"
+                    " set's it has not (the limit %.0f)",
+                    out.second, out.support, out.second_against, ambiguous - 1);
+      return out;
+    }
+    if (claims > 0 && out.contradicting > cfg.max_outlier_share * claims) {
+      out.why = fmt("the matches disagree: %.0f of %.0f accepted matches are outside the largest set that agrees (%.0f; the limit %.0f %% outside)", out.contradicting, claims,
+                    out.support, 100.0 * cfg.max_outlier_share);
+      return out;
+    }
+    // A map that drifts has no one rigid transform: the anchors (home, hand-over) place B, the matches' rigid fit only when there is none; the
+    // graph then carries the drift.
+    bool anchor = false;
+    for (const JoinSource* s : use) anchor = anchor || s->kind != "matches";
+    if (anchor) use.erase(std::remove_if(use.begin(), use.end(), [](const JoinSource* s) { return s->kind == "matches"; }), use.end());
+  } else if (out.support > 0 && out.contradicting > cfg.max_contradicting) {
     out.why = fmt("the matches disagree: %.0f of %.0f accepted matches contradict the transform the other %.0f agree on", out.contradicting, out.accepted, out.support);
     return out;
   }
-  for (const JoinSource* s : use) {  // every accepted match against every source that is not the matches' own
-    if (s->kind == "matches") continue;
+  for (const JoinSource* s : use) {  // (rigid) every accepted match against every source that is not the matches' own
+    if (cfg.pairwise || s->kind == "matches") continue;
     int against = 0;
     for (const JoinMatch& m0 : out.matches) {
       JoinMatch j = m0;
@@ -591,7 +927,8 @@ inline JoinTransform estimate_join(const JoinSide& A, const JoinSide& B, const J
     out.why = fmt("too uncertain: T has sd %.3f m and %.2f deg (the limits %.2f m and %.1f deg)", sdm, deg(sdh), cfg.max_sd_m, deg(cfg.max_sd_rad));
     return out;
   }
-  for (JoinMatch& j : out.matches) agrees(&j, out.t, out.cov, cfg);
+  if (!cfg.pairwise)
+    for (JoinMatch& j : out.matches) agrees(&j, out.t, out.cov, cfg);
   out.ok = true;
   return out;
 }
@@ -610,6 +947,16 @@ struct JoinResult {
   // Of the cells where one map is occupied (log-odds at least 8, the planner's occupied_min): how many the other also has occupied, and how many it
   // has free (at most -8). A measure of how well the two maps lie on each other (a wall of one on the free floor of the other is a conflict).
   std::uint64_t occ_agree = 0, occ_conflict = 0;
+  // pairwise: the inter-map matches the matcher's placement gate checked against the first solve, and refused (left out of the second)
+  int gate_checked = 0, gate_refused = 0;
+  int gate_direction_only = 0;  // ... and those whose heading passes and whose (unused) direction misses the estimate's place by over 0.4 m
+  double origin_b_x = 0, origin_b_y = 0, origin_b_h = 0;  // B's origin in A's origin's frame after the solve
+  double home_chi2 = 0;                                  // the home edge's chi-square after the solve (both begun on home)
+  // The walls (cells of at least JoinConfig wall_min) of each map as re-drawn into the joined frame: how many, and the share of B's that
+  // lie within 7.5 cm and 10 cm of one of A's; the same for B pasted by T alone (A as saved); and for the joined B shifted 0.25 m four ways (the
+  // share by chance at a wrong alignment: what says whether the measure can see an alignment at all).
+  std::uint64_t walls_a = 0, walls_b = 0;
+  double wall_near_075 = 0, wall_near_10 = 0, pasted_near_075 = 0, pasted_near_10 = 0, shifted_near_10 = 0;
 };
 
 namespace join_detail {
@@ -674,12 +1021,29 @@ inline std::vector<MapStore::TileRef> refs(const Tiles& t) {
   return out;
 }
 
+// The share of the points (shifted by dx, dy) with a cell of `ref` (its centre) within tol.
+inline double near_share(const std::set<std::pair<int, int>>& ref, const std::vector<std::array<double, 2>>& pts, double cell, double tol, double dx, double dy) {
+  if (pts.empty()) return 0;
+  const int r = static_cast<int>(std::ceil(tol / cell)) + 1;
+  std::size_t good = 0;
+  for (const std::array<double, 2>& p : pts) {
+    const double x = p[0] + dx, y = p[1] + dy;
+    const int cx = static_cast<int>(std::floor(x / cell)), cy = static_cast<int>(std::floor(y / cell));
+    bool hit = false;
+    for (int j = -r; j <= r && !hit; ++j)
+      for (int i = -r; i <= r && !hit; ++i)
+        if (ref.count({cx + i, cy + j}) != 0 && std::hypot((cx + i + 0.5) * cell - x, (cy + j + 0.5) * cell - y) <= tol) hit = true;
+    good += hit ? 1 : 0;
+  }
+  return static_cast<double>(good) / static_cast<double>(pts.size());
+}
+
 inline bool copy_file_bytes(const std::string& from, std::vector<unsigned char>* bytes) { return map_dir_detail::read_whole(from, bytes, std::size_t{64} << 20); }
 
 }  // namespace join_detail
 
 // Step 2: A and B joined by T into a new map <out_root>/<out_id> (which must not exist). `name`: the saved map's name ("" none). `now_wall_ns`:
-// the revision's time. A and B are only read.
+// the revision's time. A and B are only read. out_root "": a dry run (nothing written; every check and measure made).
 inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTransform& T, const JoinConfig& cfg, const std::string& out_root, const std::string& out_id,
                             const std::string& name, std::int64_t now_wall_ns) {
   using namespace join_detail;
@@ -689,11 +1053,12 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
     res.why = "no transform: " + T.why;
     return res;
   }
-  if (!valid_map_id(out_id)) {
+  const bool dry = out_root.empty();  // everything but the writing: the solve, the gate, the home's check, the grid re-drawn and measured
+  if (!dry && !valid_map_id(out_id)) {
     res.why = "not a usable map id: " + out_id;
     return res;
   }
-  if (map_dir_detail::is_dir(out_root + "/" + out_id)) {
+  if (!dry && map_dir_detail::is_dir(out_root + "/" + out_id)) {
     res.why = out_root + "/" + out_id + " exists already: a join writes a new map";
     return res;
   }
@@ -705,32 +1070,12 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
   res.stations_a = na;
   res.stations_b = nb;
 
-  // ---- the graph: both maps' stations, their own edges, the inter-map edges; solved once ----
+  // ---- the graph: both maps' stations, their own edges, the inter-map edges; solved once (pairwise: again without the matches the matcher's
+  //      own placement gate refuses against the first solve's estimate) ----
   graph::PoseGraph g;
   std::vector<Pose2> placed;  // where each node started: A's saved, T o B's saved
   for (std::size_t k = 0; k < na; ++k) placed.push_back(A.pose(k));
   for (std::size_t k = 0; k < nb; ++k) placed.push_back(compose(T.t, B.pose(k)));
-  for (std::size_t k = 0; k < placed.size(); ++k)
-    g.add_node(placed[k].x, placed[k].y, placed[k].h, k < na ? A.map.info.stations[k].id : B.map.info.stations[k - na].id);
-  const auto own_edges = [&](const JoinSide& M, int base) {
-    for (std::size_t k = 1; k < M.size(); ++k) {
-      const StationRow& row = M.map.info.stations[k];
-      double cov[9] = {0.0004, 0, 0, 0, 0.0004, 0, 0, 0, 0.000025};  // (corrector.hpp restore_station's, for a manifest with no leg)
-      if (row.has_odom)
-        for (int c = 0; c < 9; ++c) cov[c] = row.leg_cov[c];
-      cov[0] = std::max(cov[0], cfg.corr.odo_sd_floor_m * cfg.corr.odo_sd_floor_m);
-      cov[4] = std::max(cov[4], cfg.corr.odo_sd_floor_m * cfg.corr.odo_sd_floor_m);
-      cov[8] = std::max(cov[8], cfg.corr.odo_sd_floor_rad * cfg.corr.odo_sd_floor_rad);
-      const Pose2 leg = between(M.pose(k - 1), M.pose(k));
-      g.add_odometry(base + static_cast<int>(k) - 1, base + static_cast<int>(k), leg.x, leg.y, leg.h, cov);
-    }
-    for (const MatchRow& m : M.map.info.matches) {
-      if (m.rejected || m.i >= M.size() || m.j >= M.size()) continue;
-      g.add_match(base + static_cast<int>(m.i), base + static_cast<int>(m.j), m.delta, m.sd_delta, m.has_dir, m.alpha, m.sd_alpha, m.tag);
-    }
-  };
-  own_edges(A, 0);
-  own_edges(B, static_cast<int>(na));
   struct Inter {
     int edge;
     int a, b;  // node indices
@@ -738,66 +1083,157 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
     const JoinMatch* m;
   };
   std::vector<Inter> inter;
-  const auto pose_edge = [&](int a, int b, const JoinSource& s, double extra_m, double extra_rad) {  // a full relative pose from the source's T
-    const Pose2 pa = A.pose(static_cast<std::size_t>(a)), pb = compose(s.t, B.pose(static_cast<std::size_t>(b)));
-    const Pose2 z = between(pa, pb);
-    const double* ca = A.map.stations[static_cast<std::size_t>(a)]->cov;
-    const double* cb = B.map.stations[static_cast<std::size_t>(b)]->cov;
-    double cov[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-    const Pose2 bb = B.pose(static_cast<std::size_t>(b));
-    const double r2 = bb.x * bb.x + bb.y * bb.y;  // T's heading moves b by its distance from B's origin
-    const double vxy = 0.5 * (s.cov[0] + s.cov[4]) + extra_m * extra_m + std::max(ca[0], ca[4]) + std::max(cb[0], cb[4]) + s.cov[8] * r2;
-    cov[0] = cov[4] = vxy;
-    cov[8] = s.cov[8] + extra_rad * extra_rad + ca[8] + cb[8];
-    inter.push_back({g.add_odometry(a, static_cast<int>(na) + b, z.x, z.y, z.h, cov), a, static_cast<int>(na) + b, false, nullptr});
-  };
-  if (na > 0 && nb > 0) {
-    for (const JoinSource& s : T.sources) {
-      if (!s.usable) continue;
-      if (s.kind == "home") pose_edge(0, 0, s, 0, 0);
-      if (s.kind == "hand-over") {
-        const Pose2 last{A.map.info.last_x, A.map.info.last_y, A.map.info.last_heading};
-        const Pose2 leg = between(A.pose(na - 1), last);
-        pose_edge(static_cast<int>(na) - 1, 0, s, cfg.corr.odo_m_per_m * std::hypot(leg.x, leg.y),
-                  std::hypot(cfg.corr.odo_rad_per_leg, cfg.corr.odo_rad_per_rad * leg.h));
+  std::vector<char> gated(T.matches.size(), 0);
+  std::vector<Pose2> joined = placed;
+  int home_edge = -1;
+  for (int pass = 0; pass < 2; ++pass) {
+    g = graph::PoseGraph();
+    inter.clear();
+    home_edge = -1;
+    for (std::size_t k = 0; k < placed.size(); ++k)
+      g.add_node(placed[k].x, placed[k].y, placed[k].h, k < na ? A.map.info.stations[k].id : B.map.info.stations[k - na].id);
+    const auto own_edges = [&](const JoinSide& M, int base) {
+      for (std::size_t k = 1; k < M.size(); ++k) {
+        const StationRow& row = M.map.info.stations[k];
+        double cov[9] = {0.0004, 0, 0, 0, 0.0004, 0, 0, 0, 0.000025};  // (corrector.hpp restore_station's, for a manifest with no leg)
+        if (cfg.pairwise) {
+          leg_noise(M, k, cfg, cov);  // the drift the pairwise test allowed: the graph may bend each map as much
+        } else {
+          if (row.has_odom)
+            for (int c = 0; c < 9; ++c) cov[c] = row.leg_cov[c];
+          cov[0] = std::max(cov[0], cfg.corr.odo_sd_floor_m * cfg.corr.odo_sd_floor_m);
+          cov[4] = std::max(cov[4], cfg.corr.odo_sd_floor_m * cfg.corr.odo_sd_floor_m);
+          cov[8] = std::max(cov[8], cfg.corr.odo_sd_floor_rad * cfg.corr.odo_sd_floor_rad);
+        }
+        const Pose2 leg = between(M.pose(k - 1), M.pose(k));
+        g.add_odometry(base + static_cast<int>(k) - 1, base + static_cast<int>(k), leg.x, leg.y, leg.h, cov);
+      }
+      for (const MatchRow& m : M.map.info.matches) {
+        if (m.rejected || m.i >= M.size() || m.j >= M.size()) continue;
+        g.add_match(base + static_cast<int>(m.i), base + static_cast<int>(m.j), m.delta, m.sd_delta, m.has_dir, m.alpha, m.sd_alpha, m.tag);
+      }
+    };
+    own_edges(A, 0);
+    own_edges(B, static_cast<int>(na));
+    const auto pose_edge = [&](int a, int b, const JoinSource& s, double extra_m, double extra_rad) {  // a full relative pose from the source's T
+      const Pose2 pa = A.pose(static_cast<std::size_t>(a)), pb = compose(s.t, B.pose(static_cast<std::size_t>(b)));
+      const Pose2 z = between(pa, pb);
+      const double* ca = A.map.stations[static_cast<std::size_t>(a)]->cov;
+      const double* cb = B.map.stations[static_cast<std::size_t>(b)]->cov;
+      double cov[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+      const Pose2 bb = B.pose(static_cast<std::size_t>(b));
+      const double r2 = bb.x * bb.x + bb.y * bb.y;  // T's heading moves b by its distance from B's origin
+      const double vxy = 0.5 * (s.cov[0] + s.cov[4]) + extra_m * extra_m + std::max(ca[0], ca[4]) + std::max(cb[0], cb[4]) + s.cov[8] * r2;
+      cov[0] = cov[4] = vxy;
+      cov[8] = s.cov[8] + extra_rad * extra_rad + ca[8] + cb[8];
+      inter.push_back({g.add_odometry(a, static_cast<int>(na) + b, z.x, z.y, z.h, cov), a, static_cast<int>(na) + b, false, nullptr});
+    };
+    if (na > 0 && nb > 0) {
+      for (const JoinSource& s : T.sources) {
+        if (!s.usable) continue;
+        if (s.kind == "home") {
+          pose_edge(0, 0, s, 0, 0);
+          home_edge = inter.back().edge;
+        }
+        if (s.kind == "hand-over") {
+          const Pose2 last{A.map.info.last_x, A.map.info.last_y, A.map.info.last_heading};
+          const Pose2 leg = between(A.pose(na - 1), last);
+          pose_edge(static_cast<int>(na) - 1, 0, s, cfg.corr.odo_m_per_m * std::hypot(leg.x, leg.y),
+                    std::hypot(cfg.corr.odo_rad_per_leg, cfg.corr.odo_rad_per_rad * leg.h));
+        }
+      }
+      for (std::size_t k = 0; k < T.matches.size(); ++k) {
+        const JoinMatch& m = T.matches[k];
+        if (!m.agrees || gated[k]) continue;
+        const int nbj = static_cast<int>(na) + m.b;
+        const Pose2 pa = placed[static_cast<std::size_t>(m.a)], pb = placed[static_cast<std::size_t>(nbj)];
+        const bool dir = m.dir && std::hypot(pa.x - pb.x, pa.y - pb.y) >= cfg.corr.min_baseline_m;
+        const int e = g.add_match(m.a, nbj, m.delta, m.sd_delta, dir, m.alpha, m.sd_alpha, m.a_id << 16 | (m.b_id & 0xffffu), m.place ? cfg.place_sd_m : 0.0);
+        inter.push_back({e, m.a, nbj, true, &m});
       }
     }
-    for (const JoinMatch& m : T.matches) {
-      if (!m.agrees) continue;
-      const int nbj = static_cast<int>(na) + m.b;
-      const Pose2 pa = placed[static_cast<std::size_t>(m.a)], pb = placed[static_cast<std::size_t>(nbj)];
-      const bool dir = m.dir && std::hypot(pa.x - pb.x, pa.y - pb.y) >= cfg.corr.min_baseline_m;
-      const int e = g.add_match(m.a, nbj, m.delta, m.sd_delta, dir, m.alpha, m.sd_alpha, m.a_id << 16 | (m.b_id & 0xffffu), m.place ? cfg.place_sd_m : 0.0);
-      inter.push_back({e, m.a, nbj, true, &m});
+    res.inter_edges = static_cast<int>(inter.size());
+    res.inter_rejected = 0;
+    joined = placed;
+    if (!placed.empty() && g.edges().size() > 0) {
+      const graph::SolveStats st = g.solve(cfg.corr.solve);
+      res.iterations = st.iterations;
+      res.cost_before = st.cost_before;
+      res.cost_after = st.cost_after;
+      if (!st.ok) {
+        res.why = "the joined graph did not solve";
+        return res;
+      }
+      res.max_move_a_m = res.max_move_b_m = 0;
+      for (std::size_t k = 0; k < placed.size(); ++k) {
+        const graph::Node& n = g.nodes()[k];
+        joined[k] = {n.x, n.y, n.h};
+        const double mv = std::hypot(n.x - placed[k].x, n.y - placed[k].y);
+        (k < na ? res.max_move_a_m : res.max_move_b_m) = std::max(k < na ? res.max_move_a_m : res.max_move_b_m, mv);
+      }
+      int match_edges = 0;
+      for (const Inter& e : inter) {
+        if (!e.match) continue;
+        ++match_edges;
+        if (g.edges()[static_cast<std::size_t>(e.edge)].rejected) ++res.inter_rejected;
+      }
+      if (match_edges > 0 && res.inter_rejected == match_edges && res.inter_edges == match_edges) {
+        res.why = fmt("the joined graph rejected every one of the %.0f inter-map match edges", match_edges);
+        return res;
+      }
     }
-  }
-  res.inter_edges = static_cast<int>(inter.size());
-  std::vector<Pose2> joined = placed;
-  if (!placed.empty() && g.edges().size() > 0) {
-    const graph::SolveStats st = g.solve(cfg.corr.solve);
-    res.iterations = st.iterations;
-    res.cost_before = st.cost_before;
-    res.cost_after = st.cost_after;
-    if (!st.ok) {
-      res.why = "the joined graph did not solve";
-      return res;
-    }
-    for (std::size_t k = 0; k < placed.size(); ++k) {
-      const graph::Node& n = g.nodes()[k];
-      joined[k] = {n.x, n.y, n.h};
-      const double mv = std::hypot(n.x - placed[k].x, n.y - placed[k].y);
-      (k < na ? res.max_move_a_m : res.max_move_b_m) = std::max(k < na ? res.max_move_a_m : res.max_move_b_m, mv);
-    }
-    int match_edges = 0;
+    if (!cfg.pairwise || pass == 1) break;
+    // The matcher's own placement gate (#45, station_match.hpp odometry_disagrees) now that there is an estimate: each inter-map match against
+    // where the solve put its two stations, at the gate's floors (8 deg; 0.4 m off the claimed direction's ray). It gates the claims the join
+    // uses: the heading, and the direction only with use_directions. (The direction part on its own is counted, not used: the joined estimate's
+    // places far from the one-place matches are not good to 0.4 m, and the join does not use the direction.)
+    int set = 0;
     for (const Inter& e : inter) {
       if (!e.match) continue;
-      ++match_edges;
-      if (g.edges()[static_cast<std::size_t>(e.edge)].rejected) ++res.inter_rejected;
+      ++set;
+      const JoinMatch& m = *e.m;
+      const Pose2 rel = between(joined[static_cast<std::size_t>(e.a)], joined[static_cast<std::size_t>(e.b)]);
+      geom::TwoView tv;
+      tv.ok = true;
+      tv.delta = m.delta;
+      tv.sd_delta = m.raw_sd_delta;
+      tv.translation = m.translation;
+      tv.alpha = m.alpha;
+      tv.sd_alpha = m.raw_sd_alpha;
+      const double c = std::cos(rel.h), s = std::sin(rel.h), h = cfg.corr.match.sweep.head_ahead_m;
+      const char* w = odometry_disagrees(tv, cfg.corr.match, rel.h, rel.x + (c - 1.0) * h, rel.y + s * h, 0.0, 0.0);
+      const bool by_heading = w[0] == 'h';
+      if (w[0] != '\0' && !by_heading) ++res.gate_direction_only;
+      if (by_heading || (w[0] != '\0' && m.dir)) {
+        gated[static_cast<std::size_t>(&m - T.matches.data())] = 1;
+        ++res.gate_refused;
+      }
     }
-    if (match_edges > 0 && res.inter_rejected == match_edges && res.inter_edges == match_edges) {
-      res.why = fmt("the joined graph rejected every one of the %.0f inter-map match edges", match_edges);
+    res.gate_checked = set;
+    if (res.gate_refused == 0) break;
+    if (res.gate_refused > cfg.max_outlier_share * set) {
+      res.why = fmt("the matcher's placement gate refuses %.0f of the %.0f inter-map matches against the joined estimate", res.gate_refused, set);
       return res;
     }
+  }
+  // The home against the rest after the solve: one claim against one match passes the pairwise test more easily than against all of them (a home
+  // 0.5 m wrong is within 3.4 sd of one one-place match), so the solved home edge's chi-square must be within agree_chi2 too.
+  if (home_edge >= 0) {
+    const double c = g.edges()[static_cast<std::size_t>(home_edge)].chi;
+    res.home_chi2 = c * c;
+    if (cfg.pairwise && res.home_chi2 > cfg.agree_chi2) {
+      res.why = fmt("the evidence disagrees: after the solve the home edge's chi-square is %.1f (the limit %.1f): the matches pull B's origin away from A's", res.home_chi2,
+                    cfg.agree_chi2);
+      return res;
+    }
+  }
+  // where B's origin landed against A's (the home's statement when both were begun on it; a check of the join when the home was left out)
+  if (na > 0 && nb > 0) {
+    const Pose2 oa = compose(joined[0], inverse(A.pose(0))), ob = compose(joined[na], inverse(B.pose(0)));
+    const Pose2 d = between(oa, ob);
+    res.origin_b_x = d.x;
+    res.origin_b_y = d.y;
+    res.origin_b_h = d.h;
   }
 
   // ---- the joined map's frame: A's, or B's when only B was begun on the home marker ----
@@ -874,6 +1310,8 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
     }
   }
   Tiles occ, surf, stuck;
+  std::set<std::pair<int, int>> wall_a;     // A's walls re-drawn (cells of the joined frame)
+  std::vector<std::array<double, 2>> wall_b;  // B's (the cells' centres)
   if (x0 <= x1) {
     const int cx0 = TileGrid::cell_of(static_cast<float>(x0), A.map.info.cell_m) - 10, cx1 = TileGrid::cell_of(static_cast<float>(x1), A.map.info.cell_m) + 10;
     const int cy0 = TileGrid::cell_of(static_cast<float>(y0), A.map.info.cell_m) - 10, cy1 = TileGrid::cell_of(static_cast<float>(y1), A.map.info.cell_m) + 10;
@@ -896,6 +1334,8 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
             if (w.layer[l] != nullptr) v[side][l] = w.layer[l]->get(sx, sy) + 0;  // (arithmetic promotes the signed byte; a plain int = int8_t trips bugprone-signed-char-misuse)
         }
         if (v[0][0] != 0 && v[1][0] != 0) ++res.cells_both;
+        if (v[0][0] >= cfg.wall_min) wall_a.insert({cx, cy});
+        if (v[1][0] >= cfg.wall_min) wall_b.push_back({(cx + 0.5) * cell, (cy + 0.5) * cell});
         if (v[0][0] >= 8 || v[1][0] >= 8) {
           if (v[0][0] >= 8 && v[1][0] >= 8) ++res.occ_agree;
           else if (v[0][0] <= -8 || v[1][0] <= -8) ++res.occ_conflict;
@@ -908,6 +1348,32 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
         const int ko = std::max(v[0][2], v[1][2]);
         if (ko != 0) put(&stuck, cx, cy, static_cast<std::int8_t>(ko));
       }
+  }
+  {  // the walls' agreement (JoinResult walls_*)
+    res.walls_a = wall_a.size();
+    res.walls_b = wall_b.size();
+    res.wall_near_075 = near_share(wall_a, wall_b, cell, 0.075, 0, 0);
+    res.wall_near_10 = near_share(wall_a, wall_b, cell, 0.10, 0, 0);
+    const double sh = 0.25;
+    res.shifted_near_10 = 0.25 * (near_share(wall_a, wall_b, cell, 0.10, sh, 0) + near_share(wall_a, wall_b, cell, 0.10, -sh, 0) +
+                                  near_share(wall_a, wall_b, cell, 0.10, 0, sh) + near_share(wall_a, wall_b, cell, 0.10, 0, -sh));
+    std::set<std::pair<int, int>> pa;  // pasted: A as saved, B by T alone
+    std::vector<std::array<double, 2>> pb;
+    const auto walls_of = [&](const TileGrid* gr, const std::function<void(int, int)>& fn) {
+      if (gr == nullptr) return;
+      gr->for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
+        for (int j = 0; j < TileGrid::kTileSide; ++j)
+          for (int i = 0; i < TileGrid::kTileSide; ++i)
+            if (cells[j * TileGrid::kTileSide + i] >= cfg.wall_min) fn(tx * TileGrid::kTileSide + i, ty * TileGrid::kTileSide + j);
+      });
+    };
+    walls_of(A.map.grid.get(), [&](int cx, int cy) { pa.insert({cx, cy}); });
+    walls_of(B.map.grid.get(), [&](int cx, int cy) {
+      const Pose2 q = compose(T.t, Pose2{(cx + 0.5) * cell, (cy + 0.5) * cell, 0});
+      pb.push_back({q.x, q.y});
+    });
+    res.pasted_near_075 = near_share(pa, pb, cell, 0.075, 0, 0);
+    res.pasted_near_10 = near_share(pa, pb, cell, 0.10, 0, 0);
   }
   res.tiles = occ.size();
   res.surface_tiles = surf.size();
@@ -945,6 +1411,10 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
     }
   }
 
+  if (dry) {
+    res.ok = true;
+    return res;
+  }
   // ---- the objects and the revision ----
   MapDir md(out_root, out_id);
   std::uint64_t seq = 0;

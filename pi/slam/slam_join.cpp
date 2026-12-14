@@ -2,10 +2,10 @@
 // rover's maps (make pull-maps); it reads the two maps and writes only the new one. The matcher is roverslam's (the settings of the profile,
 // or of --conf FILE), the keyframes' features are read from the maps' .rvkf files: no picture is decoded.
 //
-//   slam-join [--conf FILE] [--handover] [--handover-unchecked] [--no-home] [--no-matches] [--matches-csv FILE] [--max-contradicting N] [--directions]
-//             (--dry-run | --out ROOT [--id ID] [--name NAME]) MAP_A_DIR MAP_B_DIR
+//   slam-join [--conf FILE] [--handover] [--handover-unchecked] [--no-home] [--no-matches] [--matches-csv FILE] [--rigid [--max-contradicting N]]
+//             [--drift-deg-leg D] [--place-sd M] [--directions] (--dry-run | --out ROOT [--id ID] [--name NAME]) MAP_A_DIR MAP_B_DIR
 //
-// Exit 0: joined (or, with --dry-run, the transform found); 3: refused (the reason on stdout, with the numbers); 1: an error; 2: usage.
+// Exit 0: joined (or, with --dry-run, would join: solved and measured, nothing written); 3: refused (the reason on stdout, with the numbers); 1: an error; 2: usage.
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -24,13 +24,19 @@ using namespace rover::slam;
 
 void usage(std::FILE* f) {
   std::fputs(
-      "usage: slam-join [--conf FILE] [--handover] [--handover-unchecked] [--no-home] [--no-matches] [--matches-csv FILE] [--max-contradicting N] [--directions]\n"
+      "usage: slam-join [--conf FILE] [--handover] [--handover-unchecked] [--no-home] [--no-matches] [--matches-csv FILE] [--rigid [--max-contradicting N]]\n"
+      "                 [--drift-deg-leg D] [--place-sd M] [--directions]\n"
       "                 (--dry-run | --out ROOT [--id ID] [--name NAME]) MAP_A_DIR MAP_B_DIR\n"
       "  joins saved map B into saved map A's frame (B's into A's when only B was begun on the home marker) and writes a NEW map\n"
       "  ROOT/ID (default ID: join-<A>--<B>); A and B are only read. The transform comes from the home marker (both maps begun on it),\n"
       "  --handover (B was begun where A ended: A's last pose, checked by matching A's last station with B's first) and the matcher\n"
       "  on B's stations against A's; a join on evidence that disagrees or is too thin is refused, with the numbers (exit 3).\n"
-      "  --max-contradicting N lets N accepted matches disagree with the transform (default 0: none; for studies of the matcher).\n"
+      "  The matches are judged against each other (pairwise, within the drift each map's legs allow between their stations; the home is one more\n"
+      "  claim): the largest set that agrees goes into one graph with both maps and is solved; refused when the home is outside that set, a second\n"
+      "  set rivals it, over half the matches are outside it, or the matcher's placement gate refuses over half of it against the joined estimate.\n"
+      "  --drift-deg-leg D: a map's heading drift a leg (default 0.6); --place-sd M: a one-place match's cameras apart, per axis (default 0.15).\n"
+      "  --rigid: one rigid transform for all the matches (PR #215's test);\n"
+      "  --max-contradicting N lets N accepted matches disagree with it (default 0: none; for studies of the matcher).\n"
       "  --directions: a match with parallax also says the direction between the cameras (not trusted on real pictures; default: its heading only).\n",
       f);
 }
@@ -72,6 +78,12 @@ int main(int argc, char** argv) {
       csv = argv[++i];
     } else if (a == "--max-contradicting" && more) {
       cfg.max_contradicting = std::atoi(argv[++i]);
+    } else if (a == "--rigid") {
+      cfg.pairwise = false;
+    } else if (a == "--place-sd" && more) {
+      cfg.place_sd_m = std::atof(argv[++i]);
+    } else if (a == "--drift-deg-leg" && more) {
+      cfg.drift_rad_leg = std::atof(argv[++i]) * geom::kPi / 180.0;
     } else if (a == "--directions") {
       cfg.use_directions = true;
     } else if (a == "--dry-run") {
@@ -148,22 +160,37 @@ int main(int argc, char** argv) {
   }
   std::printf("transform B -> A: (%.3f, %.3f) m, %.2f deg; sd %.3f m, %.2f deg\n", T.t.x, T.t.y, T.t.h * 180 / geom::kPi, std::sqrt(std::max(T.cov[0], T.cov[4])),
               std::sqrt(T.cov[8]) * 180 / geom::kPi);
-  if (dry) return 0;
   const std::int64_t now =
       std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-  const JoinResult R = join_maps(A, B, T, cfg, out_root, out_id, name, now);
+  const JoinResult R = join_maps(A, B, T, cfg, dry ? std::string() : out_root, out_id, name, now);  // (a dry run: solved and measured, not written)
   if (!R.ok) {
     std::printf("REFUSED: %s\n", R.why.c_str());
     return 3;
   }
-  std::printf("joined: %s/%s: %zu + %zu stations, %zu keyframes, %zu tiles (surface %zu, stuck %zu), %zu off-limits; %s\n", out_root.c_str(), out_id.c_str(), R.stations_a,
-              R.stations_b, R.keyframes, R.tiles, R.surface_tiles, R.stuck_tiles, R.off_limits,
-              R.home ? (R.frame_is_b ? "home: B's origin (the map is in B's frame)" : "home: A's origin") : "no home");
+  if (dry)
+    std::printf("would join (dry run, nothing written): %zu + %zu stations, %zu tiles; %s\n", R.stations_a, R.stations_b, R.tiles,
+                R.home ? (R.frame_is_b ? "home: B's origin (the map is in B's frame)" : "home: A's origin") : "no home");
+  else
+    std::printf("joined: %s/%s: %zu + %zu stations, %zu keyframes, %zu tiles (surface %zu, stuck %zu), %zu off-limits; %s\n", out_root.c_str(), out_id.c_str(), R.stations_a,
+                R.stations_b, R.keyframes, R.tiles, R.surface_tiles, R.stuck_tiles, R.off_limits,
+                R.home ? (R.frame_is_b ? "home: B's origin (the map is in B's frame)" : "home: A's origin") : "no home");
   std::printf("graph: %d inter-map edges (%d rejected), %d iterations, cost %.1f -> %.1f; the solve moved A's stations up to %.3f m, B's up to %.3f m from T o saved;"
               " %llu cells seen in both\n",
               R.inter_edges, R.inter_rejected, R.iterations, R.cost_before, R.cost_after, R.max_move_a_m, R.max_move_b_m,
               static_cast<unsigned long long>(R.cells_both));
   const double occ = static_cast<double>(R.occ_agree + R.occ_conflict);
+  if (R.gate_checked > 0)
+    std::printf("the matcher's placement gate against the first solve: %d of %d inter-map matches refused (left out of the second solve); the direction"
+                " (not used) of %d more misses the estimate's place by over 0.4 m\n",
+                R.gate_refused, R.gate_checked, R.gate_direction_only);
+  std::printf("B's origin in A's origin's frame after the join: (%.3f, %.3f) m, %.2f deg (%.3f m from A's)", R.origin_b_x, R.origin_b_y, R.origin_b_h * 180 / geom::kPi,
+              std::hypot(R.origin_b_x, R.origin_b_y));
+  if (T.home) std::printf("; the home edge's chi-square %.1f", R.home_chi2);
+  std::printf("\n");
+  std::printf("walls (cells of log-odds 8 or more): A %llu, B %llu; of B's, within 7.5 cm of one of A's: %.1f %%, within 10 cm: %.1f %% (B pasted by T alone: %.1f %%, %.1f %%;"
+              " the joined B shifted 0.25 m: %.1f %% within 10 cm)\n",
+              static_cast<unsigned long long>(R.walls_a), static_cast<unsigned long long>(R.walls_b), 100 * R.wall_near_075, 100 * R.wall_near_10, 100 * R.pasted_near_075,
+              100 * R.pasted_near_10, 100 * R.shifted_near_10);
   std::printf("overlap: of the cells one map has occupied and the other has seen, %llu occupied in both, %llu free in the other (%.1f %% conflict)\n",
               static_cast<unsigned long long>(R.occ_agree), static_cast<unsigned long long>(R.occ_conflict), occ > 0 ? 100.0 * static_cast<double>(R.occ_conflict) / occ : 0.0);
   return 0;

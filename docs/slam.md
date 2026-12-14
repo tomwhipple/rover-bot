@@ -637,15 +637,21 @@ was begun on the home marker), or refuses and says why with the numbers (exit 3)
 from: the home marker (both maps begun on it: the identity, each origin good to 0.05 m and 2 degrees), `--handover` (B was begun where A ended: A's
 saved last pose, used only when matching A's last station with B's first agrees), and the corrector's matcher on B's stations against the A
 stations that look alike. An accepted match says the transform's heading, and a heading-only one that the cameras stood at one place (0.15 m); a
-match's direction is not trusted on real pictures and is used only with `--directions`. The transform is the one most matches agree with, refitted on
-them. A join is REFUSED when any accepted match contradicts it (`--max-contradicting` for studies), when the sources disagree (chi-square 14.2,
-3 dof), when fewer than 3 matches from 2 stations of B agree, or when its sd is over 0.30 m or 5.7 degrees. The join is one pose graph: both maps'
-stations and own edges, the home's or hand-over's edge and every agreeing match as a match edge, solved once. The grid is re-drawn from both maps'
+match's direction is not trusted on real pictures and is used only with `--directions`. The matches are judged against each other, not against one
+rigid transform (a map's saved poses drift): two agree when their headings of the transform, and for two one-place matches their places, agree within
+the drift each map's own legs allow between their stations (2 cm plus 3 % a leg, 0.6 degrees a leg: the real maps' own figure), the home being one
+more such claim; the largest set that agrees is the evidence, the rest are outliers. A join is REFUSED when the home is outside that set, when a
+rival set holds at least half as many claims of its own (ambiguous), when over half the accepted matches are outside it, when fewer than 3 matches
+from 2 stations of B agree and there is no home or hand-over, when the matcher's placement gate (#45) refuses over half the inter-map matches against
+the first solve, or when the solved home edge's chi-square is over 14.2 (`--rigid`: one transform that every match must agree with, PR #215's test).
+The join is one pose graph: both maps' stations and own edges (at the drift model, so the solve may bend each map as far as its legs allow), the
+home's or hand-over's edge and every agreeing match as a match edge, solved once. The grid is re-drawn from both maps'
 cells, not pasted: each cell moves with its nearest stations' corrections (joined o saved^-1), and the two maps' log-odds add; the surface layer
 averages, stuck marks keep the larger, off-limits rectangles move with their nearest station. Stations and keyframes are written again with B's ids
-after A's; the joined map is revision 1, not clean, so a start never takes its pose as verified. On the real maps of 12-09 to 12-11 every join is
-refused (20 % of the accepted cross-map matches contradict the rest, and the home maps have drifted 0.4 to 0.9 m from their origins):
-[2026-12-14-join-maps.md](2026-12-14-join-maps.md).
+after A's; the joined map is revision 1, not clean, so a start never takes its pose as verified. On the real maps of 12-09 to 12-11 (8 pairs of the
+lab) 6 join and 2 are refused as ambiguous; whether the joined walls agree within 10 cm these camera-only maps cannot show (their occupied cells
+do not repeat between runs), and with the home marker held out the matches alone put B's origin 0.18 to 0.74 m from A's:
+[2026-12-14-join-maps.md](2026-12-14-join-maps.md) section 6.
 
 ## On the bus
 
