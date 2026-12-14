@@ -3,7 +3,7 @@
 // or of --conf FILE), the keyframes' features are read from the maps' .rvkf files: no picture is decoded.
 //
 //   slam-join [--conf FILE] [--handover] [--handover-unchecked] [--no-home] [--no-matches] [--matches-csv FILE] [--rigid [--max-contradicting N]]
-//             [--drift-deg-leg D] [--place-sd M] [--directions] (--dry-run | --out ROOT [--id ID] [--name NAME]) MAP_A_DIR MAP_B_DIR
+//             [--drift-deg-leg D] [--drift-m-leg M] [--drift-frac F] [--place-sd M] [--b-from N] [--directions] (--dry-run | --out ROOT [--id ID] [--name NAME]) MAP_A_DIR MAP_B_DIR
 //
 // Exit 0: joined (or, with --dry-run, would join: solved and measured, nothing written); 3: refused (the reason on stdout, with the numbers); 1: an error; 2: usage.
 #include <chrono>
@@ -25,7 +25,7 @@ using namespace rover::slam;
 void usage(std::FILE* f) {
   std::fputs(
       "usage: slam-join [--conf FILE] [--handover] [--handover-unchecked] [--no-home] [--no-matches] [--matches-csv FILE] [--rigid [--max-contradicting N]]\n"
-      "                 [--drift-deg-leg D] [--place-sd M] [--directions]\n"
+      "                 [--drift-deg-leg D] [--drift-m-leg M] [--drift-frac F] [--place-sd M] [--b-from N] [--directions]\n"
       "                 (--dry-run | --out ROOT [--id ID] [--name NAME]) MAP_A_DIR MAP_B_DIR\n"
       "  joins saved map B into saved map A's frame (B's into A's when only B was begun on the home marker) and writes a NEW map\n"
       "  ROOT/ID (default ID: join-<A>--<B>); A and B are only read. The transform comes from the home marker (both maps begun on it),\n"
@@ -34,7 +34,9 @@ void usage(std::FILE* f) {
       "  The matches are judged against each other (pairwise, within the drift each map's legs allow between their stations; the home is one more\n"
       "  claim): the largest set that agrees goes into one graph with both maps and is solved; refused when the home is outside that set, a second\n"
       "  set rivals it, over half the matches are outside it, or the matcher's placement gate refuses over half of it against the joined estimate.\n"
-      "  --drift-deg-leg D: a map's heading drift a leg (default 0.6); --place-sd M: a one-place match's cameras apart, per axis (default 0.15).\n"
+      "  --drift-deg-leg D: a map's heading drift a leg (default 0.6); --drift-m-leg M and --drift-frac F: its position drift a leg, M plus F of the\n"
+      "  leg's length (default 0.02 and 0.03); --place-sd M: a one-place match's cameras apart, per axis (default 0.15).\n"
+      "  --b-from N: match only B's stations from the N-th on (a study: B as if begun elsewhere, with --no-home).\n"
       "  --rigid: one rigid transform for all the matches (PR #215's test);\n"
       "  --max-contradicting N lets N accepted matches disagree with it (default 0: none; for studies of the matcher).\n"
       "  --directions: a match with parallax also says the direction between the cameras (not trusted on real pictures; default: its heading only).\n",
@@ -84,6 +86,12 @@ int main(int argc, char** argv) {
       cfg.place_sd_m = std::atof(argv[++i]);
     } else if (a == "--drift-deg-leg" && more) {
       cfg.drift_rad_leg = std::atof(argv[++i]) * geom::kPi / 180.0;
+    } else if (a == "--drift-m-leg" && more) {
+      cfg.drift_floor_m = std::atof(argv[++i]);
+    } else if (a == "--drift-frac" && more) {
+      cfg.drift_m_per_m = std::atof(argv[++i]);
+    } else if (a == "--b-from" && more) {
+      cfg.b_from = std::atoi(argv[++i]);
     } else if (a == "--directions") {
       cfg.use_directions = true;
     } else if (a == "--dry-run") {
@@ -148,10 +156,10 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "slam-join: cannot write %s\n", csv.c_str());
       return 1;
     }
-    std::fputs("a_station,b_station,kind,delta_deg,sd_delta_deg,alpha_deg,sd_alpha_deg,inliers,agrees,head_dev_deg,place_dev_m,dir_dev_deg\n", f);
+    std::fputs("a_station,b_station,kind,delta_deg,sd_delta_deg,alpha_deg,sd_alpha_deg,inliers,agrees,head_dev_deg,place_dev_m,dir_dev_deg,th_deg,ax,ay,bx,by\n", f);
     for (const JoinMatch& m : T.matches)
-      std::fprintf(f, "%u,%u,%s,%.3f,%.3f,%.3f,%.3f,%d,%d,%.3f,%.4f,%.3f\n", m.a_id, m.b_id, kind_of(m), m.delta * 180 / geom::kPi, m.sd_delta * 180 / geom::kPi,
-                   m.alpha * 180 / geom::kPi, m.sd_alpha * 180 / geom::kPi, m.inliers, m.agrees ? 1 : 0, m.head_dev_deg, m.place_dev_m, m.dir_dev_deg);
+      std::fprintf(f, "%u,%u,%s,%.3f,%.3f,%.3f,%.3f,%d,%d,%.3f,%.4f,%.3f,%.3f,%.4f,%.4f,%.4f,%.4f\n", m.a_id, m.b_id, kind_of(m), m.delta * 180 / geom::kPi, m.sd_delta * 180 / geom::kPi,
+                   m.alpha * 180 / geom::kPi, m.sd_alpha * 180 / geom::kPi, m.inliers, m.agrees ? 1 : 0, m.head_dev_deg, m.place_dev_m, m.dir_dev_deg, m.th * 180 / geom::kPi, m.ax, m.ay, m.bx, m.by);
     std::fclose(f);
   }
   if (!T.ok) {

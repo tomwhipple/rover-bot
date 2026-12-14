@@ -6,6 +6,7 @@
 //            unique ids, B's stuck mark and off-limits rectangle carried to their true places, and A and B byte for byte as they were;
 //   wrong    the same with one confident wrong match: pairwise, the one outlier, left out, and the rest join; rigid (PR #215's test), refused;
 //   rival    six wrong matches that agree among themselves against the true ones of three stations: refused as ambiguous;
+//   tie      no anchor, two one-place claims of one B station 2.2 m apart and nothing else to tell them apart: refused as ambiguous;
 //   drifting B's odometry drifts 1.5 degrees and 4 % a leg: rigid refuses, pairwise joins and the graph bends B onto the truth;
 //   thin     only B's first station matches: refused as too thin;
 //   home     both maps begun on the home marker, no match at all: joined on the home alone;
@@ -545,6 +546,30 @@ void rival() {
   remove_tree(p.root);
 }
 
+// A tie with no anchor (the twin's B begun elsewhere, docs/2026-12-14-join-twin.md): B's station 107 matches A's 6 as one place (true) and A's
+// 1, 2.2 m away, as one place too (wrong, at the true heading); B's 107 and 103 also match A's 3, 7 and 8 by heading. Each place claim agrees
+// with every heading claim, so the two sets are as large and each holds one claim of its own: nothing decides, refused as ambiguous. Without the
+// wrong match the same evidence joins.
+void tie() {
+  const Pose2 frame_b{1.3, -0.7, rad(25)};
+  Pair p = make_pair_maps(frame_b, 0.0, 1.0);
+  check(write_map(p.root, p.a) && write_map(p.root, p.b), "tie: the maps are written");
+  p.truth.only_b = {103, 107};
+  p.truth.wrong_turn_deg = 0;
+  const JoinConfig cfg = test_config();
+  JoinSide A, B;
+  if (!open_both(p, cfg, &A, &B)) return;
+  const JoinTransform T0 = estimate_join(A, B, cfg, matcher(&p.truth));
+  std::printf("tie, the true matches alone: %s; %d agree from %d stations of B\n", T0.ok ? "joined" : T0.why.c_str(), T0.support, T0.support_stations);
+  check(T0.ok && T0.contradicting == 0, ("tie: the true matches alone join: " + T0.why).c_str(), T0.contradicting, 0);
+  p.truth.wrong.insert({1u, 107u});
+  const JoinTransform T = estimate_join(A, B, cfg, matcher(&p.truth));
+  std::printf("tie: %s; rival %d of its own against %d\n", T.ok ? "joined" : T.why.c_str(), T.second, T.second_against);
+  check(!T.ok && T.why.find("ambiguous") != std::string::npos && T.second == 1 && T.second_against == 1,
+        "tie: two one-place claims of one B station, 2.2 m apart, nothing else to decide: refused as ambiguous", T.second, 1);
+  remove_tree(p.root);
+}
+
 // B's odometry drifts hard (1.5 degrees of turn and 4 % of length a leg: 13.5 degrees over its tour): no one rigid transform fits all of B, so the
 // rigid test refuses; judged pairwise, within the drift the legs allow, every match agrees and the graph bends B onto the truth.
 void drifting() {
@@ -716,6 +741,7 @@ int main() {
   split(false);
   wrong_match();
   rival();
+  tie();
   drifting();
   too_thin();
   home();
