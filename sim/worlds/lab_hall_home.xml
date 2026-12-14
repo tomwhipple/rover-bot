@@ -1,0 +1,151 @@
+<!-- The lab for the console's simulated rover (robo-control#153: "an accurate representation of what we'd see in a real environment"): the room of
+     lab_2026_12_07.xml with its furniture, the home marker of lab_2026_12_07_home.xml at the start, a DOORWAY in the south wall and the HALLWAY beyond it
+     with its own carpet, and a bookcase and a few things more for the camera and the labeller to find. robo/robot.json `launch.sim` starts the twin here.
+     The SLAM tests and the record keep lab_2026_12_07*.xml, which this file copies and does not change.
+     An APPROXIMATION, like the lab it copies: the doorway's place and width, the hallway's size, its carpet's colour and what stands in it are assumed,
+     not measured. Changed from lab_2026_12_07.xml:
+       * the south wall has a doorway 0.80 m wide (x -2.80 to -2.00) with wooden jambs; the poster of a door that stood for one is gone, and the poster
+         beside it moved east;
+       * the HALLWAY: 1.2 m deep (y -1.80 to -3.00) along the whole room (x -3.0 to 0.8), walls 1.0 m tall, closed at both ends, a darker carpet of its own
+         (the seam worlds' blue-grey pile, speckled: the floor model has a second floor to learn, and the seam between the two is at the doorway);
+         in it a shoe rack, a laundry basket and a radiator;
+       * in the room: a bookcase against the north wall and a waste bin beside the desk.
+     The floor's collision is the room's plane (infinite, as every plane's is); the hallway's carpet is drawn only, so the wheels feel one floor.
+     World frame: x east (the start faces it), y north. The home triangle: centroid at the start (-2.2, 0), point toward +x (lab_2026_12_07_home.xml). -->
+<mujoco model="rover-lab-hall-home">
+  <include file="parts/base.xml"/>
+  <include file="parts/rover.xml"/>
+
+  <custom>
+    <numeric name="twin_start" data="-2.2 0 0"/>
+    <!-- the room, for the scoring of an exploring run (sim/explore_run.py): x0 y0 x1 y1 of the inner faces; the hallway is not scored -->
+    <numeric name="twin_room" data="-3.0 -1.7 0.8 1.5"/>
+  </custom>
+
+  <asset>
+    <!-- the lab's own, as lab_2026_12_07.xml has them -->
+    <texture name="lab_carpet_tex" type="2d" builtin="flat" rgb1="0.78 0.73 0.65" rgb2="0.78 0.73 0.65" width="256" height="256"/>
+    <material name="lab_carpet" texture="lab_carpet_tex" texuniform="true" texrepeat="2 2"/>
+    <material name="lab_wall" rgba="0.93 0.92 0.88 1"/>
+    <material name="lab_poster_a" texture="rug_tex" texrepeat="1 1"/>
+    <material name="lab_poster_b" texture="stripe_tex" texrepeat="3 2"/>
+    <material name="lab_poster_c" texture="panel_tex" texrepeat="2 2"/>
+    <material name="lab_door" rgba="0.35 0.22 0.12 1"/>
+    <material name="lab_skirt" rgba="0.38 0.34 0.30 1"/>
+    <material name="lab_white" rgba="0.92 0.92 0.90 1"/>
+    <material name="lab_cardboard" rgba="0.62 0.50 0.34 1"/>
+    <material name="lab_wood" rgba="0.30 0.20 0.12 1"/>
+    <material name="lab_fabric" rgba="0.35 0.38 0.42 1"/>
+    <material name="lab_black" rgba="0.08 0.08 0.09 1"/>
+    <texture name="lab_checker_tex" type="2d" builtin="checker" rgb1="0.05 0.05 0.05" rgb2="0.95 0.95 0.95" width="256" height="256"/>
+    <material name="lab_board" texture="lab_checker_tex" texrepeat="3 3"/>
+    <material name="home_tape" rgba="0.84 0.76 0.30 1"/>
+    <!-- the hallway's carpet: a darker blue-grey pile with a speckle (base.xml's pile_tex, the seam worlds' second carpet) -->
+    <material name="hall_carpet" texture="pile_tex" texuniform="true" texrepeat="2 2"/>
+    <material name="hall_wall" texture="plaster_tex" texrepeat="10 2"/>
+    <material name="hall_red" rgba="0.62 0.16 0.14 1"/>
+    <material name="hall_blue" rgba="0.16 0.30 0.58 1"/>
+    <material name="hall_green" rgba="0.22 0.45 0.28 1"/>
+    <material name="hall_yellow" rgba="0.80 0.66 0.22 1"/>
+    <material name="hall_wicker" texture="wood_tex" texrepeat="3 1"/>
+    <material name="hall_radiator" texture="stripe_tex" texrepeat="6 1" rgba="0.95 0.95 0.95 1"/>
+  </asset>
+
+  <worldbody>
+    <!-- the room's floor (y -1.75 to 1.5; the seam with the hallway's carpet is in the doorway) and the hallway's, drawn only -->
+    <geom name="floor" type="plane" pos="-1.1 -0.125 0" size="1.95 1.625 0.1" material="lab_carpet" friction="0.05 0.005 0.0001"/>
+    <geom name="hall_floor" type="plane" pos="-1.1 -2.4 0" size="1.95 0.65 0.1" material="hall_carpet" contype="0" conaffinity="0"/>
+
+    <!-- walls (inner faces at x -3, 0.8 and y -1.7, 1.5), 1.0 m tall; the south wall in two parts round the doorway (x -2.8 to -2.0) -->
+    <geom name="wall_w" type="box" pos="-3.05 -0.1 0.5" size="0.05 1.7 0.5" material="lab_wall"/>
+    <geom name="wall_e" type="box" pos="0.85 -0.1 0.5" size="0.05 1.7 0.5" material="lab_wall"/>
+    <geom name="wall_n" type="box" pos="-1.1 1.55 0.5" size="1.95 0.05 0.5" material="lab_wall"/>
+    <geom name="wall_s_w" type="box" pos="-2.95 -1.75 0.5" size="0.15 0.05 0.5" material="lab_wall"/>
+    <geom name="wall_s_e" type="box" pos="-0.575 -1.75 0.5" size="1.425 0.05 0.5" material="lab_wall"/>
+    <!-- the doorway's jambs: 4 cm of wood on each side, the wall's depth -->
+    <geom name="jamb_w" type="box" pos="-2.78 -1.75 0.5" size="0.02 0.06 0.5" material="lab_wood"/>
+    <geom name="jamb_e" type="box" pos="-2.02 -1.75 0.5" size="0.02 0.06 0.5" material="lab_wood"/>
+    <!-- skirting boards and posters (visual only: contype 0) -->
+    <geom name="sk_w" type="box" pos="-2.99 -0.1 0.04" size="0.01 1.6 0.04" material="lab_skirt" contype="0" conaffinity="0"/>
+    <geom name="sk_e" type="box" pos="0.79 -0.1 0.04" size="0.01 1.6 0.04" material="lab_skirt" contype="0" conaffinity="0"/>
+    <geom name="sk_n" type="box" pos="-1.1 1.49 0.04" size="1.9 0.01 0.04" material="lab_skirt" contype="0" conaffinity="0"/>
+    <geom name="sk_s_w" type="box" pos="-2.88 -1.69 0.04" size="0.08 0.01 0.04" material="lab_skirt" contype="0" conaffinity="0"/>
+    <geom name="sk_s_e" type="box" pos="-0.61 -1.69 0.04" size="1.39 0.01 0.04" material="lab_skirt" contype="0" conaffinity="0"/>
+    <geom name="po_w1" type="box" pos="-2.99 0.5 0.45" size="0.01 0.3 0.2" material="lab_poster_c" contype="0" conaffinity="0"/>
+    <geom name="po_w2" type="box" pos="-2.99 -0.9 0.30" size="0.01 0.25 0.15" material="lab_poster_a" contype="0" conaffinity="0"/>
+    <geom name="po_w3" type="box" pos="-2.99 1.1 0.70" size="0.01 0.35 0.12" material="lab_poster_b" contype="0" conaffinity="0"/>
+    <geom name="po_s1" type="box" pos="-1.4 -1.69 0.5" size="0.35 0.01 0.18" material="lab_poster_b" contype="0" conaffinity="0"/>
+    <geom name="po_s2" type="box" pos="-0.2 -1.69 0.35" size="0.25 0.01 0.2" material="lab_poster_c" contype="0" conaffinity="0"/>
+    <geom name="po_n1" type="box" pos="-2.4 1.49 0.40" size="0.3 0.01 0.2" material="lab_poster_a" contype="0" conaffinity="0"/>
+    <geom name="po_n2" type="box" pos="-0.3 1.49 0.55" size="0.3 0.01 0.15" material="lab_poster_c" contype="0" conaffinity="0"/>
+    <geom name="po_e1" type="box" pos="0.79 -1.0 0.55" size="0.01 0.15 0.2" material="lab_poster_b" contype="0" conaffinity="0"/>
+    <geom name="po_e2" type="box" pos="0.79 1.1 0.50" size="0.01 0.25 0.18" material="lab_poster_a" contype="0" conaffinity="0"/>
+    <!-- a shelf with things on it, along the west wall (above the beam: seen by the camera, not by the sonar) -->
+    <geom name="shelf" type="box" pos="-2.9 -0.1 0.62" size="0.1 0.5 0.012" material="lab_wood" contype="0" conaffinity="0"/>
+    <geom name="shelf_b1" type="box" pos="-2.9 -0.4 0.7" size="0.08 0.1 0.07" material="lab_cardboard" contype="0" conaffinity="0"/>
+    <geom name="shelf_b2" type="box" pos="-2.9 -0.05 0.7" size="0.08 0.07 0.07" material="lab_poster_a" contype="0" conaffinity="0"/>
+    <geom name="shelf_b3" type="box" pos="-2.9 0.3 0.7" size="0.08 0.12 0.06" material="lab_poster_c" contype="0" conaffinity="0"/>
+
+    <!-- the desk against the east wall: top 0.72 m up, four 4 cm legs -->
+    <geom name="desk_leg1" type="box" pos="0.22 -0.58 0.35" size="0.02 0.02 0.35" material="lab_white"/>
+    <geom name="desk_leg2" type="box" pos="0.22 0.58 0.35" size="0.02 0.02 0.35" material="lab_white"/>
+    <geom name="desk_leg3" type="box" pos="0.78 -0.58 0.35" size="0.02 0.02 0.35" material="lab_white"/>
+    <geom name="desk_leg4" type="box" pos="0.78 0.58 0.35" size="0.02 0.02 0.35" material="lab_white"/>
+    <geom name="desk_top" type="box" pos="0.5 0 0.735" size="0.3 0.62 0.015" material="lab_white"/>
+    <geom name="desk_cables" type="box" pos="0.79 0.1 0.45" size="0.005 0.03 0.25" material="lab_black" contype="0" conaffinity="0"/>
+    <!-- a cardboard box on the floor beside the desk, and a waste bin at its other end -->
+    <geom name="box" type="box" pos="0.6 -1.25 0.15" size="0.175 0.15 0.15" material="lab_cardboard"/>
+    <geom name="bin" type="cylinder" pos="0.55 0.95 0.15" size="0.12 0.15" material="lab_black"/>
+
+    <!-- the armchair: four thin wooden legs 0.285 m tall, and the frame and seat above them (the sonar's beam passes under) -->
+    <geom name="chair_leg1" type="box" pos="-1.15 -1.28 0.14" size="0.02 0.02 0.14" material="lab_wood"/>
+    <geom name="chair_leg2" type="box" pos="-1.15 -0.72 0.14" size="0.02 0.02 0.14" material="lab_wood"/>
+    <geom name="chair_leg3" type="box" pos="-0.65 -1.28 0.14" size="0.02 0.02 0.14" material="lab_wood"/>
+    <geom name="chair_leg4" type="box" pos="-0.65 -0.72 0.14" size="0.02 0.02 0.14" material="lab_wood"/>
+    <geom name="chair_seat" type="box" pos="-0.9 -1.0 0.35" size="0.3 0.32 0.065" material="lab_fabric"/>
+    <geom name="chair_back" type="box" pos="-1.17 -1.0 0.62" size="0.04 0.32 0.2" material="lab_fabric"/>
+
+    <!-- the calibration board leaning on the north wall -->
+    <geom name="board" type="box" pos="-1.0 1.46 0.25" size="0.25 0.012 0.25" material="lab_board"/>
+
+    <!-- a bookcase against the north wall: two sides, three shelves, books of four colours -->
+    <geom name="bookcase_w" type="box" pos="-0.2 1.33 0.45" size="0.015 0.15 0.45" material="lab_wood"/>
+    <geom name="bookcase_e" type="box" pos="0.4 1.33 0.45" size="0.015 0.15 0.45" material="lab_wood"/>
+    <geom name="bookcase_s0" type="box" pos="0.1 1.33 0.02" size="0.3 0.15 0.02" material="lab_wood"/>
+    <geom name="bookcase_s1" type="box" pos="0.1 1.33 0.32" size="0.285 0.15 0.012" material="lab_wood" contype="0" conaffinity="0"/>
+    <geom name="bookcase_s2" type="box" pos="0.1 1.33 0.62" size="0.285 0.15 0.012" material="lab_wood" contype="0" conaffinity="0"/>
+    <geom name="bookcase_top" type="box" pos="0.1 1.33 0.9" size="0.3 0.15 0.012" material="lab_wood" contype="0" conaffinity="0"/>
+    <geom name="books_1a" type="box" pos="-0.08 1.36 0.16" size="0.09 0.11 0.12" material="hall_red" contype="0" conaffinity="0"/>
+    <geom name="books_1b" type="box" pos="0.12 1.36 0.15" size="0.1 0.11 0.11" material="hall_blue" contype="0" conaffinity="0"/>
+    <geom name="books_1c" type="box" pos="0.3 1.36 0.17" size="0.07 0.11 0.13" material="hall_yellow" contype="0" conaffinity="0"/>
+    <geom name="books_2a" type="box" pos="-0.05 1.36 0.44" size="0.12 0.11 0.11" material="hall_green" contype="0" conaffinity="0"/>
+    <geom name="books_2b" type="box" pos="0.22 1.36 0.43" size="0.1 0.11 0.1" material="lab_cardboard" contype="0" conaffinity="0"/>
+    <geom name="books_3a" type="box" pos="0.05 1.36 0.73" size="0.15 0.11 0.1" material="hall_blue" contype="0" conaffinity="0"/>
+
+    <!-- the lab camera on a tripod: three thin legs and the camera above the sonar's beam -->
+    <geom name="tripod1" type="cylinder" pos="-1.8 1.1 0.25" size="0.012 0.25" material="lab_black"/>
+    <geom name="tripod2" type="cylinder" pos="-1.97 1.0 0.25" size="0.012 0.25" material="lab_black"/>
+    <geom name="tripod3" type="cylinder" pos="-1.97 1.2 0.25" size="0.012 0.25" material="lab_black"/>
+    <geom name="tripod_cam" type="box" pos="-1.9 1.1 0.58" size="0.05 0.04 0.04" material="lab_black"/>
+
+    <!-- the hallway: inner faces at y -1.8 (the room's south wall) and -3.0, x -3.0 and 0.8; walls 1.0 m tall -->
+    <geom name="hall_wall_s" type="box" pos="-1.1 -3.05 0.5" size="2.05 0.05 0.5" material="hall_wall"/>
+    <geom name="hall_wall_w" type="box" pos="-3.05 -2.4 0.5" size="0.05 0.6 0.5" material="hall_wall"/>
+    <geom name="hall_wall_e" type="box" pos="0.85 -2.4 0.5" size="0.05 0.6 0.5" material="hall_wall"/>
+    <geom name="hall_sk_s" type="box" pos="-1.1 -2.99 0.04" size="1.9 0.01 0.04" material="lab_skirt" contype="0" conaffinity="0"/>
+    <!-- a shoe rack against the south wall, with shoes on it -->
+    <geom name="shoe_rack" type="box" pos="-2.3 -2.85 0.12" size="0.35 0.13 0.12" material="lab_wood"/>
+    <geom name="shoe_1" type="box" pos="-2.5 -2.85 0.27" size="0.05 0.12 0.04" material="lab_black" contype="0" conaffinity="0"/>
+    <geom name="shoe_2" type="box" pos="-2.38 -2.85 0.27" size="0.05 0.12 0.04" material="hall_red" contype="0" conaffinity="0"/>
+    <geom name="shoe_3" type="box" pos="-2.1 -2.85 0.27" size="0.05 0.12 0.04" material="hall_blue" contype="0" conaffinity="0"/>
+    <!-- a laundry basket, and a radiator on the south wall -->
+    <geom name="basket" type="cylinder" pos="-1.2 -2.75 0.22" size="0.2 0.22" material="hall_wicker"/>
+    <geom name="radiator" type="box" pos="-0.2 -2.97 0.35" size="0.4 0.03 0.25" material="hall_radiator"/>
+
+    <!-- the home marker (lab_2026_12_07_home.xml's): 2 cm yellow tape, 0.30 m a side, centroid at the start, point toward +x, a centre line -->
+    <geom name="home_tape_side_l" type="box" pos="-2.1567 0.075 0.0006" size="0.15 0.01 0.0004" euler="0 0 150" material="home_tape" contype="0" conaffinity="0"/>
+    <geom name="home_tape_side_r" type="box" pos="-2.1567 -0.075 0.0006" size="0.15 0.01 0.0004" euler="0 0 -150" material="home_tape" contype="0" conaffinity="0"/>
+    <geom name="home_tape_base" type="box" pos="-2.2866 0 0.0006" size="0.15 0.01 0.0004" euler="0 0 90" material="home_tape" contype="0" conaffinity="0"/>
+    <geom name="home_tape_centre" type="box" pos="-2.1567 0 0.0006" size="0.1299 0.01 0.0004" material="home_tape" contype="0" conaffinity="0"/>
+  </worldbody>
+</mujoco>
