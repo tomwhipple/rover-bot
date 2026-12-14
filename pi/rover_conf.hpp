@@ -107,7 +107,7 @@ inline Conf defaults() {
           //                         shipped pi/rover.conf says 95 (the owner's tape, 2026-12-10: 3.75 in)
           //   slam_floor_seam      "observe": a seam (the floor changes kind at a straight line on the floor plane: docs/2026-12-10-floor-seam.md) is looked
           //                         for and logged, nothing else changes. "cross" turns on the CREEPING PROBE (seam_probe.hpp): a leg stopped by a wide floor end
-          //                         with no upright structure above it creeps 0.4 m onto it at 5 cm/s, watching for contact. It ASSUMES NO DROP CAN BE
+          //                         that floor model v2 calls "unknown, floor-like" (3 frames in a row; never under v1) creeps 0.4 m onto it at 5 cm/s, watching for contact. It ASSUMES NO DROP CAN BE
           //                         REACHED (the owner's statement for this house; a camera cannot check it). "off": not looked for.
           {"slam_floor_seam", "observe"},
           // The tilt backstop (rover-bot#123, docs/2026-12-11-tilt-stop.md, pi/slam/tilt_watch.hpp): the IMU says the body has left level by over 6 degrees

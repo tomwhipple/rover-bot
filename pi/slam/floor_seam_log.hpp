@@ -61,10 +61,8 @@ class SeamLog : public FloorObserver {
     in.foot_up_bands = up;
     in.foot_tex_bands = tex;
     in.foot_soft_bands = soft;
-    const bool qual = seam_probe_qualifies(SeamProbeParams(), in);
-    SeamProbeParams p2;
-    p2.floor_v2 = true;
-    const bool qual2 = seam_probe_qualifies(p2, in);  // the v2 trigger (meaningful when the replay ran --floor-param model=2)
+    const bool qual = seam_probe_v1_rule(in);                           // the old v1 rule, for comparison only
+    const bool qual2 = seam_probe_qualifies(SeamProbeParams(), in);  // the trigger on this frame (soft only under --floor-param model=2; the explorer also asks `frames` in a row)
     const long long ms = static_cast<long long>(t_ns / 1000000);
     std::fprintf(out_, "F,%lld,%s,%.4f,%.4f,%.5f,%.5f,%d,%d,%d,%.3f,%d,%d,%d,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%d\n", ms, status, ctx_.x, ctx_.y, ctx_.heading, ctx_.pan_rad, cols->n_foot,
                  s.n, s.n_seam_bands, cr.foot ? cr.range_m : 0.0, cr.foot_band, cr.foot && cr.foot_band >= 0 && s.seam[cr.foot_band] ? 1 : 0, corr_seam,

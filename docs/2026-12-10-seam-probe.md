@@ -1,5 +1,8 @@
 # The creeping probe (rover-bot#123, part 2 of docs/2026-12-10-floor-seam.md)
 
+**Since 2026-12-14 the trigger is the floor model's "unknown, floor-like" only, three frames in a row; the v1 rule below is gone** (docs/2026-12-14-probe-trigger.md,
+with the labelled measure: it does not separate seams from obstacles either).
+
 **Assumption, first.** The probe drives the rover, slowly, onto floor the camera has refused. That is safe only where no drop can be
 reached. The owner states this for this house ("The rover cannot reach any stairs", 2026-12-10). A camera cannot verify it. The probe is off by
 default: it runs only with `slam_floor_seam = cross`. The shipped config stays `observe`.

@@ -278,7 +278,8 @@ struct Run {
   bool holder_set = false;
   std::string holder;
   CamMode cam = CamMode::kGeometry;
-  bool wide_foot = false;    // the foot spans the corridor (8 bands, textured above, no upright structure)
+  bool wide_foot = false;    // the foot spans the corridor (8 bands, textured above, no upright structure, all "unknown, floor-like")
+  bool soft_flicker = false;  // ... the soft state on every second frame only (a flickering answer: never three in a row)
   bool feed_camera = true;   // the owner calls on_camera_range (camera_range or not)
   bool reveal = true;        // the stand-in draws the room into the map (off: the map stays empty, as with no camera evidence yet)
   bool sonar_on = false;    // the sonar reports the plant's range (sonar mode); off: no range at all
@@ -338,9 +339,11 @@ struct Run {
       if (d <= 1.5) {
         in.foot = true;
         in.bands_foot = 3;
-        if (wide_foot && plant.corridor_foot(false) > d + 0.015) {  // (the room's walls are not it) the whole corridor is foot, textured, with no upright structure: what seam_probe_qualifies() asks for
+        if (wide_foot && plant.corridor_foot(false) > d + 0.015) {  // (the room's walls are not it) the whole corridor is foot, textured, with no upright structure
           in.bands_foot = 8;
           in.foot_tex_bands = 8;
+          // the floor model's "unknown, floor-like" on every band (what seam_probe_qualifies() asks for); with soft_flicker on every second frame only
+          if (!soft_flicker || cam_seq % 2 == 0) in.foot_soft_bands = 8;
         }
         // (the foot's error: cam_noise flat, or with noise_scaled the lens-model's, growing with the square of the range: cam_noise at 1 m)
         const double sd = noise_scaled ? cam_noise * d * d : cam_noise;
@@ -815,52 +818,32 @@ void kerb_test() {
 // ---- the creeping probe (seam_probe.hpp): a leg the camera would stop at a wide floor end goes on at the creep for 0.4 m ----
 
 void probe_decision_test() {
+  // The trigger is the floor model's soft state ("unknown, floor-like") on every foot band across the corridor, and the width; nothing else.
   SeamProbeParams p;
-  CameraRangeIn in;
-  in.foot = true;
-  in.bands_foot = 8;
-  in.foot_tex_bands = 8;
-  check(seam_probe_qualifies(p, in), "probe: a wide textured foot with nothing upright qualifies");
-  in.bands_foot = 3;
-  in.foot_tex_bands = 3;
-  check(!seam_probe_qualifies(p, in), "probe: a narrow foot (a leg, a cable) does not");
-  in.bands_foot = 8;
-  in.foot_tex_bands = 8;
-  in.bands_clear = 2;
-  check(!seam_probe_qualifies(p, in), "probe: a foot with clear floor beside it in the corridor does not");
-  in.bands_clear = 0;
-  in.foot_up_bands = 4;
-  check(!seam_probe_qualifies(p, in), "probe: upright structure above the foot (a bin, a door) does not");
-  in.foot_up_bands = 0;
-  in.foot_tex_bands = 2;
-  check(!seam_probe_qualifies(p, in), "probe: plain paint above the foot (a wall) does not");
-
-  // Floor model v2: the trigger is the model's soft state on every foot band across the corridor (and the width), nothing else.
-  SeamProbeParams v;
-  v.floor_v2 = true;
   CameraRangeIn s;
   s.foot = true;
   s.bands_foot = 8;
   s.foot_soft_bands = 8;
-  check(seam_probe_qualifies(v, s), "probe v2: every foot band in the corridor soft, wide: qualifies");
+  check(seam_probe_qualifies(p, s), "probe: every foot band in the corridor soft, wide: qualifies");
   s.foot_up_bands = 5;
   s.foot_tex_bands = 0;
-  check(seam_probe_qualifies(v, s), "probe v2: the v1 cues (upright, texture) are not asked");
+  check(seam_probe_qualifies(p, s), "probe: the old v1 cues (upright, texture) are not asked");
   s.foot_soft_bands = 7;
-  check(!seam_probe_qualifies(v, s), "probe v2: one band not soft: does not");
+  check(!seam_probe_qualifies(p, s), "probe: one band not soft: does not");
   s.foot_soft_bands = 5;
   s.bands_foot = 5;
-  check(!seam_probe_qualifies(v, s), "probe v2: narrow (5 bands, all soft): does not");
+  check(!seam_probe_qualifies(p, s), "probe: narrow (5 bands, all soft): does not");
   s.bands_foot = 8;
   s.foot_soft_bands = 8;
   s.bands_clear = 1;
-  check(!seam_probe_qualifies(v, s), "probe v2: clear floor beside it in the corridor: does not");
+  check(!seam_probe_qualifies(p, s), "probe: clear floor beside it in the corridor: does not");
+  // Model v1 has no soft state: a frame that passed the old v1 rule (wide, textured, nothing upright) no longer qualifies.
   CameraRangeIn u;
   u.foot = true;
   u.bands_foot = 8;
   u.foot_tex_bands = 8;
-  check(!seam_probe_qualifies(v, u), "probe v2: v1's cues without the soft state: does not");
-  check(seam_probe_qualifies(p, u), "probe v1: the same frame qualifies under the v1 rule");
+  check(!seam_probe_qualifies(p, u), "probe: the old v1 rule's frame without the soft state: does not");
+  check(seam_probe_v1_rule(u), "probe: (the old v1 rule, kept for the seam log, would have taken it)");
 }
 
 void probe_run_test() {
@@ -926,6 +909,22 @@ void probe_run_test() {
   n.start();
   for (int i = 0; i < 20000 && !n.ex->ended(); ++i) n.tick();
   check(n.ex->stats().probes == 0 && !n.plant.touched_wall, "probe, narrow foot: never probed, no contact", static_cast<double>(n.ex->stats().probes), 0);
+
+  // The second carpet with the soft answer on every second frame only (it flickers, as the real answer does at obstacles): never three in a row, never probed.
+  Run k;
+  k.cfg.first_leg_m = 2.0;
+  k.cfg.first_leg_heading_rad = 0;
+  k.cfg.seam_probe.enabled = true;
+  k.cfg.camera.near_approach = true;
+  k.cfg.max_run_s = 100;
+  k.wide_foot = true;
+  k.soft_flicker = true;
+  k.plant.seams.push_back(Seg{1.6, 1.0, 1.6, 2.2});
+  k.start();
+  for (int i = 0; i < 20000 && !k.ex->ended(); ++i) k.tick();
+  std::printf("  probe, flickering soft answer: %llu probes, x max %.2f m, %llu camera stops\n", static_cast<unsigned long long>(k.ex->stats().probes), k.plant.x,
+              static_cast<unsigned long long>(k.ex->stats().range_stops_camera));
+  check(k.ex->stats().probes == 0, "probe, flickering soft answer: never probed", static_cast<double>(k.ex->stats().probes), 0);
 }
 
 // ---- no camera evidence yet: an empty map is not an explored room ----
