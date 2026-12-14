@@ -4,10 +4,12 @@
 //   split    one tour split in two, B in a frame turned 25 degrees and moved (1.3, -0.7) m: T found from the matches alone, the join's B stations
 //            nearer the truth than T o saved, the walls of the joined grid on the true walls, every station and keyframe in the new map with
 //            unique ids, B's stuck mark and off-limits rectangle carried to their true places, and A and B byte for byte as they were;
-//   wrong    the same with one confident wrong match: refused, "contradict", nothing written;
+//   wrong    the same with one confident wrong match: pairwise, the one outlier, left out, and the rest join; rigid (PR #215's test), refused;
+//   rival    six wrong matches that agree among themselves against the true ones of three stations: refused as ambiguous;
+//   drifting B's odometry drifts 1.5 degrees and 4 % a leg: rigid refuses, pairwise joins and the graph bends B onto the truth;
 //   thin     only B's first station matches: refused as too thin;
 //   home     both maps begun on the home marker, no match at all: joined on the home alone;
-//   home-bad both say home but B's frame is really turned: the matches contradict the home, refused;
+//   home-bad both say home but B's frame is really turned: the matches contradict the home (the solved home edge), refused;
 //   handover B begun where A ended (A's saved last pose), checked by A's last station against B's first; and a wrong hand-over refused;
 //   b-home   only B has home: the joined map is in B's frame, its home is B's.
 #include <dirent.h>
@@ -284,15 +286,12 @@ bool write_map(const std::string& root, const MapSpec& m) {
 struct Truth {
   std::vector<Pose2> a, b;
   std::set<std::pair<std::uint32_t, std::uint32_t>> wrong;
-  std::set<std::uint32_t> only_b;  // non-empty: only these B stations ever match
+  double wrong_turn_deg = 25;      // a wrong pair's heading: the true one plus this
+  std::set<std::uint32_t> only_b;  // non-empty: only these B stations ever match (the wrong pairs aside)
   bool none = false;
   Rnd r;
   PairMatch operator()(const StationRec& sa, const StationRec& sb) {
     PairMatch pm;
-    if (none || (!only_b.empty() && only_b.count(sb.id) == 0)) {
-      pm.why = "no match";
-      return pm;
-    }
     const Pose2& ta = a[sa.id];
     const Pose2& tb = b[sb.id - 100];
     const Pose2 rel = between(ta, tb);
@@ -305,7 +304,11 @@ struct Truth {
     if (wrong.count({sa.id, sb.id}) != 0) {
       pm.ok = pm.tv.ok = true;
       pm.tv.heading_only = true;
-      pm.tv.delta = geom::wrap(rel.h + rad(25));
+      pm.tv.delta = geom::wrap(rel.h + rad(wrong_turn_deg));
+      return pm;
+    }
+    if (none || (!only_b.empty() && only_b.count(sb.id) == 0)) {
+      pm.why = "no match";
       return pm;
     }
     if (std::fabs(rel.h) > rad(40) || d > 1.5) {
@@ -492,15 +495,95 @@ void wrong_match() {
   Pair p = make_pair_maps(frame_b, 0.0, 1.0);
   check(write_map(p.root, p.a) && write_map(p.root, p.b), "wrong: the maps are written");
   p.truth.wrong.insert({1, 106});  // A's (0.6, 0) and B's (3.0, 1.2): 2.7 m apart, claimed as one place
+  JoinConfig cfg = test_config();
+  JoinSide A, B;
+  if (!open_both(p, cfg, &A, &B)) return;
+  // pairwise (the default): the wrong match agrees with none of the others, so it is left out and the rest join
+  const JoinTransform T = estimate_join(A, B, cfg, matcher(&p.truth));
+  std::printf("wrong: %s; %d agree, %d outliers\n", T.ok ? "joined" : T.why.c_str(), T.support, T.contradicting);
+  bool wrong_out = false;
+  for (const JoinMatch& m : T.matches)
+    if (m.a_id == 1 && m.b_id == 106) wrong_out = !m.agrees;
+  check(T.ok && T.contradicting == 1 && wrong_out, "wrong: the one wrong match is the one outlier, and the rest join", T.contradicting, 1);
+  const JoinResult R = join_maps(A, B, T, cfg, p.root, "map-ab", "", 3000);
+  LoadedMap J;
+  std::string why;
+  double e = 1;
+  if (R.ok && load_map(p.root, "map-ab", 1024, &J, &why) && J.info.stations.size() == 22) {
+    e = 0;
+    for (std::size_t k = 0; k < 10; ++k) e = std::max(e, std::hypot(J.info.stations[12 + k].x - p.b.truth[k].x, J.info.stations[12 + k].y - p.b.truth[k].y));
+  }
+  check(e < 0.05, "wrong: B's stations within 5 cm of the truth without the wrong match", e, 0.05);
+  // rigid (PR #215's test): any match that contradicts the one transform refuses the join, and nothing is written
+  cfg.pairwise = false;
+  const JoinTransform Tr = estimate_join(A, B, cfg, matcher(&p.truth));
+  std::printf("wrong, rigid: %s\n", Tr.ok ? "joined" : Tr.why.c_str());
+  check(!Tr.ok && Tr.why.find("contradict") != std::string::npos && Tr.contradicting == 1, "wrong, rigid: one contradicting match refuses the join", Tr.contradicting, 1);
+  const JoinResult Rr = join_maps(A, B, Tr, cfg, p.root, "map-ab2", "", 3000);
+  struct stat st;
+  check(!Rr.ok && ::stat((p.root + "/map-ab2").c_str(), &st) != 0, "wrong, rigid: nothing is written");
+  remove_tree(p.root);
+}
+
+// A rival: six wrong one-place matches that all say B lies 1.2 m along x from where it is (each pairs a B station with the A station 1.2 m to its
+// -x, the true heading), against the true matches of B's first three stations only. Neither set is clearly the larger: refused as ambiguous.
+void rival() {
+  const Pose2 frame_b{1.3, -0.7, rad(25)};
+  Pair p = make_pair_maps(frame_b, 0.0, 1.0);
+  check(write_map(p.root, p.a) && write_map(p.root, p.b), "rival: the maps are written");
+  p.truth.only_b = {100, 101, 102};
+  p.truth.wrong_turn_deg = 0;
+  for (const std::pair<std::uint32_t, std::uint32_t>& w : {std::make_pair(5u, 104u), std::make_pair(6u, 105u), std::make_pair(7u, 106u), std::make_pair(8u, 107u),
+                                                          std::make_pair(9u, 108u), std::make_pair(10u, 109u)})
+    p.truth.wrong.insert(w);
   const JoinConfig cfg = test_config();
   JoinSide A, B;
   if (!open_both(p, cfg, &A, &B)) return;
   const JoinTransform T = estimate_join(A, B, cfg, matcher(&p.truth));
-  std::printf("wrong: %s\n", T.ok ? "joined" : T.why.c_str());
-  check(!T.ok && T.why.find("contradict") != std::string::npos && T.contradicting == 1, "wrong: one contradicting match refuses the join", T.contradicting, 1);
+  std::printf("rival: %s\n", T.ok ? "joined" : T.why.c_str());
+  check(!T.ok && T.why.find("ambiguous") != std::string::npos, "rival: two sets that each agree within themselves: refused as ambiguous");
+  remove_tree(p.root);
+}
+
+// B's odometry drifts hard (1.5 degrees of turn and 4 % of length a leg: 13.5 degrees over its tour): no one rigid transform fits all of B, so the
+// rigid test refuses; judged pairwise, within the drift the legs allow, every match agrees and the graph bends B onto the truth.
+void drifting() {
+  const Pose2 frame_b{1.3, -0.7, rad(25)};
+  Pair p = make_pair_maps(frame_b, 1.5, 1.04);
+  check(write_map(p.root, p.a) && write_map(p.root, p.b), "drifting: the maps are written");
+  JoinConfig cfg = test_config();
+  cfg.drift_rad_leg = rad(1.5);  // (the drift model: this map's)
+  cfg.drift_m_per_m = 0.05;
+  JoinSide A, B;
+  if (!open_both(p, cfg, &A, &B)) return;
+  const JoinTransform T = estimate_join(A, B, cfg, matcher(&p.truth));
+  std::printf("drifting: %s; %d agree, %d outliers\n", T.ok ? "joined" : T.why.c_str(), T.support, T.contradicting);
+  check(T.ok && T.contradicting == 0, ("drifting: every match agrees pairwise: " + T.why).c_str(), T.contradicting, 0);
   const JoinResult R = join_maps(A, B, T, cfg, p.root, "map-ab", "", 3000);
-  struct stat st;
-  check(!R.ok && ::stat((p.root + "/map-ab").c_str(), &st) != 0, "wrong: nothing is written");
+  LoadedMap J;
+  std::string why;
+  double e_join = 1, e_rigid = 0;
+  if (R.ok && load_map(p.root, "map-ab", 1024, &J, &why) && J.info.stations.size() == 22) {
+    e_join = 0;
+    for (std::size_t k = 0; k < 10; ++k) {
+      e_join += std::hypot(J.info.stations[12 + k].x - p.b.truth[k].x, J.info.stations[12 + k].y - p.b.truth[k].y) / 10;
+      const Pose2 rigid = compose(T.t, p.b.saved[k]);
+      e_rigid += std::hypot(rigid.x - p.b.truth[k].x, rigid.y - p.b.truth[k].y) / 10;
+    }
+  }
+  int n = 0;
+  const double share = J.grid ? wall_share(*J.grid, Pose2{}, 0.075, &n) : 0;
+  const double pasted = pasted_share(*A.map.grid, *B.map.grid, T.t, 0.075);
+  std::printf("drifting: B's stations %.3f m from the truth joined, %.3f m by T alone; walls %.1f %% within 7.5 cm (pasted %.1f %%); the joined-measure: %.1f %% of B's"
+              " walls within 7.5 cm of A's (pasted %.1f %%)\n",
+              e_join, e_rigid, 100 * share, 100 * pasted, 100 * R.wall_near_075, 100 * R.pasted_near_075);
+  check(e_join < 0.06 && e_join < 0.5 * e_rigid, "drifting: the graph brings B's stations near the truth", e_join, 0.06);
+  check(share > 0.80 && share > pasted + 0.05, "drifting: the joined walls nearer the true walls than B pasted", share, 0.80);
+  check(R.wall_near_075 > R.pasted_near_075, "drifting: B's walls lie nearer A's joined than pasted", R.wall_near_075, R.pasted_near_075);
+  cfg.pairwise = false;
+  const JoinTransform Tr = estimate_join(A, B, cfg, matcher(&p.truth));
+  std::printf("drifting, rigid: %s\n", Tr.ok ? "joined" : Tr.why.c_str());
+  check(!Tr.ok && Tr.contradicting > 0, "drifting, rigid: one transform for a drifting map is refused", Tr.contradicting, 1);
   remove_tree(p.root);
 }
 
@@ -547,8 +630,11 @@ void home_contradicted() {
   JoinSide A, B;
   if (!open_both(p, cfg, &A, &B)) return;
   const JoinTransform T = estimate_join(A, B, cfg, matcher(&p.truth));
-  std::printf("home-bad: %s\n", T.ok ? "joined" : T.why.c_str());
-  check(!T.ok && T.why.find("disagree") != std::string::npos, "home-bad: the matches contradict the home: refused");
+  // (pairwise, the home may agree with each match alone at 3 sd; the solve weighs it against all of them: a dry run, nothing written)
+  const JoinResult R = T.ok ? join_maps(A, B, T, cfg, "", "", "", 3000) : JoinResult{};
+  const std::string why = T.ok ? R.why : T.why;
+  std::printf("home-bad: %s\n", T.ok && R.ok ? "joined" : why.c_str());
+  check(!(T.ok && R.ok) && why.find("disagree") != std::string::npos, "home-bad: the matches contradict the home: refused");
   remove_tree(p.root);
 }
 
@@ -629,6 +715,8 @@ int main() {
   split(true);
   split(false);
   wrong_match();
+  rival();
+  drifting();
   too_thin();
   home();
   home_contradicted();
