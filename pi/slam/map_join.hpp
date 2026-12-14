@@ -81,7 +81,8 @@ struct JoinConfig {
   // within the drift each map's own legs allow between their stations (drift_*), not against one transform for a whole map; the home is one
   // more such statement (A's origin and B's at one place, one heading). The largest set that agrees pairwise is kept, the rest are outliers.
   // Refused: the home outside that set, a rival set (one that agrees within itself and holds a claim outside the first) with claims of its
-  // own at least max(min_support, ambiguous_share x the first set's claims the rival has not): ambiguous; outliers over max_outlier_share of the accepted, and after the solve, the matcher's own
+  // own at least max(min_support, ambiguous_share x the first set's claims the rival has not), or with no anchor (home, hand-over) at least as many as
+  // those: ambiguous; outliers over max_outlier_share of the accepted, and after the solve, the matcher's own
   // placement gate (#45, station_match.hpp odometry_disagrees, at its floors) against the joined estimate.
   bool pairwise = true;
   // A map's own drift a leg (its saved poses are the odometry's): position sd drift_floor_m + drift_m_per_m of the leg's length, heading
@@ -100,6 +101,7 @@ struct JoinConfig {
   // The walls' agreement after a join (JoinResult walls_*): cells of log-odds at least this (the planner's occupied_min; the real camera-only
   // maps of 12-09 to 12-11 have no cell over 30, test_map_join's wall count).
   int wall_min = 8;
+  int b_from = 0;  // (a study) only B's stations from this index on are matched: B as if begun later, its first views and the place it began left out
   double warp_soft_m = 0.5;
   int warp_nearest = 3;
   std::size_t max_tiles = 1024;                // per layer of a map read
@@ -623,7 +625,7 @@ inline JoinTransform estimate_join(const JoinSide& A, const JoinSide& B, const J
 
   // ---- the matches: B's stations against the A stations that look alike ----
   if (cfg.use_matches && A.size() > 0 && B.size() > 0) {
-    for (std::size_t b = 0; b < B.size(); ++b) {
+    for (std::size_t b = static_cast<std::size_t>(std::max(cfg.b_from, 0)); b < B.size(); ++b) {
       struct Cand {
         int a, score;
       };
@@ -854,11 +856,22 @@ inline JoinTransform estimate_join(const JoinSide& A, const JoinSide& B, const J
                     out.support_stations);
       return out;
     }
+    bool anchor = false;  // the home or the hand-over places B; else the matches alone do
+    for (const JoinSource* s : use) anchor = anchor || s->kind != "matches";
     const int ambiguous = std::max(cfg.min_support, static_cast<int>(std::ceil(cfg.ambiguous_share * out.second_against)));
     if (out.support > 0 && out.second >= ambiguous) {
       out.why = fmt("the matches are ambiguous: a rival set that agrees within itself has %.0f claims the largest set (%.0f matches) has not, against %.0f of the largest"
                     " set's it has not (the limit %.0f)",
                     out.second, out.support, out.second_against, ambiguous - 1);
+      return out;
+    }
+    // With no anchor the matches alone place B, so a rival with as many claims of its own as the set has that the rival has not is as well
+    // supported, and nothing decides between them. The twin (docs/2026-12-14-join-twin.md): B begun elsewhere, a set of 3 placed by one wrong
+    // one-place match (the cameras truly 1.9 m apart) against a rival placed by the right one, 1 claim each: joined with B 2.0 m wrong.
+    if (!anchor && out.support > 0 && out.second > 0 && out.second >= out.second_against) {
+      out.why = fmt("the matches are ambiguous: with no home or hand-over to place B, a rival set that agrees within itself has %.0f claims the largest set"
+                    " (%.0f matches) has not, as many as the largest set's %.0f it has not",
+                    out.second, out.support, out.second_against);
       return out;
     }
     if (claims > 0 && out.contradicting > cfg.max_outlier_share * claims) {
@@ -868,8 +881,6 @@ inline JoinTransform estimate_join(const JoinSide& A, const JoinSide& B, const J
     }
     // A map that drifts has no one rigid transform: the anchors (home, hand-over) place B, the matches' rigid fit only when there is none; the
     // graph then carries the drift.
-    bool anchor = false;
-    for (const JoinSource* s : use) anchor = anchor || s->kind != "matches";
     if (anchor) use.erase(std::remove_if(use.begin(), use.end(), [](const JoinSource* s) { return s->kind == "matches"; }), use.end());
   } else if (out.support > 0 && out.contradicting > cfg.max_contradicting) {
     out.why = fmt("the matches disagree: %.0f of %.0f accepted matches contradict the transform the other %.0f agree on", out.contradicting, out.accepted, out.support);

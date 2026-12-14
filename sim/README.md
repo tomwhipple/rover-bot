@@ -196,5 +196,6 @@ floor material, `--floor-look blobs`, `--carpet-blob`), the twin's camera at the
 shaken with the gyro's vibration (`--camera-shake`). The default `plain` is the baseline of docs/2026-12-12-map-accuracy.md. Other tools of the same record:
 `make twin-floor-tune` (one short run and the floor fit's statistics, sim/floor_stats.py), `make twin-leg` (a straight drive and the fit against the truth, sim/floor_truth.py),
 `make drive-scale-sweep` (the taped legs of 2026-12-07 replayed with a setting changed, sim/drive_scale_real.py), `make slam-pitch`, `make twin-geom`.
+`sim/join_truth.py` (docs/2026-12-14-join-twin.md): `slam-join` on pairs of these runs' saved maps, scored against the twin's truth (stations, B's origin, walls, every match).
 `make floor-gate-sweep` (docs/2026-12-14-floor-fit-gate.md): the taped legs and benchmark runs replayed with the filter's gate on the floor fit changed and scored against the
 tape and the truth; sim/floor_gate_study.py tabulates what the gate refuses against each frame's true motion.
