@@ -25,6 +25,25 @@ Beside a second gate the numbers above are the worst of the runs I could measure
 push, so cross-gate and slam-cv-test took 94 and 115 s instead of 45 and 28 in the push that had another gate beside it. The target
 was under 10 minutes alone and under 15 beside another gate: both are met with a wide margin; what is left is not worth another cut.
 
+## The done-when count (2026-12-14, 04:17 to 05:05, quiet machine, `rover-gate` on a fresh worktree of main 858a452)
+
+Load average (1 minute) just before each run was 3 to 7. "Beside" is a robo-control gate started the same second through `robo-gate`.
+
+| run | wall (s) | result | slowest gates |
+|---|---|---|---|
+| alone 1 (first run: cold compiles) | 349 | passed | sim-test 283, pi-test 129, slam-cv-test 114, cross-gate 112 |
+| alone 2 | 240 | passed | sim-test 239, tidy 59 |
+| alone 3 | 249 | failed: `test_labeller_bus` (23 of 24 keyframes distinct) | sim-test 248 |
+| alone, re-run of 3 | 220 | passed | |
+| beside 1 | 252 | passed | sim-test 252, tidy 62 |
+| beside 2 | 271 | passed | |
+| beside 3 | 223 | passed | |
+| beside 4 | 241 | passed | |
+
+Three passing runs alone (349, 240, 220 s) and four beside another gate (223 to 271 s), every check of the gate in each, against the
+targets of 600 s alone and 900 s beside. The one failure is the known `test_labeller_bus` flake above; it passed on the re-run.
+Beside another gate the whole gate was within 30 s of the warm gate alone.
+
 ## What sets the floor now
 
 One run of the simulated twin in real time. `sim/rover_twin.py` paces on `time.monotonic()`; roverd and roverslam read the boot and
