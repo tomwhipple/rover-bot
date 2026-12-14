@@ -22,6 +22,7 @@
 #include "camera_stop.hpp"
 #include "explorer.hpp"
 #include "tof_map.hpp"
+#include "mount_geometry.hpp"
 #include "tof_probe.hpp"
 #include "tof_world.hpp"
 
@@ -29,6 +30,12 @@ namespace {
 
 using namespace rover;
 using namespace rover::slam;
+
+// The probe's checks are written for the old mast's sensor place (0.165 m up, 0.055 m ahead): the lowest row on the floor at 0.40 to 0.46 m. The new head's
+// numbers are in test_mount_geometry.cpp.
+TofMount old_mast_tof_mount() { return old_mast_tof(); }
+// The sensor's place the probe scenes use: the old mast's, but for probe_tof_new_head_test (the new head's design: TofMount's defaults).
+TofMount g_probe_mount = old_mast_tof();
 namespace ew = rover::slam::explore_wire;
 
 int failures = 0;
@@ -316,6 +323,7 @@ struct Run {
     cfg.tof.body_front_m = cfg.camera.body_front_m;
     cfg.tof.lead_s = cfg.camera.runon_s;
     TofMapConfig mc;
+    mc.mount = g_probe_mount;
     mc.enabled = true;
     mc.corridor_half_m = 0.10;
     mc.corridor_centre_deg = std::atan(0.10) * 180.0 / kPi + 2.8125;
@@ -1006,6 +1014,7 @@ struct ProbeLook {
 
 ProbeLook probe_look(const std::vector<TofObject>& objs, double x0, double x1, double seam_x, double noise = 0.0) {
   TofMapConfig mc;
+  mc.mount = g_probe_mount;
   mc.enabled = true;
   mc.corridor_half_m = 0.10;
   mc.corridor_centre_deg = std::atan(0.10) * 180.0 / kPi + 2.8125;
@@ -1056,10 +1065,10 @@ TofObject tof_post(double x, double y, double r, double h) {
 
 void probe_tof_rule_test() {
   // The geometry (tof_geometry.hpp, 8 x 8, 0.165 m, level): the lowest row's cone reaches the floor from 0.40 m, its centre ray at 0.46 m.
-  const TofFloorBand band = tof_floor_band(TofMount(), 8);
+  const TofFloorBand band = tof_floor_band(old_mast_tof_mount(), 8);
   std::printf("  probe tof: the lowest row looks at the floor from %.3f to %.3f m of the sensor\n", band.lo_m, band.hi_m);
   check(std::fabs(band.lo_m - 0.398) < 0.003 && std::fabs(band.hi_m - 0.461) < 0.003, "probe tof: the lowest row's floor band is 0.40 to 0.46 m", band.lo_m, band.hi_m);
-  TofMount up;
+  TofMount up = old_mast_tof_mount();
   up.pitch_deg = 2.0;
   check(tof_floor_band(up, 8).hi_m > 0.50, "probe tof: a mount 2 degrees nose-up moves it past 0.50 m (the doc's bench item 3)", tof_floor_band(up, 8).hi_m, 0.50);
 
@@ -1117,6 +1126,36 @@ void probe_tof_rule_test() {
   in.range_m = 0.80;
   check(!tof_probe_halts(true, in, 1.5, 2.2), "probe tof: creeping, the wall past the reach: goes on");
   check(tof_probe_halts(false, in, 1.5, 2.2), "probe tof: creeping, no fresh frame: halts");
+}
+
+// The same rule with the new head's sensor (0.114 m up, 23 mm ahead of the pan axis, 21 mm left; rover-bot#226): the lowest row meets the floor nearer
+// (0.28 to 0.32 m), so a thing is seen standing from a lower height and the sensor's floor band is passed nearer the seam. Printed for
+// docs/2026-12-14-new-head-geometry.md.
+void probe_tof_new_head_test() {
+  g_probe_mount = TofMount();
+  const TofFloorBand band = tof_floor_band(g_probe_mount, 8);
+  std::printf("  probe tof, new head: the lowest row looks at the floor from %.3f to %.3f m of the sensor\n", band.lo_m, band.hi_m);
+  check(std::fabs(band.lo_m - 0.275) < 0.004 && std::fabs(band.hi_m - 0.319) < 0.004, "probe tof, new head: the lowest row's floor band is 0.28 to 0.32 m", band.lo_m, band.hi_m);
+  const double seam = 1.6, stop = seam - 0.146 - 0.10;
+  double seen_min = -1;
+  for (double h = 0.0025; h <= 0.0801; h += 0.0025) {
+    const ProbeLook r = probe_look({tof_box_face(seam, 0.3, h)}, 0.6, stop, seam);
+    if (r.sight.standing_g < r.reach_g && seen_min < 0) seen_min = h;
+  }
+  std::printf("  probe tof, new head: the lowest board a frame of the approach calls standing: %.2f cm (the old mast's: 1.5)\n", seen_min * 100.0);
+  // FINDING (rover-bot#226): with the probe's lengths as they are (0.40 m creep, the rest gap, the reach the sensor must have certified: 0.86 m from the sensor at
+  // the stop) the new head's sensor does not certify the floor that far (only its three lowest rows meet the floor inside 2.3 m: 0.32, 0.45 and 0.77 m), so on
+  // a floor change with nothing standing the verdict is "not certified" and the probe does not begin. A length to retune, or the sensor's reach to count
+  // differently: PR 2 of #226 measures it in the twin. Here: no false "clear" when something stands, and the numbers are printed.
+  const ProbeLook flat = probe_look({}, 0.6, stop, seam);
+  std::printf("  probe tof, new head: floor change, nothing standing: %s (certified %.2f m ahead of the sensor, the probe needs %.2f m)\n",
+              tof_probe_verdict_name(flat.v), flat.last.clear_to_m, flat.reach_g - flat.sensor_g);
+  check(flat.v == TofProbeVerdict::kClear || flat.v == TofProbeVerdict::kNotCertified, "probe tof, new head: floor change, nothing standing: never 'standing'", static_cast<double>(flat.v), 0);
+  const ProbeLook box = probe_look({tof_box_face(seam, 0.3, 0.30)}, 0.6, stop, seam);
+  check(box.v == TofProbeVerdict::kStanding, "probe tof, new head: a box at the seam: must not begin", static_cast<double>(box.v), 0);
+  const ProbeLook low = probe_look({tof_box_face(seam, 0.3, 0.04)}, 0.6, stop, seam);
+  check(low.v == TofProbeVerdict::kStanding, "probe tof, new head: a 4 cm board at the seam: must not begin", static_cast<double>(low.v), 0);
+  g_probe_mount = old_mast_tof();
 }
 
 void probe_tof_run_test() {
@@ -1836,6 +1875,7 @@ int main() {
   probe_decision_test();
   probe_run_test();
   probe_tof_rule_test();
+  probe_tof_new_head_test();
   probe_tof_run_test();
   no_evidence_test();
   sonar_unchanged_test();

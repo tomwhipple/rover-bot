@@ -1,6 +1,6 @@
 // The explorer on the REAL rover's odometry filter, closed loop, in simulated time (docs/2026-12-07-lab-rehearsal.md).
 //
-// The twin's own tests run the filter in its kinder `twin` profile. The rover's profile (core_config_from(rover_conf::defaults()): the floor
+// The twin's own tests run the filter in its kinder `twin` profile. The rover's profile (core_config_from(rover::slam::defaults_old_mast()): the floor
 // scale of 1.35, the wheel-gain prior and band, the IMU rest witness) has only been run on recordings, which cannot show a closed-loop fault:
 // on 2026-12-07 the floor fit on plain carpet was noise, the filter's gains collapsed, the estimate stood still while the rover moved and the
 // explorer gave the leg up as STUCK (docs/2026-12-07-false-stuck.md). Here the REAL OdometryFilter, built from the shipped settings, is fed
@@ -390,7 +390,7 @@ struct Run {
   }
 };
 
-CoreConfig real_core() { return core_config_from(rover_conf::defaults()); }
+CoreConfig real_core() { return core_config_from(rover::slam::defaults_old_mast()); }
 
 // The poor floor: an open room, the explorer exploring it.
 struct OpenResult {

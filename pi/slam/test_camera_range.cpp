@@ -56,7 +56,7 @@ void check(bool ok, const char* what, double got = 0, double want = 0) {
 constexpr int kW = 324, kH = 243;
 
 CameraConfig real_camera(bool mounted) {
-  rover_conf::Conf conf = rover_conf::defaults();
+  rover_conf::Conf conf = rover::slam::defaults_old_mast();
   conf["slam_cam_mount"] = mounted ? "pan" : "level";
   return core_config_from(conf).camera;
 }
@@ -206,7 +206,7 @@ ClipRun run_clip(GreyDecoder* dec, const char* clip, bool no_sonar, int expose_p
   ReplayOptions opt;
   opt.decoder = dec;
   opt.threads = 2;
-  rover_conf::Conf conf = rover_conf::defaults();
+  rover_conf::Conf conf = rover::slam::defaults_old_mast();
   conf["slam_cam_mount"] = "pan";
   opt.core = core_config_from(conf);
   MapConfig mc = map_config_from(opt.core);
@@ -431,7 +431,7 @@ void probe_check(GreyDecoder* dec) {
   ReplayOptions opt;
   opt.decoder = dec;
   opt.threads = 2;
-  rover_conf::Conf conf = rover_conf::defaults();
+  rover_conf::Conf conf = rover::slam::defaults_old_mast();
   conf["slam_cam_mount"] = "pan";
   opt.core = core_config_from(conf);
   MapConfig mc = map_config_from(opt.core);

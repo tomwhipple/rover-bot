@@ -42,7 +42,7 @@ inline Conf defaults() {
           // (rover-bot#39): the defaults are placeholders, and slam_cam_calibrated = 0 says so in every
           // output that depends on them. Set it to 1 only with numbers from a calibration.
           {"slam_cam_focal_px", "632"},      // focal length in pixels at stream_width (the board sweep, provisional)
-          {"slam_cam_height_mm", "165"},     // the lens's height above the floor (the owner's ruler, to about a cm)
+          {"slam_cam_height_mm", "114"},     // the lens's height above the floor: the new pan head's design (the owner: about 2 inches lower than the old mast's 165, 2026-12-14); a ruler replaces it after fitting
           {"slam_cam_tilt_decideg", "0"},    // its pitch down from level, tenths of a degree, may be negative (about level)
           {"slam_cam_roll_decideg", "0"},    // its roll about the optical axis, tenths of a degree, positive: image's right side down
                                              // (station matching's estimate, docs/2026-12-06-station-matching.md; not used by the floor fit)
@@ -60,13 +60,21 @@ inline Conf defaults() {
           // measured). The twin's camera is level whatever this says (its profile). The numbers are the fit to the 2026-12-06 recordings
           // (about 0.4 to 0.5 degree uncertain in truth). Angles in tenths of a degree, pitch positive down.
           {"slam_cam_mount", "pan"},
-          {"slam_mount_axis_pitch_decideg", "-20"},   // the head's pan axis against the body, pitch down
-          {"slam_mount_axis_roll_decideg", "-2"},     // roll, positive: the right side down
-          {"slam_mount_pitch_decideg", "-27"},        // the camera against the head, pitch down (negative: up)
-          {"slam_mount_roll_decideg", "23"},          // its roll
+          // The defaults are the new pan head's DESIGN (docs/pan-head.md, rover-bot#226): level, the lens 27 mm ahead of the axis and 114 mm up; the
+          // calibration after fitting replaces them. The old mast's measured values (axis -20/-2, camera -27/23, lens 50 mm, 165 mm) are in
+          // pi/mounts/mast-2026-12-06.conf, which the replay tools use for a recording made before the change.
+          {"slam_mount_axis_pitch_decideg", "0"},     // the head's pan axis against the body, pitch down
+          {"slam_mount_axis_roll_decideg", "0"},      // roll, positive: the right side down
+          {"slam_mount_pitch_decideg", "0"},          // the camera against the head, pitch down (negative: up)
+          {"slam_mount_roll_decideg", "0"},           // its roll
           {"slam_mount_gain_permille", "1016"},       // degrees the camera turns per 1000 degrees of State's pan
-          {"slam_mount_lens_ahead_mm", "50"},         // the lens ahead of the pan axis, along the pan direction (not measured)
-          {"slam_mount_height_mm", "165"},            // the pan axis's pivot above the floor
+          {"slam_mount_lens_ahead_mm", "27"},         // the lens ahead of the pan axis, along the pan direction (the head's design: docs/pan-head.md)
+          {"slam_mount_height_mm", "114"},            // the pan axis's pivot above the floor (the lens's height: the head's design)
+          // The VL53L8CX beside the camera on the head (pi/slam/tof_geometry.hpp TofMount; docs/pan-head.md): ahead of the pan axis and to its left,
+          // at the lens's height unless slam_tof_height_mm says otherwise (0: the lens's, slam_mount_height_mm in the pan mount, else slam_cam_height_mm).
+          {"slam_tof_ahead_mm", "23"},                // the sensor's face ahead of the pan axis (design 23.2)
+          {"slam_tof_left_mm", "21"},                 // to the left of the pan axis (design 20.8)
+          {"slam_tof_height_mm", "0"},                // 0: the lens's height
           {"slam_gyro_sign", "1"},           // 1 or -1: the gyro's z rate times this is a turn to the left
           {"slam_pan_sign", "1"},            // 1 or -1: a rising pan angle times this is a turn of the head to the left
           {"slam_gyro_gap_ms", "50"},        // no gyro integration across a gap between samples longer than this
@@ -76,7 +84,7 @@ inline Conf defaults() {
           // roverslam's odometry filter (pi/slam/odometry.hpp). The geometry is nominal, not measured on the rover.
           {"slam_wheel_lag_ms", "44"},       // the PWM that State reports at t acts at t + this (the pan's measured lag, 2026-12-06); 0..500
           {"slam_track_mm", "180"},          // the wheels' separation
-          {"slam_cam_ahead_mm", "130"},      // the camera ahead of the wheels' axle, head straight
+          {"slam_cam_ahead_mm", "107"},      // the camera ahead of the wheels' axle, head straight: the pan axis 80 mm + the lens 27 mm ahead of it (the old mast: 130)
           {"slam_wheel_gain_milli", "115"},  // the left wheel's gain on this floor, m/s per volt in thousandths: the filter's prior and the centre of its band (the carpet's: the five taped drives of 2026-12-07, left 0.115 and right 0.101 read them to within chi-square 8, docs/2026-12-07-false-stuck.md); the twin profile keeps its own
           {"slam_wheel_gain_right_permille", "880"},  // the right wheel's prior against the left's, in thousandths (the right motor drags: 0.86 fitted, 0.68 to 0.77 learned; 1000 = equal)
           {"slam_wheel_gain_band_permille", "1450"},  // the learned gains stay within this factor (in thousandths; 1000 = pinned) of that gain, either way
@@ -294,7 +302,26 @@ inline bool range_sensor_is_tof(const std::string& setting, const std::string& f
 inline bool is_signed_key(const std::string& key) {
   return key == "drive_trim" || key == "slam_cam_tilt_decideg" || key == "slam_cam_roll_decideg" || key == "slam_gyro_sign" || key == "slam_pan_sign" ||
          key == "slam_pan_lag_ms" || key == "slam_mount_axis_pitch_decideg" || key == "slam_mount_axis_roll_decideg" ||
-         key == "slam_mount_pitch_decideg" || key == "slam_mount_roll_decideg";
+         key == "slam_mount_pitch_decideg" || key == "slam_mount_roll_decideg" || key == "slam_tof_left_mm";
+}
+
+// The settings that are where the camera and the sensor stand on the rover (a recording says them in its meta.txt as "mount_<key>=<value>", and the
+// replay tools read a recording with its own: pi/slam/recording_mount.hpp). slam_cam_ahead_mm is here because the camera's place along the body is
+// the pan axis's plus the lens's.
+inline const char* const* mount_keys(std::size_t* n) {
+  static const char* const k[] = {"slam_cam_mount", "slam_cam_height_mm", "slam_cam_tilt_decideg", "slam_cam_roll_decideg", "slam_mount_axis_pitch_decideg",
+                                  "slam_mount_axis_roll_decideg", "slam_mount_pitch_decideg", "slam_mount_roll_decideg", "slam_mount_gain_permille",
+                                  "slam_mount_lens_ahead_mm", "slam_mount_height_mm", "slam_cam_ahead_mm", "slam_tof_ahead_mm", "slam_tof_left_mm",
+                                  "slam_tof_height_mm"};
+  *n = sizeof k / sizeof k[0];
+  return k;
+}
+
+// The old mast's settings (to 2026-12-12), the same keys, as they were: a recording with no mount lines was made with these. The file
+// pi/mounts/mast-2026-12-06.conf says the same, and a test holds the two together.
+inline const char* const* old_mast_values() {
+  static const char* const v[] = {"pan", "165", "0", "0", "-20", "-2", "-27", "23", "1016", "50", "165", "130", "55", "0", "165"};
+  return v;
 }
 
 // Settings whose value is text (no whole-number check, no '#', not empty unless the default is).
@@ -410,6 +437,9 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_mount_gain_permille") ok = std::stoi(val) >= 800 && std::stoi(val) <= 1200;
     if (ok && key == "slam_mount_lens_ahead_mm") ok = std::stoi(val) <= 300;
     if (ok && key == "slam_mount_height_mm") ok = std::stoi(val) >= 50 && std::stoi(val) <= 2000;
+    if (ok && key == "slam_tof_ahead_mm") ok = std::stoi(val) <= 300;
+    if (ok && key == "slam_tof_left_mm") ok = std::abs(std::stoi(val)) <= 200;
+    if (ok && key == "slam_tof_height_mm") ok = std::stoi(val) == 0 || (std::stoi(val) >= 20 && std::stoi(val) <= 2000);
     if (ok && (key == "slam_gyro_sign" || key == "slam_pan_sign")) ok = val == "1" || val == "-1";
     if (ok && key == "slam_gyro_gap_ms") ok = std::stoi(val) >= 10 && std::stoi(val) <= 1000;
     if (ok && key == "slam_pan_lag_ms") ok = std::abs(std::stoi(val)) <= 500;

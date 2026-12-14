@@ -186,7 +186,10 @@ int main(int argc, char** argv) {
   }
   if (!conf_path.empty()) setenv("ROVER_CONF", conf_path.c_str(), 1);
   rover_conf::Conf conf = conf_path.empty() ? rover_conf::defaults() : rover_conf::read("slam-home-marker");
+  std::fprintf(stderr, "slam-home-marker: mount: %s\n", rover::slam::apply_recording_mount(&conf, dir).c_str());  // the recording's own (an old one: the old mast's)
   const CoreConfig core = core_config_from(conf);
+  rover::slam::follow_mount(rover::slam::MountGeometry::from(core.camera, std::stoi(conf.at("stream_width")) / 2, std::stoi(conf.at("stream_height")) / 2),
+                            &opt.params);  // the detector's range limits for this recording's mount
 
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
   TjDecoder tj;

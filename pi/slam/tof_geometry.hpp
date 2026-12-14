@@ -33,12 +33,14 @@ namespace rover {
 namespace slam {
 
 struct TofMount {
-  double height_m = 0.165;       // above the floor (the lens's height on the pan head: docs/2026-12-07-camera-range.md)
+  // The defaults are the new pan head's design (docs/pan-head.md, rover-bot#226); roverslam reads the real ones from slam_tof_*_mm and
+  // slam_cam_height_mm (slam_config.hpp tof_mount_from). The old mast's place for it was 0.165 m up, 0.055 m ahead (mount_geometry.hpp old_mast_tof()).
+  double height_m = 0.114;       // above the floor (the lens's height on the pan head)
   double pitch_deg = 0.0;        // up positive; the mount's pitch at pan 0, level when the head is
   double roll_deg = 0.0;         // left side up positive
   double yaw_deg = 0.0;          // left of the head's pan direction (the camera's axis)
-  double ahead_m = 0.055;        // ahead of the head's axis, along the pan direction (the twin's range site; the real mount is measured)
-  double left_m = 0.0;           // to the left of the same
+  double ahead_m = 0.023;        // ahead of the head's axis, along the pan direction (the design's 23.2 mm; the real mount is measured)
+  double left_m = 0.021;         // to the left of the same (the design's 20.8 mm)
   double fov_deg = 45.0;         // the detection volume, each way
   double pitch_sigma_deg = 1.0;  // the pitch's 1-sigma uncertainty (mount and body), for the floor tolerance
 };

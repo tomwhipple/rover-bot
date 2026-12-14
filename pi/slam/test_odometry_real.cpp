@@ -1,5 +1,5 @@
 // The odometry filter on four cuts of the real rover's first drives on carpet (2026-12-06), with the shipped
-// defaults (rover_conf::defaults(): the camera's height and focal length, the pan lag, the real-rover motor
+// defaults (rover::slam::defaults_old_mast(): the camera's height and focal length, the pan lag, the real-rover motor
 // profile). There is no ground truth for them (docs/2026-12-06-slam-odometry-real-floor.md); what is asserted is
 // what is known independently of the filter:
 //   * real-stall (floor-03, 97 to 103 s): PWM 52 forward on the carpet for 10 s and the rover did not move (the owner
@@ -64,7 +64,7 @@ bool run_clip(GreyDecoder* dec, const char* name, std::vector<FrameResult>* res)
   ReplayOptions opt;
   opt.decoder = dec;
   opt.threads = 2;
-  rover_conf::Conf conf = rover_conf::defaults();
+  rover_conf::Conf conf = rover::slam::defaults_old_mast();
   if (g_level || g_legacy) {
     conf["slam_cam_mount"] = "level";
     conf["slam_floor_scale_permille"] = "2100";
@@ -152,7 +152,7 @@ TapeRun tape_replay(GreyDecoder* dec, const char* name, int scale_permille, bool
   ReplayOptions opt;
   opt.decoder = dec;
   opt.threads = 2;
-  rover_conf::Conf conf = rover_conf::defaults();
+  rover_conf::Conf conf = rover::slam::defaults_old_mast();
   if (level) {  // the level camera, at the factor it was fitted with (docs/2026-12-07-floor-tracking-carpet.md)
     conf["slam_cam_mount"] = "level";
     conf["slam_floor_scale_permille"] = "2100";
@@ -471,7 +471,7 @@ HeadingRun heading_run(GreyDecoder* dec, bool gyro_first, bool gyro_on) {
   ReplayOptions opt;
   opt.decoder = dec;
   opt.threads = 2;
-  opt.core = core_config_from(rover_conf::defaults());
+  opt.core = core_config_from(rover::slam::defaults_old_mast());
   opt.core.odom.gyro_first = gyro_first;
   if (!gyro_on) opt.core.gyro_gap_ns = 1;  // every interval is longer than the allowed gap: the gyro never delivers a frame
   VectorSink keep;
@@ -532,7 +532,7 @@ void run_gap(GreyDecoder* dec) {
     ReplayOptions opt;
     opt.decoder = dec;
     opt.threads = 2;
-    opt.core = core_config_from(rover_conf::defaults());
+    opt.core = core_config_from(rover::slam::defaults_old_mast());
     opt.core.odom.gap_witness = on != 0;
     VectorSink keep;
     const ReplayResult r = replay_recording(data_dir() + "/real-restart-pivot", opt, &keep);
@@ -569,7 +569,7 @@ void run_spike(GreyDecoder* dec) {
     ReplayOptions opt;
     opt.decoder = dec;
     opt.threads = 2;
-    opt.core = core_config_from(rover_conf::defaults());
+    opt.core = core_config_from(rover::slam::defaults_old_mast());
     opt.core.gyro_despike = on != 0;
     VectorSink keep;
     const ReplayResult r = replay_recording(data_dir() + "/real-gyro-spike", opt, &keep);
@@ -606,18 +606,18 @@ int main() {
 #endif
   {  // the settings: the default is the measured camera (pan), the level model is there by its key, the twin's profile is always level,
      // the mount sets what the legacy fields report
-    rover_conf::Conf lvc = rover_conf::defaults();
+    rover_conf::Conf lvc = rover::slam::defaults_old_mast();
     lvc["slam_cam_mount"] = "level";
     const CoreConfig lv = core_config_from(lvc);
     check(!lv.camera.mounted && lv.camera.tilt_deg == 0.0 && lv.odom.pan_turn_gain == 0.87 && lv.odom.head_ahead_m > 0.0799 && lv.odom.head_ahead_m < 0.0801,
           "slam_cam_mount = level is the level model and the rover's head constants", lv.odom.pan_turn_gain, 0.87);
-    rover_conf::Conf tw = rover_conf::defaults();
+    rover_conf::Conf tw = rover::slam::defaults_old_mast();
     tw["slam_odom_profile"] = "twin";
     const CoreConfig tc = core_config_from(tw);
     check(!tc.camera.mounted && tc.odom.pan_turn_gain == 1.0 && tc.odom.pan_lever_left_m == 0.05, "the twin profile is the level model and the twin's constants");
     tw["slam_cam_mount"] = "pan";
     check(!core_config_from(tw).camera.mounted, "the twin profile is the level model whatever slam_cam_mount says (its camera is level)");
-    const CoreConfig pc = core_config_from(rover_conf::defaults());
+    const CoreConfig pc = core_config_from(rover::slam::defaults_old_mast());
     check(pc.camera.mounted, "the shipped default mounts the camera (slam_cam_mount = pan)");
     check(std::fabs(pc.camera.tilt_deg + 4.7) < 0.05 && std::fabs(pc.camera.roll_deg - 2.1) < 0.2,
           "the legacy tilt and roll are the attitude at pan 0 (up 4.7, right side down 2.1 degrees)", pc.camera.tilt_deg, -4.7);
@@ -625,11 +625,11 @@ int main() {
     check(pc.odom.pan_turn_gain == 0.985 && pc.odom.pan_lever_fwd_m == 0.07, "the mounted camera's head constants", pc.odom.pan_turn_gain, 0.985);
   }
   {  // the floor scale: the real rover's, fitted to the taped drives; the twin's camera is true and keeps 1
-    check(std::fabs(core_config_from(rover_conf::defaults()).camera.floor_scale - 1.15) < 1e-9, "the shipped floor scale is 1.15 (the measured camera's)", 0, 1.15);
-    rover_conf::Conf tw = rover_conf::defaults();
+    check(std::fabs(core_config_from(rover::slam::defaults_old_mast()).camera.floor_scale - 1.15) < 1e-9, "the shipped floor scale is 1.15 (the measured camera's)", 0, 1.15);
+    rover_conf::Conf tw = rover::slam::defaults_old_mast();
     tw["slam_odom_profile"] = "twin";
     check(core_config_from(tw).camera.floor_scale == 1.0, "the twin keeps a floor scale of 1", core_config_from(tw).camera.floor_scale, 1.0);
-    check(geometry_text(core_config_from(rover_conf::defaults()).camera).find("fitted to taped drives 2026-12-07") != std::string::npos,
+    check(geometry_text(core_config_from(rover::slam::defaults_old_mast()).camera).find("fitted to taped drives 2026-12-07") != std::string::npos,
           "the start-up line says where the scale comes from");
   }
   run_tape(&dec);

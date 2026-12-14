@@ -211,8 +211,9 @@ layer and a careful approach settle those.
 ([docs/2026-12-06-floor-follower.md](2026-12-06-floor-follower.md)). The camera keeps its own layer, fused with the sonar's so that it never
 lowers a sonar cell held at 8 or more (the planner's occupied); weights are full to 0.7 m, fall with the tilt error beyond, and nothing is
 marked past 1 m. *The camera as the only range sensor (2026-12-07, #123, [docs/2026-12-07-camera-range.md](2026-12-07-camera-range.md)):* measured against
-the tape and the sonar, the boundary is a range to about 1 m (+-0.1 m inside it) with the measured camera (4.7 degrees up; the level model reads
-0.3 to 0.5 m too near), blind nearer than 0.55 m from the lens, and fails safe on a carpet lit differently from the one it learned (the exposure
+the tape and the sonar, the boundary is a range to about 1 m (+-0.1 m inside it) with the measured camera (the old mast's: 0.165 m up, 4.7 degrees up; the level model reads
+0.3 to 0.5 m too near), blind nearer than 0.55 m from the lens (the old mast's; the new pan head, 0.114 m up and level, 2026-12-14: 0.30 m, and a floor point 1.45 times
+as uncertain at the same distance: [2026-12-14-new-head-geometry.md](2026-12-14-new-head-geometry.md), which also says which numbers follow the mount), and fails safe on a carpet lit differently from the one it learned (the exposure
 compensation, opt-in, takes most of that back). `slam-replay --range-csv` and `make range-study` reproduce the tables. **No range sensor:** `slam_range_sensor = auto | sonar | none` (`roverslam --range-sensor`;
 the default `auto` is `none` on the real rover, whose Ping))) burned on 2026-12-07 and `make deploy` never overwrites `/etc/rover.conf`, and `sonar` on the twin profile
 and under simulated sensors; an explicit key or flag wins; the start-up line says which and why) makes the camera the explorer's range (stop at 0.62 m plus 0.5 s of
@@ -230,7 +231,7 @@ without planning round them, and only a contradicting frame or a probe that cros
 `faces_carried`).
 **What the camera believes, shown (#123, robo-control#125).** With the floor layer on, `roverslam` publishes `CameraView` on `robot/<id>/map/camera_view` (about 4 a second, `slam_camera_view = on|off`, default on, `slam_camera_view_hz`, and one at each camera stop decision) so the console can draw the floor-end line, the corridor, the stop line and the ranges over the video. It is built from what the layers already computed for the frame: the mapper copies a fixed 480-byte struct of per-band results (state, foot or reach row, range, lateral place) in the pass that makes the range layer's points, with no second look at the image and no allocation; the explorer notes its rule's numbers (`CameraStopNote`); `rs-map` builds the message in the same pass (the camera's pan is the frame's), and the bus thread encodes it (`pi/slam/camera_view.hpp`, hand-written, byte-identical to the library's). Typical size 575 bytes (largest allowed 1048). On the host the per-frame fill costs 0.37 us, a message 0.4 us to build and 0.4 us to encode; the twin's camera-only run (`lab_norange`, 90 s) published 358 messages at 3.97 Hz.
 **A time-of-flight sensor beside the camera (2026-12-09, #143, [docs/2026-12-09-tof-slam-side.md](2026-12-09-tof-slam-side.md)):** `slam_range_sensor = tof` (or `auto` when the sensor's reader
-reports a source; the real rover's default stays the camera until the part is fitted and proven) adds a VL53L8CX (8 x 8 zones over 45 degrees, to 4 m) on the pan head at 0.165 m, level.
+reports a source; the real rover's default stays the camera until the part is fitted and proven) adds a VL53L8CX (8 x 8 zones over 45 degrees, to 4 m) on the pan head at the lens's height (0.114 m by the new head's design, 21 mm to the left of the camera's pan axis; 0.165 m on the old mast), level.
 `tof_geometry.hpp` says what each zone's return means (floor where it should be, nearer than it, a drop, overhead, nothing); `tof_map.hpp` folds the 8 columns into rays that free
 floor to what they certified (the lower rows to 0.46, 0.66 and 1.12 m, a level wall to 4 m) and mark the end of an obstacle with the cone's width, in the sonar's grid so that the camera's fusion applies unchanged
 (floor rows paint no wall; a zone with no target frees 0.30 m at most; a frame with nearly no target frees only that); `tof_stop.hpp` stops the rover at 0.18 m from what the sensor sees in the body's corridor (main's rest gap 0.08 m, the sensor's 0.035 m lead, the close approach's 0.33 s run-on at 0.2 m/s; its clearance and corridor are main's too),
@@ -600,7 +601,7 @@ frame does not move them.
    *The home marker at the start.* On a map begun on the marker with its fix on, for the first 20 s (`kHomeStartWindowS`) a cluster of
    agreeing finds that reads the point places the rover on the map whatever the saved pose was (`HomeFixer::open_start`: neither the gate
    nor the guard holds it; a cluster without the point is judged as always), and a view that differs waits for that window before it ends
-   the map. The camera is blind nearer than about 0.55 m, so a rover parked ON the triangle does not see it: that case is the view check's,
+   the map. The camera is blind nearer than about 0.55 m (0.30 m on the new head), so a rover parked ON the triangle does not see it: that case is the view check's,
    against the record the end of its run left.
 2. The map is continued **provisionally**, as `--continue-map` does (the pose as saved, poses flagged `MAP_UNVERIFIED`; under `verified`
    the mapper draws nothing until the check has an outcome or a home fix measures the pose, as at a LOST pose: `MapWorker::hold_drawing`),

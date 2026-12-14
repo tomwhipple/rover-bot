@@ -90,7 +90,7 @@ Result run_clip(GreyDecoder* dec, const char* clip, bool act) {
   ReplayOptions opt;
   opt.decoder = dec;
   opt.threads = 2;
-  rover_conf::Conf conf = rover_conf::defaults();
+  rover_conf::Conf conf = rover::slam::defaults_old_mast();
   conf["slam_cam_mount"] = "pan";
   opt.core = core_config_from(conf);
   MapConfig mc = map_config_from(opt.core);
@@ -138,7 +138,7 @@ void probe_files(GreyDecoder* dec, int n, char** files) {
     std::fclose(f);
     int w = 0, h = 0;
     if (!dec->decode_half_rgb(jpg.data(), jpg.size(), rgb.data(), rgb.size(), &w, &h)) continue;
-    rover_conf::Conf conf = rover_conf::defaults();
+    rover_conf::Conf conf = rover::slam::defaults_old_mast();
     conf["slam_cam_mount"] = "pan";
     CameraConfig cc = core_config_from(conf).camera;
     FloorParams prm;

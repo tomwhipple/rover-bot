@@ -429,6 +429,7 @@ int main(int argc, char** argv) {
   }
   if (!conf_path.empty()) setenv("ROVER_CONF", conf_path.c_str(), 1);
   rover_conf::Conf conf = rover_conf::read("slam-match-real");
+  std::fprintf(stderr, "slam-match-real: mount: %s\n", rover::slam::apply_recording_mount(&conf, recs[0]).c_str());  // the first recording's own (an old one: the old mast's)
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
   TjDecoder tj;
 #endif

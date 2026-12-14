@@ -444,6 +444,7 @@ int main(int argc, char** argv) {
   }
   if (!conf_path.empty()) setenv("ROVER_CONF", conf_path.c_str(), 1);
   rover_conf::Conf conf = rover_conf::read("slam-replay");
+  std::fprintf(stderr, "slam-replay: mount: %s\n", rover::slam::apply_recording_mount(&conf, dir).c_str());  // the recording's own (an old one: the old mast's)
   for (const auto& kv : overrides) {
     if (conf.count(kv.first) == 0) {
       std::fprintf(stderr, "slam-replay: --set: unknown setting %s\n", kv.first.c_str());

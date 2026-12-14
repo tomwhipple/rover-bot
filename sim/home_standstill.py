@@ -25,6 +25,7 @@ def main():
     ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--world", default="lab_2026_12_07_home_mid")
     ap.add_argument("--camera", choices=("real", "model"), default="real")
+    ap.add_argument("--mount", choices=("new", "old"), default="new", help="the real rover's mount for --camera real (slam_drive.mount_profile)")
     args = ap.parse_args()
     cx = home_runs.WORLD_STARTS[args.world][0]       # the centroid's x in the world: the world's start is on it
     roverd = os.environ.get("ROVERD_BIN", str(REPO / "build/roverd/roverd"))
@@ -37,8 +38,9 @@ def main():
         conf = dict(console_run.HOME_TWIN_CONF)
         twin_extra = []
         if args.camera == "real":
-            twin_extra += list(slam_drive.REAL_MOUNT_TWIN)
-            conf.update(slam_drive.REAL_MOUNT_SLAM)
+            mount_twin, mount_slam = slam_drive.mount_profile(args.mount)
+            twin_extra += list(mount_twin)
+            conf.update(mount_slam)
         ch = console_run.Chain(out, world=args.world, start=(cx - d, 0.0, 0.0), roverd=roverd, roverslam=roverslam, lib=lib, jpeg=(80, False),
                                conf_extra=conf, twin_extra=tuple(twin_extra), record_dir=rec / "runs",
                                slam_extra=("--record", str(rec / "whole")))

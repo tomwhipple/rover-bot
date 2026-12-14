@@ -12,6 +12,6 @@ args=""
 for a in "$@"; do args="$args --twin-arg=$a"; done
 out=build/ma-tune/$label
 make map-accuracy MA_WORLD="$world" MA_SEEDS="1" MA_SECONDS="$secs" MA_OUT="$out" MA_ARGS="--carpet resolvable $args" >"$out.log" 2>&1 || { tail -5 "$out.log"; exit 1; }
-make slam-replay DIR="$out/seed1/run/rec" ARGS="--conf $out/seed1/run/slam.conf --csv $out/fe.csv --summary $out/fe.txt" >/dev/null 2>&1
+ROVER_MOUNT=conf make slam-replay DIR="$out/seed1/run/rec" ARGS="--conf $out/seed1/run/slam.conf --csv $out/fe.csv --summary $out/fe.txt" >/dev/null 2>&1
 python3 -I sim/floor_stats.py --scale=1.0 "$label=$out/fe.csv"
 grep "floor fit" "$out/fe.txt"

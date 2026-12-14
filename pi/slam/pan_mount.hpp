@@ -68,7 +68,7 @@ struct PanMount {  // all angles in radians
   double mount_pitch = 0, mount_roll = 0;  // the camera on the head
   double gain = 1.0;                       // camera degrees per commanded pan degree
   double lens_ahead_m = 0;                 // lens in front of the pan axis
-  double pivot_height_m = 0.165;           // the pivot point above the floor
+  double pivot_height_m = 0.114;           // the pivot point above the floor (the new head's design; the old mast's was 0.165)
 };
 
 struct Intrinsics {

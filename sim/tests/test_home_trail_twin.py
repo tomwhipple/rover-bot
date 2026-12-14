@@ -116,8 +116,9 @@ def result(tmp_path_factory):
     root = tmp_path_factory.mktemp("home_trail")
     start = (-1.1, 0.0, 0.0)    # the triangle's centroid in lab_2026_12_07_home_mid, the rover on it, facing the point
     ch = console_run.Chain(root / "chain", world=WORLD, start=start, roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB),
-                           jpeg=(80, False), twin_extra=slam_drive.REAL_MOUNT_TWIN,
-                           conf_extra=dict(console_run.HOME_TWIN_CONF, slam_explore_return_home="0", **dict(slam_drive.REAL_MOUNT_SLAM, slam_range_sensor="sonar")))
+                           jpeg=(80, False), twin_extra=slam_drive.OLD_MOUNT_TWIN,
+                           # (the old mast: this test's world and thresholds were made on it; the new head is benchmarked by home_runs.py --mount new, rover-bot#226)
+                           conf_extra=dict(console_run.HOME_TWIN_CONF, slam_explore_return_home="0", **dict(slam_drive.OLD_MOUNT_SLAM,slam_range_sensor="sonar")))
     res: dict = {"pb": pb}
     late = None
     try:

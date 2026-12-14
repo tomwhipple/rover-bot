@@ -82,10 +82,10 @@ def _run_once(tmp_path_factory):
     root = tmp_path_factory.mktemp("go_home")
     start = (-1.1, 0.0, 0.0)    # the triangle's centroid in lab_2026_12_07_home_mid, the rover on it, facing the point
     ch = console_run.Chain(root / "chain", world=WORLD, start=start, roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB),
-                           jpeg=(80, False), twin_extra=slam_drive.REAL_MOUNT_TWIN,
+                           jpeg=(80, False), twin_extra=slam_drive.OLD_MOUNT_TWIN,  # the old mast: this test's world and thresholds were made on it (the new head: home_runs.py --mount new, rover-bot#226)
                            # (the twin's simulated sonar stays on here, as when this test was made: camera-only, the final leg is sometimes stopped by a camera
                            # stop 0.6 m short of the triangle in this world, docs/2026-12-10-go-home.md "open")
-                           conf_extra=dict(console_run.HOME_TWIN_CONF, slam_explore_return_home="0", **dict(slam_drive.REAL_MOUNT_SLAM, slam_range_sensor="sonar")))
+                           conf_extra=dict(console_run.HOME_TWIN_CONF, slam_explore_return_home="0", **dict(slam_drive.OLD_MOUNT_SLAM,slam_range_sensor="sonar")))
     res = {}
     try:
         c = ch.client

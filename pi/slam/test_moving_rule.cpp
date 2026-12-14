@@ -52,7 +52,7 @@ bool run_clip(GreyDecoder* dec, const char* name, std::vector<FrameResult>* res)
   ReplayOptions opt;
   opt.decoder = dec;
   opt.threads = 2;
-  opt.core = core_config_from(rover_conf::defaults());
+  opt.core = core_config_from(rover::slam::defaults_old_mast());
   VectorSink keep;
   const ReplayResult r = replay_recording(data_dir() + "/" + name, opt, &keep);
   if (!r.ok) {

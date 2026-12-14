@@ -33,8 +33,10 @@ void check(bool ok, const char* what, double got = 0, double want = 0) {
 constexpr double kPi = 3.14159265358979323846;
 
 TofMount bare_mount() {
-  TofMount m;
+  TofMount m;  // the old mast's height (this test's numbers are for h = 0.165 m; the new head's are in test_mount_geometry.cpp), no offset
+  m.height_m = 0.165;
   m.ahead_m = 0;
+  m.left_m = 0;
   return m;
 }
 

@@ -29,8 +29,9 @@
 // left y) gives its pixel, which gives its band and cell row. It is then
 //   free   when its cell row is below the band's foot and its distance x <= foot distance - sigma(foot distance), with weight
 //   foot   when x lies within one cell beyond the foot's distance, with the foot weight.
-//   The distance error. A tilt error of epsilon moves a floor point at distance x by sigma(x) = x^2 epsilon / h (h = 0.165 m, the
-//   lens height): 1 degree is 2.6 cm at 0.5 m, 11 cm at 1 m, 42 cm at 2 m. epsilon is tilt_sigma_deg (1 degree, #39) and half a
+//   The distance error. A tilt error of epsilon moves a floor point at distance x by sigma(x) = x^2 epsilon / h (h the lens height, from the camera
+//   model: 0.165 m on the old mast, 0.114 m on the new head, rover-bot#226): 1 degree at h = 0.165 m is 2.6 cm at 0.5 m, 11 cm at 1 m, 42 cm at 2 m, and 1.45
+//   times that at 0.114 m (3.8, 15, 61 cm); the numbers below are the old mast's. epsilon is tilt_sigma_deg (1 degree, #39) and half a
 //   cell row's quantisation (a cell row is 2 half-size pixels), added in quadrature. A weight is full while sigma is within one
 //   cell (5 cm: x up to 0.7 m), then falls as cell / sigma, and is rounded to whole units: free (4 units) reaches zero at
 //   about 1.7 m (sigma > 8 cells), a foot (3 units) at about 1.4 m, so the camera marks nothing where its range error is
@@ -67,7 +68,7 @@ struct FloorConfig {
   double camera_ahead_m = 0.0;     // the lens ahead of the head's axis, along the pan direction (not measured: 0)
   double period_s = 0.25;          // the follower runs at most this often (the producer's rule; the layer keeps what it is given)
   double tilt_sigma_deg = 1.0;     // the tilt's uncertainty (rover-bot#39: "level by eye")
-  double lens_height_m = 0.165;    // used for sigma(x); the camera model's height when the layer is made
+  double lens_height_m = 0.114;    // used for sigma(x); the camera model's height when the layer is made (the mapper sets it)
   int free_w0 = 4, foot_w0 = 3;    // a frame's evidence at full weight
   int cam_lo = -24, cam_hi = 12;
   int hold_at = 8;                 // a sonar cell at or above this is never lowered by the camera (8: what the planner already treats as occupied)

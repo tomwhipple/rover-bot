@@ -281,7 +281,11 @@ void fusion() {
   const double w05 = layer.weight_at(0.5), w10 = layer.weight_at(1.0), w20 = layer.weight_at(2.0);
   check(w05 > 0.99, "full weight at 0.5 m", w05, 1);
   check(w10 < w05 && w20 < w10 && w20 < 0.2, "the weight falls with distance (2 m: under 0.2)", w20, 0.2);
-  check(layer.sigma(1.0) > 0.10 && layer.sigma(1.0) < 0.12, "1 degree of tilt is about 11 cm at 1 m", layer.sigma(1.0), 0.11);
+  FloorConfig old_fc;
+  old_fc.lens_height_m = 0.165;  // the old mast
+  FloorLayer old_layer(old_fc);
+  check(old_layer.sigma(1.0) > 0.10 && old_layer.sigma(1.0) < 0.12, "1 degree of tilt is about 11 cm at 1 m (the old mast's 0.165 m)", old_layer.sigma(1.0), 0.11);
+  check(layer.sigma(1.0) > 0.15 && layer.sigma(1.0) < 0.16, "... and 15.6 cm at the new head's 0.114 m", layer.sigma(1.0), 0.156);
 }
 
 // The follower's geometry for a camera on a tilted pan axis: a level mount gives the level model's distances at every pan, the real mount's change

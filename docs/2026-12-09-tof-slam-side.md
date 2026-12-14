@@ -23,10 +23,13 @@ The twin's valid flag follows the Pi side's contract: valid is status 5 or 9. Ra
 
 ## 2. Geometry (`pi/slam/tof_geometry.hpp`)
 
-Mount: 0.165 m above the floor, level, 0.055 m ahead of the head's axis (the head's own axis is 0.08 m ahead of the axle), yaw offset from the
-camera a parameter (zero), pitch and roll parameters. The zone (row, column) has its ray at the zone's centre angle; a column's bearing follows the pan.
+Mount (since 2026-12-14, rover-bot#226): the new pan head's design, `docs/pan-head.md`: 0.114 m above the floor (the lens's height), level, 0.023 m ahead of the
+head's axis and 0.021 m to its left (the head's own axis is 0.08 m ahead of the axle), yaw offset from the camera a parameter (zero), pitch and roll parameters; the
+settings are `slam_tof_ahead_mm`, `slam_tof_left_mm`, `slam_tof_height_mm` (0: the lens's). The record below was written for the old mast's place (0.165 m up,
+0.055 m ahead of the axis, on it sideways), and its tables are that place's: the new head's are in
+[2026-12-14-new-head-geometry.md](2026-12-14-new-head-geometry.md). The zone (row, column) has its ray at the zone's centre angle; a column's bearing follows the pan.
 
-Where the rows meet the floor at 0.165 m, level, 8 x 8 (rows 0 top, 7 bottom; centre angles 19.7, 14.1, 8.4, 2.8 degrees down):
+Where the rows meet the floor at 0.165 m (the old mast; the new head: 0.32, 0.45, 0.77 and 2.3 m), level, 8 x 8 (rows 0 top, 7 bottom; centre angles 19.7, 14.1, 8.4, 2.8 degrees down):
 
 | Row | Depression | Floor at (horizontal) | Slant | Lever of 1 degree of pitch |
 |---|---|---|---|---|

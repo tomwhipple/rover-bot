@@ -93,9 +93,12 @@ for the horn), two small cable ties.
   angles change, so the `slam_mount_*` and `slam_cam_*` keys and the head's zero are measured again
   ([2026-12-06-mount-calibration.md](2026-12-06-mount-calibration.md),
   [2026-12-07-pan-mount.md](2026-12-07-pan-mount.md)). By design the lens is 27 mm ahead of the axis
-  and level; what it is on the rover is the calibration's answer.
+  and level, and about 114 mm above the floor (165 mm on the old mast, which is
+  `pi/mounts/mast-2026-12-06.conf`). The settings' defaults are these design values since rover-bot#226,
+  and everything that depends on the height is computed from them
+  ([2026-12-14-new-head-geometry.md](2026-12-14-new-head-geometry.md)); what the mount is on the rover is the calibration's answer.
 - **The time-of-flight mount** in `tof_geometry.hpp` (`TofMount`): by design `ahead_m` 0.023,
-  `left_m` 0.021, the lens's height, no pitch, roll or yaw.
+  `left_m` 0.021, the lens's height, no pitch, roll or yaw (settings `slam_tof_ahead_mm`, `slam_tof_left_mm`, `slam_tof_height_mm`).
 - **The sensor's picture.** The carrier stands with its long side upright. Bench step 6 of
   [2026-12-09-tof-pi-side.md](2026-12-09-tof-pi-side.md) (a hand over one side) shows whether rows
   and columns then come out as rows and columns. The reader can flip either; it cannot swap them. If
