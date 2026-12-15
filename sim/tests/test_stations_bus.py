@@ -24,7 +24,6 @@ import os
 import pathlib
 import random
 import re
-import socket
 import struct
 import subprocess
 import sys
@@ -42,6 +41,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SIM = HERE.parent
 REPO = SIM.parent
 sys.path.insert(0, str(SIM))
+import ports  # noqa: E402
 import slam_drive  # noqa: E402
 
 if sys.platform != "linux":
@@ -70,9 +70,7 @@ def tools():
 
 
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    return ports.reserve_port()
 
 
 class Tap:

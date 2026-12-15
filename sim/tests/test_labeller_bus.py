@@ -35,7 +35,6 @@ import math
 import os
 import pathlib
 import re
-import socket
 import subprocess
 import sys
 import threading
@@ -52,6 +51,7 @@ SIM = HERE.parent
 REPO = SIM.parent
 sys.path.insert(0, str(SIM))
 sys.path.insert(0, str(HERE))
+import ports  # noqa: E402
 import slam_drive  # noqa: E402
 from test_stations_bus import read_keyframe_object  # noqa: E402
 
@@ -90,9 +90,7 @@ def tools():
 
 
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    return ports.reserve_port()
 
 
 class OllamaStub:

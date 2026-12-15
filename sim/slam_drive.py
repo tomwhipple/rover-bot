@@ -38,6 +38,8 @@ import uuid
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent
+sys.path.insert(0, str(HERE))
+import ports  # noqa: E402
 
 PWM_MAX = 150  # the firmware's (roverd: linear 1.0 is 150)
 
@@ -435,9 +437,7 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
     ns = "slamdrive" + uuid.uuid4().hex[:8]
     # Ports and the pty are this run's; nothing is shared with a roverd or twin of anyone else's.
     import socket
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        zport = s.getsockname()[1]
+    zport = ports.reserve_port()
     env = dict(os.environ, ROBO_NS=ns, ROBO_ZENOH_MODE="peer", ROBO_ZENOH_SCOUTING="0",
                ROBO_ZENOH_LISTEN="tcp/127.0.0.1:%d" % zport, ROVER_CONF="/dev/null")
     env.pop("ROBO_ZENOH_CONNECT", None)
@@ -476,14 +476,15 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
                 break
             except OSError:
                 time.sleep(0.1)
+        if roverd_proc.poll() is not None:
+            raise RuntimeError("roverd exited (%s) before its bus port %d was open; roverd.log tail:\n%s" % (
+                roverd_proc.returncode, zport, (out / "roverd.log").read_text(errors="replace")[-2500:]))
         ctl = Controller("tcp/127.0.0.1:%d" % zport, ns, pose_file, human=bool(sc.get("human")))
         ctl.take()
         # roverslam connects to roverd's session and listens on a loopback port of its own (the same port is
         # roverd's): peers reach each other directly, so a subscriber that is not roverd (a test's client) needs
         # no gossip, which only advertises addresses on real interfaces (the gate's network namespace has none)
-        with socket.socket() as s2:
-            s2.bind(("127.0.0.1", 0))
-            sport = s2.getsockname()[1]
+        sport = ports.reserve_port()
         slam_env = dict(env, ROBO_ZENOH_LISTEN="tcp/127.0.0.1:%d" % sport)
         if slam_conf:
             if any(a in twin_cmd for a in ("--pan-kp",)):  # a fast head follows its command: no servo lag to model
@@ -496,9 +497,7 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
             # roverslam can publish anything. A client that connects to roverslam's own port, which is not open until
             # roverslam starts, retries after a second or more and, on a busy host, misses the first messages (the
             # first map message, which the schema says is a full map: rover-bot#77).
-            with socket.socket() as s3:
-                s3.bind(("127.0.0.1", 0))
-                lport = s3.getsockname()[1]
+            lport = ports.reserve_port()
             listen_ep = "tcp/127.0.0.1:%d" % lport
             slam_env["ROBO_ZENOH_CONNECT"] = "tcp/127.0.0.1:%d,%s" % (zport, listen_ep)   # the environment's wins over --bus-connect
             on_bus_ready(ns, ["tcp/127.0.0.1:%d" % zport, "tcp/127.0.0.1:%d" % sport], listen_ep)
