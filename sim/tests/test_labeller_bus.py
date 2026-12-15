@@ -189,6 +189,25 @@ class Rig:
             self.object_msgs.append(msg)
             self.model.apply_objects(msg)
 
+    def wait_for_every_keyframe(self, deadline_s=90):
+        """Holds roverslam up (it serves the keyframe pictures over HTTP) until the labeller has taken every keyframe announced so
+        far, fetched its picture and finished with it. The last keyframe is announced just before the drive ends: on a loaded
+        machine the labeller had not fetched it when roverslam stopped (rover-bot#183). At the deadline it returns, and the test's
+        own counts say what was missing."""
+        def done():
+            with self.lock:
+                n = len(self.keyframes)
+            c = self.labeller.status()["counts"]
+            return (n > 0 and c.get("received", 0) >= n and c.get("labelled", 0) + c.get("dropped_image", 0) >= n
+                    and self.labeller.idle())
+        end = time.monotonic() + deadline_s
+        while time.monotonic() < end:
+            if done():
+                time.sleep(0.5)       # a keyframe still on its way over the bus would show now
+                if done():
+                    return
+            time.sleep(0.05)
+
     def close(self):
         if self.labeller is not None:
             self.labeller.stop()
@@ -251,12 +270,12 @@ def test_the_labeller_follows_roverslams_keyframes_on_the_twin(tools, tmp_path):
                                         quiet=True, slam_conf=slam_drive.TWIN_CAMERA,
                                         # the twin's simulated gyro, as the real rover has its BNO085: the filter without one, on this
                                         # twin's blank walls, turned 4 to 23 degrees too far in the last pivot (rover-bot#77)
-                                        sensors=True,
+                                        sensors=True, before_stop=rig.wait_for_every_keyframe,
                                         # the head's servo gain 5, a lag of about 40 ms as the real head's 44: the twin's default
                                         # follows the command with 0.2 s, and the message's pan is the command, not what the image shows
                                         twin_extra=("--pan-kp", "5"),
                                         slam_args=("--maps-dir", str(maps), "--http-port", str(port), "--keyframe-host", "127.0.0.1"))
-        # roverslam is gone: whatever the labeller has not fetched it cannot (the test's point is that it had)
+        # roverslam was kept serving until the labeller had every picture (before_stop); it is gone now
         n_kf = len(rig.keyframes)
         assert n_kf >= 12, "only %d keyframes were announced" % n_kf
         wait_until(lambda: rig.labeller.status()["counts"].get("labelled", 0) + rig.labeller.status()["counts"].get("dropped_image", 0) >= n_kf
