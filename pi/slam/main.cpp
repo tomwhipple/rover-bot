@@ -80,6 +80,9 @@ namespace {
 
 using namespace rover::slam;
 
+// A bus object a stuck helper thread still uses is never freed: its owner lets go of it into here (the process exits without unwinding).
+void* volatile g_abandoned_bus = nullptr;
+
 // The re-anchor's ledger (map_ledger.hpp): the cells it may keep, 4 bytes each (32 MB). A run that draws more stops keeping it, and its later corrections
 // move the frame only (corr_reanchor_failures).
 constexpr std::size_t kLedgerMaxEntries = std::size_t{8} * 1024 * 1024;
@@ -880,7 +883,7 @@ int main(int argc, char** argv) {
         },
         3000000000, &opened);
     if (!finished) {
-      imu_bus_owner.release();  // (leaked: see above)
+      g_abandoned_bus = imu_bus_owner.release();  // (leaked: see above)
       imu_bus_hung = true;
       imu_status = "absent: bus not answering (the open of " + o.imu_dev + " did not return in 3 s)";
       std::fprintf(stderr, "roverslam: warning: no IMU (%s)\n", imu_status.c_str());
@@ -1508,7 +1511,7 @@ int main(int argc, char** argv) {
       case ProbeResult::kSilent: imu_status = "absent: no report in 3 s (the device opened, nothing answered)"; break;
       case ProbeResult::kHung:
         imu_status = "absent: bus not answering (the IMU's start did not return in 5 s)";
-        imu_bus_owner.release();  // (leaked: a helper thread is left in the kernel with it)
+        g_abandoned_bus = imu_bus_owner.release();  // (leaked: a helper thread is left in the kernel with it)
         imu_bus_hung = true;
         imu = nullptr;
         break;
