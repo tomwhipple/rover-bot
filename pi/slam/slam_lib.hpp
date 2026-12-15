@@ -301,6 +301,8 @@ class Core {
     if (m.kind == kEvState) {
       BusState s;
       if (decode_state(m.bytes, m.len, &s)) {
+        // The removed sonar's range is not a sensor of this run (slam_range_sensor none or tof): one place, so that neither the filter nor the map's tap sees it.
+        if (!cfg_.use_state_range) s.have_range = false;
         bus_.add_state(m.t_ns, s);
         if (state_tap_ != nullptr) state_tap_->on_state(m.t_ns, s);
       } else {

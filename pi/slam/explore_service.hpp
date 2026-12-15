@@ -80,6 +80,13 @@ struct ExploreParts {
   // The gyro: whether one is expected (an IMU is configured, or the twin's gyro), whether a silent one refuses a run (slam_require_imu) and how lately a
   // report must have come (slam_imu_window_ms). With the presence (set_imu_presence) these decide the run's declared mode (sensor_presence.hpp, rover-bot#240).
   GyroPolicy gyro;
+  // The time-of-flight sensor (rover-bot#240 gap 5): a frame within tof_window_ns makes it "there". A run configured for it (config.tof_range) that starts
+  // with no fresh frame takes the camera's sweep and look from tof_fallback (the values the settings give without the sensor) and its stop, and says so.
+  std::int64_t tof_window_ns = 1000000000;
+  struct TofFallback {
+    bool have = false;
+    double sweep_half_deg = 45, look_r_m = 0.4;
+  } tof_fallback;
 };
 
 // What the service asks of the map's keeping (rs-map's thread: the app implements it on the keeper and the maps' directory).
@@ -167,6 +174,8 @@ class ExploreService : private ExploreSink {
   void set_run_observer(RunObserver* o) { observer_ = o; }
   // Who says whether the gyro is answering (the IMU thread's, or the twin's gyro's): not owned; before the thread starts. Null: no report is ever seen.
   void set_imu_presence(const ImuPresence* p) { imu_presence_ = p; }
+  // Who says whether the time-of-flight sensor's frames arrive (Slam's TofPresence): not owned; before the thread starts. Null: the run's settings stand.
+  void set_tof_presence(const TofPresence* p) { tof_presence_ = p; }
   // The gyro's verdict now, and its words (the start-up line, the recording's meta, the run's answer). "Seen" is carried at the service: the filter's
   // own gyro frames (gyro_seen_) and the presence, over this service's lifetime, not this run's.
   // (The filter's own gyro_valid is not "seen": its first frame counts as valid, "not an absence", with no gyro at all. Only a report is.)
@@ -675,7 +684,24 @@ class ExploreService : private ExploreSink {
     status_.director = cfg.director == kDirectorExternal ? kDirectorExternal : kDirectorOnboard;
   }
 
-  void begin_run(std::int64_t now, const ExploreConfig& cfg, const map_wire::CommandIn* by) {
+  void begin_run(std::int64_t now, const ExploreConfig& cfg_in, const map_wire::CommandIn* by) {
+    ExploreConfig cfg = cfg_in;
+    // The time-of-flight sensor's settings are taken only while its frames are arriving (rover-bot#240 gap 5): a run configured for the sensor (a narrower
+    // sweep and a nearer look, because the sensor sees 45 degrees at once) with no fresh frame takes the camera's sweep, look and stop instead, and says so.
+    char tof_words[200] = {0};
+    bool tof_fell_back = false;
+    if (tof_presence_ != nullptr) {
+      tof_presence_->words(now, parts_.tof_window_ns, tof_words, sizeof tof_words);
+      if (cfg.tof_range && !tof_presence_->fresh(now, parts_.tof_window_ns)) {
+        cfg.tof_range = false;
+        if (parts_.tof_fallback.have) {
+          cfg.sweep_half_deg = parts_.tof_fallback.sweep_half_deg;
+          cfg.look_r_m = parts_.tof_fallback.look_r_m;
+        }
+        tof_fell_back = true;
+        std::fprintf(stderr, "roverslam: explore: %s: this run uses the camera's sweep, look and stop, not the sensor's\n", tof_words);
+      }
+    }
     ex_.reset(new Explorer(cfg, this));  // (allocates: the planner's arrays; once a run, not in the tick)
     ex_->set_clock(clock_);
     if (have_floors_) ex_->set_floors(floors_);  // the breakaway controller starts from what it knew (the map's, or the last run's)
@@ -743,6 +769,7 @@ class ExploreService : private ExploreSink {
       rb.cruise_mps = cfg.cruise_mps;
       rb.range_sensor = cfg.tof_range ? "tof" : cfg.camera_range ? "camera" : "sonar";
       rb.gyro = gyro_full;
+      rb.tof = tof_words;
       range_sensor_ = rb.range_sensor;
       rb.creep_mps = cfg.creep_mps;
       const std::string dir = observer_->run_begin(rb, &note);
@@ -760,8 +787,13 @@ class ExploreService : private ExploreSink {
       char b[600];  // (cut to the answer's 120 characters by answer(): the gyro's words come first, the recording's note after)
       const char* what = cfg.mode == ExploreMode::kHome ? "going home" : "exploring";
       const bool say_gyro = gv.mode != GyroMode::kGyro;  // (a gyro that is on is not news; one that is not is the first thing said)
-      if (note.empty()) std::snprintf(b, sizeof b, "%s%s%s", what, say_gyro ? ": " : "", say_gyro ? gyro_brief : "");
-      else std::snprintf(b, sizeof b, "%s%s%s (%s)", what, say_gyro ? ": " : "", say_gyro ? gyro_brief : "", note.c_str());
+      // ... then the sensor that was asked for and is not there (the run is on the camera's rules)
+      char said[300];
+      std::snprintf(said, sizeof said, "%s%s%s%s", say_gyro ? gyro_brief : "", say_gyro && tof_fell_back ? "; " : "", tof_fell_back ? tof_words : "",
+                    tof_fell_back ? "; camera's rules" : "");
+      const bool say = say_gyro || tof_fell_back;
+      if (note.empty()) std::snprintf(b, sizeof b, "%s%s%s", what, say ? ": " : "", say ? said : "");
+      else std::snprintf(b, sizeof b, "%s%s%s (%s)", what, say ? ": " : "", say ? said : "", note.c_str());
       answer(*by, true, map_wire::kRefNone, b);
     }
     last_trace_ = 0;
@@ -1164,6 +1196,7 @@ class ExploreService : private ExploreSink {
   ExplorePose pose_in_map_;
   GyroWatch gyro_seen_;
   const ImuPresence* imu_presence_ = nullptr;  // not owned (sensor_presence.hpp)
+  const TofPresence* tof_presence_ = nullptr;  // not owned
   std::int64_t cs_rx_ = 0, state_rx_ = 0, pose_rx_ = 0;
   // requests acted on
   static constexpr std::size_t kSeen = 16;

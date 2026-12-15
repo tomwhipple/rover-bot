@@ -68,6 +68,63 @@ struct GyroVerdict {
   bool no_gyro() const { return mode == GyroMode::kNoGyroNotConfigured || mode == GyroMode::kNoGyroSilent; }
 };
 
+// The time-of-flight sensor: expected (a reader is on, or the twin sends frames), and what its reader and its frames say. "On" only after the first ranging
+// frame arrived (a device node that opened, a start that is still under way, a sensor that never starts: none of those is "on"), and not any more once no frame
+// has come for a window. Written by the reader's thread (set_reader) and the frame sink (note_frame), read by anyone. Lock free.
+class TofPresence {
+ public:
+  enum class State { kOff, kAbsent, kOn, kLost };
+
+  void set_expected(bool e) { expected_.store(e, std::memory_order_release); }
+  // Every ranging frame that enters, at its arrival (the boot clock).
+  void note_frame(std::int64_t now_ns) {
+    if (frames_.fetch_add(1, std::memory_order_relaxed) == 0) first_ns_.store(now_ns, std::memory_order_release);
+    last_ns_.store(now_ns, std::memory_order_release);
+  }
+  // The reader's own counts, after each of its steps (tof_read_loop.hpp).
+  void set_reader(bool running, std::uint64_t attempts, std::uint64_t failed, std::uint64_t restarts, int last_errno) {
+    running_.store(running, std::memory_order_relaxed);
+    attempts_.store(attempts, std::memory_order_relaxed);
+    failed_.store(failed, std::memory_order_relaxed);
+    restarts_.store(restarts, std::memory_order_relaxed);
+    errno_.store(last_errno, std::memory_order_relaxed);
+  }
+  bool expected() const { return expected_.load(std::memory_order_acquire); }
+  std::uint64_t frames() const { return frames_.load(std::memory_order_relaxed); }
+  std::int64_t last_ns() const { return last_ns_.load(std::memory_order_acquire); }
+  State state(std::int64_t now_ns, std::int64_t window_ns) const {
+    if (!expected()) return State::kOff;
+    if (frames() == 0) return State::kAbsent;
+    return now_ns - last_ns() <= window_ns ? State::kOn : State::kLost;
+  }
+  bool fresh(std::int64_t now_ns, std::int64_t window_ns) const { return state(now_ns, window_ns) == State::kOn; }
+  // The state in words, for the start-up line, the recording's meta, the summary and MapStatus.
+  void words(std::int64_t now_ns, std::int64_t window_ns, char* buf, std::size_t cap) const {
+    const unsigned long long att = attempts_.load(std::memory_order_relaxed), fail = failed_.load(std::memory_order_relaxed),
+                             rst = restarts_.load(std::memory_order_relaxed);
+    switch (state(now_ns, window_ns)) {
+      case State::kOff:
+        std::snprintf(buf, cap, "ToF off");
+        break;
+      case State::kAbsent:
+        std::snprintf(buf, cap, "ToF absent: no ranging frame yet (starts %llu, failed %llu, last errno %d)", att, fail, errno_.load(std::memory_order_relaxed));
+        break;
+      case State::kOn:
+        std::snprintf(buf, cap, "ToF on (%llu frames, restarts %llu)", static_cast<unsigned long long>(frames()), rst);
+        break;
+      case State::kLost:
+        std::snprintf(buf, cap, "ToF FAILED: no frame for %.1f s (restarts %llu, failed starts %llu)", static_cast<double>(now_ns - last_ns()) / 1e9, rst, fail);
+        break;
+    }
+  }
+
+ private:
+  std::atomic<bool> expected_{false}, running_{false};
+  std::atomic<std::uint64_t> frames_{0}, attempts_{0}, failed_{0}, restarts_{0};
+  std::atomic<std::int64_t> first_ns_{0}, last_ns_{0};
+  std::atomic<int> errno_{0};
+};
+
 // A null presence means nobody is judging (a harness without the IMU thread): the gyro is taken as on, and the explorer's own per-frame rules stand.
 inline GyroVerdict judge_gyro(const GyroPolicy& p, const ImuPresence* presence, std::int64_t now_ns) {
   GyroVerdict v;

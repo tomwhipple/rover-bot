@@ -28,6 +28,7 @@
 #include <string>
 #include <utility>
 
+#include "sensor_presence.hpp"
 #include "tof_frame.hpp"
 
 namespace rover {
@@ -82,6 +83,9 @@ class TofReadLoop {
   using Log = std::function<void(const std::string&)>;
 
   TofReadLoop(TofSource* src, const TofLoopConfig& cfg, Log log) : src_(src), cfg_(cfg), log_(std::move(log)) {}
+
+  // The reader's counts are published here after each step (not owned; before run()).
+  void set_presence(TofPresence* p) { presence_ = p; }
 
   // Runs until `stop` is set: every frame to sink(const TofFrame&). On the loop's own thread.
   template <class Sink>
@@ -174,9 +178,12 @@ class TofReadLoop {
           " frames before it)");
     }
     last_ = c;
+    // The reader's counts, for whoever says whether the sensor is there (sensor_presence.hpp TofPresence, rover-bot#240 gap 4): after every step.
+    if (presence_ != nullptr) presence_->set_reader(c.running, c.attempts, c.failed_attempts, c.restarts, c.last_errno);
   }
 
   TofSource* src_;
+  TofPresence* presence_ = nullptr;
   TofLoopConfig cfg_;
   Log log_;
   TofReaderCounts last_;

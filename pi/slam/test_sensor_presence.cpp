@@ -52,6 +52,30 @@ void test_presence_and_verdicts() {
   check(judge_gyro(none, &q, 5 * kS).mode == GyroMode::kGyro, "a gyro that answers is used even when none was configured (the twin's)");
 }
 
+// rover-bot#240 gap 4: "on" only after the first ranging frame; absent and failed say so, with the reader's counts.
+void test_the_time_of_flight_sensor() {
+  TofPresence t;
+  char b[300];
+  check(t.state(5 * kS, kS) == TofPresence::State::kOff && !t.fresh(5 * kS, kS), "no reader: off");
+  t.set_expected(true);
+  t.set_reader(false, 3, 2, 0, 110);  // three starts, two failed, errno 110 (timed out); the third is under way
+  check(t.state(5 * kS, kS) == TofPresence::State::kAbsent && !t.fresh(5 * kS, kS), "a reader that has not given a frame: ABSENT, not on (the node opened, the start is under way)");
+  t.words(5 * kS, kS, b, sizeof b);
+  check(std::strstr(b, "ToF absent: no ranging frame yet") != nullptr && std::strstr(b, "starts 3") != nullptr && std::strstr(b, "failed 2") != nullptr &&
+            std::strstr(b, "errno 110") != nullptr,
+        "and says so with the counts");
+  t.set_reader(true, 3, 2, 0, 110);
+  check(t.state(5 * kS, kS) == TofPresence::State::kAbsent, "ranging without a frame yet is still not 'on'");
+  t.note_frame(6 * kS);
+  check(t.state(6 * kS + kS / 2, kS) == TofPresence::State::kOn && t.fresh(6 * kS + kS / 2, kS), "the first ranging frame makes it on");
+  t.words(6 * kS, kS, b, sizeof b);
+  check(std::strstr(b, "ToF on (1 frames") != nullptr, "and the words say on");
+  check(t.state(7 * kS + 1, kS) == TofPresence::State::kLost, "no frame for over the window: lost");
+  t.set_reader(false, 4, 2, 1, 5);
+  t.words(9 * kS, kS, b, sizeof b);
+  check(std::strstr(b, "ToF FAILED: no frame for 3.0 s") != nullptr && std::strstr(b, "restarts 1") != nullptr, "failed: how long, and the restarts");
+}
+
 void test_the_words() {
   GyroPolicy pol;
   pol.expected = true;
@@ -145,6 +169,7 @@ int main() {
   test_orient_tof();
   test_presence_and_verdicts();
   test_the_words();
+  test_the_time_of_flight_sensor();
   test_bounded_call();
   if (failures != 0) {
     std::fprintf(stderr, "test_sensor_presence: %d failures\n", failures);

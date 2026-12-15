@@ -865,6 +865,79 @@ void test_the_observer_is_told() {
   rmdir(tmpl.c_str());
 }
 
+// rover-bot#240 gap 5: a run configured for the time-of-flight sensor (slam_range_sensor = tof: a 30 degree sweep, a 0.65 m look, the sensor's stop) takes the
+// sensor's settings only while its frames arrive; with none it takes the camera's sweep, look and stop, is labelled "camera", and the answer says so.
+void test_the_tof_settings_need_frames() {
+  const auto rig = [](bool with_fallback) {
+    std::unique_ptr<Rig> r(new Rig());
+    r->parts.config.tof_range = true;
+    r->parts.config.camera_range = true;
+    r->parts.config.sweep_half_deg = 30;  // the sensor's
+    r->parts.config.look_r_m = 0.65;
+    r->parts.tof_fallback.have = with_fallback;
+    r->parts.tof_fallback.sweep_half_deg = 45;  // the camera's
+    r->parts.tof_fallback.look_r_m = 0.4;
+    r->svc.reset(new ExploreService(r->parts));
+    r->svc->set_actions(&r->actions);
+    return r;
+  };
+  {  // frames arriving: the sensor's settings, labelled "tof", the plain answer
+    auto r = rig(true);
+    TofPresence tp;
+    FakeObserver obs;
+    tp.set_expected(true);
+    r->svc->set_tof_presence(&tp);
+    r->svc->set_run_observer(&obs);
+    ready(*r);
+    tp.note_frame(r->now);
+    r->command(mw::kCmdExplore);
+    r->run(0.1);
+    check(r->st().reply_accepted && std::strcmp(r->st().reply_text, "exploring") == 0, "frames arriving: the plain answer");
+    check(obs.b.range_sensor == std::string("tof") && r->svc->explorer()->config().tof_range && r->svc->explorer()->config().sweep_half_deg == 30 &&
+              r->svc->explorer()->config().look_r_m == 0.65,
+          "the run is the sensor's: tof, its 30 degree sweep and 0.65 m look");
+    check(obs.b.tof.find("ToF on") == 0, "and the recording says the sensor is on");
+  }
+  {  // the reader is on and has given nothing: the camera's settings, said so
+    auto r = rig(true);
+    TofPresence tp;
+    FakeObserver obs;
+    tp.set_expected(true);
+    tp.set_reader(false, 4, 4, 0, 5);
+    r->svc->set_tof_presence(&tp);
+    r->svc->set_run_observer(&obs);
+    ready(*r);
+    r->command(mw::kCmdExplore);
+    r->run(0.1);
+    check(r->st().reply_accepted && std::strstr(r->st().reply_text, "ToF absent: no ranging frame yet (starts 4, failed 4") != nullptr &&
+              std::strstr(r->st().reply_text, "camera's rules") != nullptr,
+          "no frame: the answer says the sensor is absent and the camera's rules are in force");
+    const ExploreConfig& c = r->svc->explorer()->config();
+    check(!c.tof_range && c.camera_range && c.sweep_half_deg == 45 && c.look_r_m == 0.4, "the run has the camera's sweep, look and stop");
+    check(obs.b.range_sensor == std::string("camera") && obs.b.tof.find("ToF absent") == 0, "labelled camera, with the sensor's state in the recording");
+  }
+  {  // frames that stopped: failed, the same
+    auto r = rig(true);
+    TofPresence tp;
+    tp.set_expected(true);
+    tp.note_frame(r->now - 5000000000LL);
+    r->svc->set_tof_presence(&tp);
+    ready(*r);
+    r->command(mw::kCmdExplore);
+    r->run(0.1);
+    check(std::strstr(r->st().reply_text, "ToF FAILED: no frame for") != nullptr && !r->svc->explorer()->config().tof_range, "frames that stopped: failed, and the camera's rules");
+  }
+  {  // no reader at all (slam_tof_read off): the same, "ToF off"
+    auto r = rig(true);
+    TofPresence tp;
+    r->svc->set_tof_presence(&tp);
+    ready(*r);
+    r->command(mw::kCmdExplore);
+    r->run(0.1);
+    check(std::strstr(r->st().reply_text, "ToF off") != nullptr && !r->svc->explorer()->config().tof_range, "no reader: 'ToF off' and the camera's rules");
+  }
+}
+
 // rover-bot#240: "present" is a report that arrived. With the IMU configured and silent, a run goes ahead in a declared no-gyro mode (the answer, the
 // observer's recording line), or is refused with slam_require_imu; a gyro seen in the service's lifetime and away now is today's behaviour (carried).
 void test_the_gyro_presence() {
@@ -1287,6 +1360,7 @@ void test_the_home_map() {
 }
 
 int main() {
+  test_the_tof_settings_need_frames();
   test_the_gyro_presence();
   test_the_home_map();
   test_go_home();
