@@ -115,7 +115,28 @@ pins that. So the **twin profile flips nothing**: with `--sim-tof` roverslam doe
 
 ## What no-gyro mode is worth (the twin, new head, lab world)
 
-MEASUREMENT
+Twin, `--mount new`, lab world, 300 s simulated, seeds 1 and 2, with the gyro and with `--gyro-off` (no gyro sample reaches roverslam). "Camera alone" is
+`slam_range_sensor = camera` (run `lab_norange`), "with the sensor" is the time-of-flight run (`lab_tof`). Pose columns are the filter's pose against the twin's truth at the end.
+
+| run | seed | ended | coverage % | true path m | pose error at end m | heading error at end deg | contacts |
+|---|---|---|---|---|---|---|---|
+| camera, gyro | 1 | sim limit | 49.6 | 6.5 | 0.23 | -2.0 | 0 |
+| camera, no gyro | 1 | the pose is lost | 34.0 | 4.5 | 1.66 | 115.0 | 0 |
+| camera, gyro | 2 | sim limit | 60.5 | 6.7 | 0.18 | 2.0 | 0 |
+| camera, no gyro | 2 | the pose is lost | 29.4 | 2.6 | 1.39 | -84.6 | 0 |
+| ToF, gyro | 1 | sim limit | 90.1 | 7.8 | 0.22 | 2.2 | 0 |
+| ToF, no gyro | 1 | the pose is lost | 88.9 | 5.6 | 1.40 | -163.0 | 0 |
+| ToF, gyro | 2 | no frontier left | 96.7 | 4.6 | 0.07 | 0.3 | 0 |
+| ToF, no gyro | 2 | the pose is lost | 88.2 | 6.1 | 1.02 | -89.4 | 0 |
+
+**Verdict: driving without a gyro is badly wrong in the twin.** The heading error at the end is 85 to 163 degrees (with the gyro: 0 to 2), the pose is lost in all four runs (the run
+ends by itself, safely, with no contact), and the map of the camera-alone runs is half what it is with the gyro (29 to 34 % against 50 to 60 %). The time-of-flight sensor carries most of the
+coverage (88 to 89 %, close to the gyro runs' 90 to 97 %) because it sees the walls whatever the heading, but the pose it is drawn in is wrong by 1 to 1.4 m and by tens of degrees,
+so that map is not one to keep. Whether a real floor does the same is not known: the twin's camera is true by construction and has no head pitch; the real front end's far-field rotation may do better or worse.
+
+**Cheapest remedy (not implemented: not small, and it needs real frames to tune).** Take the turn angle of a pivot from the camera's far-field rotation (the front end's own rotation
+estimate when the floor fit is poor, which the filter already uses as the heading witness when the gyro is absent but evidently too weakly here), and when the pose is lost in no-gyro mode
+re-localise on the map by scan matching at the next station instead of ending. Until then a no-gyro run is a short, supervised look, with `slam_require_imu = on` for any run whose map is to be kept.
 
 ## What was left (PR 1)
 
