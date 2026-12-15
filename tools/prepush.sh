@@ -13,7 +13,8 @@
 # log and its path. Every gate runs whatever another did; exit status 1 if any failed.
 #
 #   PREPUSH_SERIAL=1                                  run the gates one at a time
-#   PREPUSH_ALL=1                                     run every gate even when the push changes only documents (tools/gate_plan.py)
+#   PREPUSH_LOCK=0                                    do not queue behind another gate on this machine (PREPUSH_LOCK_FILE names the lock)
+#   PREPUSH_ALL=1                                    run every gate even when the push changes only documents (tools/gate_plan.py)
 #   ROVER_HOOK_SKIP=cppcheck,clang-tidy,mypy,arduino,cross  skip those steps (printed loudly)
 #   ROVER_CHECK_WRAP='cmd args'   run the whole check as `cmd args tools/prepush.sh` (a sandbox, a lock)
 #   ROBO_CONTROL_DIR, PY, PYTEST_WORKERS   as in the Makefile; passed through
@@ -32,6 +33,26 @@ if [ -n "${ROVER_CHECK_WRAP:-}" ] && [ -z "${ROVER_CHECK_WRAPPED:-}" ]; then
   export ROVER_CHECK_WRAPPED
   # shellcheck disable=SC2086
   exec $ROVER_CHECK_WRAP "$0" "$@"
+fi
+
+# One gate at a time on a machine (rover-bot#183). The twin and roverslam run in real time, so the simulator tests bound what a run
+# produced in wall-clock time (a pose rate, a live map equal to its replay, a marker seen); a second gate's compile, analysis or
+# simulators beside them failed four of 282 in 431 s instead of passing in 246 s, twice on 2026-12-15. A push waits here for the
+# gate that is running (no timeout under a day), says whose it is, and goes on when that one ends. The lock is a flock on a file
+# in $XDG_RUNTIME_DIR (or /tmp), released when this script and everything it started has ended. PREPUSH_LOCK=0 skips it; so does
+# a machine without flock(1) (macOS), where a gate has the machine to itself anyway.
+if [ "${PREPUSH_LOCK:-1}" != 0 ] && command -v flock >/dev/null 2>&1; then
+  lock_file=${PREPUSH_LOCK_FILE:-${XDG_RUNTIME_DIR:-/tmp}/rover-bot-prepush.lock}
+  if ( : >> "$lock_file" ) 2>/dev/null; then
+    exec 7>> "$lock_file"      # (fd 7: claude-runs' sim-slot holds fd 8 and rover-gate fd 9)
+    if ! flock -n 7; then
+      echo "prepush: waiting for another gate (pid $(cat "$lock_file" 2>/dev/null))" >&2
+      flock -w 86400 7 || { echo "prepush: no turn in a day: giving up" >&2; exit 1; }
+    fi
+    printf '%s\n' "$$" > "$lock_file"
+  else
+    echo "prepush: $lock_file is not writable: no lock, gates may overlap" >&2
+  fi
 fi
 
 # Homebrew's llvm is keg-only: clang-tidy is not on PATH after `brew install llvm`.
