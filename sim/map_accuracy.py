@@ -661,7 +661,7 @@ def main():
     r.add_argument("--sensors", choices=("gyro", "truth"), default="gyro", help="truth: the twin's true pose in place of the filter's (what the map's own drawing costs, with no pose error)")
     r.add_argument("--carpet", choices=("plain", "resolvable"), default="plain", help="plain: the rehearsal's floor looks (default, the baseline of 2026-12-12); resolvable: a floor of blobs "
                    "the camera can track, seen from the real rover's mount (rover_twin.py --floor-preset resolvable-carpet-2026-12-12)")
-    r.add_argument("--mount", choices=("new", "old"), default="new", help="the real rover's mount the twin wears (profile twin, and the resolvable carpet): new (the pan head, "
+    r.add_argument("--mount", choices=("new", "old", "old-plain"), default="new", help="the real rover's mount the twin wears (profile twin, and the resolvable carpet): new (the pan head, "
                    "rover-bot#226: 0.114 m up, level) or old (the mast to 2026-12-12: 0.165 m up, 4.7 degrees up)")
     r.add_argument("--drop-twin-arg", action="append", default=[], metavar="ARG", help="one of the profile's own twin arguments to leave out (e.g. --gyro-vibration)")
     r.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="a rover.conf setting for the run")
