@@ -147,9 +147,11 @@ class Rig:
     """The run's bus session (listening: roverslam connects to it as it starts, so nothing it announces is missed), with the
     labeller on it and the console's model following it."""
 
-    def __init__(self, stub):
+    def __init__(self, stub, truth_path=None):
         from robo.console.mapmodel import MapModel
         self.stub = stub
+        self.truth_path = truth_path      # the twin's truth log: its last frame is what roverslam has to have reached before it is stopped
+        self.last_pose_stamp_ns = 0
         self.lock = threading.Lock()
         self.model = MapModel()
         self.keyframes, self.tiles, self.stations, self.object_msgs = [], [], [], []
@@ -165,7 +167,25 @@ class Rig:
         self.bus.subscribe(robo_bus.map_stations_key(ROBOT), self._on_stations, pb.MapStations)
         self.bus.subscribe(robo_bus.map_keyframe_key(ROBOT), self._on_keyframe, pb.Keyframe)
         self.bus.subscribe(robo_bus.map_objects_key(ROBOT), self._on_objects, pb.MapObjects)
+        self.bus.subscribe(robo_bus.pose_key(ROBOT), self._on_pose)
         self.labeller = Labeller(self.bus, Settings(host=self.stub.url, snapshot_period_s=3600)).start()
+
+    def _on_pose(self, key, msg):
+        self.last_pose_stamp_ns = msg.stamp_ns
+
+    def roverslam_caught_up(self):
+        """True when roverslam's newest pose is (within a few frames) the twin's newest frame: it has processed what the twin rendered, so
+        it has announced the keyframes of the whole drive. Under load roverslam runs seconds behind the twin: the script ends, the keyframes
+        of its last seconds are still to come, and at SIGTERM it publishes what it has and closes its picture server at once."""
+        if self.truth_path is None:
+            return True
+        try:
+            rows = pathlib.Path(self.truth_path).read_text().splitlines()
+            last_boot_ns = int(rows[-1].split(",")[0])
+        except (OSError, ValueError, IndexError):
+            return False
+        offset_ns = time.time_ns() - time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+        return self.last_pose_stamp_ns - offset_ns >= last_boot_ns - 300_000_000
 
     def _on_tiles(self, key, msg):
         with self.lock:
@@ -187,24 +207,39 @@ class Rig:
             self.object_msgs.append(msg)
             self.model.apply_objects(msg)
 
-    def wait_for_every_keyframe(self, deadline_s=90):
+    def wait_for_every_keyframe(self, stall_s=60, deadline_s=900):
         """Holds roverslam up (it serves the keyframe pictures over HTTP) until the labeller has taken every keyframe announced so
         far, fetched its picture and finished with it. The last keyframe is announced just before the drive ends: on a loaded
-        machine the labeller had not fetched it when roverslam stopped (rover-bot#183). At the deadline it returns, and the test's
-        own counts say what was missing."""
+        machine the labeller had not fetched it when roverslam stopped (rover-bot#183). The labeller works through a backlog at
+        the machine's pace (a push gate beside another one: 25 keyframes took longer than the 90 s of the first version), so it
+        is not a fixed time that ends the wait but no progress for `stall_s` (or `deadline_s` in all); the test's own counts
+        then say what was missing."""
         def done():
             with self.lock:
                 n = len(self.keyframes)
             c = self.labeller.status()["counts"]
-            return (n > 0 and c.get("received", 0) >= n and c.get("labelled", 0) + c.get("dropped_image", 0) >= n
+            return (n > 0 and self.roverslam_caught_up() and c.get("received", 0) >= n and c.get("labelled", 0) + c.get("dropped_image", 0) >= n
                     and self.labeller.idle())
-        end = time.monotonic() + deadline_s
-        while time.monotonic() < end:
+        def progress():
+            with self.lock:
+                n = len(self.keyframes)
+            c = self.labeller.status()["counts"]
+            return (n, c.get("received", 0), c.get("labelled", 0), c.get("dropped_image", 0), self.last_pose_stamp_ns)
+        t0 = time.monotonic()
+        end = t0 + deadline_s
+        last, last_change = progress(), t0
+        while time.monotonic() < end and time.monotonic() - last_change < stall_s:
             if done():
                 time.sleep(0.5)       # a keyframe still on its way over the bus would show now
                 if done():
+                    print("\nroverslam held %.1f s for the labeller (keyframes, received, labelled, dropped: %s)" % (time.monotonic() - t0, progress()))
                     return
+            now = progress()
+            if now != last:
+                last, last_change = now, time.monotonic()
             time.sleep(0.05)
+        print("\nroverslam held %.1f s and the labeller did not finish: no progress for %.0f s at (keyframes, received, labelled, dropped) %s; status %s" % (
+            time.monotonic() - t0, time.monotonic() - last_change, progress(), self.labeller.status()))
 
     def close(self):
         if self.labeller is not None:
@@ -258,7 +293,7 @@ def test_the_labeller_follows_roverslams_keyframes_on_the_twin(tools, tmp_path):
     from robo.testing import labeller_bench as bench
 
     stub = OllamaStub(bench)
-    rig = Rig(stub)
+    rig = Rig(stub, truth_path=tmp_path / SCENARIO / "truth.csv")
     port = free_port()
     maps = tmp_path / "maps"
     drive: Any = None
