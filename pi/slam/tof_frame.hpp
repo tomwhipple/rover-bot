@@ -29,7 +29,9 @@ inline void orient_tof(TofFrame* f, bool flip_cols, bool flip_rows) {
         for (int c = 0; c < n; ++c) {
             const int rr = flip_rows ? n - 1 - r : r;
             const int cc = flip_cols ? n - 1 - c : c;
-            const std::size_t from = static_cast<std::size_t>(rr * n + cc), to = static_cast<std::size_t>(r * n + c);
+            const std::size_t un = static_cast<std::size_t>(n);
+            const std::size_t from = static_cast<std::size_t>(rr) * un + static_cast<std::size_t>(cc);
+            const std::size_t to = static_cast<std::size_t>(r) * un + static_cast<std::size_t>(c);
             o.range_mm[to] = f->range_mm[from];
             o.sigma_mm[to] = f->sigma_mm[from];
             o.status[to] = f->status[from];
