@@ -106,6 +106,12 @@ def test_the_floor_look_and_its_scale_go_together_per_mount():
     t3, s3 = slam_drive.mount_floor("new", res + new_twin, new_slam)
     assert t3 == res + new_twin and s3 == new_slam
     assert "plain-carpet-2026-12-14" in rover_twin.FLOOR_PRESETS and rover_twin.FLOOR_PRESETS["plain-carpet-2026-12-14"]["image_fixed"] == 0.0
+    # the old mast on the pattern-free floor ("old-plain"): the same preset and threshold, its own rehearsal scale; both mounts' twin profile reads the one scale
+    op_twin, op_slam = slam_drive.mount_profile("old-plain")
+    t4, s4 = slam_drive.mount_floor("old-plain", twin + op_twin, op_slam)
+    assert slam_drive.NEW_HEAD_FLOOR_PRESET in t4 and slam_drive.OLD_FLOOR_PRESET not in t4 and s4["slam_floor_corner_min_eig_milli"] == "0"
+    assert s4["slam_floor_scale_permille"] == slam_drive.OLD_MAST_PLAIN_FLOOR_SCALE_PERMILLE != s["slam_floor_scale_permille"]
+    assert s4["slam_twin_floor_scale_permille"] == s["slam_twin_floor_scale_permille"] == slam_drive.TWIN_PROFILE_PLAIN_FLOOR_SCALE_PERMILLE
 
 
 def test_the_triangle_is_whole_in_the_picture_from_0_85_m():
