@@ -49,8 +49,9 @@
                 "--http-port", "{port:camera}", "--http-host", "{bind}", "--dump-pose-file", "{run_dir}/pose.json",
                 "--world", "lab_hall_home", "--start", "-2.2", "0", "0",
                 "--cam-height-m", "0.165", "--cam-tilt-up-deg", "4.7", "--pan-kp", "5.0",
-                "--jpeg-quality", "80", "--wheel-mismatch", "0.0", "--sim-sensors", "{run_dir}/sim_sensors.bin"],
-        "ready_file": ["{run_dir}/rover-tty", "{run_dir}/sim_sensors.bin"]
+                "--jpeg-quality", "80", "--wheel-mismatch", "0.0", "--sim-sensors", "{run_dir}/sim_sensors.bin",
+                "--sim-tof", "{run_dir}/sim_tof.bin"],
+        "ready_file": ["{run_dir}/rover-tty", "{run_dir}/sim_sensors.bin", "{run_dir}/sim_tof.bin"]
       },
       {
         "name": "adapter",
@@ -68,7 +69,7 @@
         "mkdir": ["{run_dir}/maps"],
         "ready_log": "bus on",
         "cmd": ["{build}/roverslam/roverslam", "--robot-id", "{robot_id}", "--no-record", "--require-bus", "--no-imu",
-                "--sim-sensors", "{run_dir}/sim_sensors.bin", "--url", "http://127.0.0.1:{port:camera}/mast.mjpg",
+                "--sim-sensors", "{run_dir}/sim_sensors.bin", "--sim-tof", "{run_dir}/sim_tof.bin", "--url", "http://127.0.0.1:{port:camera}/mast.mjpg",
                 "--maps-dir", "{run_dir}/maps", "--http-port", "{port:keyframes}", "--keyframe-host", "127.0.0.1",
                 "--status", "0"]
       }

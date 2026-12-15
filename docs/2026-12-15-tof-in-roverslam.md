@@ -103,5 +103,11 @@ kernel, the IMU's too. Nothing in user space can end that call: the kernel's tim
 
 - The bench turn-on (`slam_tof_read = on` in `/etc/rover.conf`, then the IMU's gaps and errors with both read by roverslam, wheels
   still and turning) and the orientation check (#228 Next 5, #143 step 6) are the owner's bench session on #143.
-- The simulated stack carrying frames (#228 Next 4): a second `launch.sim` variant with the twin's `--range-model tof --sim-tof` and
-  the mapper's `--sim-tof`. It needs twin runs against robo-control's wander and parity gates, so it is left for a daytime run.
+## The simulated stack carries frames (#228 Next 3)
+
+The default `launch.sim` recipe's twin now has `--sim-tof {run_dir}/sim_tof.bin` (the file is opened before the twin says READY, so it
+is in `ready_file`) and the mapper has the same `--sim-tof`. There is no second recipe: robo-control selects only `sim` or `sim_core`.
+The twin has no `--range-model tof`, so its sonar answers as before. The mapper stays off the sensor because `sim/slam_twin.conf` sets
+`slam_range_sensor = none`: with `auto`, `range_sensor_is_tof` is true whenever a frame source is present, which would move the map
+and the stop onto the sensor. Its startup line still says `range sensor: none, the camera's floor boundary is the range`. With
+`--no-record` the frames still reach `rec/events` as kind 19: the record is published whenever the bus is on.

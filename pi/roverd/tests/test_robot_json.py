@@ -45,3 +45,19 @@ def test_the_time_of_flight_sensor_is_where_the_settings_put_it():
     fov = re.search(r"double fov_deg = ([\d.]+);", (REPO / "pi" / "slam" / "tof_geometry.hpp").read_text())
     assert fov and g["tof_fov_deg"] == pytest.approx(float(fov.group(1)))
     assert g["tof_camera"] == "mast"
+
+
+def test_the_simulated_stack_carries_the_twins_tof_frames_and_keeps_the_sonar():
+    """rover-bot#228 Next 3: the default recipe's twin writes the sensor's frames and the mapper reads them, but the twin keeps its
+    sonar (no --range-model tof) and the mapper's map and stop stay off the sensor (slam_range_sensor = none in slam_twin.conf: with
+    `auto`, a frame source would switch them to the sensor)."""
+    sim = {s["name"]: s for s in json.loads((REPO / "robo" / "robot.json").read_text())["launch"]["sim"]}
+    tof = "{run_dir}/sim_tof.bin"
+    twin, mapper = sim["twin"]["cmd"], sim["mapper"]["cmd"]
+    assert twin[twin.index("--sim-tof") + 1] == tof
+    assert "--range-model" not in twin
+    assert tof in sim["twin"]["ready_file"]
+    assert mapper[mapper.index("--sim-tof") + 1] == tof
+    assert "--range-sensor" not in mapper
+    conf = (REPO / "sim" / "slam_twin.conf").read_text()
+    assert re.search(r"^slam_range_sensor = none$", conf, re.M)

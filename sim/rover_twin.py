@@ -622,7 +622,7 @@ def main():
                          "(SimSensors: noise, bias and timing from the real recordings)")
     ap.add_argument("--sim-tof", metavar="PATH",
                     help="write the time-of-flight sensor's frames (sim/tof_model.py: 8 x 8 zones, 45 degrees, 15 a second, on the head beside "
-                         "the camera, level) to PATH for `roverslam --sim-tof PATH`; with --range-model tof")
+                         "the camera, level) to PATH for `roverslam --sim-tof PATH`; the sonar stays as --range-model says unless it is tof")
     ap.add_argument("--tof-ambient-klux", type=float, default=0.0, metavar="KLUX",
                     help="the ambient light on the time-of-flight sensor (datasheet table 19: dark, or 5 kLux)")
     ap.add_argument("--tof-noise", type=float, default=1.0, metavar="X", help="scale of the time-of-flight sensor's range noise (0: none, and no random detection)")
