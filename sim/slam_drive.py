@@ -414,7 +414,8 @@ class SlamRig:
 
 def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, jpeg_gray=False,
                  wheel_mismatch=None, pan_noise=0.0, service=False, on_bus_ready=None, quiet=False, slam_conf=None,
-                 slam_args=(), during=None, sensors=False, twin_extra=(), bus_listen=False, run_recordings=False):
+                 slam_args=(), during=None, sensors=False, twin_extra=(), bus_listen=False, run_recordings=False,
+                 before_stop=None):
     """Runs one scenario in real time and returns {"out": its directory, "ns": the bus namespace, "end": the
     twin's end pose}. `service` runs roverslam as the unit on the Pi does (no recording, the bus required);
     otherwise it records to OUTDIR/SCENARIO/rec. `on_bus_ready(ns, endpoints)` is called once roverd's session
@@ -425,7 +426,9 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
     dict of /etc/rover.conf settings for roverslam alone (the twin's camera, see TWIN_CAMERA); `slam_args` are
     more command-line arguments for roverslam (--map-full, --map-dump, ...); without --maps-dir a run saves nothing
     (--no-save). `during(rig)`, when given, runs on a thread while the scenario's script plays, and may kill roverslam and
-    start it again through the SlamRig (it then runs as the service does, not recording)."""
+    start it again through the SlamRig (it then runs as the service does, not recording). `before_stop()`, when given, is
+    called once the script has ended and before roverslam is stopped, so that a client that fetches from roverslam's
+    HTTP endpoint (the keyframe pictures) can finish while it is still serving."""
     sc = SCENARIOS[scenario]
     out = pathlib.Path(outdir) / scenario
     out.mkdir(parents=True, exist_ok=False)
@@ -525,6 +528,8 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
         elapsed = time.monotonic() - t0
         if helper is not None:
             helper.join(timeout=120)
+        if before_stop is not None:
+            before_stop()
         slam = rig.current
         slam.send_signal(signal.SIGTERM)
         try:
