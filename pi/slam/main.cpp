@@ -54,6 +54,7 @@
 #include "start_rule.hpp"
 #include "summary.hpp"
 #include "trail_wire.hpp"
+#include "../tof/tof_source.hpp"
 
 #if defined(ROVERSLAM_HAVE_OPENCV)
 #include "orb_describer.hpp"
@@ -79,6 +80,12 @@ using namespace rover::slam;
 
 volatile std::sig_atomic_t g_signal = 0;
 void on_signal(int) { g_signal = 1; }
+
+// The time-of-flight sensor on the IMU's bus (slam_tof_read; pi/tof/tof_source.hpp says why these numbers): its address, the longest
+// transaction (the bench's tof_dump default, 2026-12-14) and the pause after each one, in which the IMU's waiting poll takes the bus.
+constexpr int kTofAddress = 0x29;
+constexpr std::size_t kTofChunkBytes = 128;
+constexpr std::uint32_t kTofYieldMs = 1;
 
 // The IMU on the Pi's I2C bus; its pauses are on the boot clock.
 class PiImuBus : public rover::bno08x::LinuxI2c {
@@ -165,6 +172,9 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   std::string sim_sensors;
   std::string sim_tof;     // TWIN ONLY: the twin's time-of-flight frames (--sim-tof, rover-bot#143)
   bool tof = false;        // the time-of-flight sensor beside the camera (rover_conf::range_sensor_is_tof)
+  bool tof_read = false;   // slam_tof_read: roverslam reads the real sensor itself (tof_read_loop.hpp, rover-bot#228)
+  std::string tof_dev;     // slam_tof_dev
+  int tof_hz = 5;          // slam_tof_hz
   bool sim_true_pose = false;
   // TWIN ONLY: --rehearse-real-profile lets simulated sensors run with the REAL rover's odometry constants (slam_odom_profile = rover):
   // a rehearsal of the real rover's filter in closed loop (docs/2026-12-07-lab-rehearsal.md). Refused without simulated sensors.
@@ -354,6 +364,9 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->map_start = conf.at("slam_map_start");
   o->continue_map = o->map_start == "continue";
   o->range_setting = conf.at("slam_range_sensor");
+  o->tof_read = conf.at("slam_tof_read") == "on";
+  o->tof_dev = conf.at("slam_tof_dev");
+  o->tof_hz = std::stoi(conf.at("slam_tof_hz"));
   o->near_stop = conf.at("slam_camera_stop") != "far";
   o->floor_v2 = conf.at("slam_floor_model") == "v2";
   o->floor_seam = conf.at("slam_floor_seam");
@@ -759,6 +772,14 @@ int main(int argc, char** argv) {
   std::fprintf(stderr, "roverslam: range sensor: %s (%s)\n",
                o.tof ? "time-of-flight beside the camera (the camera's rules stay in force)" : o.range_none ? "none, the camera's floor boundary is the range" : "sonar",
                o.range_why.c_str());
+  // The real sensor is read only when slam_tof_read says so (rover-bot#228): reading it is for seeing it (the console), using it is
+  // slam_range_sensor = tof. The two are set apart so that the bench and a first floor run can show the sensor with the camera alone in charge.
+  if (o.tof && o.sim_tof.empty() && !o.tof_read)
+    std::fputs("roverslam: warning: slam_range_sensor = tof but nothing reads the sensor (slam_tof_read = off): the map gets no time-of-flight frames\n", stderr);
+  if (o.tof_read && !o.sim_tof.empty()) {
+    std::fputs("roverslam: slam_tof_read = on is ignored: --sim-tof gives the twin's frames (one producer of frames at a time)\n", stderr);
+    o.tof_read = false;
+  }
   if (o.rehearse_real) {
     std::fputs("roverslam: REHEARSAL: simulated sensors with the REAL rover's odometry profile (slam_odom_profile = rover); the twin's camera\n"
                "  geometry comes from the settings (docs/2026-12-07-lab-rehearsal.md). Not a run of the real rover.\n",
@@ -1444,7 +1465,29 @@ int main(int argc, char** argv) {
     rover::slam::rec::set_tap(&rec_pub);
     rec_pub.columns(rover::slam::rec::kOdom, rover::slam::kOdomCsvHeader, sizeof rover::slam::kOdomCsvHeader - 1);
   }
+  // The time-of-flight sensor's reader (slam_tof_read = on; tof_read_loop.hpp, pi/tof/tof_source.hpp): on the IMU's bus, a thread of the
+  // app's from start() to stop(). Made before the app, so that it outlives it. A device that cannot be opened is a warning: no reader.
+  rover::tof::LinuxI2cTransport tof_bus(kTofChunkBytes);
+  std::unique_ptr<rover::tof::Vl53l8cxSource> tof_source;
+  std::unique_ptr<TofReadLoop> tof_loop;
+  std::string tof_status = "off";
+  if (o.tof_read) {
+    if (tof_bus.open(o.tof_dev.c_str(), kTofAddress)) {
+      rover::tof::Config tc;
+      tc.side = 8;
+      tc.hz = o.tof_hz;
+      char where[160];
+      std::snprintf(where, sizeof where, "%s at 0x%02x", o.tof_dev.c_str(), kTofAddress);
+      tof_source.reset(new rover::tof::Vl53l8cxSource(tof_bus, tc, kTofChunkBytes, kTofYieldMs, where));
+      tof_loop.reset(new TofReadLoop(tof_source.get(), TofLoopConfig(), [](const std::string& line) { std::fprintf(stderr, "roverslam: %s\n", line.c_str()); }));
+      tof_status = std::string("on, ") + tof_source->describe();
+    } else {
+      tof_status = std::string("unavailable: cannot open ") + o.tof_dev + ": " + std::strerror(errno);
+      std::fprintf(stderr, "roverslam: warning: slam_tof_read = on but no time-of-flight sensor is read (%s)\n", tof_status.c_str());
+    }
+  }
   Slam<RunWriter, PiImuBus> slam(parts, recording || per_run || rec_on ? &writer : nullptr, imu);
+  if (tof_loop) slam.set_tof_reader(tof_loop.get());
   {
     std::string kerr;
     if (slam.keeper() != nullptr) slam.keeper()->set_home_marker(home_map);  // a NEW map's manifest says whether its origin is the home marker (a saved map's own stays)
@@ -1465,6 +1508,7 @@ int main(int argc, char** argv) {
   base_meta.emplace_back("imu_status", imu_status);
   base_meta.emplace_back("imu_dev", o.imu_dev);
   base_meta.emplace_back("imu_addr", std::to_string(o.imu_addr));
+  base_meta.emplace_back("tof_read", tof_status);
   base_meta.emplace_back("imu_grv_interval_us", std::to_string(o.grv_us));
   base_meta.emplace_back("imu_gyro_interval_us", std::to_string(o.gyro_us));
   base_meta.emplace_back("imu_accel_interval_us", std::to_string(o.accel_us));

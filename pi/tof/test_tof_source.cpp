@@ -1,0 +1,259 @@
+// Host test of roverslam's time-of-flight reader (rover-bot#228, docs/2026-12-15-tof-in-roverslam.md): the loop (pi/slam/tof_read_loop.hpp)
+// over the real reader, platform layer and ST's driver (pi/tof/tof_source.hpp), on the simulated sensor (pi/tof/sim_sensor.hpp, virtual
+// time: the loop's sleeps advance it). What is checked:
+//   * frames reach the sink at the ranging rate, after the start delay, and the sensor's ranging is stopped at the end;
+//   * the bus as the IMU sees it: no transaction longer than one chunk, a pause after every one, so the longest the IMU can wait is one
+//     chunk (a third of a frame read), the firmware upload included; without the pause the upload holds the bus for seconds;
+//   * a missing sensor: tried again with backoff, logged at the 1st, 2nd, 4th... failure, ranging once it is there;
+//   * bus errors while ranging: one restart, logged, and frames again;
+//   * a stop in the middle of the firmware upload: nothing more goes on the bus, the loop returns, no stop command to a sensor that never ranged.
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "sim_sensor.hpp"
+#include "tof_source.hpp"
+
+namespace {
+
+using namespace rover::tof;
+using rover::slam::TofLoopConfig;
+using rover::slam::TofReadLoop;
+
+constexpr std::int64_t kMs = 1000000;
+constexpr std::int64_t kS = 1000000000;
+
+int failures = 0;
+
+void check(bool ok, const char* what, long long got = 0, long long want = 0) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s (got %lld, want %lld)\n", what, got, want);
+    ++failures;
+  }
+}
+
+// Between the shared bus and the simulated sensor: logs every transaction's start, end and size on the virtual clock, and calls `hook`
+// after each one and after each sleep (where a test changes the world: a fault, a stop).
+class Tap final : public Transport {
+ public:
+  struct Txn {
+    std::int64_t t0, t1;
+    std::size_t n;
+  };
+  explicit Tap(SimSensor& s) : s_(s) {}
+  std::size_t max_transfer() const override { return s_.max_transfer(); }
+  std::int64_t now_ns() override { return s_.now_ns(); }
+  void sleep_ms(std::uint32_t ms) override {
+    s_.sleep_ms(ms);
+    if (hook) hook();
+  }
+  int write(std::uint16_t reg, const std::uint8_t* d, std::size_t n) override {
+    const std::int64_t t0 = s_.now_ns();
+    const int e = s_.write(reg, d, n);
+    log.push_back(Txn{t0, s_.now_ns(), n});
+    if (hook) hook();
+    return e;
+  }
+  int read(std::uint16_t reg, std::uint8_t* d, std::size_t n) override {
+    const std::int64_t t0 = s_.now_ns();
+    const int e = s_.read(reg, d, n);
+    log.push_back(Txn{t0, s_.now_ns(), n});
+    if (hook) hook();
+    return e;
+  }
+  std::vector<Txn> log;
+  std::function<void()> hook;
+
+ private:
+  SimSensor& s_;
+};
+
+// One loop over the simulated sensor until the stop flag; the world changes through `at` (called with the virtual time).
+struct Rig {
+  SimSensor sim;
+  Tap tap{sim};
+  std::atomic<bool> stop{false};
+  std::vector<std::string> log;
+  std::vector<std::pair<std::int64_t, std::string>> timed_log;
+  std::vector<rover::slam::TofFrame> frames;
+  std::function<void(std::int64_t)> at;
+
+  void run(std::uint32_t yield_ms, std::int64_t start_delay_ns, int hz = 5) {
+    Config cfg;
+    cfg.hz = hz;
+    tap.hook = [this] {
+      if (at) at(sim.now_ns());
+    };
+    Vl53l8cxSource src(tap, cfg, 128, yield_ms, "the simulated bus at 0x29", [this](std::int64_t t) {
+      sim.advance_to(t);
+      if (at) at(sim.now_ns());
+    });
+    TofLoopConfig lc;
+    lc.start_delay_ns = start_delay_ns;
+    TofReadLoop loop(&src, lc, [this](const std::string& l) {
+      log.push_back(l);
+      timed_log.emplace_back(sim.now_ns(), l);
+    });
+    loop.run(stop, [this](const rover::slam::TofFrame& f) { frames.push_back(f); });
+    counts = loop.counts();
+    delivered = loop.delivered();
+    refused = src.bus().refused();
+  }
+  std::size_t lines_with(const char* s) const {
+    return static_cast<std::size_t>(std::count_if(log.begin(), log.end(), [s](const std::string& l) { return l.find(s) != std::string::npos; }));
+  }
+  rover::slam::TofReaderCounts counts;
+  std::uint64_t delivered = 0;
+  std::uint64_t refused = 0;
+};
+
+// The longest stretch the bus is held with less than `gap` between transactions: what an IMU poll that arrives at its start waits.
+std::int64_t longest_hold(const std::vector<Tap::Txn>& log, std::int64_t gap) {
+  std::int64_t best = 0, begin = 0, end = -1;
+  for (const Tap::Txn& t : log) {
+    if (t.t0 - end >= gap) begin = t.t0;
+    end = t.t1;
+    best = std::max(best, end - begin);
+  }
+  return best;
+}
+
+void test_frames_and_the_bus() {
+  Rig r;
+  r.at = [&r](std::int64_t t) {
+    if (t >= 30 * kS) r.stop = true;
+  };
+  r.run(1, 2 * kS);
+  check(r.counts.attempts == 1 && r.counts.failed_attempts == 0, "one start", static_cast<long long>(r.counts.attempts), 1);
+  check(!r.tap.log.empty() && r.tap.log.front().t0 >= 2 * kS, "nothing on the bus before the start delay", r.tap.log.empty() ? 0 : r.tap.log.front().t0 / kMs, 2000);
+  // At the ranging rate from the first frame to the last, none lost, no gap over a period and a poll (the pauses do not slow the reads).
+  const std::int64_t ranging_at = 2 * kS + r.counts.last_start_ns;
+  check(r.frames.size() > 50, "frames came", static_cast<long long>(r.frames.size()), 100);
+  if (r.frames.size() > 50) {
+    const double span_s = static_cast<double>(r.frames.back().boot_ns - r.frames.front().boot_ns) / 1e9;
+    const double hz = static_cast<double>(r.frames.size() - 1) / span_s;
+    check(hz > 4.95 && hz < 5.05, "frames at 5 Hz", static_cast<long long>(hz * 100), 500);
+    check(static_cast<std::int64_t>(r.frames.front().boot_ns) < ranging_at + 1500 * kMs, "the first frame within 1.5 s of ranging",
+          (static_cast<std::int64_t>(r.frames.front().boot_ns) - ranging_at) / kMs, 1500);
+    check(r.counts.frames_lost == 0 && r.counts.max_frame_gap_ns < 215 * kMs, "none lost, no gap over a period and a poll",
+          r.counts.max_frame_gap_ns / kMs, 200);
+  }
+  check(r.delivered == r.frames.size() && r.counts.frames == r.frames.size(), "every frame the reader made reached the sink");
+  check(!r.frames.empty() && r.frames.back().side == 8, "8x8 frames");
+  check(r.lines_with("ranging (start 1") == 1, "the start is logged once");
+  check(r.lines_with("stopped the sensor's ranging") == 1 && !r.sim.ranging() && r.sim.stopped_sessions() == 1, "at the stop the sensor stops ranging");
+  check(r.counts.bus_errors == 0 && r.counts.restarts == 0, "no error, no restart");
+  check(r.sim.firmware_complete(), "the firmware went over whole, in chunks");
+
+  // The bus as the IMU sees it.
+  std::size_t longest = 0;
+  std::int64_t longest_txn = 0, min_gap = 1000 * kS;
+  for (std::size_t i = 0; i < r.tap.log.size(); ++i) {
+    longest = std::max(longest, r.tap.log[i].n);
+    longest_txn = std::max(longest_txn, r.tap.log[i].t1 - r.tap.log[i].t0);
+    if (i > 0) min_gap = std::min(min_gap, r.tap.log[i].t0 - r.tap.log[i - 1].t1);
+  }
+  const std::int64_t frame_read = static_cast<std::int64_t>(wire_bits_read(452)) * 6700;
+  check(longest <= 128, "no transaction over 128 bytes", static_cast<long long>(longest), 128);
+  check(min_gap >= 1 * kMs, "a pause of 1 ms after every transaction, for the IMU", min_gap / 1000, 1000);
+  check(longest_hold(r.tap.log, 500000) == longest_txn, "the longest the bus is held is one transaction", longest_hold(r.tap.log, 500000) / 1000, longest_txn / 1000);
+  check(longest_txn < 9 * kMs && 3 * longest_txn < frame_read + kMs, "one transaction: under 9 ms, a third of a frame read",
+        longest_txn / 1000, frame_read / 3000);
+  std::printf("  %zu frames (%.2f to %.2f s, lost %llu, longest gap %.0f ms); the start took %.2f s; the longest transaction %.1f ms (a frame read %.1f ms whole); %zu transactions\n",
+              r.frames.size(), r.frames.empty() ? 0.0 : static_cast<double>(r.frames.front().boot_ns) / 1e9,
+              r.frames.empty() ? 0.0 : static_cast<double>(r.frames.back().boot_ns) / 1e9, static_cast<unsigned long long>(r.counts.frames_lost),
+              static_cast<double>(r.counts.max_frame_gap_ns) / 1e6, static_cast<double>(r.counts.last_start_ns) / 1e9,
+              static_cast<double>(longest_txn) / 1e6, static_cast<double>(frame_read) / 1e6, r.tap.log.size());
+}
+
+// Without the pause the transactions go out back to back: the firmware upload alone holds the bus for seconds. (What the pause is for.)
+void test_without_the_pause() {
+  Rig r;
+  r.at = [&r](std::int64_t t) {
+    if (t >= 12 * kS) r.stop = true;
+  };
+  r.run(0, 0);
+  const std::int64_t held = longest_hold(r.tap.log, 500000);
+  check(held > 1 * kS, "no pause: the upload holds the bus over a second", held / kMs, 1000);
+  check(r.counts.frames > 0, "no pause: frames all the same");
+}
+
+void test_missing_sensor() {
+  Rig r;
+  r.sim.unplug(true);
+  r.at = [&r](std::int64_t t) {
+    if (t >= 60 * kS) r.sim.unplug(false);
+    if (t >= 90 * kS) r.stop = true;
+  };
+  r.run(1, 2 * kS);
+  // 0.2 s doubling to 5 s: about 16 tries in the first minute.
+  check(r.counts.failed_attempts >= 8 && r.counts.failed_attempts <= 25, "missing: tried again, backing off", static_cast<long long>(r.counts.failed_attempts), 16);
+  const std::size_t fail_lines = r.lines_with("did not start");
+  check(fail_lines >= 3 && fail_lines <= 6, "missing: logged at the 1st, 2nd, 4th, 8th... failure, not each", static_cast<long long>(fail_lines), 5);
+  check(r.lines_with("did not start (failed starts 1 of 1; last errno") == 1, "missing: the first failure says why (errno)");
+  check(r.lines_with("ranging (start") == 1, "plugged in: ranging, logged");
+  check(!r.frames.empty(), "plugged in: frames", static_cast<long long>(r.frames.size()), 100);
+  bool none_early = true;
+  for (const auto& tl : r.timed_log)
+    if (tl.first < 60 * kS && tl.second.find("ranging (") != std::string::npos) none_early = false;
+  check(none_early, "missing: no frame and no ranging while unplugged");
+}
+
+void test_bus_errors_while_ranging() {
+  Rig r;
+  bool injected = false;
+  r.at = [&](std::int64_t t) {
+    if (t >= 20 * kS && !injected) {
+      injected = true;
+      r.sim.fail_next(5);
+    }
+    if (t >= 40 * kS) r.stop = true;
+  };
+  r.run(1, 0);
+  check(r.counts.restarts == 1, "bus errors: one restart", static_cast<long long>(r.counts.restarts), 1);
+  check(r.lines_with("stopped answering while ranging (restart 1") == 1, "bus errors: the restart is logged");
+  check(r.lines_with("ranging (start") == 2, "bus errors: ranging again, logged");
+  std::size_t after = 0;
+  for (const auto& f : r.frames)
+    if (static_cast<std::int64_t>(f.boot_ns) > 30 * kS) ++after;
+  check(after > 30, "bus errors: frames again", static_cast<long long>(after), 50);
+}
+
+void test_stop_inside_the_upload() {
+  Rig r;
+  std::int64_t stopped_at = 0;
+  r.at = [&](std::int64_t t) {
+    if (t >= 3 * kS && !r.stop) {
+      r.stop = true;
+      stopped_at = t;
+    }
+  };
+  r.run(1, 1 * kS);
+  check(r.sim.firmware_bytes_received() > 0 && r.sim.firmware_bytes_received() < kFirmwareBytes, "stop: it came in the middle of the upload",
+        static_cast<long long>(r.sim.firmware_bytes_received()), static_cast<long long>(kFirmwareBytes));
+  check(!r.tap.log.empty() && r.tap.log.back().t0 <= stopped_at, "stop: nothing more went on the bus");
+  check(r.refused >= 1, "stop: the shared bus refused the driver's next call", static_cast<long long>(r.refused), 1);
+  check(r.sim.now_ns() - stopped_at < 100 * kMs, "stop: the loop returned at once (virtual time)", (r.sim.now_ns() - stopped_at) / kMs, 0);
+  check(r.frames.empty() && !r.sim.ranging() && r.sim.stopped_sessions() == 0, "stop: no frame, no stop command to a sensor that never ranged");
+}
+
+}  // namespace
+
+int main() {
+  test_frames_and_the_bus();
+  test_without_the_pause();
+  test_missing_sensor();
+  test_bus_errors_while_ranging();
+  test_stop_inside_the_upload();
+  if (failures != 0) {
+    std::fprintf(stderr, "pi/tof/tof_source: %d failed\n", failures);
+    return 1;
+  }
+  std::printf("pi/tof/tof_source: ok\n");
+  return 0;
+}

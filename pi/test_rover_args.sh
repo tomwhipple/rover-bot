@@ -36,7 +36,8 @@ for kv in slam_gyro_sign=2 slam_gyro_sign=0 slam_pan_sign=-2 slam_cam_calibrated
           slam_imu_rest_mrads=101 slam_imu_rest_mrads=-1 slam_imu_rest_quiet_ms=299 slam_imu_rest_quiet_ms=10001 \
           slam_range_sensor=radar slam_range_sensor=None slam_range_sensor= slam_floor_seam=on slam_floor_seam=Cross \
           slam_rest_gap_mm=101 slam_rest_gap_mm=150 slam_rest_gap_mm=-1 slam_camera_stop=Near slam_camera_stop=middle slam_body_half_mm=29 slam_body_half_mm=301 \
-          slam_body_margin_mm=151 slam_body_front_mm=29 slam_camera_view=maybe slam_camera_view=On slam_camera_view_hz=0 slam_camera_view_hz=11 slam_tilt_stop=on slam_tilt_stop=Stop slam_tilt_stop=; do
+          slam_body_margin_mm=151 slam_body_front_mm=29 slam_camera_view=maybe slam_camera_view=On slam_camera_view_hz=0 slam_camera_view_hz=11 slam_tilt_stop=on slam_tilt_stop=Stop slam_tilt_stop= \
+          slam_tof_read=yes slam_tof_read=On slam_tof_read= slam_tof_hz=0 slam_tof_hz=16 slam_tof_dev=i2c-3 slam_tof_dev=; do
   printf '%s\n' "${kv%%=*} = ${kv#*=}" > "$t/bad.conf"
   PATH="$t/bin:$PATH" ROVER_CONF="$t/bad.conf" ./pi/rover snap >/dev/null 2>&1; test $? -eq 1 || { echo "FAIL: $kv should exit 1"; exit 1; }
 done
@@ -47,7 +48,8 @@ for kv in slam_gyro_sign=-1 slam_pan_sign=-1 slam_cam_tilt_decideg=-80 slam_cam_
           slam_imu_rest_mrads=0 slam_imu_rest_mrads=100 slam_imu_rest_quiet_ms=300 slam_imu_rest_quiet_ms=10000 \
           slam_range_sensor=sonar slam_range_sensor=none slam_range_sensor=auto slam_floor_seam=off slam_floor_seam=observe slam_floor_seam=cross \
           slam_rest_gap_mm=0 slam_rest_gap_mm=80 slam_rest_gap_mm=100 slam_camera_stop=near slam_camera_stop=far slam_body_half_mm=30 slam_body_half_mm=300 \
-          slam_body_margin_mm=0 slam_body_margin_mm=150 slam_body_front_mm=30 slam_camera_view=on slam_camera_view=off slam_camera_view_hz=1 slam_camera_view_hz=10 slam_tilt_stop=off slam_tilt_stop=watch slam_tilt_stop=stop; do
+          slam_body_margin_mm=0 slam_body_margin_mm=150 slam_body_front_mm=30 slam_camera_view=on slam_camera_view=off slam_camera_view_hz=1 slam_camera_view_hz=10 slam_tilt_stop=off slam_tilt_stop=watch slam_tilt_stop=stop \
+          slam_tof_read=off slam_tof_read=on slam_tof_hz=1 slam_tof_hz=15 slam_tof_dev=/dev/i2c-1; do
   printf '%s\n' "${kv%%=*} = ${kv#*=}" > "$t/ok.conf"
   PATH="$t/bin:$PATH" ROVER_CONF="$t/ok.conf" ./pi/rover snap >/dev/null 2>&1 || { echo "FAIL: $kv should load"; exit 1; }
 done

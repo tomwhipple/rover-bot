@@ -43,6 +43,7 @@
 #include "messages.hpp"
 #include "map_publisher.hpp"
 #include "map_service.hpp"
+#include "tof_read_loop.hpp"
 #include "tof_record.hpp"
 #include "pose_publisher.hpp"
 #include "recorder.hpp"
@@ -578,10 +579,11 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   HomeService* home() { return home_.get(); }                        // the home marker's detector and fix, or null
   std::uint64_t floor_frames_dropped() const { return floor_ring_ ? floor_ring_->dropped() : 0; }
   // A time-of-flight frame (tof_frame.hpp) from its reader: ONE producer thread only (the twin's file reader here, the Pi's sensor reader
-  // on the rover). It goes to the mapper (rs-map) and, when a recording is on, to the recorder as a kEvTof event. False when the app has no
-  // time-of-flight map (MapConfig::tof.enabled off) or the queue to the mapper was full (counted).
+  // on the rover: tof_read_loop.hpp). It goes to the recorder as a kEvTof event whenever the recorder runs (a recording, or the record
+  // published on the bus, which the console reads: rover-bot#228), whatever the map does with it; then to the mapper (rs-map) when the
+  // map has a time-of-flight layer. False when the app has no time-of-flight map (MapConfig::tof.enabled off) or the queue to the mapper
+  // was full (counted).
   bool push_tof(const TofFrame& f) {
-    if (!tof_ring_) return false;
     tof_frames_.fetch_add(1, std::memory_order_relaxed);
     if (writer_ != nullptr) {
       if (BusMsg* m = rec_tof_.claim()) {
@@ -593,6 +595,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         rec_tof_.count_drop();
       }
     }
+    if (!tof_ring_) return false;
     if (TofFrame* s = tof_ring_->claim()) {
       *s = f;
       tof_ring_->publish();
@@ -601,8 +604,12 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     tof_ring_->count_drop();
     return false;
   }
-  std::uint64_t tof_frames() const { return tof_frames_.load(std::memory_order_relaxed); }
-  std::uint64_t tof_frames_dropped() const { return tof_ring_ ? tof_ring_->dropped() : 0; }
+  std::uint64_t tof_frames() const { return tof_frames_.load(std::memory_order_relaxed); }    // every frame pushed, the map's or not
+  std::uint64_t tof_frames_dropped() const { return tof_ring_ ? tof_ring_->dropped() : 0; }  // the mapper's queue was full
+  std::uint64_t tof_frames_dropped_recorder() const { return writer_ != nullptr ? rec_tof_.dropped() : 0; }
+  // The real sensor's reader (tof_read_loop.hpp), run on a thread of its own (rs-tofrd) from start() to stop(): the one caller of push_tof
+  // on the rover. Before start(); not with Parts::sim_tof (the twin's frames are the one producer then, and the reader is not started).
+  void set_tof_reader(TofReadLoop* r) { tof_reader_ = r; }
   // The explorer, or null when it is off. Its out() queue is the bus thread's to take; it is read once stop() has returned.
   ExploreService* explore() { return explore_.get(); }
   const std::atomic<bool>& stop_flag() const { return stop_; }
@@ -618,7 +625,14 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     core_thread_ = std::thread([this] { core_main(); });
     if (imu_bus_ != nullptr) imu_thread_ = std::thread([this] { imu_main(); });
     if (!parts_.sim_sensors.empty()) sim_thread_ = std::thread([this] { sim_sensors_main(); });
-    if (!parts_.sim_tof.empty() && tof_ring_) sim_tof_thread_ = std::thread([this] { sim_tof_main(); });
+    // (The twin's frames are read whether or not the map uses them: the recorder takes them either way, push_tof.)
+    if (!parts_.sim_tof.empty()) sim_tof_thread_ = std::thread([this] { sim_tof_main(); });
+    if (parts_.sim_tof.empty() && tof_reader_ != nullptr) {
+      tof_read_thread_ = std::thread([this] {
+        name_thread("rs-tofrd");
+        tof_reader_->run(stop_, [this](const TofFrame& f) { push_tof(f); });
+      });
+    }
     frame_thread_ = std::thread([this] { frame_main(); });
   }
 
@@ -638,6 +652,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (imu_thread_.joinable()) imu_thread_.join();
     if (sim_thread_.joinable()) sim_thread_.join();
     if (sim_tof_thread_.joinable()) sim_tof_thread_.join();
+    if (tof_read_thread_.joinable()) tof_read_thread_.join();  // (the reader's bus calls see stop_ and end within one transaction)
     producers_done_.store(true, std::memory_order_release);
     if (core_thread_.joinable()) core_thread_.join();
     if (map_thread_.joinable()) map_thread_.join();
@@ -1240,6 +1255,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::uint64_t cam_range_seq_ = 0;                      // the last camera range given to the explorer (rs-map's)
   std::unique_ptr<SpscRing<TofFrame>> tof_ring_;         // the sensor's reader -> rs-map (null: no time-of-flight map)
   std::atomic<std::uint64_t> tof_frames_{0};
+  TofReadLoop* tof_reader_ = nullptr;                    // the real sensor's reader (null: none; the twin's file instead, or nothing)
   std::uint64_t tof_range_seq_ = 0;                      // the last time-of-flight range given to the explorer (rs-map's)
   std::unique_ptr<SpscRing<KeyFrameSlot>> keep_frames_;
   std::unique_ptr<SpscRing<KeepMsg>> keep_msgs_;
@@ -1264,7 +1280,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   bool started_ = false;
   bool stopped_ = false;
-  std::thread frame_thread_, imu_thread_, core_thread_, map_thread_, recorder_thread_, sim_thread_, sim_tof_thread_;
+  std::thread frame_thread_, imu_thread_, core_thread_, map_thread_, recorder_thread_, sim_thread_, sim_tof_thread_, tof_read_thread_;
 };
 
 }  // namespace slam
