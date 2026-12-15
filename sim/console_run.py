@@ -34,6 +34,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(HERE))
 import explore_run  # noqa: E402
+import ports  # noqa: E402
 import slam_drive  # noqa: E402
 
 ROBOT = explore_run.ROBOT
@@ -144,9 +145,7 @@ class Chain:
         self.client: typing.Any = None
         self.slam: typing.Any = None
         ns = "console" + uuid.uuid4().hex[:8]
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            zport = s.getsockname()[1]
+        zport = ports.reserve_port()
         env = dict(os.environ, ROBO_NS=ns, ROBO_ZENOH_MODE="peer", ROBO_ZENOH_SCOUTING="0",
                    ROBO_ZENOH_LISTEN="tcp/127.0.0.1:%d" % zport, ROVER_CONF="/dev/null")
         env.pop("ROBO_ZENOH_CONNECT", None)
@@ -179,9 +178,7 @@ class Chain:
                     break
                 except OSError:
                     time.sleep(0.1)
-            with socket.socket() as s2:
-                s2.bind(("127.0.0.1", 0))
-                sport = s2.getsockname()[1]
+            sport = ports.reserve_port()
             self.ns, self.endpoints = ns, ["tcp/127.0.0.1:%d" % zport]   # (for a second console that joins later: test_home_trail_twin.py)
             self.client = Client(ns, self.endpoints)
             slam_env = dict(env, ROBO_ZENOH_LISTEN="tcp/127.0.0.1:%d" % sport)
@@ -210,6 +207,12 @@ class Chain:
         p = explore_run.read_pose(self.pose_file)
         return p["t"] if p else 0.0
 
+    def log_tail(self, name, n=2500):
+        try:
+            return (self.out / name).read_text(errors="replace")[-n:]
+        except OSError as exc:
+            return "(%s: %s)" % (name, exc)
+
     def wait(self, pred, timeout, what):
         """Polls pred() until it is true; fails with `what` when roverslam dies or the (wall) timeout passes."""
         end = time.monotonic() + timeout
@@ -217,9 +220,11 @@ class Chain:
             if pred():
                 return
             if self.slam.poll() is not None:
-                raise AssertionError("roverslam exited (%s) while waiting for: %s" % (self.slam.returncode, what))
+                raise AssertionError("roverslam exited (%s) while waiting for: %s\n--- roverslam.log tail:\n%s\n--- roverd.log tail:\n%s" % (
+                    self.slam.returncode, what, self.log_tail("roverslam.log"), self.log_tail("roverd.log")))
             time.sleep(0.05)
-        raise AssertionError("timed out waiting for: %s; status %s" % (what, str(self.client.status).replace("\n", " ")))
+        raise AssertionError("timed out waiting for: %s; status %s\n--- roverslam.log tail:\n%s" % (
+            what, str(self.client.status).replace("\n", " "), self.log_tail("roverslam.log")))
 
     def driving_and_moving(self, what, timeout=240):
         """Waits until the status says DRIVING, the explorer's Intents say drive and the console's pose has moved 0.12 m since."""

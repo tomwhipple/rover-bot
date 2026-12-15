@@ -8,7 +8,6 @@ import json
 import math
 import os
 import pathlib
-import socket
 import statistics
 import subprocess
 import sys
@@ -405,9 +404,9 @@ def test_worlds_default_to_the_echo_model_and_plain_runs_to_nearest(make_twin):
 # ---- the twin's pose on the bus
 
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    sys.path.insert(0, str(SIM))
+    import ports
+    return ports.reserve_port()
 
 
 def test_true_pose_on_the_bus(lib, tmp_path):

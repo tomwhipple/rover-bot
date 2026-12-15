@@ -46,6 +46,7 @@ import numpy as np
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(HERE))
+import ports  # noqa: E402
 import slam_drive  # noqa: E402
 
 BODY_R = 0.10
@@ -434,9 +435,7 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
     out = pathlib.Path(outdir) / name
     out.mkdir(parents=True, exist_ok=False)
     ns = "explore" + uuid.uuid4().hex[:8]
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        zport = s.getsockname()[1]
+    zport = ports.reserve_port()
     env = dict(os.environ, ROBO_NS=ns, ROBO_ZENOH_MODE="peer", ROBO_ZENOH_SCOUTING="0",
                ROBO_ZENOH_LISTEN="tcp/127.0.0.1:%d" % zport, ROVER_CONF="/dev/null")
     env.pop("ROBO_ZENOH_CONNECT", None)
@@ -476,9 +475,10 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
                 break
             except OSError:
                 time.sleep(0.1)
-        with socket.socket() as s2:
-            s2.bind(("127.0.0.1", 0))
-            sport = s2.getsockname()[1]
+        if rd.poll() is not None:
+            raise RuntimeError("roverd exited (%s) before its bus port %d was open; roverd.log tail:\n%s" % (
+                rd.returncode, zport, (out / "roverd.log").read_text(errors="replace")[-2500:]))
+        sport = ports.reserve_port()
         mon = Monitor(ns, ["tcp/127.0.0.1:%d" % zport])
         if tap is not None:
             if isinstance(tap, DirectorTap):
