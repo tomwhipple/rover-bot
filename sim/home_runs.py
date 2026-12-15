@@ -55,6 +55,9 @@ def one_seed(seed, out, args):
         conf["slam_range_sensor"] = "sonar"
     if args.floor_preset:
         twin_extra += ["--floor-preset", args.floor_preset]
+    if args.camera == "real":  # the floor look and its scale together per mount (slam_drive.mount_floor)
+        twin_tuple, conf = slam_drive.mount_floor(args.mount, twin_extra, conf)
+        twin_extra = list(twin_tuple)
     if args.twin_floor_scale:
         conf["slam_twin_floor_scale_permille"] = str(args.twin_floor_scale)
     if args.stage_mm:

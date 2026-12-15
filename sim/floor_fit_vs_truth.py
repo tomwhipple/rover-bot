@@ -15,7 +15,7 @@ def load(path):
     with open(path) as f:
         r = csv.DictReader(f)
         rows = list(r)
-        return {k: np.array([float(row[k]) if row[k] != "" else float("nan") for row in rows]) for k in r.fieldnames}
+        return {k: np.array([float(row[k]) if row[k] != "" else float("nan") for row in rows]) for k in (r.fieldnames or [])}
 
 
 def main():

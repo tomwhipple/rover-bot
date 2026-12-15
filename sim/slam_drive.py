@@ -163,9 +163,27 @@ OLD_MOUNT_SLAM = dict(OLD_PLACE, slam_cam_mount="pan", slam_cam_height_mm="165",
 NEW_MOUNT_TWIN = ("--mount", "new")
 NEW_FLOOR_SCALE_PERMILLE = "1650"  # measured 2026-12-14 (rover-bot#226): truth path / pose path 1.01 on the wall world, seed 3 at this value (docs/2026-12-14-new-head-geometry.md)
 # The rehearsal's floor scale (explore_run.py --rehearse-real-profile: the REAL odometry profile on the twin's sensors, which reads the floor with slam_floor_scale_permille;
-# the twin's own profile reads slam_twin_floor_scale_permille above): the shipped 1000 of the rehearsal reads the new head's travel at 0.57 to 0.68 of the truth (the
-# pose's path over the twin's, 4 seeds), 2600 at 0.88 to 1.03 (slam-replay of the same four recordings, sim/odom_vs_truth.py), docs/2026-12-14-new-head-benchmarks.md.
-NEW_REHEARSAL_FLOOR_SCALE_PERMILLE = "2600"
+# the twin's own profile reads slam_twin_floor_scale_permille above). It goes WITH THE FLOOR PRESET (see mount_floor below): on the preset with the fixed pattern
+# (plain-carpet-2026-12-07) the shipped 1000 read the new head's travel at 0.57 to 0.68 of the truth and 2600 at 0.88 to 1.03 (docs/2026-12-14-new-head-benchmarks.md, fourth
+# part); the pattern was the cause (the late-night part), and on the pattern-free preset (plain-carpet-2026-12-14) 2600 would over-read 2.6 times. 1000 for now: TO BE SETTLED
+# by a straight twin leg (the late-night part, section 6), 800 to 1000.
+OLD_FLOOR_PRESET = "plain-carpet-2026-12-07"      # with the fixed pattern: what the old mast's constants (1650) were measured on
+NEW_HEAD_FLOOR_PRESET = "plain-carpet-2026-12-14"  # without it: the new head's
+NEW_REHEARSAL_FLOOR_SCALE_PERMILLE = "1000"
+NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE = "1000"      # the twin profile's scale on the pattern-free preset (go-home, map accuracy); TO BE SETTLED, as above
+
+
+def mount_floor(mount, twin_extra, slam):
+    """The ONE place that decides the floor look and its scale together for a mount: (twin arguments, roverslam settings) with, at the new head, the pattern-free plain
+    carpet in place of the one with the fixed pattern and what goes with it (the floor band's corner threshold the real rover's, 0.3, and the twin profile's scale);
+    the old mast and every run with another floor preset (the resolvable carpet) come back unchanged. The rehearsal's own scale (slam_floor_scale_permille) is
+    NEW_MOUNT_SLAM's. Callers that put a plain-carpet preset on a mount pass their arguments through here."""
+    twin_extra, slam = tuple(twin_extra), dict(slam)
+    if mount != "new" or OLD_FLOOR_PRESET not in twin_extra:
+        return twin_extra, slam
+    slam.update(slam_floor_corner_min_eig_milli="0", slam_twin_floor_scale_permille=NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE,
+                slam_floor_scale_permille=NEW_REHEARSAL_FLOOR_SCALE_PERMILLE)
+    return tuple(NEW_HEAD_FLOOR_PRESET if a == OLD_FLOOR_PRESET else a for a in twin_extra), slam
 NEW_MOUNT_SLAM = {"slam_cam_ahead_mm": "107", "slam_floor_scale_permille": NEW_REHEARSAL_FLOOR_SCALE_PERMILLE, "slam_tof_ahead_mm": "23", "slam_tof_left_mm": "21", "slam_tof_height_mm": "114", "slam_cam_height_mm": "114",
                   "slam_cam_tilt_decideg": "0", "slam_cam_mount": "pan", "slam_mount_height_mm": "114", "slam_mount_lens_ahead_mm": "27", "slam_mount_pitch_decideg": "0",
                   "slam_mount_axis_pitch_decideg": "0", "slam_mount_axis_roll_decideg": "0", "slam_mount_roll_decideg": "0",

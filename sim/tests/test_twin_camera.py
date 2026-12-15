@@ -81,13 +81,31 @@ def test_the_roverslam_settings_say_the_same_camera():
     assert new_slam["slam_cam_height_mm"] == "114" and new_slam["slam_cam_tilt_decideg"] == "0"
     assert new_slam["slam_cam_mount"] == "pan" and new_slam["slam_mount_height_mm"] == "114" and new_slam["slam_mount_pitch_decideg"] == "0"   # the real rover's code path, the head's zeros
     assert new_slam["slam_floor_corner_min_eig_milli"] == "5000" and old_slam["slam_floor_corner_min_eig_milli"] == "5000"
-    assert new_slam["slam_floor_scale_permille"] == "2600" and "slam_floor_scale_permille" not in old_slam   # the rehearsal's floor scale at the new head (rover-bot#226)
+    assert new_slam["slam_floor_scale_permille"] == "1000" and "slam_floor_scale_permille" not in old_slam   # the rehearsal's floor scale at the new head (rover-bot#226; 2600 was the fixed pattern's)
     assert new_slam["slam_cam_ahead_mm"] == "107"            # the pan axis 80 mm + the lens 27 mm
     assert (new_slam["slam_tof_ahead_mm"], new_slam["slam_tof_left_mm"], new_slam["slam_tof_height_mm"]) == ("23", "21", "114")
     assert new_twin == ("--mount", "new")
     assert rover_twin.MOUNTS["new"]["cam_height_m"] == pytest.approx(0.114) and rover_twin.MOUNTS["new"]["cam_ahead_m"] == pytest.approx(0.027)
     # the real rover's profile on the twin is the new head
     assert slam_drive.REAL_MOUNT_SLAM is slam_drive.NEW_MOUNT_SLAM and slam_drive.REAL_MOUNT_TWIN is slam_drive.NEW_MOUNT_TWIN
+
+
+def test_the_floor_look_and_its_scale_go_together_per_mount():
+    """The new head's plain carpet has no fixed pattern and its scale is not the one measured with it (2600 would over-read 2.6 times); the old mast keeps both as they were."""
+    import explore_run
+    twin = tuple(explore_run.REHEARSAL_TWIN)
+    assert slam_drive.OLD_FLOOR_PRESET in twin
+    new_twin, new_slam = slam_drive.mount_profile("new")
+    t, s = slam_drive.mount_floor("new", twin + new_twin, new_slam)
+    assert slam_drive.NEW_HEAD_FLOOR_PRESET in t and slam_drive.OLD_FLOOR_PRESET not in t
+    assert s["slam_floor_corner_min_eig_milli"] == "0" and s["slam_floor_scale_permille"] != "2600" and s["slam_twin_floor_scale_permille"] != "1650"
+    old_twin, old_slam = slam_drive.mount_profile("old")
+    t2, s2 = slam_drive.mount_floor("old", twin + old_twin, old_slam)
+    assert t2 == twin + old_twin and s2 == old_slam
+    res = ("--floor-preset", "resolvable-carpet-2026-12-12")                     # another floor: unchanged at the new head
+    t3, s3 = slam_drive.mount_floor("new", res + new_twin, new_slam)
+    assert t3 == res + new_twin and s3 == new_slam
+    assert "plain-carpet-2026-12-14" in rover_twin.FLOOR_PRESETS and rover_twin.FLOOR_PRESETS["plain-carpet-2026-12-14"]["image_fixed"] == 0.0
 
 
 def test_the_triangle_is_whole_in_the_picture_from_0_85_m():
