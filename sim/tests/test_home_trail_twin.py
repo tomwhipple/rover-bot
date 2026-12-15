@@ -283,7 +283,13 @@ def test_go_home_says_where_the_staging_pose_is(result):
     print("staging pose in the status: (%.2f, %.2f) m, %.2f m from the marker; phase %r" % (m.home_stage_x_m, m.home_stage_y_m, d, m.home_phase))
     # The ring's places are 0.85 m out; a staging pose on the driven path (rover-bot#149) is the trail point nearest 0.85 m within the range the
     # detector finds the marker in, 0.62 to 1.3 m, so when the trail has none nearer to 0.85 m it can be up to 1.3 m out.
-    assert 0.62 <= d <= 1.3, (m.home_stage_x_m, m.home_stage_y_m, d)
+    # 0.62 and 1.3 are the explorer's bounds on the distance from the marker as it last SAW it (the detector's sighting, in the map frame:
+    # explorer.hpp marker_x(), retrace.hpp stage_min_m, stage_max_m), not from the map's origin, which is where the triangle is meant to be
+    # and where `d` is measured. The sighting is an estimate: twice a staging pose that the code held to 1.3 m of the sighting was 1.3005 m
+    # from the origin (rover-bot#183). So the bounds hold from the origin to within the sighting's error, which is allowed here at 2 cm (the
+    # explorer itself accepts a sighting whose finds scatter by up to home_max_spread_m = 0.20 m; the excess seen was 0.5 mm).
+    sighting_error_m = 0.02
+    assert 0.62 - sighting_error_m <= d <= 1.3 + sighting_error_m, (m.home_stage_x_m, m.home_stage_y_m, d)
     assert m.home_phase in ("approach", "search")
     after = result["after_end"]
     assert not after.home_stage_valid and after.home_stage_x_m == 0.0 and after.home_stage_y_m == 0.0, "a run that ended still has a staging pose"
