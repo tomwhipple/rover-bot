@@ -101,3 +101,5 @@ section 5, inside the estimate's own error.
 * Directions at baselines under 0.2 m, 26 to 82 degrees off (A: 1, B: 3, two of them also 5 degrees off in heading): their place is within centimetres of the estimate's. The corrector uses no direction under
   0.1 m (`min_baseline_m`); declaring no direction under 0.25 m would remove 1 of B's 8 and cost 13 of its 33 directions: not done.
 * The re-measure with the code is section 4b: 6 wrong of 60 accepted with the gate on. Of the 6, 5 are heading errors of 5.6 to 7.1 degrees; one is a direction 49 degrees off.
+* Followed up in docs/2026-12-15-remaining-accepts.md: the heading errors of 5 to 8 degrees were on legs the estimate knew to 4 degrees; the heading
+  test now scales the leg's sd by 2.5 with a floor of 4.5 degrees and 2 sd (B and C: 9 wrong of 54 to 4 of 49, every right pair kept).

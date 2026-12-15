@@ -198,12 +198,19 @@ struct StationMatchParams {
   // the estimate cannot have got that wrong is refused (odometry_disagrees). On the twin's truth table (docs/2026-12-14-wrong-accepts.md) the wrong
   // accepts were not noisy right ones: the matches were mostly to repeated texture, which a wrong motion explains as well as the true one would, so
   // the pair's own evidence (inliers, their share, the second motion, the sd) looked like a right pair's. What gave them away is where they put b.
-  // The tolerance is the larger of a floor and odo_k times the leg's sd (the growth of the filter's covariance from a to b, with the match's own sd
-  // for the heading). odo_gate false: not checked.
+  // The heading's tolerance is the larger of a floor and odo_head_k times the sd of the disagreement: the match's own sd with the leg's (the growth
+  // of the filter's heading variance from a to b) times odo_head_leg_gain. The place's is the larger of a floor and odo_k times the leg's position sd.
+  // odo_gate false: not checked.
+  // The heading's numbers (docs/2026-12-15-remaining-accepts.md): the filter's leg sd is too small; over 5280 station pairs of the twin, 2.5 times it
+  // holds the estimate's true heading error within 2 sd in 98 % (resolvable carpet) and 91 % (lab_2026_12_07_home). The wrong accepts left by the
+  // first form (floor 8, 3 sd, the leg as claimed) were 5 to 8 degrees off on legs of 0.2 to 0.6 degrees sd, where the estimate is right to 4.
+  // The first form is odo_head_floor_deg 8, odo_head_k 3, odo_head_leg_gain 1.
   bool odo_gate = true;
-  double odo_head_floor_deg = 8.0;   // the twin's right pairs disagreed with the estimate by up to 7.5 degrees, its wrong ones by 9 to 32
+  double odo_head_floor_deg = 4.5;   // no pair is refused for disagreeing by less (a right pair's heading error reached 4.4 degrees)
+  double odo_head_k = 2.0;
+  double odo_head_leg_gain = 2.5;    // the filter's leg heading sd, scaled to the estimate's true heading error on the twin
   double odo_place_floor_m = 0.4;    // how far the estimate's place for b may lie off the claimed direction (its ray from a)
-  double odo_k = 3.0;
+  double odo_k = 3.0;                // the place's
 };
 
 // Whether the pair's claim (tv: heading change, and direction when `translation`) disagrees with the estimate's own placement of b in a's frame
@@ -213,7 +220,9 @@ struct StationMatchParams {
 inline const char* odometry_disagrees(const geom::TwoView& tv, const StationMatchParams& p, double odo_delta, double tx, double ty, double leg_var_h,
                                       double leg_var_p) {
   const double dev_h = std::fabs(geom::wrap(tv.delta - odo_delta));
-  const double tol_h = std::max(p.odo_head_floor_deg * geom::kPi / 180.0, p.odo_k * std::sqrt(tv.sd_delta * tv.sd_delta + std::max(leg_var_h, 0.0)));
+  const double g2 = p.odo_head_leg_gain * p.odo_head_leg_gain;
+  const double tol_h =
+      std::max(p.odo_head_floor_deg * geom::kPi / 180.0, p.odo_head_k * std::sqrt(tv.sd_delta * tv.sd_delta + g2 * std::max(leg_var_h, 0.0)));
   if (dev_h > tol_h) return "heading disagrees with the estimate's";
   if (tv.translation) {
     const double ux = std::cos(tv.alpha), uy = std::sin(tv.alpha);

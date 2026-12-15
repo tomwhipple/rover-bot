@@ -264,11 +264,32 @@ void test_odometry_gate() {
   tv.sd_delta = 2.0 * r;
   tv.translation = true;
   tv.alpha = 0.0;
-  // the estimate agrees: b 1 m straight ahead, turned 33 degrees (within the 8 degree floor)
+  // the estimate agrees: b 1 m straight ahead, turned 33 degrees (within the 4.5 degree floor)
   check(odometry_disagrees(tv, p, 33.0 * r, 1.0, 0.0, 0.0, 0.0)[0] == '\0', "an estimate 3 degrees and 0 m off agrees");
+  check(odometry_disagrees(tv, p, 34.4 * r, 1.0, 0.0, 0.0, 0.0)[0] == '\0', "4.4 degrees off, the leg certain: within the 4.5 degree floor");
   check(std::strcmp(odometry_disagrees(tv, p, 42.0 * r, 1.0, 0.0, 0.0, 0.0), "heading disagrees with the estimate's") == 0, "12 degrees off, a short leg: the heading disagrees");
-  // a leg whose heading sd is 5 degrees allows 3 x hypot(2, 5) = 16 degrees
+  // a leg whose heading sd is 5 degrees allows 2 x hypot(2, 2.5 x 5) = 25 degrees
   check(odometry_disagrees(tv, p, 42.0 * r, 1.0, 0.0, (5.0 * r) * (5.0 * r), 0.0)[0] == '\0', "12 degrees off, a leg of 5 degrees sd: agrees");
+  // The wrong accepts the first form left (docs/2026-12-15-remaining-accepts.md): 5 to 8 degrees off on legs of 0.2 to 0.6 degrees sd, where the
+  // estimate is right to 4 degrees. 6 degrees off on a leg of 0.2 degrees sd: 2 x hypot(2, 0.5) = 4.1, the floor 4.5: refused.
+  check(std::strcmp(odometry_disagrees(tv, p, 36.0 * r, 1.0, 0.0, (0.2 * r) * (0.2 * r), 0.0), "heading disagrees with the estimate's") == 0,
+        "6 degrees off, a leg of 0.2 degrees sd: the heading disagrees");
+  // a spin's leg (the filter's sd grew 1.7 degrees, the estimate 6 degrees out, the match right): 2 x hypot(2, 4.25) = 9.4 degrees
+  check(odometry_disagrees(tv, p, 36.0 * r, 1.0, 0.0, (1.7 * r) * (1.7 * r), 0.0)[0] == '\0', "6 degrees off, a leg of 1.7 degrees sd: agrees");
+  {  // the gate's first form (floor 8, 3 sd, the leg's sd as claimed) let the same 6 degrees through
+    StationMatchParams first = p;
+    first.odo_head_floor_deg = 8.0;
+    first.odo_head_k = 3.0;
+    first.odo_head_leg_gain = 1.0;
+    check(odometry_disagrees(tv, first, 36.0 * r, 1.0, 0.0, (0.2 * r) * (0.2 * r), 0.0)[0] == '\0', "the first form: 6 degrees off on a 0.2 degree leg agreed");
+    check(odometry_disagrees(tv, first, 39.0 * r, 1.0, 0.0, 0.0, 0.0)[0] != '\0', "the first form: 9 degrees off disagreed");
+  }
+  // the heading's k does not move the place's tolerance
+  {
+    StationMatchParams q = p;
+    q.odo_head_k = 10.0;
+    check(odometry_disagrees(tv, q, 30.0 * r, 1.0, 0.8, 0.0, 0.0)[0] != '\0', "odo_head_k leaves the place's tolerance alone");
+  }
   // the place: 0.8 m off the claimed direction (its ray along +x)
   check(std::strcmp(odometry_disagrees(tv, p, 30.0 * r, 1.0, 0.8, 0.0, 0.0), "direction misses the estimate's place") == 0, "b 0.8 m off the claimed ray: disagrees");
   check(odometry_disagrees(tv, p, 30.0 * r, 1.0, 0.3, 0.0, 0.0)[0] == '\0', "0.3 m off the ray: within the 0.4 m floor");

@@ -83,7 +83,7 @@ const char* kUsage =
     "                       FILE.kf gets one row per keyframe with its pan against the true pan (needs --truth)\n"
     "  --knob NAME=VALUE    (repeat) a matcher parameter for this run: min_leverage, self_twin_factor, self_twin_slack, inlier_rad, max_dist, ratio,\n"
     "                       min_az_span_deg, min_inliers, min_inlier_cells, max_sd_delta_deg, sd_floor_delta_deg, sd_floor_alpha_deg,\n"
-    "                       odo_gate (0: off), odo_head_floor_deg, odo_place_floor_m, odo_k\n"
+    "                       odo_gate (0: off), odo_head_floor_deg, odo_head_k, odo_head_leg_gain, odo_place_floor_m, odo_k\n"
     "  --true-pans          (with --truth) stamp every keyframe with the head's true pan at its frame: separates the pan's share of the errors\n"
     "  --scan I:J           the sonar comparison of stations I and J (indices in the order printed, from 0) at every length, at the matcher's heading and\n"
     "                       direction; --scan-delta D / --scan-alpha A (degrees) put others in\n"
@@ -311,6 +311,8 @@ int main(int argc, char** argv) {
     else if (k == "ratio") mp.desc.ratio = v;
     else if (k == "odo_gate") mp.odo_gate = v != 0.0;
     else if (k == "odo_head_floor_deg") mp.odo_head_floor_deg = v;
+    else if (k == "odo_head_k") mp.odo_head_k = v;
+    else if (k == "odo_head_leg_gain") mp.odo_head_leg_gain = v;
     else if (k == "odo_place_floor_m") mp.odo_place_floor_m = v;
     else if (k == "odo_k") mp.odo_k = v;
     else {
