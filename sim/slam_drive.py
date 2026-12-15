@@ -179,10 +179,13 @@ def mount_floor(mount, twin_extra, slam):
     the old mast and every run with another floor preset (the resolvable carpet) come back unchanged. The rehearsal's own scale (slam_floor_scale_permille) is
     NEW_MOUNT_SLAM's. Callers that put a plain-carpet preset on a mount pass their arguments through here."""
     twin_extra, slam = tuple(twin_extra), dict(slam)
-    if mount != "new" or OLD_FLOOR_PRESET not in twin_extra:
+    if mount not in ("new", "old-plain") or OLD_FLOOR_PRESET not in twin_extra:
         return twin_extra, slam
-    slam.update(slam_floor_corner_min_eig_milli="0", slam_twin_floor_scale_permille=NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE,
-                slam_floor_scale_permille=NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE)
+    if mount == "old-plain":  # the old mast on the pattern-free floor (2026-12-15): its own corner threshold, its scale settled by its own legs
+        slam.update(slam_twin_floor_scale_permille=OLD_MAST_PLAIN_FLOOR_SCALE_PERMILLE)
+    else:
+        slam.update(slam_floor_corner_min_eig_milli="0", slam_twin_floor_scale_permille=NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE,
+                    slam_floor_scale_permille=NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE)
     return tuple(NEW_HEAD_FLOOR_PRESET if a == OLD_FLOOR_PRESET else a for a in twin_extra), slam
 NEW_MOUNT_SLAM = {"slam_cam_ahead_mm": "107", "slam_floor_scale_permille": NEW_REHEARSAL_FLOOR_SCALE_PERMILLE, "slam_tof_ahead_mm": "23", "slam_tof_left_mm": "21", "slam_tof_height_mm": "114", "slam_cam_height_mm": "114",
                   "slam_cam_tilt_decideg": "0", "slam_cam_mount": "pan", "slam_mount_height_mm": "114", "slam_mount_lens_ahead_mm": "27", "slam_mount_pitch_decideg": "0",
@@ -191,7 +194,9 @@ NEW_MOUNT_SLAM = {"slam_cam_ahead_mm": "107", "slam_floor_scale_permille": NEW_R
 # The real rover's profile on the twin is the new head; the old mast stays as a named profile for runs that compare the two (--mount old).
 REAL_MOUNT_TWIN = NEW_MOUNT_TWIN
 REAL_MOUNT_SLAM = NEW_MOUNT_SLAM
-MOUNT_PROFILES = {"old": (OLD_MOUNT_TWIN, OLD_MOUNT_SLAM), "new": (NEW_MOUNT_TWIN, NEW_MOUNT_SLAM)}
+OLD_MAST_PLAIN_FLOOR_SCALE_PERMILLE = "760"  # three straight twin legs, old mast, pattern-free preset, read 1.31, 1.32, 1.30 at 1000: 1000 / 1.31 (docs/2026-12-14-new-head-benchmarks.md, 2026-12-15)
+# "old-plain": the old mast on the pattern-free floor (mount_floor swaps the preset and sets the scale); "old" stays as it was measured, with the pattern
+MOUNT_PROFILES = {"old": (OLD_MOUNT_TWIN, OLD_MOUNT_SLAM), "old-plain": (OLD_MOUNT_TWIN, OLD_MOUNT_SLAM), "new": (NEW_MOUNT_TWIN, NEW_MOUNT_SLAM)}
 
 
 def mount_profile(name):

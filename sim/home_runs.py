@@ -132,7 +132,7 @@ def main():
     ap.add_argument("--explore-min", type=float, default=4.0, help="minutes of exploring (the twin's seconds) before going home")
     ap.add_argument("--camera", choices=("real", "model"), default="real",
                     help="the twin's camera: the real rover's mount (see --mount) or the model's own (0.267 m, level)")
-    ap.add_argument("--mount", choices=("new", "old"), default="new",
+    ap.add_argument("--mount", choices=("new", "old", "old-plain"), default="new",
                     help="the real rover's mount for --camera real: new (the pan head, rover-bot#226: 0.114 m up, level) or old (the mast to 2026-12-12: 0.165 m up, 4.7 degrees up)")
     ap.add_argument("--floor-preset", default="", help="rover_twin.py --floor-preset (plain-carpet-2026-12-07: a floor the camera can track, about as badly as the lab's)")
     ap.add_argument("--twin-floor-scale", type=int, default=0, help="slam_twin_floor_scale_permille (the twin's floor fit factor; 0: the default, 1000)")
