@@ -51,7 +51,8 @@ struct EpochTag {
 
 struct LedgerStats {
   std::uint64_t epochs = 0;         // closed, the base included
-  std::uint64_t entries = 0;        // cells kept, all epochs and grids
+  std::uint64_t entries = 0;        // cells kept, all epochs and grids (the vectors' capacity, which close() trims to the cells: what the cap counts)
+  std::uint64_t bytes = 0;          // the memory those hold: entries * 4 plus a SparseTile record per tile (the cap itself counts the entries)
   std::uint64_t redraws = 0;        // redraw() calls that rewrote the grids
   std::uint64_t redraws_refused = 0;  // the grids lacked tiles for the moved map, or the ledger had stopped
   std::uint64_t epochs_moved = 0;   // epochs moved in the last redraw
@@ -81,7 +82,7 @@ class MapLedger {
     if (overflowed_) return false;
     Epoch ep;
     ep.tag = tag;
-    std::size_t added = 0;
+    std::size_t added = 0, added_tiles = 0;
     for (int g = 0; g < n_; ++g) {
       TileGrid& snap = *snap_[g];
       grids[g]->for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
@@ -96,7 +97,9 @@ class MapLedger {
         }
         std::memcpy(s, cells, kCells);
         if (!st.cells.empty()) {
-          added += st.cells.size();
+          st.cells.shrink_to_fit();  // push_back growth leaves up to 2x; keep only what the tile holds, and count what it holds
+          added += st.cells.capacity();
+          added_tiles += 1;
           ep.tiles[g].push_back(std::move(st));
         }
       });
@@ -106,9 +109,13 @@ class MapLedger {
       std::vector<Epoch>().swap(epochs_);
       for (int g = 0; g < n_; ++g) snap_[g].reset();
       stats_.entries = 0;
+      stats_.bytes = 0;
+      tiles_kept_ = 0;
       return false;
     }
     stats_.entries += added;
+    tiles_kept_ += added_tiles;
+    stats_.bytes = stats_.entries * sizeof(std::uint32_t) + tiles_kept_ * sizeof(SparseTile);
     ++stats_.epochs;
     epochs_.push_back(std::move(ep));
     return true;
@@ -359,6 +366,7 @@ class MapLedger {
 
   int n_ = 0;
   std::size_t max_entries_ = 0;
+  std::size_t tiles_kept_ = 0;
   bool overflowed_ = false;
   std::unique_ptr<TileGrid> snap_[kMaxGrids];
   std::vector<Epoch> epochs_;

@@ -220,6 +220,24 @@ void test_base_clamp_refusals() {
   copy(f, &fb);
   check(!small.redraw(mf, lo, hi, Moves()), "full: a redraw is refused");
   check(same(f, fb), "full: the grid is as it was");
+  check(small.stats().bytes == 0, "full: no bytes held after the stop");
+
+  // The cap holds real memory: an epoch of 5 cells (capacity trimmed to 5, not push_back's growth) fits a cap of 6 (base 1 + 5) and not a cap of 5.
+  for (int cap = 5; cap <= 6; ++cap) {
+    TileGrid h(kCell, 4);
+    const TileGrid* ch[1] = {&h};
+    put(&h, 0, 0, 5);
+    MapLedger l(ch, 1, static_cast<std::size_t>(cap));
+    check(l.close(ch, EpochTag()), "bytes: the base fits");
+    for (int i = 1; i <= 5; ++i) put(&h, i % 4, i / 4, 5);
+    const bool ok = l.close(ch, one_end(0, 0, 0, 0));
+    check(ok == (cap == 6), "bytes: the cap trips on the cells' capacity, at the exact bound", ok ? 1 : 0, cap == 6 ? 1 : 0);
+    if (ok) {
+      check(l.stats().entries == 6, "bytes: entries are the capacity, trimmed to the cells", static_cast<double>(l.stats().entries), 6);
+      check(l.stats().bytes >= l.stats().entries * 4 && l.stats().bytes < l.stats().entries * 4 + 4 * 64 * 2,
+            "bytes: the memory is the capacity plus a record per tile", static_cast<double>(l.stats().bytes), 0);
+    }
+  }
 }
 
 // A mapper's own sweep (the sonar, a wall 1.2 m ahead) at a pose, then re-anchored by whole cells, against the same sweep drawn at the moved pose.
