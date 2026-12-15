@@ -669,3 +669,60 @@ Parked within 0.15 m by the truth: old-plain 2 of 5 (median 0.171), new 3 of 5 (
 
 The new head's largest loss is the early end: pinned at 202 s and 61 s in 2 of 8 runs (none of 8 on old-plain). The explorer's push stop ("commanded at level 0.64 and no 2 cm of new ground for 0.8 s: against something the camera did not see") fires and the back-off "moved the rover 0.5 to 0.7 cm", so it ends with "a person is needed". By the truth the rover moved: in seed 4 of (b), the window of the back-off (55 to 61 s) is 0.88 m of true travel against 0.06 m of the pose (`sim/odom_windows.py`, windows of 6 s; in the earlier windows with travel the pose read 0.99 to 1.10 of the truth); in seed 2 of (a) the last 20 s are 1.40 m true and 0.71 m pose. `odom.csv` over that back-off: the flag STUCK is set, `stuck_s` rises from 0.3 to 2.2 s, and the filter's v stays near 0 while the wheel model says -0.24 m/s and the floor fit -0.25 m/s: the pose holds still while the rover backs away, so the pin is false. The release of STUCK needs two frames of a good fit reading motion with the head quiet (`odometry.hpp` update_flags: `moving = !fit_still_ && !head_moving_ && floor_valid`) and `head_moving_` also turns true when a fit's residual is over `stuck_rms_unsure_px` (0.35 px); my lead is that the fits behind the new head's low lens, back-off included, sit over that residual, which keeps STUCK latched. That is not proven (no replay of those two runs through the filter, no counter of the frames over 0.35 px), and the cure is a choice of the odometry's meaning (the same rule as the real rover's, tuned on the old mast, docs/2026-12-09-false-stuck.md), so I did not change a constant. Next step in #226: replay the two recordings (`build/bench` is local; rerun `lab_tof --mount new --seed 4` and `lab_norange --mount new --seed 2`) with the residual per frame printed.
 The other differences are not losses of the same size: floor-end stops 3 + 3 in (a) seeds 3 and 4 (0 on old-plain), fewer legs begun (67 against 99), the new head's light grazes of the tripod's leg 2 (0.04 to 0.08 m/s, clearance -0.2 and -0.6 mm).
+
+# 2026-12-15 (later): the false pin, replayed, and the rule STUCK lacked (branch `fix/226-false-pin-new-head`)
+
+Part of #226. Tools: `sim/stuck_latch_trace.py` (per frame: STUCK, the fit's validity, inliers, quality, residual, the "head moving" judgment, the fit's and the wheel model's speed, the gyro; modes `latch`, `at`, `episodes`, `stats`) on `slam-replay --csv` and `--odom` of a recording.
+
+## 7. The two recordings were gone; the fault came back in a third run
+
+`bench2`'s `build/` no longer exists. Reruns of (b) seed 4 and (a) seed 2 (lab, new head, main dfbc525) did not pin (the twin in real time is not repeatable run to run), nor did (a) seeds 3 and 4 and (b) seed 1; (b) seed 2 pinned at 217 s: "the back-off moved the rover 0.3 cm ... 0.6 cm ... a person is needed". Its recording is the one replayed below (replay is deterministic): the true path in 210 to 216 s is 1.10 m against the pose's 0.05 m (ratio 0.04).
+
+## 8. Which condition held the latch (replay of that recording, old code)
+
+STUCK episode from 210.67 s, 95 frames (6.3 s), true path 1.15 m. Before it (209.7 to 210.5 s) the rover started from rest: model 0.07 to 0.12 m/s, fits 0.01 to 0.09 m/s with 67 to 80 inliers and a residual of 0.18 to 0.30 px: the creep-start evidence of rest raised STUCK at 210.67 s (stuck_s 0.34). From that frame:
+
+| t (s) | inliers | quality | residual px | head moving | fit m/s | wheel model m/s | filter v |
+|---|---|---|---|---|---|---|---|
+| 210.67 | 56 | 0.84 | 0.64 | yes | -0.05 | +0.11 | 0.05 |
+| 211.20 | 10 | 0.07 | 0.73 | yes | -0.41 | +0.21 | 0.00 |
+| 211.47 | 15 | 0.21 | 0.63 | yes | +0.60 | +0.24 | 0.00 |
+| 211.74 | 42 | 0.72 | 0.34 | no | -0.05 | -0.06 | -0.01 |
+| 212.35 | 17 | 0.22 | 0.57 | yes | -0.40 | -0.18 | 0.00 |
+| 212.55 | 10 | 0.07 | 0.68 | yes | +0.19 | -0.22 | 0.00 |
+| 213.56 | 4 | 0.01 | 0.62 | yes | -0.75 | -0.28 | -0.01 |
+| 214.76 | 28 | 0.46 | 0.65 | yes | -0.36 | -0.14 | 0.00 |
+| 215.37 | 13 | 0.10 | 0.67 | yes | -0.63 | -0.28 | 0.00 |
+| 216.17 | 23 | 0.38 | 0.58 | yes | -0.01 | -0.23 | 0.00 |
+
+Over the whole latched stretch with motion (66 frames): the fit valid on 66, residual over `stuck_rms_unsure_px` (0.35 px) on **66 of 66**, "head moving" (the pan's turn is 0.000 throughout; only the residual says it) on 66 of 66, inliers 25 or more on 26, quality 0.7 or more on 12. Release needs (`update_flags`) two frames of `moving = !fit_still_ && !head_moving_ && valid` (never: head_moving_ every frame) or `loose_motion_` (six fits of 8 inliers or more, all forward, median over 0.08 m/s: never, the fits swing from -0.75 to +0.60 m/s around the wheel model's 0.1 to 0.3, and in the back-off they are mostly backward). `stuck_v_sigma` then holds v at 0.02 m/s, so the pose stays still while the model and the fit's mean agree on motion (model -0.25 m/s; the fits' median over 8 frames about -0.2).
+
+**It is the residual line (head_moving_), together with the forward-only, all-six loose rule.** The residual grows with the picture's motion per frame; fits by speed (replay, `stuck_latch_trace.py stats`):
+
+| run | fits over 0.1 m/s | 0.1-0.2 m/s: over 0.35 px | 0.2-0.3 m/s | over 0.3 m/s |
+|---|---|---|---|---|
+| (b) seed 2, new head (pinned) | 712 | 37 % (median 0.29) | 100 % (0.58) | 100 % (0.64) |
+| (b) seed 4, new head | 711 | 34 % (0.28) | 86 % (0.56) | 100 % (0.65) |
+| (a) seed 2, new head | 884 | 65 % (0.44) | 97 % (0.57) | 98 % (0.64) |
+| (a) seed 2, old-plain, 150 s | 531 | 75 % (0.45) | 91 % (0.49) | 100 % (0.59) |
+
+Every acceleration and back-off of 0.2 m/s and over is above the line on both mounts. The geometry says a near floor point moves 1.45 times faster in the picture at 114 mm than at 165 mm for the same rows (`MountGeometry::error_scale`, `pi/slam/mount_geometry.hpp`), but the measured residual does not follow it: the old-plain fits are as poor or poorer at the same speed (24 inliers median against 46 to 79 on the new head, whose floor is the better textured). So **a mount-derived threshold is not supported by these numbers**, and none was made. The old mast's latch is the same latch; what the new head has more of is the occasion (STUCK raised by a creep start, then a leg or a back-off at 0.2 to 0.3 m/s). Why old-plain never pinned in 8 runs is not shown here (a taller camera meets fewer push stops: not measured).
+
+## 9. The fix: a rule STUCK lacked (`stuck_agree_frames`, `stuck_agree_speed`, `pi/slam/odometry.hpp`)
+
+A camera-raised STUCK ends when the wheel model and the floor fit **agree on sustained motion, in either direction**: the last 8 frames each driven, each with a fit of `stuck_loose_inliers` (8) or more, no gyro turn, the model's speed over `stuck_min_speed` (0.04 m/s) and the same way on all 8, and the MEDIAN of the 8 fits' speeds the same way and over `stuck_agree_speed` (0.08 m/s). The median is the stall's protection (floor-03: bursts of 10 to 20 mm among 0 to 3 mm; a median is not moved by two frames of nine). The IMU-raised STUCK is not touched. `stuck_agree_frames = 0` switches it off (`slam-replay --odom-param stuck_agree_frames=0`). On by default: every real-recording test is unchanged (below). Fixed-size ring, no allocation. The old mast's own numbers are not changed by anything but this rule.
+
+## 10. Evidence
+
+* **A unit test that fails before and passes after:** `test_model_and_fit_agreeing_on_motion_end_a_camera_stuck` (`pi/slam/test_odometry.cpp`, `make run-test T=test_odometry`): a stall raises STUCK, then the rover backs at 0.2 m/s with fits of sd 0.3 m/s and a residual of 0.6 px. With the rule off the check "a back-off ... ends STUCK" fails (STUCK stays set to the end of the 6 s); with it on it ends in about a second. (A start ahead with the same fits also ends with the rule on; it ends with it off too, by another rule, so that case is not what the test proves.)
+* **Replay of the pinned recording, new code against old:** the episode from 210.67 s is 28 frames (1.8 s) instead of 95 (6.3 s); the pose over the truth in 210 to 216 s is 0.78 m of 1.10 m (0.71) instead of 0.05 (0.04). The rest of the episode that remains is the acceleration itself (8 frames to agree). Not a closed loop: the explorer's choices differ in a live run.
+* **Every real-recording test unchanged:** `make slam-cv-test` (test_odometry_real, test_odometry_twin and the rest of its list: 15 of 15 ok) and `make run-test T=test_rehearsal_real` (the real soft-panel touches: STUCK calls and hit back-offs as before) and `T=test_odometry` pass with the rule on by default.
+* **Reruns on the twin, new code:** (b) seeds 2 and 4 and (a) seed 2 on the new head, (a) seed 2 on old-plain, 300 s limit: no pin, pose over truth 1.06, 1.04, 1.08, 1.05 (0 explorer stucks in all). The runs are not repeatable run to run, so "no pin" in 4 runs is weak evidence (the pin was 3 of 12 runs before); the replay above is the proof that the latch releases.
+* **A true stall is still caught:** the episodes of the recordings with the rover truly held or creeping (true path 0.00 to 0.03 m: (b) seed 4 at 107, 123, 188 and 199 s; (b) seed 2 at 19.6 and 30.9 s; old-plain at 105.9 s) are raised as before and (b) seed 4's four and (b) seed 2's two (replayed under the new code) are frame for frame the same; the kerb clip test (`test_odometry_twin`: "STUCK raised once against the kerb") and the stall-noise tests pass. Two creep starts end sooner (a) seed 2 at 43.3 s 15 to 6 frames, old-plain 105.9 s 8 to 5), where the fit and the model agree the rover is moving. **Not shown: a live run where the rover is truly pinned and the push stop fires, at either mount.** The `kerb` world run (`explore_run.py kerb`, new and old-plain, 120 s) is routed round the kerb by the explorer and never pins (0 stucks).
+
+## 11. What is not proven
+
+* Why old-plain does not pin (8 of 8 runs): not shown; the residual data say it should latch as well when STUCK is raised.
+* That a live twin pin is gone: the pin is rare and not repeatable; only the replay is deterministic.
+* The push stop's firing on a true pin at both mounts (no such run was made).
+* The real rover: its stalls are in the real-recording tests, which pass unchanged; no taped drive or stall on the new head.
