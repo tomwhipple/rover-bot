@@ -146,7 +146,16 @@ OLD_MOUNT_TWIN = ("--cam-height-m", "0.165", "--cam-tilt-up-deg", "4.7")
 # and the range site 55 mm ahead of it, the sensor 165 mm up): since rover-bot#226 the shipped slam_cam_ahead_mm and slam_tof_* are the NEW pan head's, so a profile
 # of the old model's geometry says its own.
 OLD_PLACE = {"slam_cam_ahead_mm": "130", "slam_tof_ahead_mm": "55", "slam_tof_left_mm": "0", "slam_tof_height_mm": "165"}
-OLD_MOUNT_SLAM = dict(OLD_PLACE, slam_cam_height_mm="165", slam_cam_tilt_decideg="-47", slam_twin_floor_scale_permille="1650", slam_range_sensor="none")
+# THE REAL ROVER'S CODE PATH ON THE TWIN (rover-bot#226, docs/2026-12-14-new-head-benchmarks.md "The twin's profile"): the twin wearing a real-rover mount
+# runs slam_cam_mount = pan like the real rover (the mounted camera model, the floor follower and the station matcher in the head's frame), with the mount's
+# own numbers: the shipped defaults for the new head, the old mast's from pi/mounts/mast-2026-12-06.conf as far as the twin carries them. What the twin's
+# profile keeps different from the real rover's (the whole list is in the record): the pan's gain 1000 (the twin's pan angle is true; the real head's 1016 is
+# its servo's), the floor band's corner threshold 5.0 (TWIN_FLOOR_CORNER: the twin's weak carpet corners are fixed to the picture), the floor scale and
+# the range sensor, and no pan axis tilted (the twin's pan axis is vertical).
+TWIN_FLOOR_CORNER = {"slam_floor_corner_min_eig_milli": "5000", "slam_mount_gain_permille": "1000"}
+OLD_MOUNT_SLAM = dict(OLD_PLACE, slam_cam_mount="pan", slam_cam_height_mm="165", slam_mount_height_mm="165", slam_mount_lens_ahead_mm="50", slam_mount_pitch_decideg="-47",
+                      slam_mount_axis_pitch_decideg="0", slam_mount_axis_roll_decideg="0", slam_mount_roll_decideg="0",
+                      slam_twin_floor_scale_permille="1650", slam_range_sensor="none", **TWIN_FLOOR_CORNER)
 
 # THE NEW PAN HEAD (rover-bot#226, docs/pan-head.md, docs/2026-12-14-new-head-geometry.md): the lens 114 mm up, LEVEL, 27 mm ahead of the pan axis and on it sideways
 # (rover_twin.py --mount new); the simulated VL53L8CX at the lens's height, 21 mm to its left, 23 mm ahead of the axis. The camera is 80 + 27 = 107 mm ahead of the
@@ -154,7 +163,9 @@ OLD_MOUNT_SLAM = dict(OLD_PLACE, slam_cam_height_mm="165", slam_cam_tilt_decideg
 NEW_MOUNT_TWIN = ("--mount", "new")
 NEW_FLOOR_SCALE_PERMILLE = "1650"  # measured 2026-12-14 (rover-bot#226): truth path / pose path 1.01 on the wall world, seed 3 at this value (docs/2026-12-14-new-head-geometry.md)
 NEW_MOUNT_SLAM = {"slam_cam_ahead_mm": "107", "slam_tof_ahead_mm": "23", "slam_tof_left_mm": "21", "slam_tof_height_mm": "114", "slam_cam_height_mm": "114",
-                  "slam_cam_tilt_decideg": "0", "slam_twin_floor_scale_permille": NEW_FLOOR_SCALE_PERMILLE, "slam_range_sensor": "none"}
+                  "slam_cam_tilt_decideg": "0", "slam_cam_mount": "pan", "slam_mount_height_mm": "114", "slam_mount_lens_ahead_mm": "27", "slam_mount_pitch_decideg": "0",
+                  "slam_mount_axis_pitch_decideg": "0", "slam_mount_axis_roll_decideg": "0", "slam_mount_roll_decideg": "0",
+                  "slam_twin_floor_scale_permille": NEW_FLOOR_SCALE_PERMILLE, "slam_range_sensor": "none", **TWIN_FLOOR_CORNER}
 # The real rover's profile on the twin is the new head; the old mast stays as a named profile for runs that compare the two (--mount old).
 REAL_MOUNT_TWIN = NEW_MOUNT_TWIN
 REAL_MOUNT_SLAM = NEW_MOUNT_SLAM

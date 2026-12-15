@@ -45,6 +45,8 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
   c.camera.tilt_deg = std::stod(conf.at("slam_cam_tilt_decideg")) / 10.0;
   c.camera.roll_deg = std::stod(conf.at("slam_cam_roll_decideg")) / 10.0;
   c.camera.calibrated = conf.at("slam_cam_calibrated") == "1";
+  c.corner_min_eig = std::stod(conf.at("slam_corner_min_eig_milli")) / 1000.0;
+  c.floor_corner_min_eig = std::stod(conf.at("slam_floor_corner_min_eig_milli")) / 1000.0;
   // The factor is the real rover's (fitted to its taped drives); the twin's camera is true by construction and keeps 1.
   // The twin's own camera (0.28 m up, level) keeps 1; a twin with the real rover's low mount (rover_twin.py --cam-height-m 0.114, the new head; --mount old:
   // 0.165 m and 4.7 degrees up, sim/slam_drive.py REAL_MOUNT_SLAM) reads its floor short and says by how much in slam_twin_floor_scale_permille
@@ -71,8 +73,10 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
     c.odom.imu_rest_release_rms = 2.0 * c.odom.imu_rest_rms;
     c.odom.imu_rest_quiet_s = std::stod(conf.at("slam_imu_rest_quiet_ms")) / 1000.0;
   }
-  // The twin's camera is level by construction (its renderer): the mount is the real rover's only.
-  if (conf.at("slam_cam_mount") == "pan" && !c.twin_profile) {
+  // The twin's own camera is level (TWIN_CAMERA says slam_cam_mount = level); the twin wearing the real rover's head (rover_twin.py --mount, rover-bot#226)
+  // runs the mounted model like the real rover, with its geometry: what the twin's profile keeps its own are the odometry's constants (the head's
+  // measured response is the real head's, the twin has its own: OdomConfig::twin()).
+  if (conf.at("slam_cam_mount") == "pan") {
     PanMount& m = c.camera.mount;
     c.camera.mounted = true;
     m.axis_pitch = deg_to_rad(std::stod(conf.at("slam_mount_axis_pitch_decideg")) / 10.0);
@@ -94,14 +98,18 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
     // (docs/2026-12-07-measured-camera.md): 0.985 of the head's turn, +0.07 m forward and 0.00 m sideways per radian. Checked on
     // floor-03 and floor-06's sweeps: 0.958, +0.074, +0.026.
     c.odom.cam_ahead_of_head_m = m.lens_ahead_m;
-    c.odom.pan_turn_gain = 0.985;
-    c.odom.pan_lever_fwd_m = 0.07;
-    c.odom.pan_lever_left_m = 0.0;
+    if (!c.twin_profile) {
+      c.odom.pan_turn_gain = 0.985;
+      c.odom.pan_lever_fwd_m = 0.07;
+      c.odom.pan_lever_left_m = 0.0;
+    }
     // The mounted camera's floor fit reads 1.6 times the level model's distances (the median and the 75th percentile of the stall's quiet
     // frames: 8.7 -> 14.0 and 26 -> 42.5 mm/s), so the speed under which a fit counts as "not moving" for STUCK (tuned in the level
     // model's metres) grows with it.
-    c.odom.stuck_floor_speed *= 1.6;
-    c.odom.stuck_mean_speed *= 1.6;
+    if (!c.twin_profile) {
+      c.odom.stuck_floor_speed *= 1.6;
+      c.odom.stuck_mean_speed *= 1.6;
+    }
   }
   c.odom.head_ahead_m = std::stod(conf.at("slam_cam_ahead_mm")) / 1000.0 - c.odom.cam_ahead_of_head_m;
   return c;

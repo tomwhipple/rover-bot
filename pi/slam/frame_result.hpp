@@ -165,6 +165,9 @@ struct CoreConfig {
   // slam_odom_profile = twin: the simulated rover (a camera that is true by construction, a gyro with no head pitch and no rolling shutter): the
   // front end does not take the head's rotation out of its floor fit there (FrontEndParams::derotate).
   bool twin_profile = false;
+  // The front end's corner thresholds (slam_corner_min_eig_milli, slam_floor_corner_min_eig_milli): 0 = the front end's own (FrontEndParams).
+  double corner_min_eig = 0.0;
+  double floor_corner_min_eig = 0.0;
   // The tilt watch (tilt_watch.hpp, slam_tilt_stop): false = it does not run (no flag, no verdict).
   bool tilt_on = true;
 };
