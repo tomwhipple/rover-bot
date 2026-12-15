@@ -413,10 +413,202 @@ void test_determinism() {
   cv::setNumThreads(2);
 }
 
+// ---- The distance the floor fit reads, summed over a drive, at the lens's real height (rover-bot#226, "why the new head's fit reads short") ----
+// A textured floor plane is rendered by a ray cast written here (not the camera model's own functions: a fault in those would otherwise
+// cancel), for a lens at `h` m, pitched `pitch_deg` down, f = 632 px at 648 x 486 (316 px here), the drive `step` m a frame, and (optionally)
+// a head that nods (the content moving down and up), which the gyro reports and the far field shows.
+struct Drive {
+  double h = 0.114, pitch_deg = 0, step = 0.01;
+  double pitch_amp_px = 0;  // the head nods: the content moves down by amp x sin(2 pi k / period) pixels
+  int period = 20;
+  int frames = 30;
+  // A carpet the camera barely resolves (contrast: the texture's deviation from its mean times this) and what the twin adds to its pictures:
+  // a pattern fixed on every frame (grey levels, smoothed [1 2 1] / 4 along each axis) and a noise fresh on each.
+  double contrast = 1.0, fixed_std = 0, noise_std = 0;
+  double nod_px(int k) const { return pitch_amp_px * std::sin(2.0 * kPi * k / period); }
+};
+
+// The gyro of that nod: the rotation between two times is the change of the nod's angle (about the IMU's x, content down positive).
+class Nod : public RotationSource {
+ public:
+  Nod(const Drive& d, double focal_px) : d_(d), f_(focal_px) {}
+  bool rotation_between(std::int64_t t0, std::int64_t t1, double out[3]) const override {
+    out[0] = (at(t1) - at(t0)) / f_;
+    out[1] = out[2] = 0;
+    return true;
+  }
+  bool covers(std::int64_t) const override { return true; }
+  bool alive(std::int64_t) const override { return true; }
+
+ private:
+  double at(std::int64_t t) const { return d_.pitch_amp_px * std::sin(2.0 * kPi * (static_cast<double>(t) / 66666667.0) / d_.period); }
+  Drive d_;
+  double f_;
+};
+
+struct Reading {
+  double fit_m = 0, truth_m = 0;  // over the frames whose floor fit was valid
+  int valid = 0, frames = 0;
+  double sum_ratio() const { return truth_m > 0 ? fit_m / truth_m : 0; }
+};
+
+// The texture a carpet could have: the existing three scales (8 cm to 32 cm) plus a finer 2.5 cm one at lower contrast.
+double carpet(double x, double y) { return floor_texture(x, y) * 0.85 + 30.0 * lattice(x, y, 0.025, 4); }
+
+// The twin's fixed pattern (sim/rover_twin.py Encoder): normal noise of `std` grey levels smoothed [1 2 1] / 4 along each axis, rescaled to `std`.
+cv::Mat fixed_pattern(double std_levels, std::uint64_t seed) {
+  cv::RNG rng(seed);
+  cv::Mat p(kH, kW, CV_32F);
+  rng.fill(p, cv::RNG::NORMAL, 0.0, std_levels);
+  cv::Mat kern(1, 3, CV_32F);
+  kern.at<float>(0, 0) = 0.25f;
+  kern.at<float>(0, 1) = 0.5f;
+  kern.at<float>(0, 2) = 0.25f;
+  cv::sepFilter2D(p, p, CV_32F, kern, kern, cv::Point(-1, -1), 0, cv::BORDER_REFLECT_101);
+  cv::Scalar m, s;
+  cv::meanStdDev(p, m, s);
+  p *= std_levels / s[0];
+  return p;
+}
+
+cv::Mat render_ray(const Drive& d, int k, const cv::Mat& far_field, const cv::Mat& pattern, cv::RNG& noise) {
+  const double f = 316.0, cx = 0.5 * kW, cy = 0.5 * kH;
+  const double pitch = deg_to_rad(d.pitch_deg) - d.nod_px(k) / f;  // down positive; the content moves down as the head pitches up
+  const double cp = std::cos(pitch), sp = std::sin(pitch);
+  cv::Mat img(kH, kW, CV_8UC1);
+  cv::Mat far_k;
+  cv::Mat M = cv::Mat::eye(2, 3, CV_64F);
+  M.at<double>(1, 2) = d.nod_px(k);
+  cv::warpAffine(far_field, far_k, M, far_field.size(), cv::INTER_CUBIC, cv::BORDER_REFLECT_101);
+  for (int v = 0; v < kH; ++v) {
+    for (int u = 0; u < kW; ++u) {
+      const double xn = (u - cx) / f, yn = (v - cy) / f;
+      const double wx = cp - sp * yn, wz = -sp - cp * yn;  // the ray (x ahead, z up) of the pixel, the camera pitched `pitch` down
+      if (wz < -0.004) {
+        const double s = d.h / -wz;
+        // The camera is `k * step` further on: the floor point it sees at (x, y) is the texture's at (x + k step, y).
+        const double c = carpet(s * wx + k * d.step, s * -xn);
+        img.at<std::uint8_t>(v, u) = static_cast<std::uint8_t>(std::min(255.0, std::max(0.0, 110.0 + d.contrast * (c - 110.0))));
+      } else {
+        img.at<std::uint8_t>(v, u) = far_k.at<std::uint8_t>(v, u);
+      }
+    }
+  }
+  if (!pattern.empty() || d.noise_std > 0) {
+    cv::Mat fl;
+    img.convertTo(fl, CV_32F);
+    if (!pattern.empty()) fl += pattern;
+    if (d.noise_std > 0) {
+      cv::Mat n(kH, kW, CV_32F);
+      noise.fill(n, cv::RNG::NORMAL, 0.0, d.noise_std);
+      fl += n;
+    }
+    fl.convertTo(img, CV_8U);
+  }
+  return img;
+}
+
+Reading read_drive(const CameraConfig& cc, const Drive& d, bool with_gyro) {
+  const cv::Mat far_field = noise_image(kW, kH, 31);
+  const Nod gyro(d, 316.0);
+  CvTracker tr(cc);
+  if (with_gyro) tr.set_rotation(&gyro);
+  Reading r;
+  const cv::Mat pattern = d.fixed_std > 0 ? fixed_pattern(d.fixed_std, 1234) : cv::Mat();
+  cv::RNG noise(99);
+  for (int k = 0; k < d.frames; ++k) {
+    const cv::Mat img = render_ray(d, k, far_field, pattern, noise);
+    TrackerOut o;
+    tr.track(frame_of(img, static_cast<std::int64_t>(k) * 66666667, static_cast<std::uint64_t>(k)), &o);
+    if (with_gyro) tr.finish_fit(&o);
+    if (k == 0) continue;
+    ++r.frames;
+    if (o.floor_valid) {
+      ++r.valid;
+      r.fit_m += o.floor_fwd_m;
+      r.truth_m += d.step;
+    }
+  }
+  return r;
+}
+
+CameraConfig pan_config(double height, double lens_ahead, double mount_pitch_deg_down) {
+  CameraConfig c;
+  c.height_m = height;
+  c.tilt_deg = mount_pitch_deg_down;
+  c.mounted = true;
+  c.mount = PanMount();
+  c.mount.axis_pitch = c.mount.axis_roll = c.mount.mount_roll = 0;
+  c.mount.mount_pitch = deg_to_rad(mount_pitch_deg_down);
+  c.mount.gain = 1.0;
+  c.mount.lens_ahead_m = lens_ahead;
+  c.mount.pivot_height_m = height;
+  return c;
+}
+
+CameraConfig level_config(double height, double tilt_deg_down) {
+  CameraConfig c;
+  c.height_m = height;
+  c.tilt_deg = tilt_deg_down;
+  return c;
+}
+
+void test_distance_at_the_lens_height() {
+  struct Row {
+    const char* name;
+    CameraConfig cc;
+    Drive d;
+    bool gyro;
+  };
+  Drive nh;  // the new head: 114 mm, level
+  Drive nh_pitch = nh;
+  nh_pitch.pitch_amp_px = 3.0;  // a nod of 0.54 degrees, up to 0.94 px between two frames
+  Drive om;  // the old mast: 165 mm, 4.7 degrees up
+  om.h = 0.165;
+  om.pitch_deg = -4.7;
+  const Row rows[] = {
+      {"new head, pan, zero angles", pan_config(0.114, 0.027, 0), nh, false},
+      {"new head, level model", level_config(0.114, 0), nh, false},
+      {"new head, pan, with the gyro, no pitch", pan_config(0.114, 0.027, 0), nh, true},
+      {"new head, pan, head pitching 0.6 px a frame, gyro", pan_config(0.114, 0.027, 0), nh_pitch, true},
+      {"new head, level model, same pitch, gyro", level_config(0.114, 0), nh_pitch, true},
+      {"old mast, pan, 4.7 up, lens 50 ahead", pan_config(0.165, 0.050, -4.7), om, false},
+      {"old mast, level model, 4.7 up", level_config(0.165, -4.7), om, false},
+  };
+  for (const Row& r : rows) {
+    const Reading g = read_drive(r.cc, r.d, r.gyro);
+    std::printf("  %-52s fit / truth %.3f over %d of %d frames\n", r.name, g.sum_ratio(), g.valid, g.frames);
+    check(g.valid >= g.frames * 8 / 10, "the floor fit is made on most frames", g.valid, g.frames);
+    // The code reads the distance a floor of known texture gives it, at the new head's 114 mm as at the old mast's 165 mm, by the pan model
+    // as by the level one, with the head nodding (the gyro's pitch taken out): 0.94 to 0.97 here, never the 0.3 the twin's picture gave.
+    check(g.sum_ratio() > 0.90 && g.sum_ratio() < 1.05, r.name, g.sum_ratio(), 1.0);
+  }
+}
+
+// What pulled the twin's new-head fit to 0.18 of the travel was in the picture, not in the code: a pattern that is the same on every frame
+// (sim/rover_twin.py --image-fixed 2.3) on a floor the lens sees at a grazing angle with little texture of its own. The front end tracks the
+// pattern's corners as points that do not move. The same faint floor without the pattern is read right.
+void test_fixed_pattern_pulls_the_fit_down() {
+  for (double contrast : {0.10, 0.05}) {
+    for (double fixed : {0.0, 0.5, 2.3}) {
+      Drive d;
+      d.contrast = contrast;
+      d.noise_std = 3.0;
+      d.fixed_std = fixed;
+      const Reading g = read_drive(pan_config(0.114, 0.027, 0), d, false);
+      std::printf("  faint floor (contrast %.2f), noise 3, fixed pattern %.1f levels: fit / truth %.3f over %d of %d frames\n", contrast, fixed, g.sum_ratio(), g.valid, g.frames);
+      if (fixed == 0.0) check(g.sum_ratio() > 0.8 && g.sum_ratio() < 1.05, "a faint floor without the pattern is read right", g.sum_ratio(), 1.0);
+      if (fixed == 2.3) check(g.sum_ratio() < 0.3, "the twin's fixed pattern pulls the same floor's reading to a fraction of the travel", g.sum_ratio(), 0.3);
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
   cv::setNumThreads(2);
+  test_distance_at_the_lens_height();
+  test_fixed_pattern_pulls_the_fit_down();
   test_far_turn();
   test_floor_motion();
   test_pitch_taken_out();

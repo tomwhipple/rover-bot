@@ -66,7 +66,9 @@ STARTS = {
 
 LAB_START = (-2.2, 0.0, 0.0)  # the lab world's own start: 3.0 m from the east wall, facing it
 # The twin's settings of the lab rehearsal (each is a rover_twin.py option; the table is in docs/2026-12-07-lab-rehearsal.md)
-REHEARSAL_TWIN = ("--wheels", "carpet-2026-12-07-pivot","--sonar-faults", "floor-2026-12-07", "--floor-preset", "plain-carpet-2026-12-07",
+REHEARSAL_FLOOR_PRESET = "plain-carpet-2026-12-07"
+NEW_HEAD_FLOOR_PRESET = "plain-carpet-2026-12-14"  # the same without the fixed pattern; `--mount new` swaps it in (the pattern pulls the new head's fit to 0.18)
+REHEARSAL_TWIN = ("--wheels", "carpet-2026-12-07-pivot","--sonar-faults", "floor-2026-12-07", "--floor-preset", REHEARSAL_FLOOR_PRESET,
                   "--gyro-gaps", "new-bus", "--gyro-vibration")
 
 
@@ -832,6 +834,10 @@ def main():
     if args.mount:  # the real rover's mount on the twin (slam_drive.mount_profile): its twin arguments and roverslam settings, under what is named above
         mount_twin, mount_slam = slam_drive.mount_profile(args.mount)
         spec["twin_extra"] = tuple(spec.get("twin_extra", ())) + tuple(mount_twin)
+        if args.mount == "new":  # the new head's plain carpet has no fixed pattern: it would be most of the floor band's picture (docs/2026-12-14-new-head-benchmarks.md)
+            spec["twin_extra"] = tuple(NEW_HEAD_FLOOR_PRESET if a == REHEARSAL_FLOOR_PRESET else a for a in spec["twin_extra"])
+        if args.mount == "new":  # and the floor band's corners are the real rover's (0.3): the twin's 5.0 only kept the fixed pattern's
+            mount_slam = dict(mount_slam, slam_floor_corner_min_eig_milli="0")
         spec["conf_set"] = tuple("%s=%s" % kv for kv in mount_slam.items() if not (kv[0] == "slam_range_sensor" and spec.get("tof"))) + tuple(spec.get("conf_set", ()))
     if args.maps_dir:
         spec["maps_dir"] = pathlib.Path(args.maps_dir)

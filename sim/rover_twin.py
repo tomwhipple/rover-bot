@@ -89,6 +89,11 @@ RESOLVABLE_FIXED = 0.0
 # on every frame (dust, vignetting, codec blocks: points the front end tracks as not moving), which is what pulls the fit's forward reading down.
 FLOOR_PRESETS: dict[str, dict[str, Any]] = {
     "plain-carpet-2026-12-07": dict(carpet_grain=7.0, carpet_repeat=6.0, image_noise=3.0, image_blur=1.0, image_fixed=2.3),
+    # The same carpet, grain, blur and noise without the fixed pattern, for the new pan head (rover-bot#226, docs/2026-12-14-new-head-benchmarks.md "Why the new
+    # head's floor fit read a third of the travel"): the lens 114 mm up sees the floor band at a grazing angle, where the grain is unresolved and the fixed
+    # pattern is nearly all the picture holds there; the front end tracks it as a floor that does not move and the fit reads 0.18 of the travel (with the
+    # pattern taken out of the same pictures: 0.98 before the real rover's factor; the old mast's too: 0.99). Floor scale 1000.
+    "plain-carpet-2026-12-14": dict(carpet_grain=7.0, carpet_repeat=6.0, image_noise=3.0, image_blur=1.0, image_fixed=0.0),
     # A carpet the camera can resolve (docs/2026-12-12-drive-scale.md section 3): the floor's texture is smoothed noise of blobs a few pixels across
     # at the real mount, on EVERY floor material of the world (carpet, tile, ...: `--floor-look blobs`), contrast and size tuned so that the floor fit's
     # own numbers (sim/floor_stats.py: share valid, inliers, residual, quality, usable share, forward scatter) match the taped legs' replay.
