@@ -162,7 +162,11 @@ OLD_MOUNT_SLAM = dict(OLD_PLACE, slam_cam_mount="pan", slam_cam_height_mm="165",
 # axle (the shipped slam_cam_ahead_mm). The floor scale is the twin's calibration at this mount (docs/2026-12-14-new-head-geometry.md, "The twin's floor scale").
 NEW_MOUNT_TWIN = ("--mount", "new")
 NEW_FLOOR_SCALE_PERMILLE = "1650"  # measured 2026-12-14 (rover-bot#226): truth path / pose path 1.01 on the wall world, seed 3 at this value (docs/2026-12-14-new-head-geometry.md)
-NEW_MOUNT_SLAM = {"slam_cam_ahead_mm": "107", "slam_tof_ahead_mm": "23", "slam_tof_left_mm": "21", "slam_tof_height_mm": "114", "slam_cam_height_mm": "114",
+# The rehearsal's floor scale (explore_run.py --rehearse-real-profile: the REAL odometry profile on the twin's sensors, which reads the floor with slam_floor_scale_permille;
+# the twin's own profile reads slam_twin_floor_scale_permille above): the shipped 1000 of the rehearsal reads the new head's travel at 0.57 to 0.68 of the truth (the
+# pose's path over the twin's, 4 seeds), 2600 at 0.88 to 1.03 (slam-replay of the same four recordings, sim/odom_vs_truth.py), docs/2026-12-14-new-head-benchmarks.md.
+NEW_REHEARSAL_FLOOR_SCALE_PERMILLE = "2600"
+NEW_MOUNT_SLAM = {"slam_cam_ahead_mm": "107", "slam_floor_scale_permille": NEW_REHEARSAL_FLOOR_SCALE_PERMILLE, "slam_tof_ahead_mm": "23", "slam_tof_left_mm": "21", "slam_tof_height_mm": "114", "slam_cam_height_mm": "114",
                   "slam_cam_tilt_decideg": "0", "slam_cam_mount": "pan", "slam_mount_height_mm": "114", "slam_mount_lens_ahead_mm": "27", "slam_mount_pitch_decideg": "0",
                   "slam_mount_axis_pitch_decideg": "0", "slam_mount_axis_roll_decideg": "0", "slam_mount_roll_decideg": "0",
                   "slam_twin_floor_scale_permille": NEW_FLOOR_SCALE_PERMILLE, "slam_range_sensor": "none", **TWIN_FLOOR_CORNER}
