@@ -40,7 +40,10 @@ def main():
     new_bin = bytearray()
     for i in range(n):
         t_boot, t_wall, off, size = struct.unpack("<QQQQ", idx[32 * i:32 * i + 32])
-        img = cv2.imdecode(np.frombuffer(data[off:off + size], np.uint8), cv2.IMREAD_GRAYSCALE).astype(np.float32)
+        decoded = cv2.imdecode(np.frombuffer(data[off:off + size], np.uint8), cv2.IMREAD_GRAYSCALE)
+        if decoded is None:
+            raise SystemExit("frame %d does not decode" % i)
+        img = decoded.astype(np.float32)
         if pat is None:
             pat = pattern(img.shape, fixed)
             print("pattern std %.2f, picture %d x %d, frames %d" % (pat.std(), img.shape[1], img.shape[0], n))

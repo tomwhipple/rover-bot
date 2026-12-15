@@ -601,6 +601,8 @@ def run_args(world_key, seed, out, sim_limit, profile, sets, twin_args, range_se
         if sonar:
             conf["slam_range_sensor"] = "sonar"
         twin_extra = list(mount_twin) + rehearsal
+        twin_tuple, conf = slam_drive.mount_floor(mount, twin_extra, conf)  # the floor look and its scale together per mount
+        twin_extra = list(twin_tuple)
     if carpet == "resolvable":
         res_twin, res_conf = resolvable(mount)
         twin_extra = list(twin_extra) + list(res_twin)

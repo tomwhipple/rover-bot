@@ -484,7 +484,7 @@ The cause's mechanism, on the same floor made faint (the texture's contrast 0.10
 ## 2. The twin's own recording (replay, no simulator)
 
 `lab_norange --mount new --seed 2` (4481 frames; 633 of them with the truth moving 3 mm or more straight; 5.11 m), `make slam-replay` (the recording's mount: pan, 114 mm, 27 mm; floor scale 1.15 of the replay; floor threshold 0.3),
-`tools/floor_fit_vs_truth.py` for the fit against the truth's travel between the same two frames. `tools/twin_rec_pattern.py` writes a recording again with the pattern (the Encoder's generator, default_rng(1234), smoothed, 2.3 levels) taken out of every picture:
+`sim/floor_fit_vs_truth.py` for the fit against the truth's travel between the same two frames. `sim/twin_rec_pattern.py` writes a recording again with the pattern (the Encoder's generator, default_rng(1234), smoothed, 2.3 levels) taken out of every picture:
 
 | pictures | sum of the fit / truth (replay scale 1.15) | before the factor |
 |---|---|---|
@@ -500,7 +500,7 @@ The same for the old mast (`lab_norange --mount old --seed 2`, only 111 straight
 and the faster the floor moves the less the front end's windows hold of it. The splits by the rows used, the pairs (80 to 100 a frame in nearly all of them), the pan (all under 5 deg) and the gyro's pitch show no other carrier:
 the ratio does not depend on the pitch's size (0.18 to 0.24 below 0.1 deg a frame, 0.11 to 0.18 above), and the pairs' residual is 0.28 px with 99 % inliers: the points are consistent, they are the wrong points.
 
-What was not the cause, with the numbers: the **twin's camera** (the lab world's mast camera has fovy 42.06 degrees at 648 x 486, which is 632.0 px, as the model: `tools/twin_cam_numbers.py`; the recorded pictures are 648 x 486 and 15 a second, 66.7 ms apart),
+What was not the cause, with the numbers: the **twin's camera** (the lab world's mast camera has fovy 42.06 degrees at 648 x 486, which is 632.0 px, as the model: `sim/twin_cam_numbers.py`; the recorded pictures are 648 x 486 and 15 a second, 66.7 ms apart),
 the **lens's height** (0.114 m in the twin; "the fit is proportional to the height given to the model" is true of any pixel shift, since the metres of a pair are proportional to the height: it says nothing of the picture),
 the **corner threshold** and **the pan against the level model**: replayed on the pictures as recorded, pan at 0.3 reads 0.183 and pan at 5.0 0.231, the level model at 5.0 0.231 (the same as pan at 5.0 to the digit: the two code paths agree, the mount adds nothing). So the first part's 1.7 times between its two code paths (0.34 against 0.66 of the pose's path)
 is the **threshold** (1.26 times on the fit's own reading here; the filter's path widens it): at 0.3 the front end takes the pattern's weak corners (96 floor corners a frame against 9), at 5.0 fewer of them and more of what moves. With the pattern out of the pictures, 5.0 leaves no straight-driving frame with a floor fit to score
@@ -523,8 +523,8 @@ the twin's gyro has the vibration (`--gyro-vibration`) but the pictures do not s
 
 | constant | was | becomes | basis |
 |---|---|---|---|
-| the rehearsal's floor scale for the new head (`--conf-set slam_floor_scale_permille=`, #232) | 2600 | 1000 (not passed; the rehearsal's default), with the new preset | the sum of the fit over the straight frames: 0.98 before the factor; the live path ratio 1.17 to 1.25 suggests 800 to 850 and is lengthened by noise: set by a straight leg on the twin (`make twin-leg`), not decided here |
-| `slam_twin_floor_scale_permille` of the twin profile, old mast (`OLD_MOUNT_SLAM`) and new (`NEW_FLOOR_SCALE_PERMILLE`) | 1650 / 1650 | **unchanged**: they calibrate the go-home and map-accuracy runs, whose floors are not shown to carry the pattern | the old mast's replay at 5.0 and the pattern out reads 0.99 before the factor, so the pattern explains the old mast's 1650 *for the plain-carpet rehearsal*; the go-home runs' floor is not examined |
+| the rehearsal's floor scale for the new head (`--conf-set slam_floor_scale_permille=`, #232) | 2600 | 1000, in `slam_drive.NEW_MOUNT_SLAM`, **to be settled by a straight twin leg** (800 to 1000), with the new preset; `slam_drive.mount_floor` is the one place that pairs preset and scale | the sum of the fit over the straight frames: 0.98 before the factor; the live path ratio 1.17 to 1.25 suggests 800 to 850 and is lengthened by noise: set by a straight leg on the twin (`make twin-leg`), not decided here |
+| `slam_twin_floor_scale_permille` of the twin profile, old mast (`OLD_MOUNT_SLAM`) and new (`NEW_FLOOR_SCALE_PERMILLE`) | 1650 / 1650 | old mast **unchanged**; the new head's is 1650 on a floor with the fixed pattern or no plain preset, and `mount_floor` sets 1000 (to be settled) when it swaps in the pattern-free preset (go-home and map-accuracy runs whose floor is plain carpet at the new head) | the old mast's replay at 5.0 and the pattern out reads 0.99 before the factor, so the pattern explains the old mast's 1650 *for the plain-carpet rehearsal*; the go-home runs' floor is not examined |
 | the resolvable carpet's 760 (old) and 910 (new) | 760 / 910 | unchanged, **not explained** | that preset has no fixed pattern; the reading above 1 (1.3 and 1.10) is a second effect: the gyro's derotation against pictures that do not shake is the lead (above), not proven |
 | the twin profile's floor threshold (`TWIN_FLOOR_CORNER` 5000) | 5000 | 5000 on the old preset; 0 (the real rover's 0.3) with `plain-carpet-2026-12-14`, as `explore_run.py --mount new` sets it | section 2 |
 
@@ -535,7 +535,19 @@ the twin's gyro has the vibration (`--gyro-vibration`) but the pictures do not s
 * The pan model's lens-ahead offset and zero angles (the new head by design) change the synthetic reading by under 1 % against the level model (0.967 against 0.958): a mount-angle error shows as a different number, and the calibration is where it is found.
 * If the first taped leg reads a third of the tape, the cause is **in the picture** (a pattern or a lens mark fixed to the image: look for floor-band points with a median shift under 0.05 px while the rover drives, `no_motion` and `median_shift_px` in `slam-replay --csv`), not in the height or the model: `test_fixed_pattern_pulls_the_fit_down` shows what it looks like.
 
-## 6. What is not proven
+## 6. Preset and scale are decided together (`sim/slam_drive.py` `mount_floor`)
+
+`mount_floor(mount, twin_args, slam)` is called by `explore_run.py` (`--mount`), `home_runs.py` (`--camera real`) and `map_accuracy.py` (the twin-profile runs at a mount). At the new head, when the arguments hold the preset with the pattern
+(`plain-carpet-2026-12-07`) it swaps in `plain-carpet-2026-12-14` and sets the floor corner threshold 0 (0.3), the twin profile's scale and the rehearsal's scale to 1000. The old mast, and any other floor (the resolvable carpet, no preset), come back unchanged.
+Still on the old preset at the new head: nothing that goes through those three tools. Not covered: `rover_twin.py --mount new --floor-preset plain-carpet-2026-12-07` started by hand or by a test that builds its own arguments (none known), which has the pattern and no scale to match; and the map accuracy's
+`rehearse` profile, which runs the twin's own camera (267 mm), not a mount.
+
+Tomorrow's twin runs settle (one twin at a time; before each `ps -eo args | grep -c "[r]over_twin.py"`):
+* the scale: `make twin-leg LEG_LABEL=nh LEG_MOUNT=new LEG_ARGS="--floor-preset plain-carpet-2026-12-14"` (the leg takes its preset from LEG_ARGS, not through `mount_floor`; the leg's fit against the truth; the answer is the scale that reads 1.0), then `make explore-run EXPLORE_RUN_ARGS="lab_norange DIR --mount new --seed N --sim-limit 300"` for seeds 1 to 4 with the pose path over the truth's (`sim/odom_vs_truth.py`);
+* the table (a) and (b) rerun on the pattern-free preset (the fourth part's rows: coverage, legs done, grazes) and batch (d) `make home-runs HOME_RUNS_ARGS="--mount new --floor-preset plain-carpet-2026-12-07 ..."` (swapped to the new preset by `mount_floor`) against the 1650 of the wall world, and `make map-accuracy` at `--mount new` likewise;
+* the derotation lead (section 2): a rehearsal with `--camera-shake` against without, at 1000.
+
+## 7. What is not proven
 
 * That the real rover's picture has no fixed pattern at 114 mm. The real old mast read 1.01 of the tape with no factor, so it had none that mattered at 165 mm; the new head's grazing floor band is where a mark on the lens or the sensor would show.
 * The cause of the twin's reading above 1 with the pattern out (1.1 to 1.3: the rehearsal's path, the resolvable carpet's 910 and 760); the derotation lead is one replay on one recording.
