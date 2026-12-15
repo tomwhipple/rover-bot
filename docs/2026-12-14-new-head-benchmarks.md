@@ -226,3 +226,167 @@ left" then "already home"; the reference run (51.7 %).
 Only the real rover: the lens's height (ruler) and the mount calibration; whether the real carpet gives the front end usable corners at 114 mm (the twin's plain carpet is
 marginal for both mounts); the real floor scale and the pose's drive scale; the sensor's low edges (docs/2026-12-14-probe-tof.md, bench item 2) and its rows at the real
 mount; the triangle's range at taped distances; whether the tripod-leg grazes happen on a real floor with real thin legs.
+
+# 2026-12-14, evening: the twin's real-rover profile runs the real rover's mounted camera model; the rerun of the benchmarks (rover-bot#226, third part)
+
+The brief's reading was that the twin's new-head numbers are an artefact of the twin running `slam_cam_mount = level`, whose floor corners are held to `corner_min_eig` 5.0, where the
+real rover (`slam_cam_mount = pan`) holds them to `floor_corner_min_eig_mounted` 0.3. Half of that holds. The two thresholds are as read (pi/slam/front_end.hpp lines 59, 68, 541-542),
+the twin did run `level`, and the front end does behave very differently under `pan`; but the corners the lower threshold lets in are no use on the twin's carpet, so the fix is a
+setting and the twin's profile keeps its own floor threshold. The numbers follow; everything is the simulator.
+
+## 1. The reading, by replay
+
+One new-head recording (`lab_norange --mount new --seed 1`, 200 s, 2986 frames, made under `level`), replayed through the same front end (`make slam-replay`) with
+`--set slam_cam_mount=level|pan` (the mount's angles zero: the new head by design) and the floor threshold of the `--param`:
+
+| camera model | floor threshold | floor corners a frame | floor-fit frames | VISION_LOST | pose's path over the truth (replay) |
+|---|---|---|---|---|---|
+| level (what the twin ran) | 5.0 | 9.1 | 1091 | 11 | 0.66 |
+| pan, zero angles | 0.3 (the real rover's) | 96.0 | 2937 | 2 | 0.34 |
+| pan | 1.0 | | 2937 | 2 | 0.34 |
+| pan | 3.0 | | 2764 | 5 | 0.40 |
+| pan | 5.0 | | 1091 | 11 | 0.67 |
+| pan | 8.0 | | 0 | 11 | 1.06 (no floor fit at all) |
+
+So `pan` at 0.3 gives 10 times the corners and 2.7 times the floor-fit frames, and VISION_LOST 11 to 2: the reading holds for the front end. It does not hold for what the filter
+makes of them: the floor fit's forward reading per frame, over the 762 frames the truth moved 3 mm or more in (fit / truth, scale 1.15 of the replay), has a median of 0.28 (0.3 to 2.0
+thresholds) to 0.30 (4) and 0.29 (5) with a lower quartile below zero and an upper of 0.65 to 0.70, with 722 to 762 of the 762 frames fitted; at 8, 50 frames and a median of 0.13. The
+old mast at 5.0 has the fit on 100 of 254 moving frames and a median of 1.14. The corners between 0.3 and 5 add fits, not accuracy: the pose then reads a third of the true path (0.34
+against 0.66), and live, `pan` at 0.3 on the new head (200 s, seed 1, `--conf-set slam_cam_mount=pan`): 23.1 % coverage, 9 legs and none done, the explorer's path 1.1 m over the true 4.9 (0.22).
+That is also why the two runs of #230's "tried, was not better" were not an answer: they were at 0.3.
+Raising the scale to compensate does not recover it (floor scale 1650 and 1300: 0.34 and 0.4 of the path). The old mast, replayed the same way: 0.3 gives 48 floor points a frame against 6 at 5.0, floor-fit frames
+4443 against 991, VISION_LOST 4 against 11, the pose at 0.86 against 1.42 of the truth: there the weak corners do help (the old mast's twin pose over-reads at 5.0), and the twin's old-mast
+profile keeps 5.0 only to be as it was (a setting now; the old-mast rows below are at 5.0).
+
+What the new head's fit is: its median forward reading is proportional to the height the model is told (replay with `slam_mount_height_mm` 114, 200, 400: 0.29, 0.51, 1.01), as if the lens
+were 0.40 m up, but the twin's camera is at 0.114 m (checked: the camera's world position in the MuJoCo model, 0.107 ahead of the axle, 0.114 up), and the bottom rows of the pictures
+are not static (mean absolute change between pictures 4 frames apart while driving straight, 4 to 6 grey levels, against 2.0 for the old mast's bottom rows, which are blank). I did not find the cause
+(a grazing floor texture at 0.3 to 0.8 m from a 114 mm lens that the renderer samples badly is my guess, not a finding). What can be said: it is the twin's picture and not the threshold, and
+whether the real carpet does it is a floor session's question (the real rover's floor fit at the old mast read 0.98 of the tape with no factor).
+
+## 2. The twin's profile after this change
+
+`sim/slam_drive.py` NEW_MOUNT_SLAM and OLD_MOUNT_SLAM now say `slam_cam_mount = pan` (the twin profile honours it: `pi/slam/slam_config.hpp`; the twin's odometry constants stay its own),
+the mount's own numbers (`slam_mount_height_mm`, `slam_mount_lens_ahead_mm`, `slam_mount_pitch_decideg`, the axis angles) and the front end's floor threshold as the new setting
+`slam_floor_corner_min_eig_milli` (and `slam_corner_min_eig_milli` for the far band; 0 = the front end's own). What differs from what the real rover gets from `pi/rover.conf`'s defaults, and why:
+
+| setting | twin, new head | real rover's default | why the twin differs |
+|---|---|---|---|
+| `slam_cam_mount` | pan | pan | same |
+| `slam_mount_height_mm`, `_lens_ahead_mm`, pitch, roll, axis angles | 114, 27, 0, 0, 0, 0 | the same | same (the new head by design) |
+| `slam_cam_height_mm`, `slam_cam_tilt_decideg`, `slam_cam_ahead_mm`, `slam_tof_*` | 114, 0, 107, 23 / 21 / 114 | the same | same (listed because the twin's base profile says its own camera's 267 and the old mast's) |
+| `slam_floor_corner_min_eig_milli` | 5000 | 0 (0.3 on the pan mount) | the twin's carpet: the corners from 0.3 to 5 read no travel (section 1) |
+| `slam_mount_gain_permille` | 1000 | 1016 | the twin's pan angle is true; 1016 is the old head's servo |
+| `slam_range_sensor` | none (camera arm) or tof | auto | the twin has no sonar; the sensor arm is `lab_tof` |
+| floor scale | `slam_twin_floor_scale_permille` 1650 (twin profile), the rehearsal's own switch (1000) | `slam_floor_scale_permille` 1150 | the twin's picture (section 1); not a calibration of the real floor |
+| `slam_cam_calibrated`, head lag and tau | 1, 10 ms, 190 ms (FAST_HEAD: 0) | 0, measured | the twin's camera is true by construction; its servo is not the real head's |
+| odometry profile | rehearsal: the real constants (`--rehearse-real-profile`); Go home and map accuracy: the twin's (`OdomConfig::twin()`: no IMU rest witness, the twin's pan constants, no derotation, mounted head constants 0.985 / 0.07 and the STUCK speed x1.6 not applied) | the real | the twin's motors and gyro are not the real ones |
+| gyro | simulated from the truth, no vibration | the IMU | the twin has none |
+
+The old mast's profile carries the pan mount's pitch (up 4.7 degrees as `slam_mount_pitch_decideg = -47`, pan axis vertical, height 165, lens 50 ahead): the twin's head has no tilted pan axis, so the
+real mast's axis pitch -2.0 and roll -0.2 degrees and the mount roll 2.3 (`pi/mounts/mast-2026-12-06.conf`) are not modelled; at pan 0 the attitude is the same, off pan zero the real one rolls with the pan.
+
+## 3. The reruns, old mast against new head, on the corrected profile (main 225b603 and this branch)
+
+(a) camera alone, lab, 300 simulated seconds, 4 seeds (`make explore-run EXPLORE_RUN_ARGS="lab_norange DIR --mount old|new --seed N --sim-limit 300"`; stop kinds as above):
+
+| mount | seed | coverage % | true path m | legs / done | floor | no-floor | bottom row | VL | other | contacts |
+|---|---|---|---|---|---|---|---|---|---|---|
+| old | 1 | 49.8 | 3.3 | 23 / 11 | 0 | 2 | 0 | 11 | 0 | 0 |
+| old | 2 | 58.4 | 3.5 | 19 / 12 | 0 | 3 | 1 | 2 | 1 | 0 |
+| old | 3 | 57.6 | 4.4 | 19 / 13 | 0 | 0 | 3 | 2 | 1 | 0 |
+| old | 4 | 48.4 | 3.2 | 22 / 10 | 0 | 1 | 2 | 7 | 2 | 0 |
+| new | 1 | 33.0 | 5.8 | 24 / 2 | 1 | 8 | 0 | 9 | 4 | 1 |
+| new | 2 | 45.2 | 5.6 | 23 / 5 | 0 | 3 | 1 | 11 | 3 | 1 |
+| new | 3 | 35.5 | 5.9 | 25 / 2 | 3 | 7 | 0 | 12 | 1 | 3 |
+| new | 4 | 41.3 | 7.5 | 22 / 3 | 2 | 6 | 2 | 9 | 0 | 0 |
+
+Means: old 53.6 % (47.2 before), 83 legs of which 46 done (80 / 46), 0 contacts; new 38.8 % (37.4), 94 legs of which 12 done (97 / 15), 5 contacts (4). The new head's 82 legs not done:
+VISION_LOST 41, no-floor 24, floor end 6, bottom row 3, other 8; the old mast's 37: VL 22, no-floor 6, bottom row 6, other 3. As predicted by section 1 the profile changes little (the front end's floor
+corners are the same 5.0), and the gap stays.
+
+(b) with `slam_range_sensor = tof` (`lab_tof`), on main with f8fe6d8 (probe from the remembered foot), 300 s, 4 seeds:
+
+| mount | seed | sim s | coverage % | true path m | legs / done | no-floor | bottom row | sensor stops | VL | other | contacts | end |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| old | 1 | 301 | 87.6 | 6.4 | 26 / 9 | 4 | 2 | 1 | 4 | 6 | 0 | time |
+| old | 2 | 301 | 90.5 | 7.0 | 24 / 11 | 6 | 3 | 1 | 3 | 0 | 0 | time |
+| old | 3 | 300 | 94.7 | 5.3 | 21 / 14 | 0 | 2 | 1 | 1 | 3 | 0 | time |
+| old | 4 | 300 | 91.0 | 5.7 | 24 / 12 | 7 | 2 | 1 | 1 | 1 | 0 | time |
+| new | 1 | 300 | 84.3 | 5.2 | 32 / 7 | 3 | 3 | 2 | 6 | 11 | 1 | time |
+| new | 2 | 208 | 73.8 | 7.8 | 18 / 3 | 1 | 3 | 1 | 2 | 8 | 1 | no leg could be driven |
+| new | 3 | 301 | 79.4 | 10.8 | 30 / 7 | 3 | 0 | 3 | 6 | 11 | 0 | time |
+| new | 4 | 301 | 86.6 | 6.3 | 29 / 4 | 2 | 2 | 1 | 14 | 8 | 0 | time |
+
+Means: old 91.0 % (79.6 before: its seed 2 and 3 no longer end early), new 81.0 % (84.8), legs done 46 of 95 against 21 of 109, contacts 0 against 2. "No leg could be driven" ended 1 of 4 new-head runs (4 of 4 before).
+The probe from the remembered foot did not begin in any of the 8 runs ("probes" column of the row tool: 0).
+
+(c) the doorway world `lab_hall_home`, wide box, `slam_floor_seam = cross`, floor model v2, 4 seeds, camera and sensor:
+
+| arm | mount | hallway reached | lowest axle y m (seeds 1 to 4) | probes begun / crossed / ended by contact | refused by the sensor | contacts | ends |
+|---|---|---|---|---|---|---|---|
+| camera | old | 0 of 4 | -1.10, -1.28, -1.30, -1.31 | 0 | 0 | 0 | time x4 |
+| camera | new | 0 of 4 | -1.29 (84 s), -0.77, -1.46, -1.60 | 1 / 1 / 0 | 0 | 2 | time x3, "the planner cannot plan" (seed 1) |
+| sensor | old | 1 of 4 (seed 4: -2.02) | -1.46, -0.61 (113 s), -1.33, -2.02 | 1 / 1 / 0 | 0 | 0 | time x2, "open floor the camera could not certify" x2 |
+| sensor | new | 1 of 4 (seed 3: -1.95) | -1.54, -1.45 (263 s), -1.95, -1.67 | 2 / 2 / 0 | 2 | 0 | time x3, "no leg could be driven" (seed 2) |
+
+Floor scale: the rehearsal's own 1000 at both mounts (the first part ran the new head at 1430). Against the first part: the probe now begins with the sensor (it never did in 16 runs
+before f8fe6d8): 3 probes in 8 sensor runs, all crossed; two of them were then refused by the sensor ("probe not begun, the time-of-flight sensor", one in each of the new head's seeds 1 and 3, at the next no-floor stop) and
+the hallway was reached in 2 of 8 sensor runs (one for each mount) against 1 of 16 before. The camera arm reached it in 0 of 8 (0 of 8 before). The new head's camera reaches y -1.6 at best, 0.15 m nearer the seam than the old mast (-1.31), as before.
+
+(d) Go home, wall world (`home_runs.py --world lab_2026_12_07_home_wall --mount M --seeds 1,2,3,4,5 --explore-min 4 --record`), the twin profile:
+
+| mount | seed | Go home ended | true error m | heading error deg | within 0.15 m | triangle first seen m (exploring / Go home) | nearest detection m |
+|---|---|---|---|---|---|---|---|
+| old | 1 | DONE, parked on the marker | 0.088 | 0.0 | yes | 0.85 / 0.98 | 0.59 |
+| old | 2 | DONE, parked on the marker | 0.026 | 0.2 | yes | 0.86 / 1.17 | 0.62 |
+| old | 3 | DONE, parked on the marker | 0.301 | 1.8 | no | 0.82 / 1.19 | 0.61 |
+| old | 4 | DONE, parked on the marker | 0.045 | 0.6 | yes | 0.86 / 1.01 | 0.58 |
+| old | 5 | DONE, not seen: parked at the origin by the pose | 0.067 | 0.4 | yes | 0.95 / 1.34 | 0.59 |
+| new | 1 | DONE, not seen: parked at the origin by the pose | 0.224 | 2.7 | no | 0.92 / 1.10 | 0.27 |
+| new | 2 | DONE, not seen: parked at the origin by the pose | 0.510 | 0.7 | no | none / 1.10 | 0.42 |
+| new | 3 | DONE, not seen: parked at the origin by the pose | 0.246 | 2.6 | no | 0.94 / 0.92 | 0.30 |
+| new | 4 | BLOCKED: the last leg could not be driven | 0.422 | 155.2 | no | 0.83 / 0.95 | 0.32 |
+| new | 5 | BLOCKED: the last leg could not be driven | 0.793 | 178.4 | no | none / 0.85 | 0.70 |
+
+Parked within 0.15 m: old 4 of 5 (4 of 5 before), new 0 of 5 (0 of 5). The floor fit exists in 178 of 3590 frames of the new head's Go home of seed 1 (750 of 3590 for the old mast); its final leg was stopped by VISION_LOST at
+once, then the 7 steps of the search lost it again at every pivot. See "The final leg" below if the fix is in this stack.
+
+(e) map accuracy, `make map-accuracy MA_WORLD=lab_home MA_SEEDS="1 2 3" MA_ARGS="--mount M"`, means over 3 seeds (medians: see the logs):
+
+| | old mast | new head |
+|---|---|---|
+| true path m | 12.1 | 10.5 |
+| end position error mm | 562 | 657 |
+| end heading error deg | 1.7 | 7.1 |
+| max position error per m driven mm | 47 | 66 |
+| drive scale (estimate / truth) | 0.885 | 0.899 |
+| station pose error, mean mm | 196 | 314 |
+| error over stated sd, position, whole run | 1.07 | 1.36 |
+| map, raw median / p95 mm | 59 / 260 | 52 / 357 |
+| map, aligned median / p95 mm | 55 / 226 | 45 / 270 |
+| true surface in reach mapped % | 42 | 39 |
+| free cells in solids % | 3.9 | 4.2 |
+| loop: late pairs median mm | 338 | 393 |
+
+Against the first part's table (old 408 mm, 0.92; new 652 mm, 0.87): the end error is now 562 against 657 mm (the old mast is no better than the new head's on 3 seeds; the spread is the seeds'), the drive scale 0.885 against 0.899,
+the per-metre error 47 against 66 mm: the new head's pose is about 1.4 times the old mast's in error per metre driven, as in the first part (1.45 expected from the floor geometry).
+
+## 4. What each of the three failures is, after the rerun
+
+* **Grazes of the tripod's legs** (5 contacts in 4 camera runs, 2 in the sensor runs, 0 on the old mast): `sim/contact_trace.py` on each shows the same thing: the leg is a measured foot down to 0.34 m from the lens, then its foot sits on the picture's bottom
+  row (30 cm, the blind strip's edge 0.297 m) and from there the rule has the rover's own travel to go on; the stop is 14 cm from the body's front, so about 0.17 m of travel is still to come, which the pose, reading 0.57 to 0.68 of the true path in
+  these runs (`sim/odom_vs_truth.py` over the recordings), counts as 0.10 m: the body touches the leg at a clearance of -1 to +0 mm and 0.06 to 0.13 m/s. The bottom-row rule is not wrong at the new geometry; the pose's scale is. The fix and its
+  rows are in the next pull request (the rehearsal's floor scale for the new head).
+* **"No leg could be driven" in every sensor run**: 1 of 4 now (seed 2 at 208 s, after 18 legs of which 3 done, 8 "other" and 2 VISION_LOST). With the probe-from-the-foot commit and the corrected profile the 4 of 4 of the first part are not reproduced; not examined further.
+* **Go home's final leg**: VISION_LOST stops it at once and the 7 steps of the search that follows (above); the change and its rows are in the pull request "Go home: the final leg goes on at the creep when the camera loses the floor".
+
+The corner threshold was also tried live as the brief's reading suggests, as a setting on the new head (`--conf-set slam_floor_corner_min_eig_milli=3000`, camera alone, 4 seeds, 300 s): coverage 12.0, 25.9, 16.0, 24.6 %
+against 33.0, 45.2, 35.5, 41.3, the runs ending at 49, 128, 139 and 159 s ("open floor not certified", "pinned", "no leg could be driven", "open floor not certified"), 0 legs done in 3 of 4 and 3 of 32 in all: worse, as section 1 predicts.
+
+## 5. What is not done
+
+* The cause of the new head's floor fit reading a quarter of the travel (section 1): the twin's picture at 114 mm, unexplained. The retune list (`trust_m`, `err_m`, `blind_travel_m`, the bottom row, the certified band, the look-round rows, the staging distance): nothing broken
+  by a run in these tables that is not the pose's scale or the front end's, so nothing retuned.
+* The two twin tests (`sim/tests/test_go_home_twin.py`, `test_home_trail_twin.py`) stay on the old mast: batch (d) at the new head parks 0 of 5 within 0.15 m. See the final-leg pull request.
+* "No frontier left" then "already home" (not reproduced, as in the first part).
