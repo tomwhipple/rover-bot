@@ -390,3 +390,24 @@ against 33.0, 45.2, 35.5, 41.3, the runs ending at 49, 128, 139 and 159 s ("open
   by a run in these tables that is not the pose's scale or the front end's, so nothing retuned.
 * The two twin tests (`sim/tests/test_go_home_twin.py`, `test_home_trail_twin.py`) stay on the old mast: batch (d) at the new head parks 0 of 5 within 0.15 m. See the final-leg pull request.
 * "No frontier left" then "already home" (not reproduced, as in the first part).
+
+# 2026-12-14, night: Go home's final leg goes on at the creep when the camera loses the floor (rover-bot#226, fifth part)
+
+**The cause.** In table (d) above the new head's Go home ends with the triangle seen but not reached: the final leg is stopped by VISION_LOST (8 frames with no camera measurement) and the explorer sweeps in place, which leaves the pose
+where the leg stopped and the search that follows starts from there. The triangle is seen from 0.27 to 1.08 m at this head, so the last 0.3 m of the final leg is on the blind strip, where the floor fit does not exist by construction.
+
+**The change.** `pi/slam/explorer.hpp`: on the final leg, a VISION_LOST does not stop and sweep; the leg goes on at the creep (the blind mode's speed) for the travel left to the marker, by the pose. Unit test
+`home_final_vision_lost_test` in `pi/slam/test_explorer_home.cpp` (it fails without the change: the leg ends in a sweep; it passes with it).
+
+**Rows (d), Go home, wall world, new head, twin profile, 4 minutes of exploring first, parked = true error under 0.15 m:**
+
+| seeds | before | after |
+|---|---|---|
+| 1 to 5 | 0 of 5 (table (d) above) | 4 of 5: 0.358 (marker not seen), 0.067, 0.024, 0.041, 0.056 m |
+| 6 to 8 | 1 of 3: 0.354 (not seen), 0.412 (not seen), 0.044 | 2 of 3: 0.009, 0.603 (not seen, reported 0.557), 0.045 |
+| all 8 | 1 of 8 | 6 of 8 |
+
+The two misses after (seeds 1 and 7) are runs where the marker was not seen: they park on the pose alone (true error 0.36 and 0.60 m).
+
+**The two twin tests** (`test_go_home_twin.py`, `test_home_trail_twin.py`) stay on the old mast. They require the marker SEEN and a park within 0.40 m; the new head fails that in 2 of 8 runs, which a gate cannot carry
+(the tests retry once; the second run would fail in about 1 in 16). They move when the pose's drift on the carpet at this head (section 1, the floor fit's quarter reading) is understood.

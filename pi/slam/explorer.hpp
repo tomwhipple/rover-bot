@@ -1351,6 +1351,15 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       begin_turn(now, bearing, After::kStation);
       return;
     }
+    if (moving_phase() && home_ && final_leg_ && !backing_from_lost_ && !(pose_.flags & kFlagLost) && (pose_.flags & kFlagVisionLost) && !blind_) {
+      // The final leg of Go home: the triangle has been seen, the staging pose is behind the rover and no more than home_final_max_m (1.05 m) is left. A camera that
+      // finds no floor to track on it (the new head's lens at 114 mm: floor fits in 178 of 3590 frames of a twin Go home, 2026-12-14, and the final leg of
+      // seed 1 was stopped by it at once) did not make the way unsafe; stopping to sweep there ends the leg short, spends one of the
+      // two tries and loses the sighting. The leg goes on at the creep on the wheels, as a go-to does after its third stop, for as long as the camera is lost.
+      blind_ = true;
+      ++stats_.goto_blind_legs;
+      note("explore: home: VISION_LOST on the final leg: going on at the creep on the wheels");
+    }
     if (moving_phase() && !backing_from_lost_ && !(pose_.flags & kFlagLost) && (pose_.flags & kFlagVisionLost) && !blind_ && goto_on_) {
       // Going to a place, the same leg is planned again after each stop and sweep, and the camera that tracks again while the rover stands loses the floor as
       // soon as it drives: the twin's batch of 2026-12-10 had one leg stopped five times at one place, without a step. Exploring chooses another frontier;
