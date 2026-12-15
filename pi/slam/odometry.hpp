@@ -421,6 +421,10 @@ struct OdomConfig {  // NOLINT(clang-analyzer-optin.performance.Padding)
     c.slip_min_inliers = 0;
     c.imu_rest_rms = 0.0;  // the twin's gyro has no vibration: a moving twin would read quiet
     c.stuck_imu_veto_rms = 0.0;
+    // The twin profile is the old filter without a gyro (rover-bot#240): its scripted tours and clips (test_stations_bus, test_odometry_twin) are
+    // bounds on it, and the twin's far field is a pure rotation of exact walls that the rover's no-gyro heading (calibrated on real
+    // recordings) is not tuned for. The rover profile, and a rehearsal on it, get the far-field heading.
+    c.nogyro_far_primary = false;
     return c;
   }
 
