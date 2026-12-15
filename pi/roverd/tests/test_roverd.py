@@ -669,6 +669,7 @@ def test_home_timeout_and_intents_while_homing(rig):
     t2 = time.monotonic()
     bus.intent("console", linear=0.5, pan=50)
     fake.wait_received("V", since=t2)
+    fake.wait_received("P", since=t2)   # (the pan setpoint follows the drive command's: not there yet when V is, on a loaded machine)
     assert fake.received("P", since=t2) == ["P 50"]
     fake.hold_pan = False
 
