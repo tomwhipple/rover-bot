@@ -42,6 +42,7 @@ struct ReplayOptions {
   bool timing = false;              // read the clock for the stage times (makes the output differ run to run)
   GreyDecoder* decoder = nullptr;   // required
   double from_s = 0, to_s = 0;      // replay only this part of the recording, seconds from its first item (0 = to the end)
+  bool drop_imu = false;            // the IMU's samples and restarts never reach the library: a run in the declared no-gyro mode (#240)
   StateTap* state_tap = nullptr;    // gets every State that parses (the mapper's feed); not owned
   AttitudeTrack* attitude = nullptr; // gets every accelerometer sample (the keyframes' pitch and roll); not owned
 };
@@ -208,6 +209,7 @@ inline ReplayResult replay_recording(const std::string& dir, const ReplayOptions
         break;
       }
       case kEvImu: {
+        if (opt.drop_imu) break;
         ImuMsg m;
         if (!decode_imu(it.boot_ns, it.data, it.size, &m)) break;
         ImuIn in;
@@ -230,6 +232,7 @@ inline ReplayResult replay_recording(const std::string& dir, const ReplayOptions
         ImuRestartIn in;
         in.t_ns = it.boot_ns;
         in.cause = it.size >= 1 ? it.data[0] : 0;
+        if (opt.drop_imu) break;
         if (in.cause != 3) core.on_imu_restart(in);  // cause 3: a Set Feature sent again, not a restart
         break;
       }
