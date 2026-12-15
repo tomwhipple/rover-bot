@@ -163,7 +163,7 @@ struct FixResult {
   std::uint32_t flags_before = 0, flags_after = 0;
 };
 
-struct OdomConfig {
+struct OdomConfig {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // The motor model.
   double drop_v = 2.6;        // the driver's drop: volts = (pack - drop) * |pwm| / 255
   double track_m = 0.18;      // the wheels' separation (nominal, the twin's; not measured on the rover)
