@@ -144,3 +144,52 @@ re-localise on the map by scan matching at the next station instead of ending. U
   from receipt), gap 11 (`tof_dump`/`imu_dump` take no `DeviceLock`): not touched; none is a few lines.
 * A twin option that makes the IMU's bus reads block (gap 1 end to end on the simulator) was not added: the host test with a fake bus covers `Slam::stop()`; the service's own
   exit path (`leave()`) is exercised only on the rover.
+
+## PR 2: the time-of-flight sensor that is not there, and the sonar that is gone
+
+### Gap 4: the reader's state is published; "on" only after the first ranging frame
+
+**What was wrong (the audit was right).** `meta.txt` said `tof_read = on, VL53L8CX ...` as soon as the device node opened (main.cpp); the reader's real state (starts, failed
+starts, restarts, whether it ever ranged) went to the journal only (`tof_read_loop.hpp`).
+
+**The fix.** `TofPresence` (sensor_presence.hpp), owned by `Slam`, is fed from two places: the reader loop publishes its counts after every step (`TofReadLoop::set_presence`:
+running, starts, failed starts, restarts, last errno) and `Slam::push_tof` notes each ranging frame as it enters. The states:
+
+| State | When | Words |
+|---|---|---|
+| off | no reader is on and the twin sends no frames | `ToF off` |
+| absent | a reader is on and no ranging frame has arrived (the node opened, the start is under way or keeps failing) | `ToF absent: no ranging frame yet (starts 4, failed 4, last errno 5)` |
+| on | a ranging frame within the last 1 s | `ToF on (812 frames, restarts 0)` |
+| failed | frames came, none for over 1 s | `ToF FAILED: no frame for 3.2 s (restarts 1, failed starts 2)` |
+
+These words are in the recording's `meta.txt` at the close (`tof_state`) and in each run's own recording (`run_tof`, `run.txt` `tof`), in the summary, in the journal at each run's start, and in `MapStatus.reply_text`
+when a run starts and the sensor is asked for but not there (below). The start-time meta `tof_read` now says `reader started, not yet ranging: ...`, never `on`.
+**Follow-up for robo-control:** a `string sensors` on `MapStatus` (the gyro's and the sensor's words, also while idle), shown by `maprun status` and the console.
+
+**The tests.** `test_sensor_presence` `test_the_time_of_flight_sensor` (the four states and their words, with the counts); `test_recorder`: a reader that streams makes it `on` with every frame counted, a reader whose
+start never ranges leaves it `absent` with `starts 1` in the summary.
+
+### Gap 5: `slam_range_sensor = tof` with no fresh frames takes the camera's settings, and says so
+
+**What was wrong (the audit was right).** With `tof` set the sweep narrows to 30 degrees and the look to 0.6 to 0.7 m (main.cpp), the run is labelled `tof` (`rec.range_sensor`), and the warning was printed
+only for `slam_tof_read = off`: a sensor that never started, or failed, still changed the run, while the camera alone stopped the rover (the sensor's stop does act only on an answer under 0.5 s old, which was right).
+
+**The fix.** Each run's configuration is made at its start (`ExploreService::begin_run`): when the run is configured for the sensor (`tof_range`) and the sensor has not given a frame within 1 s, the run takes the
+camera's sweep half-angle and look radius (the values the settings give without the sensor, kept in `ExploreParts::tof_fallback`), its stop (`tof_range` off), is labelled `camera`, and the answer to the start
+(`MapStatus.reply_text`) and the recording say `ToF absent ...; camera's rules`. A run that starts with frames arriving is the sensor's, as before. (A sensor that goes away *during* a run keeps the run's settings;
+the stop already ignores a frame older than 0.5 s.)
+
+**The test.** `test_explore_service` `test_the_tof_settings_need_frames`: frames arriving: tof, 30 degrees, 0.65 m, plain answer; reader on with no frame: camera, 45 degrees, 0.4 m, `ToF absent: no ranging frame
+yet (starts 4, failed 4` in the answer and `camera` in the observer's run line; frames that stopped: `ToF FAILED`; no reader: `ToF off`.
+
+### Gap 6: the removed sonar's State range is ignored unless the range sensor is the sonar
+
+**What was wrong (the audit was right).** `State`'s range was fused in the filter (`odometry.hpp` sonar update, the stuck rule's `sonar_still`) and drawn by the mapper whatever `slam_range_sensor` said; only the firmware's
+999 ("no range") kept it out. (The explorer already ignored it under the camera's range.)
+
+**The fix.** `CoreConfig::use_state_range` (`!o.range_none` in main: false for `none` and `tof`): `SlamCore::on_bus` clears `have_range` on a decoded State before the filter's history and the map's tap see it: one
+place for both. **The test.** `test_inputs` `test_the_states_range_can_be_ignored`: States carrying a valid range: with the flag the tap sees no range and no frame result carries one; without it all three do.
+
+## What was left (PR 2)
+
+Gaps 7, 9, 10 and 11 as in PR 1. The sensor going away *during* a run is not re-planned (the sweep and look stay the sensor's; the stop is safe). The `MapStatus` field for sensors is a robo-control follow-up.

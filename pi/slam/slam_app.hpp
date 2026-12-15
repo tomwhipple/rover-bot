@@ -190,6 +190,8 @@ struct Summary {  // NOLINT(clang-analyzer-optin.performance.Padding): grouped b
   std::uint64_t imu_reports = 0;             // valid reports that arrived (the IMU's, or the twin's gyro's)
   std::int64_t imu_last_report_ns = 0;       // boot clock of the newest, 0 = none
   std::uint64_t bus_threads_abandoned = 0;   // bus threads stop() left behind (a bus call stuck in the kernel)
+  bool tof_expected = false;                 // a time-of-flight reader is on (or the twin's frames): tof_words says whether it is there
+  char tof_words[160] = {0};                 // "ToF on (N frames, ...)" / "ToF absent: no ranging frame yet (...)" / "ToF FAILED: ..." (sensor_presence.hpp)
   std::uint64_t imu_samples = 0;             // delivered by the reader
   std::uint64_t imu_dropped_recorder = 0;
   std::uint64_t imu_dropped_core = 0;
@@ -283,6 +285,8 @@ struct Parts {
   // How long stop() waits for the IMU's and the time-of-flight reader's threads (together) before it leaves them behind and goes on with the
   // shutdown (slam_bus_join_ms; rover-bot#240). Well inside systemd's 30 s: the explorer's end takes up to 8 s before it.
   std::int64_t bus_join_ns = 4000000000;
+  // The time-of-flight sensor is "there" while a ranging frame came within this long (frames come every 67 to 200 ms; the stop's own freshness is 0.5 s).
+  std::int64_t tof_window_ns = 1000000000;
   // The time-of-flight sensor's orientation on its mount (slam_tof_flip_cols, slam_tof_flip_rows): applied to every frame as it enters (push_tof).
   // The new head's real sensor is mirrored left to right (bench 2026-12-15, #143, #228): columns flipped. The twin's frames are already the scene's.
   bool tof_flip_cols = false, tof_flip_rows = false;
@@ -611,6 +615,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // was full (counted).
   bool push_tof(const TofFrame& raw) {
     tof_frames_.fetch_add(1, std::memory_order_relaxed);
+    tof_presence_.note_frame(boot_ns());  // (a ranging frame arrived: this is what makes the sensor "on")
     // The one place frames enter: the mount's orientation is applied here, once, so that the recording (and so the console), the map and the stop all
     // get the scene's left on the left (rover-bot#240 gap 3; slam_tof_flip_cols / slam_tof_flip_rows, tof_frame.hpp orient_tof).
     TofFrame turned;
@@ -645,7 +650,13 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::uint64_t tof_frames_dropped_recorder() const { return writer_ != nullptr ? rec_tof_.dropped() : 0; }
   // The real sensor's reader (tof_read_loop.hpp), run on a thread of its own (rs-tofrd) from start() to stop(): the one caller of push_tof
   // on the rover. Before start(); not with Parts::sim_tof (the twin's frames are the one producer then, and the reader is not started).
-  void set_tof_reader(TofReadLoop* r) { tof_reader_ = r; }
+  void set_tof_reader(TofReadLoop* r) {
+    tof_reader_ = r;
+    if (r != nullptr) r->set_presence(&tof_presence_);
+  }
+  // Whether the time-of-flight sensor is there and working: "on" only after the first ranging frame (sensor_presence.hpp TofPresence, rover-bot#240 gap 4).
+  // Expected when a reader is set or the twin sends frames.
+  const TofPresence& tof_presence() const { return tof_presence_; }
   // The explorer, or null when it is off. Its out() queue is the bus thread's to take; it is read once stop() has returned.
   ExploreService* explore() { return explore_.get(); }
   const std::atomic<bool>& stop_flag() const { return stop_; }
@@ -656,6 +667,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void start() {
     if (started_) return;
     started_ = true;
+    tof_presence_.set_expected(!parts_.sim_tof.empty() || tof_reader_ != nullptr);
+    if (explore_) explore_->set_tof_presence(&tof_presence_);
     if (writer_ != nullptr) recorder_thread_ = std::thread([this] { recorder_main(); });
     if (map_) map_thread_ = std::thread([this] { map_main(); });
     core_thread_ = std::thread([this] { core_main(); });
@@ -768,6 +781,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     s.imu_reports = imu_presence_.reports();
     s.imu_last_report_ns = imu_presence_.last_ns();
     s.bus_threads_abandoned = static_cast<std::uint64_t>(abandoned_.load());
+    s.tof_expected = tof_presence_.expected();
+    tof_presence_.words(boot_ns(), parts_.tof_window_ns, s.tof_words, sizeof s.tof_words);
     s.bus_received = ingest_.received();
     s.bus_oversize = ingest_.oversize();
     s.bus_dropped_recorder = writer_ != nullptr ? rec_bus_.dropped() : 0;
@@ -1361,6 +1376,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   mutable std::mutex imu_stats_mu_;    // imu_stats_ and imu_orphaned_: a thread left behind (join_bounded) must not write what the summary reads
   bool imu_orphaned_ = false;
   ImuPresence imu_presence_;
+  TofPresence tof_presence_;
   std::atomic<bool> imu_done_{false}, tof_done_{false};
   std::atomic<int> abandoned_{0};
   Report core_report_;

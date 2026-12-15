@@ -60,6 +60,7 @@ inline KeyValues summary_pairs(const Summary& s, double duration_s, std::uint64_
   else if (s.imu_reports > 0) add("imu", "no (a simulated gyro)");
   else add("imu", "no: NO GYRO");
   add("bus_threads_abandoned", num(s.bus_threads_abandoned));
+  add("tof_state", s.tof_expected ? std::string(s.tof_words) : std::string("off"));  // "on" only once a ranging frame arrived (rover-bot#240 gap 4)
   if (s.imu_present) {
     add("imu_samples", num(s.imu_samples));
     add("imu_samples_written", num(s.rec_imu_written));

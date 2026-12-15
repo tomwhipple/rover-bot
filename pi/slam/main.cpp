@@ -916,6 +916,10 @@ int main(int argc, char** argv) {
   if (o.rehearse_real) core_conf["slam_floor_scale_permille"] = std::to_string(o.rehearse_floor_scale_permille);
   parts.core = core_config_from(core_conf);
   parts.core.tilt_on = o.tilt_mode != "off";  // the tilt watch (tilt_watch.hpp, slam_tilt_stop)
+  // The removed Ping sonar's range in State is a sensor only with slam_range_sensor = sonar: with none or tof (o.range_none) the filter and the map ignore it
+  // (rover-bot#240 gap 6; before, only the firmware's 999 kept it out).
+  parts.core.use_state_range = !o.range_none;
+  if (o.range_none) std::fputs("roverslam: the State's range (the removed sonar) is ignored: the range sensor is none or tof\n", stderr);
   parts.sim_sensors = o.sim_sensors;
   parts.sim_tof = o.sim_tof;
   parts.core.sim_true_pose = o.sim_true_pose;
@@ -1044,6 +1048,10 @@ int main(int argc, char** argv) {
       parts.explore.config.fast_start_stops = o.fast_start != 0;
       parts.explore.config.second_looks = o.second_looks >= 0 ? o.second_looks : 1;
     }
+    // What a run takes when the time-of-flight sensor is asked for and its frames are not arriving (explore_service.hpp begin_run): the camera's own sweep and look.
+    parts.explore.tof_fallback.have = true;
+    parts.explore.tof_fallback.sweep_half_deg = parts.explore.config.sweep_half_deg;
+    parts.explore.tof_fallback.look_r_m = parts.explore.config.look_r_m;
     if (o.tof) {
       // The sensor sees 22.5 degrees each side of the head at once and certifies the floor to 1.1 m (and a level wall to 4 m) in each frame: a sweep
       // of 30 degrees each side covers 52 degrees beyond the axis, which is the camera's 27 plus a margin, in 4.8 s of the 7.2 s of 45; and a frontier
@@ -1568,7 +1576,8 @@ int main(int argc, char** argv) {
       std::snprintf(where, sizeof where, "%s at 0x%02x", o.tof_dev.c_str(), kTofAddress);
       tof_source.reset(new rover::tof::Vl53l8cxSource(tof_bus, tc, kTofChunkBytes, kTofYieldMs, where));
       tof_loop.reset(new TofReadLoop(tof_source.get(), TofLoopConfig(), [](const std::string& line) { std::fprintf(stderr, "roverslam: %s\n", line.c_str()); }));
-      tof_status = std::string("on, ") + tof_source->describe();
+      // (not "on": the device node opened. "On" is the first ranging frame; the state at each run's start and at the end is in the recording, rover-bot#240)
+      tof_status = std::string("reader started, not yet ranging: ") + tof_source->describe();
     } else {
       tof_status = std::string("unavailable: cannot open ") + o.tof_dev + ": " + std::strerror(errno);
       std::fprintf(stderr, "roverslam: warning: slam_tof_read = on but no time-of-flight sensor is read (%s)\n", tof_status.c_str());

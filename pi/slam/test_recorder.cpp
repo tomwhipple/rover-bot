@@ -776,6 +776,8 @@ void tof_reader_test(bool flip_cols = false) {
   check_eq(static_cast<long long>(slam.tof_frames_dropped_recorder()), 0, "none dropped on the way to the recorder");
   check(slam.map_worker() == nullptr, "no map");
   check_eq(src.shutdowns(), 1, "at the stop the reader stopped the sensor's ranging");
+  check(slam.tof_presence().expected() && slam.tof_presence().frames() == sent.size(), "the sensor's presence counted every ranging frame");
+  check(std::strstr(slam.summary().tof_words, "ToF on (") != nullptr, "and says 'on' only now that frames arrived");
   check(!log.empty() && log.front().find("reading a fake sensor") != std::string::npos, "the log names the sensor");
   check(!log.empty() && log.back().find("frames ") != std::string::npos, "the log ends with the counts");
 
@@ -824,6 +826,9 @@ void tof_reader_stop_test() {
   check_eq(src.cancelled_steps(), 1, "the start ended at the cancel");
   check_eq(src.shutdowns(), 0, "a sensor that never ranged is sent no stop");
   check_eq(static_cast<long long>(slam.tof_frames()), 0, "no frame");
+  check(slam.tof_presence().expected() && slam.tof_presence().state(boot_ns(), 1000000000) == TofPresence::State::kAbsent,
+        "a reader that never gave a frame: the sensor is ABSENT (the node opened and the start never ranged), not on");
+  check(std::strstr(slam.summary().tof_words, "ToF absent: no ranging frame yet (starts 1") != nullptr, "and the summary says so, with the starts");
 }
 
 // ---------------------------------------------------------------------------------------------

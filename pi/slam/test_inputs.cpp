@@ -606,6 +606,52 @@ void test_wait_and_flush() {
   check(plain.report().frames.count == 1 && plain.report().imu_restarts == 1 && plain.report().fe.results == 0, "no tracker: the inputs are counted and nothing more");
 }
 
+// rover-bot#240 gap 6: the removed sonar's range in State is a sensor only when the range sensor is the sonar. With use_state_range off neither the filter's input
+// (the frame result's range) nor the map's tap sees it.
+struct RangeTap : StateTap {
+  int states = 0, with_range = 0;
+  void on_state(std::int64_t, const BusState& s) override {
+    ++states;
+    if (s.have_range) ++with_range;
+  }
+};
+
+void test_the_states_range_can_be_ignored() {
+  for (int pass = 0; pass < 2; ++pass) {
+    const bool use = pass == 0;
+    FakeTracker tr;
+    tr.turns.assign(4, 0.001);
+    Collect sink;
+    CoreConfig cfg;
+    cfg.use_state_range = use;
+    Core core(cfg, &tr, &sink);
+    RangeTap tap;
+    core.set_state_tap(&tap);
+    std::vector<unsigned char> grey(4, 0);
+    FrameIn f;
+    f.grey = grey.data();
+    f.width = f.height = 2;
+    for (int i = 0; i < 3; ++i) {
+      f.t_ns = (1000 + 66 * i) * ms;
+      f.index = static_cast<std::uint64_t>(i);
+      core.on_frame(f);
+      const std::string s = state_bytes(1.0f, 0.0f, 0.0f, 100.0f, true, 12.0f);
+      BusIn b;
+      b.t_ns = (1000 + 66 * i + 20) * ms;
+      b.kind = kEvState;
+      b.bytes = u8(s);
+      b.len = s.size();
+      core.on_bus(b);
+    }
+    core.flush();
+    check(tap.states == 3 && tap.with_range == (use ? 3 : 0), use ? "the sonar's range reaches the map's tap" : "slam_range_sensor none or tof: the map's tap sees no range",
+          static_cast<double>(tap.with_range), use ? 3 : 0);
+    bool any = false;
+    for (const FrameResult& r : sink.r) any = any || r.range_valid;  // (the first frame precedes the first State)
+    check(use ? any : !any, use ? "and the frame results carry it" : "and no frame result carries it (the filter fuses nothing)");
+  }
+}
+
 void test_correlation() {
   Correlation c;
   for (int i = 0; i < 20; ++i) c.add(i * 0.1, 2.0 * i * 0.1 + 1.0);
@@ -628,6 +674,7 @@ int main() {
   test_history();
   test_core();
   test_wait_and_flush();
+  test_the_states_range_can_be_ignored();
   test_correlation();
   if (failures != 0) {
     std::fprintf(stderr, "test_inputs: %d failures\n", failures);

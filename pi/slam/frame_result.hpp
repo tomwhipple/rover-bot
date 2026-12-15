@@ -170,6 +170,9 @@ struct CoreConfig {
   double floor_corner_min_eig = 0.0;
   // The tilt watch (tilt_watch.hpp, slam_tilt_stop): false = it does not run (no flag, no verdict).
   bool tilt_on = true;
+  // false: the State's range (the removed Ping sonar's) is ignored: the filter does not fuse it, the mapper does not draw it. Set when the range sensor is
+  // none or tof (rover-bot#240 gap 6); only the firmware's 999 kept it out before.
+  bool use_state_range = true;
 };
 
 }  // namespace slam
