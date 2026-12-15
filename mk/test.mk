@@ -32,8 +32,10 @@ host: $(CORE_BUILD)/.host.ok ## the firmware core's host test, under ASan/UBSan
 # bytes against robo-control's generated classes (test_pose_wire.py), so on Linux it builds roverd, roverslam and
 # the encoder's test binary first. roverslam needs OpenCV (`make opencv`) for the live test, which says so and skips without.
 _sim_pose_deps = $(if $(ON_LINUX),$(ROVERD_BIN) $(ROVERSLAM_BIN) $(ROVERSLAM_BUILD)/.replay.stamp build/slam-info build/test/test_pose_encode build/test/test_camera_view build/test/test_map_publish build/test/test_explore_wire build/test/test_map_command_wire build/test/test_trail_wire build/test/test_station_publish build/test/test_rec_publish)
+# SIM_TESTS picks what sim-test runs (pytest arguments: a file, a node id, -k expr); the default is every test.
+SIM_TESTS ?= sim/tests
 sim-test: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(_sim_pose_deps) ## the simulated twin's tests, in parallel workers (ROVER_CORE_LIB=path picks another firmware library; the generated robo_v1_pb2 is for the twin's pose on the bus); includes roverslam's pose on the bus against the twin's truth
-	$(call run_pytest,PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)):$(abspath sim/tests) PYTHONDONTWRITEBYTECODE=1 ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)),-p slam_live_split sim/tests)
+	$(call run_pytest,PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)):$(abspath sim/tests) PYTHONDONTWRITEBYTECODE=1 ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)),-p slam_live_split $(SIM_TESTS))
 
 # One host test of pi/slam by name, built and run: `make run-test T=test_explorer_home` (what rover-gate runs when a single test is wanted).
 .PHONY: run-test
