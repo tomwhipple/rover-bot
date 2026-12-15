@@ -547,6 +547,11 @@ Tomorrow's twin runs settle (one twin at a time; before each `ps -eo args | grep
 * the table (a) and (b) rerun on the pattern-free preset (the fourth part's rows: coverage, legs done, grazes) and batch (d) `make home-runs HOME_RUNS_ARGS="--mount new --floor-preset plain-carpet-2026-12-07 ..."` (swapped to the new preset by `mount_floor`) against the 1650 of the wall world, and `make map-accuracy` at `--mount new` likewise;
 * the derotation lead (section 2): a rehearsal with `--camera-shake` against without, at 1000.
 
+## 6b. The scale, settled (2026-12-15, section A)
+
+Three straight twin legs (`make twin-leg LEG_LABEL=nh1..3 LEG_MOUNT=new LEG_ARGS="--floor-preset plain-carpet-2026-12-14"`, 2.0 m, scale 1000) read 1.15, 1.15 and 1.15 of the truth (fit 1.15 on 100 % of frames each; they agree to the second digit). The scale at which the pose reads 1.0 is 1000 / 1.15 = 870;
+a confirming leg at 870 (`LEG_SETS="--set slam_floor_scale_permille=870"`) read 1.00. `slam_drive.NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE` is 870, and `mount_floor` sets it for both the twin profile and the rehearsal on the pattern-free preset. `sim/twin_mounted.conf` (the leg's replay settings, other presets) stays at 1000.
+
 ## 7. What is not proven
 
 * That the real rover's picture has no fixed pattern at 114 mm. The real old mast read 1.01 of the tape with no factor, so it had none that mattered at 165 mm; the new head's grazing floor band is where a mark on the lens or the sensor would show.

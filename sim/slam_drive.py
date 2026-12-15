@@ -165,12 +165,12 @@ NEW_FLOOR_SCALE_PERMILLE = "1650"  # measured 2026-12-14 (rover-bot#226): truth 
 # The rehearsal's floor scale (explore_run.py --rehearse-real-profile: the REAL odometry profile on the twin's sensors, which reads the floor with slam_floor_scale_permille;
 # the twin's own profile reads slam_twin_floor_scale_permille above). It goes WITH THE FLOOR PRESET (see mount_floor below): on the preset with the fixed pattern
 # (plain-carpet-2026-12-07) the shipped 1000 read the new head's travel at 0.57 to 0.68 of the truth and 2600 at 0.88 to 1.03 (docs/2026-12-14-new-head-benchmarks.md, fourth
-# part); the pattern was the cause (the late-night part), and on the pattern-free preset (plain-carpet-2026-12-14) 2600 would over-read 2.6 times. 1000 for now: TO BE SETTLED
-# by a straight twin leg (the late-night part, section 6), 800 to 1000.
+# part); the pattern was the cause (the late-night part), and on the pattern-free preset (plain-carpet-2026-12-14) 2600 would over-read 2.6 times. 870 on it: three straight twin
+# legs (make twin-leg, 2.0 m, pattern-free preset) read 1.15, 1.15, 1.15 of the truth at 1000, so 1000 / 1.15 reads 1.0 (docs/2026-12-14-new-head-benchmarks.md, 2026-12-15 section A).
 OLD_FLOOR_PRESET = "plain-carpet-2026-12-07"      # with the fixed pattern: what the old mast's constants (1650) were measured on
 NEW_HEAD_FLOOR_PRESET = "plain-carpet-2026-12-14"  # without it: the new head's
 NEW_REHEARSAL_FLOOR_SCALE_PERMILLE = "1000"
-NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE = "1000"      # the twin profile's scale on the pattern-free preset (go-home, map accuracy); TO BE SETTLED, as above
+NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE = "870"       # the scale on the pattern-free preset, twin profile's and rehearsal's (go-home, map accuracy, explore): settled by three legs, as above
 
 
 def mount_floor(mount, twin_extra, slam):
@@ -182,7 +182,7 @@ def mount_floor(mount, twin_extra, slam):
     if mount != "new" or OLD_FLOOR_PRESET not in twin_extra:
         return twin_extra, slam
     slam.update(slam_floor_corner_min_eig_milli="0", slam_twin_floor_scale_permille=NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE,
-                slam_floor_scale_permille=NEW_REHEARSAL_FLOOR_SCALE_PERMILLE)
+                slam_floor_scale_permille=NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE)
     return tuple(NEW_HEAD_FLOOR_PRESET if a == OLD_FLOOR_PRESET else a for a in twin_extra), slam
 NEW_MOUNT_SLAM = {"slam_cam_ahead_mm": "107", "slam_floor_scale_permille": NEW_REHEARSAL_FLOOR_SCALE_PERMILLE, "slam_tof_ahead_mm": "23", "slam_tof_left_mm": "21", "slam_tof_height_mm": "114", "slam_cam_height_mm": "114",
                   "slam_cam_tilt_decideg": "0", "slam_cam_mount": "pan", "slam_mount_height_mm": "114", "slam_mount_lens_ahead_mm": "27", "slam_mount_pitch_decideg": "0",
