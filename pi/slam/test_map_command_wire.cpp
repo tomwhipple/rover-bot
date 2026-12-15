@@ -553,9 +553,72 @@ void emit_homemap() {
   check(n > 0 && n <= mw::kMaxStatusBytes, "the largest status, with the home map's fields, fits", static_cast<double>(n), mw::kMaxStatusBytes);
 }
 
+// The sensors' state (robo-control#205, MapStatus 38 and 39): one line per status:
+//   se <no_gyro_run> <n> <kind:state:reason hex|-,...> <hex of the message>
+void emit_sensors() {
+  struct K {
+    bool no_gyro;
+    std::size_t n;
+    std::uint32_t kind[2], state[2];
+    const char* reason[2];
+  };
+  const K ks[] = {{false, 0, {0, 0}, {0, 0}, {"", ""}},                                                                      // a mapper that judges none
+                  {false, 2, {1, 2}, {2, 2}, {"", ""}},                                                                       // both present
+                  {true, 2, {1, 2}, {3, 1}, {"no report in 1.5 s", ""}},                                                      // a no-gyro run, ToF not configured
+                  {false, 2, {1, 2}, {4, 3}, {"last report 4.0 s ago", "no ranging frame yet (failed starts 3)"}}};          // failed and absent
+  unsigned char buf[mw::kMaxStatusBytes];
+  std::uint64_t seq = 1;
+  for (const K& k : ks) {
+    mw::StatusOut s;
+    mw::set_text(s.map_id, mw::kMaxMapId, "map-20261215-090000");
+    s.no_gyro_run = k.no_gyro;
+    s.n_sensors = k.n;
+    std::string desc;
+    for (std::size_t i = 0; i < k.n; ++i) {
+      s.sensors[i].kind = k.kind[i];
+      s.sensors[i].state = k.state[i];
+      mw::set_text(s.sensors[i].reason, mw::kMaxSensorReason, k.reason[i]);
+      desc += (i ? "," : "") + std::to_string(k.kind[i]) + ":" + std::to_string(k.state[i]) + ":" + (k.reason[i][0] ? hex(reinterpret_cast<const unsigned char*>(k.reason[i]), std::strlen(k.reason[i])) : std::string("-"));
+    }
+    ew::Stamp st;
+    st.seq = seq++;
+    st.source_time_ns = 1765000000123456789ULL;
+    st.synced = true;
+    const std::size_t n = mw::encode_map_status(s, st, buf, sizeof buf);
+    std::printf("se %d %zu %s %s\n", k.no_gyro ? 1 : 0, k.n, desc.empty() ? "-" : desc.c_str(), hex(buf, n).c_str());
+  }
+  // the widest status (every sensor entry full, with the rest at its limits) still fits
+  mw::StatusOut s;
+  const std::string text(mw::kMaxText + 20, 't');
+  mw::set_text(s.end_text, mw::kMaxText, text.c_str());
+  for (std::size_t i = 0; i < mw::kMaxRects; ++i) s.off_limits[i] = {-999.9f, -999.5f, 999.25f, 998.0f};
+  s.n_off = mw::kMaxRects;
+  for (std::size_t i = 0; i < mw::kMaxSavedMaps; ++i) {
+    const std::string nm(mw::kMaxName, 'n');
+    mw::set_text(s.saved_maps[i], mw::kMaxName, nm.c_str());
+  }
+  s.n_saved = mw::kMaxSavedMaps;
+  const std::string why(mw::kMaxSensorReason + 10, 'r');
+  for (std::size_t i = 0; i < mw::kMaxSensors; ++i) {
+    s.sensors[i].kind = 3;
+    s.sensors[i].state = 4;
+    mw::set_text(s.sensors[i].reason, mw::kMaxSensorReason, why.c_str());
+  }
+  s.n_sensors = mw::kMaxSensors;
+  s.no_gyro_run = true;
+  ew::Stamp st;
+  st.seq = 300000;
+  const std::size_t n = mw::encode_map_status(s, st, buf, sizeof buf);
+  check(n > 0 && n <= mw::kMaxStatusBytes, "the largest status, with the sensors' entries full, fits", static_cast<double>(n), mw::kMaxStatusBytes);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc > 1 && !std::strcmp(argv[1], "--emit-sensors")) {
+    emit_sensors();
+    return failures == 0 ? 0 : 1;
+  }
   if (argc > 1 && !std::strcmp(argv[1], "--emit-homemap")) {
     emit_homemap();
     return failures == 0 ? 0 : 1;

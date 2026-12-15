@@ -49,7 +49,9 @@ constexpr std::size_t kMaxHomePhase = 16;  // "approach", "search", "final", "pa
 constexpr std::size_t kMaxRects = 64;      // off-limits rectangles in a command and in the status (OffLimits::kMax)
 constexpr std::size_t kMaxSavedMaps = 16;  // names in MapStatus.saved_maps
 // The largest MapStatus (every string at its limit, 64 rectangles, 16 names of 256 bytes): test_map_command_wire checks it fits.
-constexpr std::size_t kMaxStatusBytes = 6880;  // (the director's five fields, rover-bot#148, are up to 230 bytes of it; go home's three 28; the home map's seven 31)
+constexpr std::size_t kMaxSensors = 4;         // entries in MapStatus.sensors (gyro, time-of-flight, camera, one spare)
+constexpr std::size_t kMaxSensorReason = 64;   // SensorStatus.reason
+constexpr std::size_t kMaxStatusBytes = 7200;  // (the director's five fields, rover-bot#148, are up to 230 bytes of it; go home's three 28; the home map's seven 31; the sensors, robo-control#205, 4 x 76 + 2)
 
 // MapRect: a rectangle in the map frame, metres (the schema says min <= max; the service checks it).
 struct RectIn {
@@ -209,7 +211,18 @@ struct StatusOut {  // NOLINT(clang-analyzer-optin.performance.Padding): one per
   float home_fix_age_s = 0, home_fix_shift_m = 0;
   float home_stage_x_m = 0, home_stage_y_m = 0;
   bool home_stage_valid = false;
+  // The mapper's own judgment of each sensor (MapStatus 38 and 39, robo-control#205): SensorKind and SensorState values, the reason in words, and
+  // whether the run on goes ahead without the gyro. An entry per sensor the mapper judges (none: a mapper with no presence to ask says nothing).
+  struct SensorOut {
+    std::uint32_t kind = 0, state = 0;
+    char reason[kMaxSensorReason + 1] = {0};
+  };
+  SensorOut sensors[kMaxSensors];
+  std::size_t n_sensors = 0;
+  bool no_gyro_run = false;
 };
+constexpr std::uint32_t kSensorGyro = 1, kSensorTof = 2, kSensorCamera = 3;
+constexpr std::uint32_t kSensorUnknown = 0, kSensorNotConfigured = 1, kSensorPresent = 2, kSensorAbsent = 3, kSensorFailed = 4;
 
 inline void set_text(char* dst, std::size_t cap_without_nul, const char* src) {
   std::size_t n = std::strlen(src);
@@ -276,6 +289,14 @@ inline std::size_t encode_map_status(const StatusOut& s, const explore_wire::Sta
   w.float_field(35, s.home_stage_x_m);
   w.float_field(36, s.home_stage_y_m);
   w.bool_field(37, s.home_stage_valid);
+  for (std::size_t i = 0; i < s.n_sensors && i < kMaxSensors; ++i) {
+    const std::size_t sm = w.begin(38);
+    w.varint_field(1, s.sensors[i].kind);
+    w.varint_field(2, s.sensors[i].state);
+    w.string_field(3, s.sensors[i].reason, explore_wire::clip(s.sensors[i].reason, kMaxSensorReason));
+    w.end(sm);
+  }
+  w.bool_field(39, s.no_gyro_run);
   return w.size();
 }
 

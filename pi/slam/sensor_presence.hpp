@@ -98,6 +98,20 @@ class TofPresence {
     return now_ns - last_ns() <= window_ns ? State::kOn : State::kLost;
   }
   bool fresh(std::int64_t now_ns, std::int64_t window_ns) const { return state(now_ns, window_ns) == State::kOn; }
+  // The short reason for MapStatus.sensors ("" when there is nothing to add).
+  void reason(std::int64_t now_ns, std::int64_t window_ns, char* buf, std::size_t cap) const {
+    buf[0] = '\0';
+    switch (state(now_ns, window_ns)) {
+      case State::kAbsent:
+        std::snprintf(buf, cap, "no ranging frame yet (failed starts %llu)", static_cast<unsigned long long>(failed_.load(std::memory_order_relaxed)));
+        break;
+      case State::kLost:
+        std::snprintf(buf, cap, "no frame for %.1f s", static_cast<double>(now_ns - last_ns()) / 1e9);
+        break;
+      default:
+        break;
+    }
+  }
   // The state in words, for the start-up line, the recording's meta, the summary and MapStatus.
   void words(std::int64_t now_ns, std::int64_t window_ns, char* buf, std::size_t cap) const {
     const unsigned long long att = attempts_.load(std::memory_order_relaxed), fail = failed_.load(std::memory_order_relaxed),
