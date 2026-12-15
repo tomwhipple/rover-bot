@@ -557,3 +557,115 @@ a confirming leg at 870 (`LEG_SETS="--set slam_floor_scale_permille=870"`) read 
 * That the real rover's picture has no fixed pattern at 114 mm. The real old mast read 1.01 of the tape with no factor, so it had none that mattered at 165 mm; the new head's grazing floor band is where a mark on the lens or the sensor would show.
 * The cause of the twin's reading above 1 with the pattern out (1.1 to 1.3: the rehearsal's path, the resolvable carpet's 910 and 760); the derotation lead is one replay on one recording.
 * That the go-home and map-accuracy runs (1650) have the same cause: they were not replayed. The new preset has been run live on the rehearsal (lab_norange) only, 5 runs, and no gate (the simulators' push gate was not run: the branch is not pushed).
+
+# 2026-12-15: the reruns on the corrected twin (pattern-free floor), old mast against new head
+
+Main cddf2f0 (PR A, #239: the floor scale 870 for the new head). Every table of the earlier parts for the new head was measured with the fixed image pattern and stays as measured; these are the valid ones. Each run is the real-time twin, simulated seconds as stated.
+
+## 1. What was compared: the old mast on the same floor ("old-plain")
+
+The pattern pulled the old mast's twin reading down too (0.45 became 0.99 with it out, section 1 above), so the old mast's old rows (pattern, scale 1650) are not a fair opponent. `slam_drive.mount_floor` now also takes the mount `old-plain` (`--mount old-plain` in `explore_run.py`, `home_runs.py`, `map_accuracy.py`): the same pattern-free preset, the floor corner threshold 0.3 and an own scale, so one place still decides. The old rows with the pattern stay in the record as they were measured (`--mount old`).
+
+Settling the old mast's scale took three steps, each with its evidence:
+1. Three straight twin legs, old mast, pattern-free (`make twin-leg LEG_MOUNT=old`), read 1.31, 1.32, 1.30 of the truth at 1000: 1000 / 1.31 = 760.
+2. The first old-plain runs left the corner threshold at the twin profile's 5.0, at which this floor gives no floor fit (section 6 of this record), and set only the twin profile's scale: the rehearsal (`explore-run`) reads `slam_floor_scale_permille`, not `slam_twin_floor_scale_permille`. Pose over truth: 1.33 to 1.58. With threshold 0.3 and 760 in both: 0.96 to 1.11 (table below).
+3. The twin PROFILE (go-home runs, map accuracy) is a different filter. At the rehearsal's scales (new 870, old 760) its pose read 0.89 to 0.94 (new head, 5 seeds, two recordings each) and 0.75 to 0.89 (old mast) of the truth; at 950 for both: 0.99 to 1.03 (new) and 0.96 to 1.07 (old). `mount_floor` sets 950 for the twin profile and keeps 870 / 760 for the rehearsal.
+
+Not comparable and not used: `make map-accuracy` at its default profile (`rehearse`) runs the twin's own 267 mm camera whatever `--mount` says (the mount applies only with `--profile twin`); the first `e-new` and `e-new2` runs were that. The camera-alone twin profile needs `--range none` (the sonar the default expects is not on the mount).
+
+## 2. Is the 1.15 the real rover's 1150 applied twice? No
+
+Asked after PR A: the three legs read exactly 1.15 at scale 1000, and the real rover's default `slam_floor_scale_permille` is 1150 (`pi/rover_conf.hpp`).
+* The leg's replay is given its scale by `sim/twin_mounted.conf` (`slam_floor_scale_permille = 1000`, written out), so the 1150 default is not read there; the live twin profile reads `slam_twin_floor_scale_permille`, the rehearsal `slam_floor_scale_permille` through the rehearsal's own switch, and the factor is applied once, at `front_end.hpp` (`floor_fwd_m = fit.tx * cam_.floor_scale`; `slam_config.hpp` takes one of the two keys, never both). The reading follows the one setting: 1000 read 1.15, 870 read 1.00 (confirming leg).
+* The fit itself over-reads on the twin: replay with the gyro's derotation off (`slam-replay --param derotate=0`, `make twin-leg LEG_SETS="--param derotate=0"`): new head 1.15 to 1.06, old mast 1.31 to 1.04 (one leg each). So the derotation (the twin's gyro has the vibration, its picture does not shake) explains 0.09 of the new head's 0.15 and 0.27 of the old mast's 0.31; 0.04 to 0.06 stays unexplained. The old mast on the twin reads 1.31, not 1.15: the equality with 1150 is a coincidence. The real rover's 1150 was fitted to taped drives on the old mast (docs/2026-12-09-measured-camera-adopted.md) and has to be measured again on the new head, as step 5 of #226 says.
+* No factor is applied twice, so there is nothing to fix at the source; 870 stays.
+
+## 3. Tables
+
+(a) Exploring on the camera alone, `lab_norange`, 4 seeds, 300 s (stops by kind as in part (a) above; `other` is the rest; pose = the pose's path over the truth's, `sim/odom_vs_truth.py`):
+
+| mount | seed | coverage % | true path m | pose / truth | legs begun / done | floor | no-floor | bottom row | VL | other | contacts | end |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| old-plain | 1 | 55.3 | 7.4 | 0.96 | 27 / 9 | 0 | 10 | 2 | 6 | 0 | 0 | time |
+| old-plain | 2 | 47.3 | 5.2 | 1.03 | 22 / 10 | 0 | 6 | 1 | 4 | 1 | 0 | time |
+| old-plain | 3 | 43.9 | 5.3 | 1.11 | 24 / 11 | 0 | 7 | 2 | 2 | 2 | 0 | time |
+| old-plain | 4 | 44.9 | 4.5 | 1.09 | 26 / 9 | 0 | 8 | 0 | 10 | 0 | 0 | time |
+| new | 1 | 49.3 | 4.8 | 1.08 | 19 / 11 | 0 | 0 | 1 | 8 | 0 | 0 | time |
+| new | 2 | 47.8 | 6.2 | 0.83 | 10 / 7 | 0 | 1 | 1 | 0 | 1 | 0 | pinned at 202 s |
+| new | 3 | 44.5 | 6.1 | 1.03 | 20 / 6 | 3 | 4 | 1 | 5 | 1 | 1 | time |
+| new | 4 | 52.9 | 6.0 | 1.06 | 18 / 8 | 3 | 5 | 1 | 0 | 1 | 0 | time |
+
+Means: coverage old-plain 47.9, new 48.6; true path 5.6 / 5.8 m; legs begun 99 / 67, done 39 / 32; contacts 0 / 1 (a graze of the tripod's leg at 0.08 m/s, clearance -0.6 mm).
+
+(b) With the sensor, `lab_tof`, 4 seeds, 300 s (tof = the sensor's own stops):
+
+| mount | seed | coverage % | true path m | pose / truth | legs begun / done | floor | no-floor | bottom row | tof | VL | other | contacts | end |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| old-plain | 1 | 94.2 | 7.5 | 1.04 | 28 / 5 | 0 | 9 | 3 | 1 | 8 | 2 | 0 | time |
+| old-plain | 2 | 97.4 | 2.4 | 1.16 | 9 / 4 | 0 | 3 | 2 | 1 | 0 | 0 | 0 | open floor not certified (117 s) |
+| old-plain | 3 | 91.5 | 6.4 | 1.07 | 27 / 8 | 0 | 4 | 1 | 1 | 0 | 13 | 0 | no leg could be driven (286 s) |
+| old-plain | 4 | 97.4 | 7.0 | 1.05 | 20 / 8 | 1 | 5 | 1 | 1 | 2 | 2 | 0 | open floor not certified (244 s) |
+| new | 1 | 96.2 | 6.2 | 1.03 | 23 / 8 | 0 | 3 | 0 | 2 | 2 | 8 | 0 | no leg could be driven (273 s) |
+| new | 2 | 96.3 | 8.1 | 1.01 | 30 / 9 | 0 | 1 | 0 | 2 | 2 | 16 | 1 | time |
+| new | 3 | 99.4 | 3.3 | 1.07 | 19 / 4 | 0 | 3 | 0 | 2 | 0 | 10 | 0 | no leg could be driven (175 s) |
+| new | 4 | 84.0 | 1.9 | 0.56 | 4 / 3 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | pinned at 61 s |
+
+Means: coverage old-plain 95.1, new 94.0; true path 5.8 / 4.9 m; legs begun 84 / 76, done 25 / 24; contacts 0 / 1 (graze, -0.2 mm at 0.04 m/s). (The coverage column here includes what the sensor's map draws, so it is not the camera's alone; the sensor arm's high coverage is the sensor's.)
+
+(c) The doorway, `lab_hall_home` (start -2.4 -0.55 -90, wide box -0.30,-1.20,2.00,1.20, `slam_floor_model=v2`, `slam_floor_seam=cross`, 300 s), `sim/hall_row.py`:
+
+| arm | mount | hallway reached | lowest axle y m (seeds 1 to 4) | probes begun / crossed / ended by contact | contacts | ends |
+|---|---|---|---|---|---|---|
+| camera | old-plain | 0 of 4 | -1.27, -1.35, -1.25, -1.42 | 0 / 0 / 0 | 0 | time x3, open floor not certified x1 |
+| camera | new | 0 of 4 | -1.56, -1.54, -1.52, -1.58 | 0 / 0 / 0 | 0 | time x4 |
+| sensor | old-plain | 2 of 4 (seeds 2, 3: -2.10, -2.07) | -1.47, -2.10, -2.07, -1.33 | 2 / 2 / 0 | 0 | not certified, "no frontier left" x2, time |
+| sensor | new | 3 of 4 (seeds 1, 2, 4: -1.95, -2.11, -2.07) | -1.95, -2.11, -1.50, -2.07 | 1 / 1 / 0 | 0 | time x2, no leg could be driven, not certified |
+
+(d) Go home, wall world (`home_runs.py --world lab_2026_12_07_home_wall --mount M --seeds 1,2,3,4,5 --explore-min 4 --record --floor-preset plain-carpet-2026-12-07`, the twin profile at 950; pose / truth 0.99 to 1.03 new, 0.96 to 1.07 old-plain). Marker seen = what the run's report says; true error = the park against the start pose by the truth; first seen = the home detector's first detection range (m) in the exploring / Go home recording ("-" none); stage = the staging kind:
+
+| mount | seed | Go home ended | marker seen | true error m | within 0.15 m | heading error deg | first seen m (exploring / Go home) | nearest detection m | stage, retrace legs |
+|---|---|---|---|---|---|---|---|---|---|
+| old-plain | 1 | DONE | yes | 0.171 | no | 1.1 | 0.75 / 1.09 | 0.59 | path, 2 |
+| old-plain | 2 | DONE | yes | 0.095 | yes | 0.4 | 0.83 / 1.33 | 0.52 | path, 2 |
+| old-plain | 3 | DONE | yes | 0.139 | yes | 0.1 | 1.29 / 1.23 | 0.58 | path, 4 |
+| old-plain | 4 | DONE | yes | 0.248 | no | 1.3 | 0.67 / 1.13 | 0.56 | path, 0 |
+| old-plain | 5 | DONE | yes | 0.209 | no | 0.9 | 0.82 / 1.13 | 0.53 | path, 4 |
+| new | 1 | DONE | no | 0.285 | no | 0.7 | 0.74 / 1.02 | 0.32 | path, 1 |
+| new | 2 | DONE | yes | 0.070 | yes | 1.8 | - / 0.88 | 0.32 | path, 2 |
+| new | 3 | DONE | yes | 0.035 | yes | 0.3 | 0.81 / 0.97 | 0.31 | path, 1 |
+| new | 4 | DONE | yes | 0.075 | yes | 0.8 | - / 1.05 | 0.32 | path, 0 |
+| new | 5 | DONE (planner took over) | no | 0.346 | no | 3.0 | - / 1.10 | 0.29 | path, 1 |
+
+Parked within 0.15 m by the truth: old-plain 2 of 5 (median 0.171), new 3 of 5 (median 0.075). Marker seen: old-plain 5 of 5, new 3 of 5. The two new-head misses (seeds 1, 5) stage 1.3 to 1.8 m from the marker with a pose sd of 0.19 to 0.22 m, turn in place for 7 search steps and see nothing: the detections of those two runs are at 0.74 to 1.10 m, the staging is beyond them. Same runs one step earlier (twin profile still at 870 / 760, where the pose read short: new 0.9, old 0.8): new parked within 0.15 m in 1 of 5, old-plain in 3 of 5; those are not in the verdicts.
+
+(e) Map accuracy (`make map-accuracy MA_WORLD=lab_home MA_SEEDS="1 2 3" MA_ARGS="--profile twin --range none --mount M"`, means over 3 seeds, the twin profile at 950; the map is not scored: the camera alone draws no occupied cells in the twin, so these are the pose rows):
+
+| | old-plain | new |
+|---|---|---|
+| path m | 6.7 | 8.4 |
+| end position error mm | 80 | 224 |
+| end heading error deg | 2.9 | 6.7 |
+| max position error per m driven mm | 19 | 31 |
+| drive scale (estimate / truth) | 1.027 | 1.029 |
+| along-track / cross-track error per m mm | 27 / 15 | 29 / 70 |
+| station pose error, mean mm | 45 | 60 |
+| error over stated sd, position, whole run | 0.26 | 0.67 |
+| loop: late pairs median / max mm | 67 / 148 | 78 / 155 |
+
+## 4. Verdicts: the new head against the old mast, on the corrected twin
+
+1. **(a) Camera alone, lab: equal on coverage** (48.6 against 47.9 %), a little worse in dependability: 2 of 8 runs of the new head (a, b) end pinned early, 1 of 4 in (a) at 202 s, with 1 graze (the tripod's leg) in 8 runs against none; the old-plain rover begins more legs (99 against 67) and finishes about as many (39 against 32).
+2. **(b) With the sensor: equal on coverage** (94.0 against 95.1), slightly worse in endings: "no leg could be driven" ends 2 of 4 runs (1 of 4 on old-plain), one run is pinned at 61 s (none on old-plain); old-plain ends 2 of 4 on "open floor not certified" instead.
+3. **(c) Doorway: new head better.** Camera arm: equal (0 of 4 both, the new head 0.2 m nearer the seam: -1.52 to -1.58 against -1.25 to -1.42); sensor arm 3 of 4 against 2 of 4 reach the hallway, no contacts either. The probe is begun in 1 of 8 new runs and 2 of 8 old-plain.
+4. **(d) Go home: new head equal to slightly better at parking, worse at seeing the marker.** Within 0.15 m: 3 of 5 against 2 of 5 (median error 0.075 against 0.171 m); the marker is seen in 3 of 5 against 5 of 5. Range at the first detection is about the same (0.7 to 1.1 m new, 0.7 to 1.3 old), the staging distance is not.
+5. **(e) Map accuracy: new head worse, about 1.6 times the error per metre** (31 against 19 mm per m, end position 224 against 80 mm, station error 60 against 45 mm), almost all of it across the track (70 against 15 mm per m; heading added by the drives 3.4 against 1.7 deg): the geometry's 1.45 expected from the lens's height. The map cells are not scored (see above).
+
+## 5. The two tests, and "no leg could be driven"
+
+* `sim/tests/test_go_home_twin.py` and `sim/tests/test_home_trail_twin.py` stay on the old mast: the marker is seen and the rover parks within 0.15 m in 3 of 5 at the new head, not 4 of 5, and the two misses are search failures from staging 1.3 to 1.8 m out with a pose sd of 0.2 m, not a threshold a gate could carry. No threshold is derived from this batch.
+* **"No leg could be driven"** ended 2 of 4 sensor runs on the lab world (seeds 1, 3, at (-1.01, -0.45) and (-0.96, 0.58) in the world frame, 273 s and 175 s) and 1 of 4 in the doorway (seed 2, 263 s), on old-plain 1 of 4 (seed 3, 286 s) and none of the doorway's. The line before each is the same camera stop: "no floor in the picture: the floor model did not describe 3 frames in a row (none of them a foot), blocked ahead, marked 16 cm from the lens" (30 cm on the old mast), 0.00 to 0.02 m into the leg, at the start of a leg, repeated for six legs in a row, then "forgetting the stops ... second look", then the end. It looks like the same rule as part (c)'s "a no-floor stop is never offered the probe" (rover-bot#123 Next 1c): the sensor's free floor does not vouch against it (a reading of the logs, not proven). Not changed: letting the sensor vouch over the camera is a change of the rule's meaning (rover-bot#123), not a constant.
+
+## 6. The largest loss, and why it is not fixed here
+
+The new head's largest loss is the early end: pinned at 202 s and 61 s in 2 of 8 runs (none of 8 on old-plain). The explorer's push stop ("commanded at level 0.64 and no 2 cm of new ground for 0.8 s: against something the camera did not see") fires and the back-off "moved the rover 0.5 to 0.7 cm", so it ends with "a person is needed". By the truth the rover moved: in seed 4 of (b), the window of the back-off (55 to 61 s) is 0.88 m of true travel against 0.06 m of the pose (`sim/odom_windows.py`, windows of 6 s; in the earlier windows with travel the pose read 0.99 to 1.10 of the truth); in seed 2 of (a) the last 20 s are 1.40 m true and 0.71 m pose. `odom.csv` over that back-off: the flag STUCK is set, `stuck_s` rises from 0.3 to 2.2 s, and the filter's v stays near 0 while the wheel model says -0.24 m/s and the floor fit -0.25 m/s: the pose holds still while the rover backs away, so the pin is false. The release of STUCK needs two frames of a good fit reading motion with the head quiet (`odometry.hpp` update_flags: `moving = !fit_still_ && !head_moving_ && floor_valid`) and `head_moving_` also turns true when a fit's residual is over `stuck_rms_unsure_px` (0.35 px); my lead is that the fits behind the new head's low lens, back-off included, sit over that residual, which keeps STUCK latched. That is not proven (no replay of those two runs through the filter, no counter of the frames over 0.35 px), and the cure is a choice of the odometry's meaning (the same rule as the real rover's, tuned on the old mast, docs/2026-12-09-false-stuck.md), so I did not change a constant. Next step in #226: replay the two recordings (`build/bench` is local; rerun `lab_tof --mount new --seed 4` and `lab_norange --mount new --seed 2`) with the residual per frame printed.
+The other differences are not losses of the same size: floor-end stops 3 + 3 in (a) seeds 3 and 4 (0 on old-plain), fewer legs begun (67 against 99), the new head's light grazes of the tripod's leg 2 (0.04 to 0.08 m/s, clearance -0.2 and -0.6 mm).
