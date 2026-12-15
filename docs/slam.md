@@ -292,8 +292,15 @@ Odometry drifts. A pose graph over the stations is corrected by:
   80 to 100 mm, at camera height on walls and beside doorways, with ids apart from the lab's;
   their positions need not be measured.
 
-After a correction the grid is redrawn from the stations' arcs and floor traces, which is why the
-stations keep them.
+After an applied correction the map already drawn follows the stations (`slam_corrections_redraw`,
+default `reanchor`): the mapper keeps a ledger of what it drew between each two stations (an epoch: the
+leg and the stop with its sweep, as differences of the sonar's grid and the camera's layer), and each
+epoch is moved by what its two stations moved since it was drawn, blended along the leg; the grids are
+made again from the moved epochs and the published grid from them. With nothing moved the ledger
+gives the grid back bit for bit. The saved map a run continues is never moved, nor are the surface,
+stuck and off-limits layers. The other way, `sweeps`, redraws the grid from the stations' sonar arcs
+only (the legs and the camera's floor are lost). Record:
+[2026-12-15-reanchor-redraw.md](2026-12-15-reanchor-redraw.md).
 
 **What a correction does to the filter (2026-12-08, #45; `--pose-fix off|shadow|on`, off by default).** Two frames, as before: the
 filter's (odometry, continuous, never jumps) and the map's (`map_pose = C o odom_pose`, where `C` is the graph's correction). Both stay.

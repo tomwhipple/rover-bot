@@ -86,6 +86,8 @@ class TileGrid {
 
   // Tiles in use.
   std::size_t tiles() const { return tiles_used_; }
+  // Tiles it can hold.
+  std::size_t max_tiles() const { return max_tiles_; }
 
   // Tiles refused because max_tiles was reached.
   std::uint64_t refused() const { return refused_; }

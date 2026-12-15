@@ -69,6 +69,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -79,6 +80,7 @@
 #include "camera_range.hpp"
 #include "camera_view.hpp"
 #include "floor_layer.hpp"
+#include "map_ledger.hpp"
 #include "off_limits.hpp"
 #include "odometry.hpp"
 #include "surface_layer.hpp"
@@ -186,6 +188,11 @@ struct MapConfig {
   double surface_max_sigma_h = 0.15, surface_max_sigma_gain = 0.03;
   int stuck_delta = 40, stuck_clear = 6;
   float stuck_depth_m = 0.15f;
+
+  // The ledger (map_ledger.hpp, rover-bot#45): what the occupancy grid and the camera's layer drew, epoch by epoch between stations, so that a correction
+  // can move what was drawn with the stations it was drawn from (reanchor()). The cells it may keep in all (4 bytes each); 0: none, the mapper as it was.
+  // The surface and stuck layers are not in it (they are not moved).
+  std::size_t ledger_max_entries = 0;
 };
 
 // The filter's pose at one frame, the part the mapper needs.
@@ -304,6 +311,11 @@ class Mapper {
       const double h = cfg_.layers[k].half_deg * kPi / 180.0 + 1e-6;
       lsin_[k] = std::sin(h);
       lcos_[k] = std::cos(h);
+    }
+    if (cfg_.ledger_max_entries > 0) {
+      const TileGrid* g[MapLedger::kMaxGrids] = {nullptr, nullptr};
+      const int n = ledger_grids_const(g);
+      ledger_.reset(new MapLedger(g, n, cfg_.ledger_max_entries));
     }
   }
 
@@ -535,7 +547,43 @@ class Mapper {
       note_tile(tx, ty);
     });
     grid_.restore_revision(src.revision());
+    if (ledger_) {  // the saved map is the ledger's base: never moved by a correction of this run's stations
+      const TileGrid* g[MapLedger::kMaxGrids] = {nullptr, nullptr};
+      ledger_grids_const(g);
+      ledger_->close(g, EpochTag());
+    }
     return ok;
+  }
+
+  // ---- the ledger (map_ledger.hpp, rover-bot#45, the re-anchor) ----
+  // On with MapConfig::ledger_max_entries, until it is full.
+  bool ledger_on() const { return ledger_ != nullptr && !ledger_->overflowed(); }
+  const MapLedger* ledger() const { return ledger_.get(); }
+  MapLedger* ledger_mut() { return ledger_.get(); }  // (measures: slam-live)
+  // An epoch ends (a station's work, before its correction): what was drawn since the last one is kept with `tag`. False when the ledger is off or full.
+  bool ledger_close(const EpochTag& tag) {
+    if (!ledger_on()) return false;
+    const TileGrid* g[MapLedger::kMaxGrids] = {nullptr, nullptr};
+    ledger_grids_const(g);
+    return ledger_->close(g, tag);
+  }
+  // THE RE-ANCHOR: the occupancy grid (with the camera: the sonar's grid and the camera's layer, then their fusion) made again from the ledger with each
+  // epoch moved by `moves` (MapLedger::redraw), in one new revision with every tile stamped. What the live input had pending is dropped, as after a
+  // redraw (it was in the old frame). The surface, stuck and off-limits layers stay. False, with nothing changed, when the ledger is off or full or
+  // the moved map does not fit the tiles.
+  template <class MoveFn>
+  bool reanchor(MoveFn&& moves) {
+    if (!ledger_on()) return false;
+    TileGrid* g[MapLedger::kMaxGrids] = {nullptr, nullptr};
+    int lo[MapLedger::kMaxGrids] = {cfg_.clamp_lo, cfg_.floor.cam_lo}, hi[MapLedger::kMaxGrids] = {cfg_.clamp_hi, cfg_.floor.cam_hi};
+    g[0] = sonar_ ? sonar_.get() : &grid_;
+    if (floor_) g[1] = floor_->camera_grid_mut();
+    if (!ledger_->redraw(g, lo, hi, moves)) return false;
+    if (floor_) fuse_all();
+    else grid_.for_each_tile([&](int tx, int ty, const std::int8_t*) { note_tile(tx, ty); });
+    drop_pending();
+    ++redraws_;
+    return true;
   }
   // A REDRAW (the stations' poses were corrected: corrector.hpp, live_correction.hpp). `fresh` is a mapper of the same
   // configuration (camera floor off) that was given the stations' sweeps at their corrected poses. Every cell this map has
@@ -575,15 +623,7 @@ class Mapper {
       }
       note_tile(tx, ty);
     });
-    poses_.reset();
-    states_.reset();
-    done_ = pushed_;
-    run_n_ = 0;
-    run_dir_ = 0;
-    run_start_real_ = false;
-    have_prev_ = false;
-    fp_n_ = 0;
-    tof_n_ = 0;
+    drop_pending();
     ++redraws_;
     return ok;
   }
@@ -594,6 +634,57 @@ class Mapper {
 
  private:
   static constexpr double kPi = 3.14159265358979323846;
+
+  // What the live input had pending (poses, States, the run being followed, frames waiting): dropped after a redraw or a re-anchor, being in the old frame.
+  void drop_pending() {
+    poses_.reset();
+    states_.reset();
+    done_ = pushed_;
+    run_n_ = 0;
+    run_dir_ = 0;
+    run_start_real_ = false;
+    have_prev_ = false;
+    fp_n_ = 0;
+    tof_n_ = 0;
+  }
+  // The grids the ledger keeps: the sonar's (the published one without the camera) and the camera's layer. Their number.
+  int ledger_grids_const(const TileGrid** g) const {
+    g[0] = sonar_ ? sonar_.get() : &grid_;
+    if (!floor_) return 1;
+    g[1] = &floor_->camera_grid();
+    return 2;
+  }
+  // The published grid made again from the sonar's and the camera's, every tile (after a re-anchor), stamped in one revision.
+  void fuse_all() {
+    struct Src {
+      int tx = 0, ty = 0;
+      const std::int8_t* s = nullptr;
+      const std::int8_t* c = nullptr;
+    };
+    std::unordered_map<std::uint64_t, Src> src;  // every tile of the three grids (a tile neither layer has is zeroed, and kept)
+    const auto at = [&](int tx, int ty) -> Src& {
+      Src& r = src[static_cast<std::uint64_t>(static_cast<std::uint32_t>(tx)) << 32 | static_cast<std::uint32_t>(ty)];
+      r.tx = tx;
+      r.ty = ty;
+      return r;
+    };
+    sonar_->for_each_tile([&](int tx, int ty, const std::int8_t* c) { at(tx, ty).s = c; });  // (tile storage never moves)
+    floor_->camera_grid().for_each_tile([&](int tx, int ty, const std::int8_t* c) { at(tx, ty).c = c; });
+    grid_.for_each_tile([&](int tx, int ty, const std::int8_t*) { at(tx, ty); });
+    grid_.begin_revision();
+    for (const auto& kv : src) {
+      const Src& r = kv.second;
+      std::int8_t* f = grid_.tile_cells(r.tx, r.ty);
+      if (f == nullptr) {
+        ++stats_.tiles_refused;
+        continue;
+      }
+      for (std::size_t i = 0; i < TileGrid::kTileCells; ++i)
+        f[i] = static_cast<std::int8_t>(floor_fuse(r.s != nullptr ? r.s[i] : 0, r.c != nullptr ? r.c[i] : 0, cfg_.floor.hold_at));
+      grid_.mark_changed(r.tx, r.ty);
+      note_tile(r.tx, r.ty);
+    }
+  }
 
   // The body's grip into the cells under it, and the marks it has driven over out of the stuck layer, from a healthy frame only.
   void stamp_layers(const PoseIn& p) {
@@ -1362,6 +1453,7 @@ class Mapper {
 
   MapConfig cfg_;
   std::unique_ptr<TileGrid> sonar_;
+  std::unique_ptr<MapLedger> ledger_;  // (MapConfig::ledger_max_entries)
   std::unique_ptr<TileGrid> surface_, stuck_;  // the layers (MapConfig::layers)
   std::unique_ptr<TileGrid> off_;              // the off-limits layer, drawn from off_list_ (set_off_limits)
   OffLimits off_list_;

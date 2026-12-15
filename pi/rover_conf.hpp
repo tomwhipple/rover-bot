@@ -155,6 +155,10 @@ inline Conf defaults() {
           // rover, off on the twin and on simulated sensors). With the home marker on, the sighting is an anchor of the same graph: the two never jump
           // the frame separately. roverslam's --corrections (on), --no-corrections (off) and --corrections-mode override.
           {"slam_corrections", "auto"},
+          // What an applied correction does to the map already drawn (docs/2026-12-15-reanchor-redraw.md): "reanchor" (what was drawn between two stations
+          // moves with them: the occupancy grid and the camera's layer, epoch by epoch, mapper.hpp reanchor), "sweeps" (the grid is drawn again from the
+          // stations' sonar sweeps only; nothing with no range sensor) or "none" (only the map frame moves). Nothing with slam_corrections off or shadow.
+          {"slam_corrections_redraw", "reanchor"},
           {"slam_home_rate_decihz", "30"},      // the detector's frames a second, in tenths: 30 = 3 a second (never more; fewer when it is slow or the pipeline is late)
           {"slam_home_finds", "4"},             // N: sharp finds that must agree for a fix
           {"slam_home_window_ms", "1500"},      // T: within this long
@@ -338,7 +342,7 @@ inline bool is_text_key(const std::string& key) {
   return key == "slam_stream_url" || key == "slam_imu_dev" || key == "slam_record_dir" || key == "slam_odom_profile" || key == "slam_maps_dir" ||
          key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount" || key == "slam_off_limits" ||
          key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_floor_model" || key == "slam_camera_view" || key == "slam_floor_seam" || key == "slam_tilt_stop" ||
-         key == "slam_home_marker" || key == "slam_corrections" || key == "slam_explore_director" ||
+         key == "slam_home_marker" || key == "slam_corrections" || key == "slam_corrections_redraw" || key == "slam_explore_director" ||
          key == "slam_explore_rank" || key == "slam_explore_box" || key == "slam_tof_read" || key == "slam_tof_dev";
 }
 
@@ -413,6 +417,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_camera_view_hz") ok = std::stoi(val) >= 1 && std::stoi(val) <= 10;
     if (ok && key == "slam_home_marker") ok = val == "off" || val == "watch" || val == "fix" || val == "auto";
     if (ok && key == "slam_corrections") ok = val == "off" || val == "shadow" || val == "on" || val == "auto";
+    if (ok && key == "slam_corrections_redraw") ok = val == "reanchor" || val == "sweeps" || val == "none";
     if (ok && key == "slam_home_rate_decihz") ok = std::stoi(val) >= 1 && std::stoi(val) <= 100;
     if (ok && key == "slam_home_finds") ok = std::stoi(val) >= 2 && std::stoi(val) <= 40;
     if (ok && key == "slam_home_window_ms") ok = std::stoi(val) >= 300 && std::stoi(val) <= 5000;

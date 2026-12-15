@@ -8,10 +8,13 @@
 //
 // A STATION (add_station). Its keyframes' features and sweep go into a StationRec; the corrector matches it against the stations
 // near it and the ones that look alike, solves the graph and says which stations moved. When one moved by more than redraw_move_m
-// (or redraw_turn_rad) the grid is REDRAWN (redraw): a fresh mapper of the live one's configuration is given every station's stored
-// sweep at the station's corrected pose, and the live mapper adopts its tiles (Mapper::adopt_redraw). What the live mapper had drawn
-// between the stations (the legs, with the head forward) and the camera layer's marks are not kept per station and are lost in a
-// redraw: that is the price of drawing from the sweeps, and the twin's scores say what it costs.
+// (or redraw_turn_rad) the map already drawn follows the stations, in one of two ways:
+//   RE-ANCHORED (reanchor, slam_corrections_redraw = reanchor; rover-bot#45, docs/2026-12-15-reanchor-redraw.md): the mapper's ledger
+//     (map_ledger.hpp) holds what was drawn between each two stations (an epoch, closed by close_epoch before each station), and every
+//     epoch is moved by what its two stations moved since it was drawn, blended along the leg. The legs and the camera's floor go with it.
+//   REDRAWN from the sweeps (redraw, slam_corrections_redraw = sweeps): a fresh mapper of the live one's configuration is given every
+//     station's stored sweep at the station's corrected pose, and the live mapper adopts its tiles (Mapper::adopt_redraw). What the live
+//     mapper had drawn between the stations and the camera layer's marks are lost; with no range sensor it would blank the map, so it is off.
 #ifndef ROVER_SLAM_LIVE_CORRECTION_HPP
 #define ROVER_SLAM_LIVE_CORRECTION_HPP
 
@@ -45,6 +48,10 @@ struct LiveCorrectionConfig {
   // have none, and a redraw from them replaced the camera-built map by an empty one (the twin: coverage 40 % -> 0 %, "explored: no frontier left"
   // after one correction). main.cpp sets it false with slam_range_sensor = none.
   bool redraw = true;
+  // true: such a correction RE-ANCHORS the map instead (reanchor(), map_ledger.hpp; rover-bot#45): what the mapper drew between two stations moves with
+  // them, the camera's floor and the legs included, and nothing is drawn again from the sweeps. Needs the mapper's ledger (MapConfig::ledger_max_entries);
+  // main.cpp sets it from slam_corrections_redraw (reanchor), and gives the mapper the ledger only where the corrector applies.
+  bool reanchor = false;
   // A CSV of every station and every candidate pair with what the matcher and the gate said (docs/2026-12-08-pose-corrections.md, "the trace"); "" = none.
   std::string trace_path;
   // false (SHADOW, rover-bot#45): the corrector runs on every station, finds its matches and says in its record what the correction WOULD be; the caller
@@ -62,6 +69,7 @@ class LiveCorrector : public RunExtras {
  public:
   LiveCorrector(const LiveCorrectionConfig& cfg, const MapConfig& map_cfg) : cfg_(cfg), map_cfg_(map_cfg), corr_(cfg.corr) {
     map_cfg_.floor.enabled = false;  // the redraw is of the sonar's sweeps
+    map_cfg_.ledger_max_entries = 0;  // (its fresh mapper keeps no ledger)
     if (!cfg_.trace_path.empty()) {
       trace_ = std::fopen(cfg_.trace_path.c_str(), "w");
       if (trace_ != nullptr) std::fputs(kTraceHeader, trace_);
@@ -109,6 +117,13 @@ class LiveCorrector : public RunExtras {
     kv.emplace_back("corr_anchors_used", n(s.anchors_used - z.anchors_used));
     kv.emplace_back("corr_anchors_stale", n(s.anchors_stale - z.anchors_stale));
     kv.emplace_back("corr_anchor_matches_outweighed", n(s.anchor_outweighed - z.anchor_outweighed));
+    if (cfg_.reanchor && cfg_.apply) {  // (the re-anchor: only where it can happen, so a shadow run's record is as it was)
+      kv.emplace_back("corr_reanchors", n(s.reanchors - z.reanchors));
+      kv.emplace_back("corr_reanchor_failures", n(s.reanchor_failures - z.reanchor_failures));
+      kv.emplace_back("corr_reanchor_epochs_moved", n(s.reanchor_epochs_moved - z.reanchor_epochs_moved));
+      kv.emplace_back("corr_reanchor_cells", n(s.reanchor_cells - z.reanchor_cells));
+      kv.emplace_back("corr_reanchor_max_move_m", f(s.reanchor_max_move_m));
+    }
     kv.emplace_back("corr_c_now", f(corr_.correction().x) + " " + f(corr_.correction().y) + " " + f(corr_.correction().h));
     return kv;
   }
@@ -164,7 +179,7 @@ class LiveCorrector : public RunExtras {
     }
     prev_ = st;
     have_prev_ = true;
-    r.redraw = cfg_.redraw && r.rep.solved &&!r.rep.moved.empty() && (r.rep.max_move_m >= cfg_.redraw_move_m || r.rep.max_turn_rad >= cfg_.redraw_turn_rad);
+    r.redraw = (cfg_.redraw || cfg_.reanchor) && r.rep.solved &&!r.rep.moved.empty() && (r.rep.max_move_m >= cfg_.redraw_move_m || r.rep.max_turn_rad >= cfg_.redraw_turn_rad);
     ++stats_.stations;
     if (r.rep.solved) ++stats_.solves;
     stats_.edges += static_cast<std::uint64_t>(r.rep.edges_added);
@@ -230,6 +245,65 @@ class LiveCorrector : public RunExtras {
     return live->adopt_redraw(*fresh);
   }
 
+  // An epoch of the mapper's ledger ends (map_ledger.hpp): what was drawn since the last station is kept with the two stations at its ends, the last one
+  // and `st` (the node add_station is about to make), at the poses the drawing had them: the graph's pose of the last, and `st` under the correction in
+  // force. `shift`: the worker's own shift of the map frame (null or off: none). Call it before add_station. False when the mapper keeps no ledger.
+  bool close_epoch(Mapper* m, const Station& st, const FrameOrigin* shift) {
+    if (!m->ledger_on()) return false;
+    EpochTag t;
+    const int j = static_cast<int>(corr_.size());
+    const Pose2 b = compose(corr_.correction(), Pose2{st.x, st.y, st.heading});
+    t.node[1] = j;
+    t.at[1][0] = b.x;
+    t.at[1][1] = b.y;
+    t.at[1][2] = b.h;
+    if (j > 0) {
+      const Pose2 a = corr_.map_pose_of(j - 1);
+      t.node[0] = j - 1;
+      t.at[0][0] = a.x;
+      t.at[0][1] = a.y;
+      t.at[0][2] = a.h;
+    }
+    if (shift != nullptr && shift->on) {
+      t.shift[0] = shift->x;
+      t.shift[1] = shift->y;
+      t.shift[2] = shift->heading;
+    }
+    if (!m->ledger_close(t)) {
+      ++stats_.reanchor_failures;
+      return false;
+    }
+    return true;
+  }
+
+  // THE RE-ANCHOR: the mapper's ledger made into the map again with every epoch moved by what its two stations moved since it was drawn (Mapper::reanchor).
+  // False, with the map as it was, when the mapper has no ledger, it is full or the moved map does not fit the tiles.
+  bool reanchor(Mapper* live) {
+    const bool ok = live->reanchor([this](const EpochTag& t, RigidMove* ta, RigidMove* tb) { return end_moves(t, ta, tb); });
+    if (ok) {
+      ++stats_.reanchors;
+      const LedgerStats& ls = live->ledger()->stats();
+      stats_.reanchor_epochs_moved += ls.epochs_moved;
+      stats_.reanchor_cells += ls.cells_written;
+      stats_.reanchor_max_move_m = std::max(stats_.reanchor_max_move_m, ls.max_cell_move_m);
+    } else {
+      ++stats_.reanchor_failures;
+    }
+    return ok;
+  }
+
+  // What an epoch's two ends moved since it was drawn: where the graph has their nodes now against where the drawing had them (MapLedger::end_move).
+  bool end_moves(const EpochTag& t, RigidMove* ta, RigidMove* tb) const {
+    const int n = static_cast<int>(corr_.size());
+    for (int e = 0; e < 2; ++e) {
+      if (t.node[e] < 0 || t.node[e] >= n) continue;
+      const Pose2 now = corr_.map_pose_of(t.node[e]);
+      const double p[3] = {now.x, now.y, now.h};
+      *(e == 0 ? ta : tb) = MapLedger::end_move(t, e, p);
+    }
+    return true;
+  }
+
   const LiveCorrectionConfig& config() const { return cfg_; }
   const Corrector& corrector() const { return corr_; }
   void set_matcher(Corrector::MatchFn m) { corr_.set_matcher(std::move(m)); }  // (host tests: a matcher that knows the truth)
@@ -246,6 +320,10 @@ class LiveCorrector : public RunExtras {
     // the match edges that an anchor's solve rejected or outweighed.
     std::uint64_t c_changes = 0, anchors_used = 0, anchors_stale = 0, anchor_outweighed = 0;
     double would_move_sum_m = 0, would_move_max_m = 0;
+    // The re-anchors (reanchor()): done, refused (no ledger, full, no room), the epochs they moved and the cells they rewrote (all of them), the largest move
+    // of a station they carried the drawing by.
+    std::uint64_t reanchors = 0, reanchor_failures = 0, reanchor_epochs_moved = 0, reanchor_cells = 0;
+    double reanchor_max_move_m = 0;
     static constexpr int kReasons = 12;
     const char* reason[kReasons] = {};
     std::uint64_t reason_n[kReasons] = {};
