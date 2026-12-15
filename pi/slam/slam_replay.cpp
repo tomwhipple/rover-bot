@@ -48,6 +48,7 @@ const char* const kUsage =
     "  --conf FILE     settings in the format of /etc/rover.conf (default: ROVER_CONF, else /etc/rover.conf)\n"
     "  --threads N     OpenCV's threads (default slam_cv_threads, 2); the results do not depend on it\n"
     "  --no-despike    keep the gyro samples that jump by more than a body can (the filter before 2026-12-09; gyro_despike.hpp)\n"
+    "  --no-imu        drop the recording's IMU samples and restarts: the library runs in the declared no-gyro mode (rover-bot#240)\n"
     "  --time          add the stage times (microseconds) to the CSV and the cost to the summary\n"
     "  --from S --to S replay only this part, seconds from the recording's first item\n"
     "  --set KEY=VALUE a setting of /etc/rover.conf for this run (e.g. slam_pan_lag_ms=40, slam_gyro_sign=-1); may repeat\n"
@@ -119,6 +120,9 @@ bool set_odom_param(rover::slam::OdomConfig* c, const std::string& kv) {
       {"gyro_sigma", &c->gyro_sigma},
       {"gap_max_s", &c->gap_max_s},
       {"gap_far_scale", &c->gap_far_scale},
+      {"nogyro_far_scale", &c->nogyro_far_scale},
+      {"nogyro_blind_rel", &c->nogyro_blind_rel},
+      {"nogyro_floor_scale", &c->nogyro_floor_scale},
       {"gap_rate_hold_s", &c->gap_rate_hold_s},
       {"gyro_scale_sigma", &c->gyro_scale_sigma},
       {"bias_sigma0", &c->bias_sigma0},
@@ -149,8 +153,9 @@ bool set_odom_param(rover::slam::OdomConfig* c, const std::string& kv) {
     c->fwd_after_left_refusal = d != 0.0;
     return true;
   }
-  if (k == "gyro_first" || k == "gyro_first_fuse" || k == "gain_turn_diff_only" || k == "gap_witness") {
-    (k == "gyro_first" ? c->gyro_first : k == "gyro_first_fuse" ? c->gyro_first_fuse : k == "gap_witness" ? c->gap_witness : c->gain_turn_diff_only) = d != 0.0;
+  if (k == "gyro_first" || k == "gyro_first_fuse" || k == "gain_turn_diff_only" || k == "gap_witness" || k == "nogyro_far_primary") {
+    (k == "gyro_first" ? c->gyro_first : k == "gyro_first_fuse" ? c->gyro_first_fuse : k == "gap_witness" ? c->gap_witness
+     : k == "nogyro_far_primary" ? c->nogyro_far_primary : c->gain_turn_diff_only) = d != 0.0;
     return true;
   }
   for (const Entry& e : table)
@@ -299,6 +304,7 @@ int main(int argc, char** argv) {
   std::vector<std::string> map_params, station_params, floor_params, odom_params, front_params;
   bool timing = false;
   bool despike = true;
+  bool drop_imu = false;
   rover::slam::FrontEndParams front;
   std::vector<std::pair<std::string, std::string>> overrides;
   int threads = -1;
@@ -309,6 +315,8 @@ int main(int argc, char** argv) {
     const char* v = nullptr;
     if (a == "--no-despike") {
       despike = false;
+    } else if (a == "--no-imu") {
+      drop_imu = true;
     } else if (a == "--time") {
       timing = true;
     } else if (a == "--csv" || a == "--odom" || a == "--summary" || a == "--conf" || a == "--decoder") {
@@ -467,6 +475,7 @@ int main(int argc, char** argv) {
   opt.threads = threads >= 0 ? threads : std::stoi(conf.at("slam_cv_threads"));
   opt.timing = timing;
   opt.from_s = from_s;
+  opt.drop_imu = drop_imu;
   opt.to_s = to_s;
 
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)

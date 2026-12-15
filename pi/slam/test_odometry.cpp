@@ -463,6 +463,49 @@ void test_a_gyro_gap_in_a_pivot_takes_the_best_witness() {
   check(std::fabs(err[2][1] - err[2][0]) < 1e-9, "with no window the filter is the one without the rule", err[2][1], err[2][0]);
 }
 
+// A filter that never had a gyro frame (the declared no-gyro mode, rover-bot#240): the heading advances by the far field's turn where it has one, not by the speed
+// state's w (which lagged the turn at the pivot's ends); where it has none the motor model turns it and the heading's sd grows by a share of that turn.
+void test_no_gyro_the_far_field_carries_the_heading() {
+  double err[2], sd[2];
+  int src[2] = {0, 0};
+  for (int on = 0; on < 2; ++on) {
+    OdomConfig c = OdomConfig::twin();
+    c.gain0 = 0.18;  // the model over-predicts this plant's pivot (0.03)
+    c.gain_sigma0 = 0.005;
+    c.deadband_sigma0 = 0.01;
+    c.nogyro_far_primary = on != 0;
+    c.nogyro_far_scale = 1.0;  // (this far field is exact)
+    Rig r(c);
+    r.p.gl = r.p.gr = 0.03;
+    r.use_gyro = false;
+    r.frame(0, 0);
+    r.drive(2.0, 0, 0);
+    const double h0 = r.out.heading, p0 = r.p.th;
+    for (int i = 0; i < 30; ++i) {
+      r.frame(-67, 67);
+      if (i == 20) src[on] = r.out.gap_source;
+    }
+    r.drive(0.5, 0, 0);
+    err[on] = std::fabs(wrap((r.out.heading - h0) - (r.p.th - p0)));
+    check(cov_ok(r.f), "no gyro: covariance fine");
+    // the same pivot with the camera blind to the far field: the model turns it, honestly uncertain
+    Rig b(c);
+    b.p.gl = b.p.gr = 0.03;
+    b.use_gyro = false;
+    b.frame(0, 0);
+    b.drive(2.0, 0, 0);
+    const double s0 = std::sqrt(b.out.pose_cov[8]);
+    b.use_far = false;
+    b.use_floor = false;
+    for (int i = 0; i < 30; ++i) b.frame(-67, 67);
+    sd[on] = std::sqrt(b.out.pose_cov[8]) - s0;
+  }
+  check(src[1] == 1, "no gyro, far field valid: the far field's turn carries the heading", src[1], 1);
+  check(err[1] < 0.03, "and the heading ends within 1.7 degrees of the body's", err[1], 0.03);
+  check(err[1] < 0.5 * err[0], "well inside what the speed state's w gave", err[1], 0.5 * err[0]);
+  check(sd[1] > sd[0] + 0.01, "with no far turn the heading's sd grows by more than the model's own", sd[1], sd[0]);
+}
+
 void test_learns_wrong_gains() {
   // The prior says 0.07 and 0.8; the plant has 0.11 and 0.5 at one PWM: the speed is right within a second or two.
   Rig r;
@@ -1842,6 +1885,7 @@ void test_pose_fix_costs_nothing_to_allocate() {
 int main() {
   test_a_gyro_spike_is_dropped();
   test_a_gyro_gap_in_a_pivot_takes_the_best_witness();
+  test_no_gyro_the_far_field_carries_the_heading();
   test_a_turn_does_not_teach_the_speed_scale();
   test_the_gains_sd_is_capped();
   test_uncertain_comes_before_lost();

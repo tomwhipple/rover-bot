@@ -138,6 +138,162 @@ so that map is not one to keep. Whether a real floor does the same is not known:
 estimate when the floor fit is poor, which the filter already uses as the heading witness when the gyro is absent but evidently too weakly here), and when the pose is lost in no-gyro mode
 re-localise on the map by scan matching at the next station instead of ending. Until then a no-gyro run is a short, supervised look, with `slam_require_imu = on` for any run whose map is to be kept.
 
+## The heading without a gyro, measured on the real recordings and fixed (PR 2, rover-bot#240)
+
+**The question.** The twin says no-gyro mode is useless for a map (the pose lost in 4 of 4 runs, 85 to 163 degrees wrong). The filter's only heading witness without a gyro is the
+camera's far-field turn, and `odometry.hpp` says that on the real floor it agreed with the gyro within 1 to 5 %. So either the real rover does far better than the twin, or the
+filter uses the far turn too weakly. Nobody knew which; this section is the answer, from recordings (nothing here looks at a picture: replays through `make slam-replay` and
+the numbers it prints).
+
+### How it was measured
+
+`slam-replay --no-imu` (new; `ReplayOptions::drop_imu`) drops the recording's IMU samples and restarts, so the library sees exactly what no-gyro mode sees (the recording's own
+mount, here the old mast's, comes from its meta as for any replay). 34 of mira's recordings were replayed twice, with the gyro and without, and the with-gyro run's heading
+is the reference: **22 exploring runs of 2 to 10 minutes** (2026-12-09 to 12-12), and 12 short ones (pivots `floor-04-pivots`, `x-a`, `floor-05-straight`, `tape-leg1`; straights
+`floor-02`, `tape-leg3`, `tape-leg5`, `starts-fwd-rev-01`, `rec-b`, `wheels-up-03`; `floor-03`, `floor-06-wander50`). The tools are `tools/nogyro_batch.sh` (the replays) and
+`tools/nogyro_heading.py` (the tables: per recording the heading error at the end and its worst value, the **pivots** (a turn of the reference of 20 degrees or more at over 15 deg/s),
+each pivot's turn error in degrees and in % of the turn, the share of pivot frames in which the far turn was valid and used, LOST); `tools/nogyro_floor_witness.py` asks the same
+of the floor fit's turn. The "before" runs are the new build with `nogyro_far_primary = 0`, which is the filter as it was (checked below).
+
+### Where the heading was lost (before)
+
+* **Not the far field's validity.** The far turn was valid in 90 % of the frames of 608 pivots (96 to 100 % in 18 of the 22 exploring runs) and used by the filter in 84 %. Where
+  it fails: one run with an empty far field (53 %: the camera looked at something with no far corners for minutes), and pivots faster than 100 deg/s (30 % and 22 % valid in
+  `floor-04-pivots`, whose pivots go to 172 deg/s; the explorer's own pivots are 20 to 60 deg/s, where 92 % are valid). The 0.5 rad gate never decided anything.
+* **The far turn is right; the heading did not take it.** The filter feeds the far turn into the speed state `w`, and the heading is the integral of `w`. On the real recordings that
+  left **11.5 % of the turned angle wrong** (5718 of 49511 degrees), and the signed errors are the odd thing: the *turn* is the right size (the no-gyro turns are 102.5 % of the
+  gyro's) but every pivot ended about 9 degrees to the right of the gyro's in the explorer's pivot rates (30 to 60 deg/s: mean -9.3 degrees a pivot), whichever way it turned.
+  Added up, that is the end error: 17 pivots of a run, 120 degrees. A frame by frame look at one pivot (`--trace`) shows the heading step following `w`, which lags the far turn by about
+  a frame at each end of a pivot (the end frame: gyro 1.31, far 1.52, filter 2.26 degrees); a lag alone would cancel between the two ends and between left and right, so the
+  same-sign part is the model's, not the camera's (the right gearmotor is the draggy one). I did not isolate it further: it goes away when the heading takes the far turn directly.
+* **The wheels' model between: no good as a heading.** Where a pivot has no far turn at all (the empty far field above, 35 pivots) the model turns the heading 0.4 to 2.5 times the true
+  angle (rms 0.85 of the turn). The floor fit's turn is the next witness and it is a good one: in the frames of the same pivots with no far turn, a floor fit with quality of 0.3 or
+  more and 12 or more inliers reads 0.94 to 0.98 of the gyro's turn within 0.4 to 0.7 degrees a frame (a pivot turns 2 to 3 degrees a frame); worse fits read 1.0 with 1.7 degrees of noise.
+* **Scale.** The far turn reads **1.047 of the gyro's** over the 608 pivots (1.00 in `floor-04-pivots` and the straights, 1.05 in the exploring runs): the camera sits about 0.13 m
+  ahead of the wheels, so a pivot also swings it sideways, and far points 2 to 4 m away move with that. It depends on the room (and on the mount), not on the filter.
+* **Straight driving and arcs did not lose the heading.** The 100 s straight recordings end within 0 to 3 degrees. **The head's panning** (`pc`, subtracted) shows no excess in the
+  numbers above (I did not split the pivots by whether the head was moving; the explorer does not pan while pivoting).
+
+### What was changed (all behind the no-gyro state; the gyro's path is untouched)
+
+`odometry.hpp`, `integrate_pose` and `camera_updates`; the state is "this filter has had no gyro frame for `nogyro_after_s` = 1 s" (the real IMU's first valid frame comes 0.13 to 0.2
+s into a recording, so a run with a gyro never enters it). In that state, on a moving frame:
+
+1. the heading advances by the **far turn** (less the head's) when it is valid and inside the 0.5 rad gate, times `nogyro_far_scale` = 0.955 (the measured 1.047, inverted), its
+   variance `far_gap_var_` (the filter's own for the measurement) added to the heading's. As in a gyro gap (`gap_source` 1): the heading is the witness's, not `w`'s;
+2. else the **floor fit's turn** (the fit that passed the filter's gate and sideways check, less the pan's share) times `nogyro_floor_scale` = 0.96 (`gap_source` 4, new);
+3. else the **wheels' model**, with `nogyro_blind_rel` = 0.8 of its turn as the heading's sd (`gap_source` 3): where neither camera source has the turn, the open-loop wheels are
+   not trusted (the measured rms error of the model is 0.85 of the turn; before, the heading's sd did not grow at all there).
+
+Settings (`OdomConfig`, replay `--odom-param`): `nogyro_far_primary` (default 1; 0 is the filter as it was), `nogyro_after_s`, `nogyro_far_scale`, `nogyro_floor_scale`,
+`nogyro_blind_rel`. `OdomConfig::twin_gyroless()` (the host tests' twin clips recorded without a gyro) sets `nogyro_far_primary = 0`: their bounds are the learner's. Not done:
+a rotation-only RANSAC fit over the far corners, a larger search range or fewer pyramid levels at pivot rates, and a slower pivot in no-gyro mode: the numbers do not call for them
+(90 % of pivot frames already have a far turn, and 84 % use it; the pivots that lose it lose it to an empty far field, which neither a fit nor a slower pivot would fill).
+
+**Cost per frame.** No allocation (a few doubles and flags; the front end is not touched, so its NEON paths and allocation test are as they were). The filter's step is 2.33 us a frame
+(mean, `--time`, 128 s recording) with the change and 2.34 us without, on mira; the front end is 1.0 ms a frame on the same machine. Nothing measurable.
+
+**With a gyro: unchanged.** The front end's CSV and the filter's odom CSV and summary of 11 recordings replayed with the gyro are byte for byte the same with the change on and off (the
+first version of the change differed at the first frames, before the IMU's first valid frame: that is why the state waits 1 s). `test_odometry_real`, `test_odometry_twin` and the rest of `slam-cv-test`
+and `pi-test` pass unchanged; `test_odometry` has a new test, `test_no_gyro_the_far_field_carries_the_heading` (the far turn carries the heading through a pivot the model over-predicts, to 1.7
+degrees where the speed state's `w` gave more than twice that; where the far turn is missing the heading's sd grows by more than the model's own).
+
+### The real recordings, gyro withheld, before and after
+
+Heading error against the with-gyro run (deg, end of the run and worst value), whether the pose was declared LOST, and the pivots' errors (the sum of each pivot's absolute error, and
+as a share of the angle turned). "Far valid" is the share of pivot frames with a far turn.
+
+| recording | s | pivots | turned deg | end err before | worst before | lost before | end err after | worst after | lost after | pivot err before | pivot err after | far valid in pivots |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 20261209-204602 | 128 | 8 | 447 | -38.5 | 38.9 | no | -2.9 | 7.4 | no | 39 (8.8 %) | 12 (2.7 %) | 96 % |
+| 20261209-204920 | 308 | 23 | 1475 | -119.3 | 121.9 | lost | -0.4 | 13.4 | no | 135 (9.2 %) | 39 (2.7 %) | 96 % |
+| 20261209-205533 | 188 | 10 | 818 | -85.6 | 85.7 | no | 2.0 | 7.4 | no | 80 (9.8 %) | 13 (1.6 %) | 99 % |
+| 20261209-205925 | 206 | 14 | 1377 | -144.7 | 145.0 | no | -23.0 | 26.9 | no | 155 (11.3 %) | 47 (3.4 %) | 87 % |
+| 20261209-233118 | 308 | 17 | 1367 | -118.0 | 122.1 | no | 4.7 | 10.6 | no | 125 (9.2 %) | 23 (1.7 %) | 97 % |
+| 20261209-234020 | 428 | 33 | 2626 | 91.7 | 180.0 | lost | -20.4 | 23.0 | no | 257 (9.8 %) | 36 (1.4 %) | 92 % |
+| 20261210-001129 | 200 | 18 | 1146 | -120.1 | 120.4 | no | -8.3 | 9.4 | no | 114 (10.0 %) | 14 (1.2 %) | 99 % |
+| 20261210-001645 | 426 | 32 | 2714 | 52.4 | 179.6 | lost | -18.7 | 23.8 | no | 309 (11.4 %) | 41 (1.5 %) | 96 % |
+| 20261210-002726 | 426 | 40 | 3422 | 69.6 | 179.9 | lost | 7.0 | 8.7 | no | 306 (8.9 %) | 35 (1.0 %) | 100 % |
+| 20261210-003452 | 426 | 36 | 2204 | 95.0 | 180.0 | lost | -85.8 | 87.1 | lost | 288 (13.1 %) | 107 (4.8 %) | 82 % |
+| 20261210-004214 | 476 | 38 | 2722 | 4.9 | 179.9 | lost | -31.6 | 44.1 | lost | 352 (12.9 %) | 86 (3.2 %) | 80 % |
+| 20261210-175939 | 111 | 11 | 783 | -69.0 | 69.6 | no | -1.3 | 2.9 | no | 65 (8.3 %) | 13 (1.6 %) | 100 % |
+| 20261210-181520 | 308 | 24 | 2116 | 168.6 | 179.9 | lost | -4.0 | 5.0 | no | 211 (10.0 %) | 32 (1.5 %) | 99 % |
+| 20261210-182507 | 426 | 28 | 2500 | 123.5 | 180.0 | lost | -36.1 | 37.8 | no | 245 (9.8 %) | 62 (2.5 %) | 93 % |
+| 20261210-214519 | 508 | 35 | 1859 | 147.8 | 180.0 | lost | -67.3 | 179.4 | lost | 695 (37.4 %) | 384 (20.7 %) | 53 % |
+| 20261210-224504 | 318 | 22 | 2031 | 92.5 | 179.9 | lost | -28.2 | 31.2 | no | 290 (14.3 %) | 63 (3.1 %) | 87 % |
+| 20261211-164313 | 504 | 39 | 3642 | -92.6 | 180.0 | lost | -20.2 | 21.4 | lost | 462 (12.7 %) | 53 (1.5 %) | 91 % |
+| 20261211-203012 | 543 | 36 | 2719 | 10.9 | 180.0 | lost | -5.1 | 10.7 | lost | 341 (12.5 %) | 43 (1.6 %) | 91 % |
+| 20261212-164722 | 538 | 35 | 3070 | 38.3 | 179.9 | lost | -50.3 | 60.5 | lost | 335 (10.9 %) | 87 (2.8 %) | 89 % |
+| 20261212-170222 | 332 | 22 | 2044 | -144.3 | 144.5 | lost | -6.9 | 7.7 | no | 155 (7.6 %) | 21 (1.0 %) | 98 % |
+| 20261212-210434 | 428 | 25 | 2337 | 111.7 | 179.9 | lost | -33.8 | 33.8 | no | 269 (11.5 %) | 37 (1.6 %) | 93 % |
+| 20261212-211813 | 606 | 42 | 3894 | -26.4 | 179.9 | lost | -62.9 | 62.9 | lost | 384 (9.9 %) | 88 (2.3 %) | 90 % |
+| floor-02 | 90 | 0 | 0 | 2.7 | 4.8 | no | -1.7 | 3.6 | no | 0 | 0 | - |
+| floor-03 | 140 | 1 | 23 | 0.5 | 10.3 | no | 10.1 | 11.5 | no | 0 (1.9 %) | 1 (2.9 %) | 100 % |
+| floor-04-pivots | 75 | 9 | 1671 | -63.5 | 66.0 | lost | -16.8 | 21.2 | lost | 79 (4.7 %) | 31 (1.8 %) | 58 % |
+| floor-05-straight | 70 | 4 | 169 | -3.8 | 5.6 | no | 2.6 | 2.8 | no | 6 (3.6 %) | 5 (2.8 %) | 99 % |
+| floor-06-wander50 | 140 | 3 | 64 | 4.8 | 6.8 | no | 2.9 | 4.7 | no | 3 (5.4 %) | 3 (4.8 %) | 98 % |
+| rec-b | 100 | 0 | 0 | -0.0 | 0.0 | no | -0.0 | 0.0 | no | 0 | 0 | - |
+| starts-fwd-rev-01 | 100 | 0 | 0 | 1.7 | 1.7 | no | 1.4 | 2.0 | no | 0 | 0 | - |
+| tape-leg1 | 16 | 1 | 41 | -0.6 | 2.1 | no | 2.5 | 2.6 | no | 1 (3.4 %) | 1 (2.8 %) | 100 % |
+| tape-leg3 | 17 | 0 | 0 | 0.8 | 1.2 | no | -0.1 | 0.5 | no | 0 | 0 | - |
+| tape-leg5 | 17 | 0 | 0 | 1.3 | 1.4 | no | -0.6 | 0.7 | no | 0 | 0 | - |
+| wheels-up-03 | 75 | 0 | 0 | -0.0 | 0.0 | no | -0.0 | 0.0 | no | 0 | 0 | - |
+| x-a | 31 | 2 | 229 | -13.2 | 14.5 | no | -0.6 | 1.5 | no | 15 (6.6 %) | 1 (0.3 %) | 100 % |
+
+Over the 22 exploring runs: median end error **92.5 -> 18.7 degrees** (mean 89 -> 24, worst 169 -> 86), LOST **16 -> 7**; over all 608 pivots the error is **11.5 % -> 2.8 %** of the angle turned
+(5718 -> 1377 degrees) and the turns are 99.9 % of the gyro's. The short pivot and straight recordings end within 0 to 3 degrees except `floor-03` (10.1 on a 23 degree turn that the
+gyro run also ends 0.5 from) and `floor-04-pivots`, a spin-on-the-spot recording at up to 172 deg/s whose pose the *gyro* run loses too: no-gyro ends 16.8 degrees off after 1671 degrees turned.
+
+**Why the no-gyro pose is still declared LOST in 7 of 22 runs, with end errors of 5 to 86 degrees.** The filter has nothing absolute to correct a dead-reckoned heading with, so its sd
+grows with every pivot (to 21 to 29 degrees at the first LOST: 5 to 8 minutes in) and at 0.5 rad or 1 m of position it says LOST. The errors at those moments were 4 to 44 degrees, so
+the sd is roughly honest; it is not a bug to tune away. The one run that is really bad is the one with the empty far field (`20261210-214519`: 384 degrees of pivot error, 20.7 %, lost at 103 s).
+
+### The twin, same runs as the record above, with the change
+
+Twin, `--mount new`, lab world, 300 s, `--gyro-off`, seeds 1 and 2 (runs `lab_norange_nogyro` and `lab_tof_nogyro`, `tools/nogyro_twin.sh`; rows by `tools/nogyro_twin_rows.py`, heading and
+position against the twin's truth, the truth taken from the start pose). The "before" rows are the ones in the table above this section.
+
+| run | seed | ended | coverage % | pose error at end m | heading error at end deg | before: heading error, lost, coverage % |
+|---|---|---|---|---|---|---|
+| camera, no gyro | 1 | the pose is lost at 174 s (run ends at 199 s) | 36.5 | 0.08 | -13.5 | 115.0, lost, 34.0 |
+| camera, no gyro | 2 | the pose is lost at 247 s (run ends at 273 s) | 34.8 | 0.28 | -46.6 | -84.6, lost, 29.4 |
+| ToF, no gyro | 1 | open floor the camera could not certify (290 s), not lost | 82.6 | 1.08 | -2.9 | -163.0, lost, 88.9 |
+| ToF, no gyro | 2 | sim limit (300 s), not lost | 89.7 | 0.25 | +2.4 | -89.4, lost, 88.2 |
+
+(A third camera-alone seed-2 run, from a launch of the same script that I had meant to stop, ended at 300 s with the pose lost at 283 s, heading -47.0 degrees, 43.1 % coverage:
+the same outcome as the row above, the runs differ in timing only. No contacts in any run. The before rows' pose errors, 1.0 to 1.7 m, are not comparable with mine: I did not
+re-derive their method, and with the twin's start offset removed these runs end within 0.1 to 0.3 m, except ToF seed 1 at 1.08 m.)
+
+**What changed on the twin.** The pose is lost in 2 of 4 runs instead of 4 of 4, and only in the camera-alone ones, late (174 and 247 s, against the old end of those runs); the heading error is
+2 to 3 degrees with the sensor (was 89 to 163) and 14 and 47 degrees camera alone (was 85 and 115). The time-of-flight maps are 83 and 90 % covered in a pose that is right
+to a few degrees. The camera-alone maps are still 35 to 37 % covered and the pose is lost before the run is out.
+
+### Plainly: is a map made without a gyro worth keeping
+
+* **With the time-of-flight sensor, in a room like the twin's lab: yes for a short run.** Both twin runs end with the heading within 3 degrees, not lost, and the position within 0.25 m in one run and 1.08 m in the other
+  (which stopped early on open floor the camera could not certify). One twin run of two seeds proves little; I would keep such a map only as a first look.
+* **On the real recordings, camera only: a run of up to about 5 minutes holds the heading to within a few tens of degrees (median 19 degrees at the end of the 22 exploring runs, 17 of 22 under 35 degrees),
+  and 7 of 22 runs of 2 to 10 minutes still end with the pose declared LOST.** A map drawn in a heading that is 20 to 40 degrees wrong at its end is not a map to keep or to merge with
+  another: the lost runs are the long ones (4 to 10 minutes). The recordings of about 2 to 3 minutes end within 3 to 13 degrees (`20261209-204602`, `-205533`, `-001129`, `20261210-175939`); for anything longer, keep `slam_require_imu = on`, or re-localise (not done: see below).
+* **A camera-poor room cannot be mapped without a gyro.** The one recording with an empty far field (`20261210-214519`) is 53 % valid in pivots and loses the pose in under two minutes. The twin's
+  camera-alone runs lose it too (35 % of the floor mapped in a pose that is 14 to 47 degrees wrong).
+
+### Does the twin's far field under- or over-state the real room?
+
+Both, in different ways, and I cannot say which wins. The twin's far field is the true world's walls with no head pitch: far corners are there whenever a wall is in view, so its far turn is
+valid more often than a real room's (which has 90 % valid on pivots in the recordings and an empty field in one of 22 runs), **over-stating** the real room; but its far turn is a pure rotation of true
+geometry, with none of the real room's parallax (the real far turn reads 1.047 of the gyro's), and `OdomConfig::twin()` sets `far_turn_rel = 1.0` against the real 0.12, so the filter trusts it much
+less there, **under-stating** it. The twin's camera-alone no-gyro result (heading 14 to 47 degrees wrong, LOST) is worse than the real recordings' median (19 degrees) at the same run length, which fits
+a poorer far field in the twin's lab (bare walls). I would trust the recordings over the twin for the camera-alone question, and the twin only for what the sensor adds.
+
+### Not done, and caveats
+
+* `nogyro_far_scale` 0.955 and `nogyro_floor_scale` 0.96 were measured on the **old mast** (camera about 0.13 m ahead of the wheels' pivot, far points 2 to 4 m away). The new head has the camera
+  about 114 mm up and level, and a different lever arm: the scale has to be re-measured on a new-head floor session (the replay's `--odom-param nogyro_far_scale=...` and `tools/nogyro_heading.py` print the scale estimate).* `OdomConfig::twin_gyroless()` keeps the old filter (`nogyro_far_primary = 0`): the host tests' no-gyro twin clips are bounds on the learner, not on this.
+* Not done: re-localising on the map by scan matching after LOST (the "cheapest remedy" above), a rotation-only far-corner fit, pivot slowing. The numbers show the far turn is valid on 90 % of pivot frames,
+  so the remaining error is the open-loop dead reckoning between and after pivots plus the room-dependent scale, not the witness's validity.
+* Two other builders change `odometry.hpp` on `fix/240-tof-absent-and-sonar` and `fix/226-false-pin-new-head`; this change is contained to `integrate_pose`, `camera_updates`, the config block and the OdomOut comment.
+
 ## What was left (PR 1)
 
 * Gap 7 (camera frames: no stale flag, a repeated frame is processed as live), gap 9 (a ToF stream of only corrupted frames is never restarted nor logged), gap 10 (ToF freshness
