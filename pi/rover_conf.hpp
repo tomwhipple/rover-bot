@@ -47,6 +47,9 @@ inline Conf defaults() {
           {"slam_cam_roll_decideg", "0"},    // its roll about the optical axis, tenths of a degree, positive: image's right side down
                                              // (station matching's estimate, docs/2026-12-06-station-matching.md; not used by the floor fit)
           {"slam_cam_calibrated", "0"},      // 1 when the two above are measured
+          {"slam_corner_min_eig_milli", "0"},        // the front end's corner threshold (min-eigenvalue of the 3 x 3 gradient tensor, thousandths) for the far band and,
+                                                     // on the level model, the floor's: 0 = the front end's own (5.0). rover-bot#226: a setting, so that the twin may say its own
+          {"slam_floor_corner_min_eig_milli", "0"},  // the floor band's: 0 = the front end's own (0.3 on the pan-mounted camera, the far band's on the level model)
           {"slam_twin_floor_scale_permille", "1000"},  // the twin's profile only (slam_odom_profile = twin; the rover never sets it): the factor on its floor fit
           {"slam_floor_scale_permille", "1150"},  // an overall factor on the floor fit's metres, in thousandths (1000 = none): the real rover's
                                                   // with the measured camera (slam_cam_mount = pan), fitted to the taped drives of 2026-12-07,
@@ -385,6 +388,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_cam_roll_decideg") ok = std::abs(std::stoi(val)) <= 300;
     if (ok && key == "slam_floor_scale_permille") ok = std::stoi(val) >= 300 && std::stoi(val) <= 3000;
     if (ok && key == "slam_twin_floor_scale_permille") ok = std::stoi(val) >= 300 && std::stoi(val) <= 3000;
+    if (ok && (key == "slam_corner_min_eig_milli" || key == "slam_floor_corner_min_eig_milli")) ok = std::stoi(val) >= 0 && std::stoi(val) <= 50000;
     if (ok && key == "slam_cam_calibrated") ok = val == "0" || val == "1";
     if (ok && key == "slam_cam_mount") ok = val == "level" || val == "pan";
     if (ok && key == "slam_range_sensor") ok = val == "sonar" || val == "none" || val == "tof" || val == "auto";

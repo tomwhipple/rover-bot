@@ -66,6 +66,8 @@ struct FrontEndParams {
   // grey levels per pixel, squared); below it a cell stays empty (a blank wall gives no corner).
   // 5 keeps the bare carpet's faint texture (the bench scene: 100 of 160 cells have a corner); a blank wall still gives none.
   double corner_min_eig = 5.0;
+  // The floor band's own threshold, when set (> 0: slam_floor_corner_min_eig_milli); 0 = floor_corner_min_eig_mounted on the pan-mounted camera, corner_min_eig on the level model.
+  double floor_corner_min_eig = 0.0;
   // Lucas-Kanade.
   int lk_levels = 3;
   int lk_window = 21;
@@ -539,7 +541,8 @@ class CvTracker : public ImageTracker {
     const cv::Mat& d = cur[1];  // CV_16SC2: Scharr dx, dy of the image (a region of the padded buffer)
     if (d.empty() || d.type() != CV_16SC2 || d.rows < h_ || d.cols < w_) return;
     const float thresh_far = static_cast<float>(prm_.corner_min_eig) * 9.0f * 1024.0f;  // 3 x 3 sums, derivative scaled by 32
-    const float thresh_floor = model_.mounted() ? static_cast<float>(prm_.floor_corner_min_eig_mounted) * 9.0f * 1024.0f : thresh_far;
+    const double floor_eig = prm_.floor_corner_min_eig > 0.0 ? prm_.floor_corner_min_eig : (model_.mounted() ? prm_.floor_corner_min_eig_mounted : prm_.corner_min_eig);
+    const float thresh_floor = static_cast<float>(floor_eig) * 9.0f * 1024.0f;
     for (std::size_t ci = 0; ci < cells_.size(); ++ci) {
       if (occupied_[ci] != 0) continue;
       const Cell& c = cells_[ci];

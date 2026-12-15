@@ -613,10 +613,18 @@ int main() {
           "slam_cam_mount = level is the level model and the rover's head constants", lv.odom.pan_turn_gain, 0.87);
     rover_conf::Conf tw = rover::slam::defaults_old_mast();
     tw["slam_odom_profile"] = "twin";
+    tw["slam_cam_mount"] = "level";  // the twin's own camera (sim/slam_drive.py TWIN_CAMERA says so)
     const CoreConfig tc = core_config_from(tw);
-    check(!tc.camera.mounted && tc.odom.pan_turn_gain == 1.0 && tc.odom.pan_lever_left_m == 0.05, "the twin profile is the level model and the twin's constants");
+    check(!tc.camera.mounted && tc.odom.pan_turn_gain == 1.0 && tc.odom.pan_lever_left_m == 0.05, "the twin's own camera is the level model with the twin's constants");
     tw["slam_cam_mount"] = "pan";
-    check(!core_config_from(tw).camera.mounted, "the twin profile is the level model whatever slam_cam_mount says (its camera is level)");
+    const CoreConfig tp = core_config_from(tw);
+    check(tp.camera.mounted && tp.odom.pan_turn_gain == 1.0 && tp.odom.pan_lever_left_m == 0.05,
+          "the twin profile wearing the real head's mount (slam_cam_mount = pan) is mounted and keeps the twin's constants", tp.odom.pan_turn_gain, 1.0);
+    check(lv.corner_min_eig == 0.0 && lv.floor_corner_min_eig == 0.0, "the corner thresholds are the front end's own by default (0)");
+    lvc["slam_corner_min_eig_milli"] = "4000";
+    lvc["slam_floor_corner_min_eig_milli"] = "1500";
+    const CoreConfig lt = core_config_from(lvc);
+    check(std::fabs(lt.corner_min_eig - 4.0) < 1e-9 && std::fabs(lt.floor_corner_min_eig - 1.5) < 1e-9, "the corner thresholds are settings (thousandths)", lt.floor_corner_min_eig, 1.5);
     const CoreConfig pc = core_config_from(rover::slam::defaults_old_mast());
     check(pc.camera.mounted, "the shipped default mounts the camera (slam_cam_mount = pan)");
     check(std::fabs(pc.camera.tilt_deg + 4.7) < 0.05 && std::fabs(pc.camera.roll_deg - 2.1) < 0.2,

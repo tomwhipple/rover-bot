@@ -191,6 +191,7 @@ bool set_param(rover::slam::FrontEndParams* p, const std::string& kv) {
   else if (k == "floor_gap_px") p->floor_gap_px = i;
   else if (k == "floor_gap_mounted_px") p->floor_gap_mounted_px = i;
   else if (k == "floor_corner_min_eig_mounted") p->floor_corner_min_eig_mounted = d;
+  else if (k == "floor_corner_min_eig") p->floor_corner_min_eig = d;
   else if (k == "bottom_margin_px") p->bottom_margin_px = i;
   else if (k == "far_gap_px") p->far_gap_px = i;
   else if (k == "floor_cell_w") p->floor_cell_w = i;
@@ -295,7 +296,7 @@ int main(int argc, char** argv) {
   double probe_from = 0, probe_to = 0;
   int dump_every = 1;
   int floor_every = 1;
-  std::vector<std::string> map_params, station_params, floor_params, odom_params;
+  std::vector<std::string> map_params, station_params, floor_params, odom_params, front_params;
   bool timing = false;
   bool despike = true;
   rover::slam::FrontEndParams front;
@@ -427,6 +428,7 @@ int main(int argc, char** argv) {
         std::fputs(kUsage, stderr);
         return 2;
       }
+      front_params.emplace_back(v);
     } else if (a == "--threads" || a == "--from" || a == "--to") {
       v = val();
       double d = 0;
@@ -457,6 +459,10 @@ int main(int argc, char** argv) {
   opt.core = core_config_from(conf);
   opt.core.gyro_despike = despike;
   for (const std::string& kv : odom_params) set_odom_param(&opt.core.odom, kv);  // (validated above)
+  // the settings' corner thresholds (slam_corner_min_eig_milli, slam_floor_corner_min_eig_milli), then the --param ones over them
+  if (opt.core.corner_min_eig > 0.0) front.corner_min_eig = opt.core.corner_min_eig;
+  if (opt.core.floor_corner_min_eig > 0.0) front.floor_corner_min_eig = opt.core.floor_corner_min_eig;
+  for (const std::string& kv : front_params) set_param(&front, kv);
   opt.front = front;
   opt.threads = threads >= 0 ? threads : std::stoi(conf.at("slam_cv_threads"));
   opt.timing = timing;
