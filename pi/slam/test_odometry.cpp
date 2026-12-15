@@ -1425,6 +1425,55 @@ void test_poor_fits_reading_motion_end_a_camera_stuck() {
   check(was_raised && !ended_noise, "a stall's noisy fits with bursts of 10 to 20 mm do not end STUCK", ended_noise ? 1 : 0, 0);
 }
 
+// rover-bot#226, the false pin of 2026-12-15 (docs/2026-12-14-new-head-benchmarks.md): STUCK raised on a stall, then the rover truly moves (a breakaway, a
+// back-off) and every fit has a residual over stuck_rms_unsure_px (so "the head moves": no clean release) and swings in sign around the true speed (so
+// no six forward fits). The wheel model and the median of the fits agree on the motion: STUCK must end, in either direction. dir: +1 ahead, -1 back.
+double agree_release_run(const OdomConfig& c, double dir, double speed_mps, double sd_mps) {
+  Rng g;
+  Rig r(c);
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  double raised = -1, ended = -1;
+  for (int i = 0; i < static_cast<int>(6.0 / r.dt); ++i) {
+    const double t = (i + 1) * r.dt;
+    const bool moving = t >= 2.0;
+    OdomIn in = r.input(moving ? 90 * dir : 90, moving ? 90 * dir : 90);
+    in.have_prev = true;
+    in.no_motion = !moving;
+    in.floor_valid = moving;
+    in.floor_fwd_m = moving ? (dir * speed_mps + sd_mps * g.gauss()) * r.dt : 0.0;
+    in.floor_inliers = 20;
+    in.floor_quality = 0.3;
+    in.floor_rms_px = 0.6;
+    in.floor_calibrated = true;
+    in.gyro_valid = true;
+    in.gyro_turn_rad = 0.0;
+    in.imu_valid = true;
+    in.imu_rms = moving ? 0.05 : 0.0025;
+    r.f.step(in, &r.out);
+    r.t += static_cast<std::int64_t>(r.dt * 1e9);
+    if ((r.out.flags & kFlagStuck) && raised < 0) raised = t;
+    if (raised >= 0 && ended < 0 && !(r.out.flags & kFlagStuck)) ended = t;
+  }
+  check(raised > 0 && raised < 2.0, "the stall is STUCK first", raised, 1.0);
+  return ended;
+}
+
+void test_model_and_fit_agreeing_on_motion_end_a_camera_stuck() {
+  const OdomConfig c = rover_rules();
+  // Backing off at 0.2 m/s with fits that swing by 0.3 m/s frame to frame (as the new head's did: -0.8 to +0.2) and a residual of 0.6 px.
+  const double back = agree_release_run(c, -1.0, 0.2, 0.3);
+  check(back >= 2.0 && back <= 3.3, "a back-off the model and the median of the fits agree on ends STUCK within about a second", back, 2.6);
+  const double ahead = agree_release_run(c, 1.0, 0.2, 0.3);
+  check(ahead >= 2.0 && ahead <= 3.3, "so does a start ahead", ahead, 2.6);
+  // The rule off: those fits are neither clean nor all forward, nothing else ends it (the latch of the false pin).
+  OdomConfig off = c;
+  off.stuck_agree_frames = 0;
+  const double latched = agree_release_run(off, -1.0, 0.2, 0.3);
+  check(latched < 0 || latched > 5.0, "(without the rule STUCK stays set while the rover truly moves)", latched, -1);
+}
+
 void test_numerics() {
   // A long noisy drive with turns, gaps and outliers: no NaN, the covariance stays a covariance.
   Rig r;
@@ -1918,6 +1967,7 @@ int main() {
   test_imu_rest_ends_and_is_outvoted();
   test_a_fit_near_zero_needs_the_gyro_band_to_agree();
   test_poor_fits_reading_motion_end_a_camera_stuck();
+  test_model_and_fit_agreeing_on_motion_end_a_camera_stuck();
   test_numerics();
   test_no_allocation();
   test_cost();

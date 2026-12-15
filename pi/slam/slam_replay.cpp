@@ -149,6 +149,10 @@ bool set_odom_param(rover::slam::OdomConfig* c, const std::string& kv) {
     (k == "fwd_min_inliers" ? c->fwd_min_inliers : k == "fwd_strong_inliers" ? c->fwd_strong_inliers : c->stuck_min_inliers) = static_cast<int>(d);
     return true;
   }
+  if (k == "stuck_agree_frames") {
+    c->stuck_agree_frames = static_cast<int>(d);
+    return true;
+  }
   if (k == "fwd_after_left_refusal") {
     c->fwd_after_left_refusal = d != 0.0;
     return true;
