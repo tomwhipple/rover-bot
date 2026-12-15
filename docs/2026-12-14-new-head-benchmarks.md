@@ -390,3 +390,35 @@ against 33.0, 45.2, 35.5, 41.3, the runs ending at 49, 128, 139 and 159 s ("open
   by a run in these tables that is not the pose's scale or the front end's, so nothing retuned.
 * The two twin tests (`sim/tests/test_go_home_twin.py`, `test_home_trail_twin.py`) stay on the old mast: batch (d) at the new head parks 0 of 5 within 0.15 m. See the final-leg pull request.
 * "No frontier left" then "already home" (not reproduced, as in the first part).
+
+# 2026-12-14, night: the rehearsal's floor scale at the new head (rover-bot#226, fourth part)
+
+**The cause.** The rehearsal (`explore_run.py`, `lab_norange` and `lab_tof`: the real rover's odometry constants on the twin's sensors) reads the floor with `slam_floor_scale_permille`, the rehearsal's own switch, 1000. At the new
+head that reads the travel at 0.57, 0.67, 0.63 and 0.58 of the truth (`sim/odom_vs_truth.py`, the pose's path over the twin's truth, seeds 1 to 4 of table (a) above; the replays of the same recordings at 2600 read 0.88, 0.97, 1.03 and 0.94).
+The tripod-leg grazes come from that: the leg is a measured foot to 0.34 m from the lens, then on the picture's bottom row at 0.30 m (the blind strip's edge is 0.297 m); the stop is 14 cm from the body's front, so about 0.17 m of
+travel is still to come on the pose, and a pose that counts 0.17 m as 0.10 m lets the body touch the leg (`sim/contact_trace.py`: clearance -1 to +0 mm at 0.06 to 0.13 m/s). The bottom-row rule and the stop's lead are not wrong
+at the new geometry (they are as the blind strip is: 0.297 m); the pose's scale is. The old mast, which reads 1.4 to 1.8 of the truth at any scale from 600 to 1000 in replay (the over-read is not the floor fit's), has no grazes for the opposite reason.
+
+**The change.** `slam_drive.NEW_MOUNT_SLAM` carries `slam_floor_scale_permille = 2600` (the rehearsal's switch; the twin's own profile ignores the key). A setting for the twin only, 0 lines of the rover's code. 2600 from a replay sweep on the four recordings
+(1000, 1500, 2000, 2600: 0.57 to 0.68, 0.66 to 0.76, 0.74 to 0.88, 0.88 to 1.03); 3000 would be at the settings' limit.
+
+(a) camera alone, new head, 300 s, the same four seeds, before (1000, table (a) above) and after (2600):
+
+| | seed | coverage % | true path m | pose path / truth | legs / done | no-floor | bottom row | VL | other | contacts |
+|---|---|---|---|---|---|---|---|---|---|---|
+| before | 1 | 33.0 | 5.8 | 0.57 | 24 / 2 | 8 | 0 | 9 | 4 | 1 |
+| before | 2 | 45.2 | 5.6 | 0.67 | 23 / 5 | 3 | 1 | 11 | 3 | 1 |
+| before | 3 | 35.5 | 5.9 | 0.63 | 25 / 2 | 7 | 0 | 12 | 1 | 3 |
+| before | 4 | 41.3 | 7.5 | 0.58 | 22 / 3 | 6 | 2 | 9 | 0 | 0 |
+| after | 1 | 34.5 | 4.4 | 1.07 | 21 / 6 | 0 | 0 | 4 | 10 | 0 |
+| after | 2 | 28.8 (111 s, "pinned") | 2.8 | 0.79 | 8 / 3 | 3 | 0 | 1 | 1 | 0 |
+| after | 3 | 42.0 | 4.1 | 1.37 | 25 / 8 | 6 | 2 | 3 | 5 | 0 |
+| after | 4 | 37.5 | 5.3 | 0.74 | 24 / 3 | 2 | 1 | 12 | 6 | 0 |
+
+Before: mean coverage 38.8 %, 12 of 94 legs done, 5 contacts, pose path / truth 0.61. After: 35.7 %, 20 of 78 legs done, 0 contacts, pose path / truth 0.99 (0.74 to 1.37; the seed-2 run ended pinned at 111 s, in a corner, on a back-off that did not free it,
+so its coverage is short). Coverage did not improve (the spread between the seeds is larger than the 3 points; seed 2's early end is most of it); the grazes went from 5 to 0, the legs done from 13 % to 26 %, the legs ended by "other" causes (push stops after a breakaway, STUCK, the map refusing a leg) went from 8 to 22 of fewer legs (not examined; the rows above are all there is), and
+the pose reads the travel.
+
+(b) with the sensor, new head, seed 1 only (the other seeds were not run: the hour): coverage 81.8 % (84.3 before), 31 legs of which 7 done (32 / 7), contacts 0 (1), pose path / truth 0.84 (about 0.6 before), "other" 7 (11): the same, in one seed.
+
+Not examined: a floor scale for the old mast (its over-read does not move with the scale: replay at 600, 800 and 1000 gives 1.36 to 1.52, 1.38 to 1.61, 1.40 to 1.85) and the twin profile's 1650 at the new head (Go home and map accuracy), which was measured by the first part.

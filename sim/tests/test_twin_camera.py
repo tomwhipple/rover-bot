@@ -81,6 +81,7 @@ def test_the_roverslam_settings_say_the_same_camera():
     assert new_slam["slam_cam_height_mm"] == "114" and new_slam["slam_cam_tilt_decideg"] == "0"
     assert new_slam["slam_cam_mount"] == "pan" and new_slam["slam_mount_height_mm"] == "114" and new_slam["slam_mount_pitch_decideg"] == "0"   # the real rover's code path, the head's zeros
     assert new_slam["slam_floor_corner_min_eig_milli"] == "5000" and old_slam["slam_floor_corner_min_eig_milli"] == "5000"
+    assert new_slam["slam_floor_scale_permille"] == "2600" and "slam_floor_scale_permille" not in old_slam   # the rehearsal's floor scale at the new head (rover-bot#226)
     assert new_slam["slam_cam_ahead_mm"] == "107"            # the pan axis 80 mm + the lens 27 mm
     assert (new_slam["slam_tof_ahead_mm"], new_slam["slam_tof_left_mm"], new_slam["slam_tof_height_mm"]) == ("23", "21", "114")
     assert new_twin == ("--mount", "new")
