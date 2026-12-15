@@ -195,6 +195,7 @@ struct Run {
   bool glimpses = false;     // single finds are told too (home_fix.hpp's glimpse sink), from 0.62 to 1.8 m
   char goal_text[64] = {0};  // the first "to a spot 0.85 m ... of home" the explorer had for the status
   bool sonar = false;       // a range sensor at the body's front: the final leg's blind metres stop for a reading the map does not explain
+  bool vl_on_final = false;   // the filter says VISION_LOST from the moment the final leg begins (the new head's lens on a plain carpet: rover-bot#226)
   bool tape_nofloor = false;  // within 1.3 m of the marker every frame says "the floor model does not describe the floor" (the tape in the picture)
   // A patch of floor the floor model cannot describe (rover-bot#149, the real corner of 2026-12-11): while the body is inside it every frame says so, and no
   // foot is reported there. x0 > x1: no patch.
@@ -366,7 +367,7 @@ struct Run {
       p.gain_l = plant.gain;
       p.gain_r = plant.gain;
       p.deadband = plant.deadband;
-      p.flags = plant.flags;
+      p.flags = plant.flags | ((vl_on_final && ex->stats().home_final_legs >= 1) ? kFlagVisionLost : 0u);
       p.gyro_valid = true;
       p.sd_m = pose_sd;
       ex->on_pose(now, p);
@@ -495,6 +496,23 @@ void home_found_test() {
   check(r.sink.logged("final leg") && r.sink.logged("staging pose") && r.sink.logged("the marker is seen"), "home: the phases are in the log");
   check(std::strstr(r.ex->reason(), "parked on the marker") != nullptr, "home: the reason says parked", 0, 0);
   check(!r.plant.touched, "home: no contact");
+}
+
+// The camera loses the floor from the moment the final leg begins and does not find it again: the leg is not ended by it (rover-bot#226), it goes on at the
+// creep on the wheels and parks on the marker.
+void home_final_vision_lost_test() {
+  Run r;
+  home_cfg(&r);
+  r.vl_on_final = true;
+  r.start();
+  r.run(600);
+  report("home, VISION_LOST from the final leg on", r);
+  const ExploreStats& st = r.ex->stats();
+  check(r.ex->ended() && r.ex->home_parked(), "final VISION_LOST: parked");
+  check(r.dist_to(2.2, 1.5) <= 0.15, "final VISION_LOST: within 15 cm of the marker", r.dist_to(2.2, 1.5), 0.15);
+  check(st.home_final_legs == 1 && st.lost_stops == 0, "final VISION_LOST: one final leg, no lost stop", static_cast<double>(st.lost_stops), 0);
+  check(r.sink.logged("VISION_LOST on the final leg"), "final VISION_LOST: the log says it went on at the creep");
+  check(!r.plant.touched, "final VISION_LOST: no contact");
 }
 
 void home_off_test() {
@@ -1045,6 +1063,7 @@ int main() {
   goto_test();
   goto_no_way_test();
   home_found_test();
+  home_final_vision_lost_test();
   home_off_test();
   home_glimpse_test();
   home_never_found_test();
