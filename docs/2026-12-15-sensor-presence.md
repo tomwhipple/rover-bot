@@ -186,7 +186,8 @@ s into a recording, so a run with a gyro never enters it). In that state, on a m
    not trusted (the measured rms error of the model is 0.85 of the turn; before, the heading's sd did not grow at all there).
 
 Settings (`OdomConfig`, replay `--odom-param`): `nogyro_far_primary` (default 1; 0 is the filter as it was), `nogyro_after_s`, `nogyro_far_scale`, `nogyro_floor_scale`,
-`nogyro_blind_rel`. `OdomConfig::twin_gyroless()` (the host tests' twin clips recorded without a gyro) sets `nogyro_far_primary = 0`: their bounds are the learner's. Not done:
+`nogyro_blind_rel`. `OdomConfig::twin()` and `twin_gyroless()` (the twin profile: the host tests' twin clips recorded without a gyro, and the scripted tours of `test_stations_bus`, which run `--no-imu`; the pre-push gate
+showed the tours making 3 stations instead of 4 or 5 with the far-field heading) set `nogyro_far_primary = 0`: their bounds are the learner's. The rover profile, and the rehearsal on it (`--rehearse-real-profile`, which is what every twin row in this section ran), have the far-field heading. Not done:
 a rotation-only RANSAC fit over the far corners, a larger search range or fewer pyramid levels at pivot rates, and a slower pivot in no-gyro mode: the numbers do not call for them
 (90 % of pivot frames already have a far turn, and 84 % use it; the pivots that lose it lose it to an empty far field, which neither a fit nor a slower pivot would fill).
 
