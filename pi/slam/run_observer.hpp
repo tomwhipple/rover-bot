@@ -22,6 +22,7 @@ struct RunBegin {
   bool has_box = true;  // false: no box in force (the whole map); box[] is then not meaningful
   double box[4] = {0, 0, 0, 0}, time_limit_s = 0, cruise_mps = 0, creep_mps = 0;  // what is in force
   const char* range_sensor = "sonar";  // what stops the run: "sonar", or "camera" (slam_range_sensor = none)
+  std::string gyro;  // the gyro's state at the start, in words (sensor_presence.hpp gyro_words): "gyro on", "NO GYRO: imu absent: no report in 1.5 s; ..." (rover-bot#240)
 };
 
 struct RunEnd {

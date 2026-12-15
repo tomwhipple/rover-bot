@@ -625,6 +625,7 @@ class RunRecorder : public RunObserver {
     put("cruise_mps", num(b.cruise_mps));
     put("creep_mps", num(b.creep_mps));
     put("range_sensor", b.range_sensor);
+    if (!b.gyro.empty()) put("gyro", b.gyro);
     put("map_id", cfg_.map_id);
     put("map_dir", cfg_.map_dir);
     put("map_dir_name", cfg_.map_dir.empty() ? "" : cfg_.map_id);

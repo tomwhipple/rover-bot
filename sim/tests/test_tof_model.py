@@ -20,6 +20,15 @@ def zone(gid, dist, rho, share=1.0, ok=True):
     return [(gid, dist, rho, ok)] * int(round(share * N))
 
 
+def test_the_twins_frames_are_the_scenes_orientation():
+    """rover-bot#240 gap 3: the twin's frame has column 0 on the LEFT (+y in the head's frame) and row 0 on top (+z), as seen from behind the sensor.
+    That is the orientation the real sensor's frames have once the new head's mount setting (slam_tof_flip_cols = 1) is applied where they enter
+    roverslam, so roverslam applies no flip to the twin's frames (main.cpp)."""
+    d = tof_model.zone_directions(8, sub=1)
+    assert d[3, 0, 0, 1] > 0 > d[3, 7, 0, 1], "column 0 looks to the left (+y), column 7 to the right"
+    assert d[0, 3, 0, 2] > 0 > d[7, 3, 0, 2], "row 0 looks up (+z), row 7 down"
+
+
 def test_max_range_follows_table_19():
     assert tof_model.max_range_m(0.88, 0.0) == pytest.approx(4.0)
     assert tof_model.max_range_m(0.88, 5.0) == pytest.approx(1.32)

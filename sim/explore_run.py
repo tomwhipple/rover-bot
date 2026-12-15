@@ -750,6 +750,10 @@ def named_runs():
     # the VL53L8CX time-of-flight sensor beside the camera (#143, docs/2026-12-09-tof-slam-side.md): the same run, the sonar gone, the sensor's
     # frames from the twin (sim/tof_model.py) and roverslam on --range-sensor tof
     runs["lab_tof"] = dict(runs["lab_norange"], tof=True)
+    # The IMU unplugged (rover-bot#240, docs/2026-12-15-sensor-presence.md): the same two runs with a gyro that never reports (rover_twin.py --gyro-off):
+    # roverslam is in its declared no-gyro mode (no gyro hold, no gyro limit, no tilt stop, the camera's far-field turn for the heading)
+    runs["lab_norange_nogyro"] = dict(runs["lab_norange"], twin_extra=tuple(runs["lab_norange"]["twin_extra"]) + ("--gyro-off",))
+    runs["lab_tof_nogyro"] = dict(runs["lab_tof"], twin_extra=tuple(runs["lab_tof"]["twin_extra"]) + ("--gyro-off",))
     # the modes the shared IMU bus will probably give (the Pi-side report): 8 x 8 at 5 Hz, and 4 x 4 at 10 Hz as the fallback
     runs["lab_tof_8x8_5hz"] = dict(runs["lab_tof"], twin_extra=tuple(runs["lab_tof"]["twin_extra"]) + ("--tof-mode", "8x8@5"))
     runs["lab_tof_4x4_10hz"] = dict(runs["lab_tof"], twin_extra=tuple(runs["lab_tof"]["twin_extra"]) + ("--tof-mode", "4x4@10"))
