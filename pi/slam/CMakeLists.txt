@@ -89,6 +89,21 @@ target_compile_definitions(roverslam PRIVATE ROVERSLAM_VERSION="${PROJECT_VERSIO
 target_compile_options(roverslam PRIVATE ${_warn} ${_fast})
 target_link_options(roverslam PRIVATE ${_fast})
 target_link_libraries(roverslam PRIVATE robo_bus Threads::Threads)
+# The time-of-flight sensor's reader (slam_tof_read; pi/slam/tof_read_loop.hpp, pi/tof/tof_source.hpp; rover-bot#228). ST's driver is
+# compiled as C the way the Makefile and the cross build compile it for tof_dump: -x c with the C++ compiler (the cross image has no C
+# compiler), -fno-strict-aliasing and no warnings from ST's code (the review's conditions, pi/tof/vendor/README.md). The platform layer
+# is ours and gets roverslam's warnings.
+set(_tof_dir "${CMAKE_CURRENT_SOURCE_DIR}/../tof")
+file(GLOB _tof_vendor "${_tof_dir}/vendor/*.c" "${_tof_dir}/vendor/*.h")
+separate_arguments(_uld_flags UNIX_COMMAND "${CMAKE_CXX_FLAGS}")
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/uld.o"
+  COMMAND "${CMAKE_CXX_COMPILER}" -x c -std=gnu11 -O2 -w -fno-strict-aliasing ${_uld_flags} -c -o "${CMAKE_CURRENT_BINARY_DIR}/uld.o" "${_tof_dir}/uld.c"
+  DEPENDS "${_tof_dir}/uld.c" "${_tof_dir}/uld_config.h" ${_tof_vendor}
+  COMMENT "ST's VL53L8CX driver (C)"
+  VERBATIM)
+set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/uld.o" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+target_sources(roverslam PRIVATE "${_tof_dir}/vl53l8cx_port.cpp" "${CMAKE_CURRENT_BINARY_DIR}/uld.o")
+target_include_directories(roverslam SYSTEM PRIVATE "${_tof_dir}/vendor")
 if(_have_cv)
   target_sources(roverslam PRIVATE tracker_factory.cpp orb_describer.cpp)
   target_compile_definitions(roverslam PRIVATE ROVERSLAM_HAVE_OPENCV=1)

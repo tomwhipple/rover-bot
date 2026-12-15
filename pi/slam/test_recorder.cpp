@@ -669,12 +669,155 @@ void failing_disk_test() {
   remove_recording(parent);
 }
 
+// ---------------------------------------------------------------------------------------------
+// The time-of-flight sensor's reader thread (tof_read_loop.hpp, rover-bot#228): a fake source on the real clock
+
+class FakeTofSource final : public TofSource {
+ public:
+  explicit FakeTofSource(bool hang_in_start) : hang_(hang_in_start) {}
+  std::int64_t now_ns() override { return boot_ns(); }
+  void sleep_until(std::int64_t t_ns) override { sleep_until_boot(t_ns); }
+  std::int64_t step(const std::function<void(const TofFrame&)>& on_frame) override {
+    if (hang_) {  // a start that would take seconds (the firmware upload): it ends only when the bus refuses, at the cancel
+      while (cancel_ == nullptr || !cancel_->load()) usleep(1000);
+      ++cancelled_steps_;
+      return boot_ns();
+    }
+    const std::int64_t now = boot_ns();
+    if (next_ == 0) next_ = now;
+    if (now >= next_) {
+      TofFrame f;
+      f.boot_ns = static_cast<std::uint64_t>(now);
+      for (std::size_t i = 0; i < 64; ++i) {
+        f.range_mm[i] = static_cast<std::uint16_t>(1000 + sent_ + i);
+        f.valid[i] = 1;
+        f.status[i] = 5;
+      }
+      sent_times_.push_back(now);
+      ++sent_;
+      on_frame(f);
+      next_ += 20000000;  // 50 Hz
+    }
+    return next_;
+  }
+  TofReaderCounts counts() const override {
+    TofReaderCounts c;
+    c.running = !hang_;
+    c.attempts = 1;
+    c.frames = sent_;
+    return c;
+  }
+  void set_cancel(const std::atomic<bool>* flag) override { cancel_ = flag; }
+  bool shutdown() override {
+    ++shutdowns_;
+    return true;
+  }
+  std::string describe() const override { return "a fake sensor"; }
+
+  const std::vector<std::int64_t>& sent_times() const { return sent_times_; }
+  int shutdowns() const { return shutdowns_; }
+  int cancelled_steps() const { return cancelled_steps_; }
+
+ private:
+  bool hang_;
+  const std::atomic<bool>* cancel_ = nullptr;
+  std::int64_t next_ = 0;
+  std::uint64_t sent_ = 0;
+  std::vector<std::int64_t> sent_times_;
+  int shutdowns_ = 0;
+  int cancelled_steps_ = 0;
+};
+
+// The reader's frames reach the recorder (and so the record on the bus, which the console reads) with no time-of-flight map: push_tof
+// records first, whatever the map does with the frame. Each frame read back is the one sent, at its time; the map took none.
+void tof_reader_test() {
+  std::printf("time-of-flight reader, no time-of-flight map\n");
+  FakeCamera camera(20000);
+  FakeDecoder decoder;
+  const std::string parent = make_temp_dir();
+  const std::string dir = parent + "/rec";
+  rover::RecordingWriter writer;
+  std::string err;
+  check(writer.open(dir, err), "the recording opens");
+  Parts parts;
+  check(parse_stream_url(camera.url(), &parts.url, &err), "URL");
+  parts.decoder = &decoder;
+  FakeTofSource src(false);
+  std::vector<std::string> log;
+  TofLoopConfig lc;
+  lc.start_delay_ns = 100000000;
+  TofReadLoop loop(&src, lc, [&log](const std::string& l) { log.push_back(l); });
+  Slam<rover::RecordingWriter, FakeImuBus> slam(parts, &writer, nullptr);
+  slam.set_tof_reader(&loop);
+  const std::int64_t t0 = boot_ns();
+  slam.start();
+  while (boot_ns() - t0 < 1000000000) usleep(5000);
+  slam.stop();
+  writer.close();
+  const std::vector<std::int64_t>& sent = src.sent_times();
+  check(sent.size() >= 30, "the reader ran on its thread at the source's rate", static_cast<long long>(sent.size()), 45);
+  check(sent.empty() || sent[0] >= t0 + 100000000, "the first start waited the start delay");
+  check_eq(static_cast<long long>(loop.delivered()), static_cast<long long>(sent.size()), "every frame went to push_tof");
+  check_eq(static_cast<long long>(slam.tof_frames()), static_cast<long long>(sent.size()), "push_tof counted every frame");
+  check_eq(static_cast<long long>(slam.tof_frames_dropped()), 0, "no map queue, nothing dropped there");
+  check_eq(static_cast<long long>(slam.tof_frames_dropped_recorder()), 0, "none dropped on the way to the recorder");
+  check(slam.map_worker() == nullptr, "no map");
+  check_eq(src.shutdowns(), 1, "at the stop the reader stopped the sensor's ranging");
+  check(!log.empty() && log.front().find("reading a fake sensor") != std::string::npos, "the log names the sensor");
+  check(!log.empty() && log.back().find("frames ") != std::string::npos, "the log ends with the counts");
+
+  rover::RecordingReader rd;
+  check(rd.open(dir, err), "the recording reads back");
+  rover::Item it;
+  std::size_t n = 0;
+  bool exact = true;
+  while (rd.next(it)) {
+    if (it.is_frame || it.kind != kEvTof) continue;
+    TofFrame f;
+    const bool ok = decode_tof(it.boot_ns, it.data, it.size, &f);
+    exact = exact && ok && n < sent.size() && it.boot_ns == sent[n] && f.side == 8 && f.range_mm[0] == 1000 + n && f.range_mm[63] == 1063 + n && f.valid[5] == 1;
+    ++n;
+  }
+  check_eq(static_cast<long long>(n), static_cast<long long>(sent.size()), "a kEvTof event per frame read back");
+  check(exact, "each event is the frame sent, at its time");
+  remove_recording(parent);
+}
+
+// A reader inside a start that would take seconds (the sensor's firmware upload) does not hold roverslam's stop: the bus refuses at the
+// stop flag, the step returns, and the stop ends in well under a second. The sensor never ranged, so no stop command is sent.
+void tof_reader_stop_test() {
+  std::printf("time-of-flight reader, stopped inside a start\n");
+  FakeCamera camera(20000);
+  FakeDecoder decoder;
+  Parts parts;
+  std::string err;
+  check(parse_stream_url(camera.url(), &parts.url, &err), "URL");
+  parts.decoder = &decoder;
+  FakeTofSource src(true);
+  TofLoopConfig lc;
+  lc.start_delay_ns = 0;
+  TofReadLoop loop(&src, lc, nullptr);
+  Slam<rover::RecordingWriter, FakeImuBus> slam(parts, nullptr, nullptr);
+  slam.set_tof_reader(&loop);
+  slam.start();
+  usleep(300000);
+  const std::int64_t t_stop = boot_ns();
+  slam.stop();
+  const std::int64_t took = boot_ns() - t_stop;
+  check(took < 500000000, "the stop does not wait for the start", took / 1000000, 500);
+  check_eq(src.cancelled_steps(), 1, "the start ended at the cancel");
+  check_eq(src.shutdowns(), 0, "a sensor that never ranged is sent no stop");
+  check_eq(static_cast<long long>(slam.tof_frames()), 0, "no frame");
+}
+
 }  // namespace
 
 int main() {
   end_to_end_test();
   slow_disk_test();
   failing_disk_test();
+  tof_reader_test();
+  tof_reader_stop_test();
   if (failures != 0) {
     std::fprintf(stderr, "pi/slam/recorder: %d failed\n", failures);
     return 1;

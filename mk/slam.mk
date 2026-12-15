@@ -14,7 +14,7 @@ _slam_cv        = $(wildcard $(OPENCV_PREFIX)/lib/cmake/opencv5/OpenCVConfig.cma
 _slam_flags     = -DROBO_CONTROL_DIR=$(_roverd_rc) -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
                    $(if $(_slam_cv),-DOPENCV_PREFIX=$(OPENCV_PREFIX))
 SLAM_HEADERS    := $(wildcard pi/slam/*.hpp) pi/vision/mjpeg_reader.hpp pi/vision/recording.hpp pi/imu/bno08x.hpp pi/rover_conf.hpp
-_slam_deps      := $(SLAM_HEADERS) $(wildcard pi/slam/*.cpp) pi/slam/CMakeLists.txt \
+_slam_deps      := $(SLAM_HEADERS) $(wildcard pi/slam/*.cpp) pi/slam/CMakeLists.txt $(wildcard pi/tof/*.hpp pi/tof/*.h pi/tof/*.c pi/tof/*.cpp pi/tof/vendor/*) \
                    $(_roverd_rc)/core/CMakeLists.txt $(wildcard $(_roverd_rc)/core/src/*.cpp $(_roverd_rc)/core/include/robo/*.hpp)
 
 $(ROVERSLAM_BUILD)/.vars: _roverslam_force

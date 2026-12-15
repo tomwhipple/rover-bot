@@ -78,6 +78,11 @@ inline Conf defaults() {
           {"slam_tof_ahead_mm", "23"},                // the sensor's face ahead of the pan axis (design 23.2)
           {"slam_tof_left_mm", "21"},                 // to the left of the pan axis (design 20.8)
           {"slam_tof_height_mm", "0"},                // 0: the lens's height
+          // roverslam reading the VL53L8CX itself (pi/slam/tof_read_loop.hpp, rover-bot#228, docs/2026-12-15-tof-in-roverslam.md): its frames go to
+          // the record (the console shows them) and, with slam_range_sensor = tof, to the map. off until the owner turns it on at the bench.
+          {"slam_tof_read", "off"},                   // off | on
+          {"slam_tof_dev", "/dev/i2c-3"},             // the sensor's I2C device: the IMU's software bus (docs/2026-12-09-tof-pi-side.md), at 0x29
+          {"slam_tof_hz", "5"},                       // the ranging frequency at 8x8, 1 to 15: 5 is the rate the bench proved beside the IMU (#143)
           {"slam_gyro_sign", "1"},           // 1 or -1: the gyro's z rate times this is a turn to the left
           {"slam_pan_sign", "1"},            // 1 or -1: a rising pan angle times this is a turn of the head to the left
           {"slam_gyro_gap_ms", "50"},        // no gyro integration across a gap between samples longer than this
@@ -293,8 +298,9 @@ inline int explore_box_setting(const std::string& s, double b[4]) {
 }
 
 // Whether roverslam runs with the time-of-flight sensor (rover-bot#143, docs/2026-12-09-tof-slam-side.md) beside the camera: an explicit flag or
-// setting "tof" says so; "auto" says so when the sensor's reader reports a source (`source_present`: the twin's --sim-tof file, or on the rover
-// the driver's); "none" and "sonar" say no. The real rover's default stays the camera alone until the part is fitted and proven: no reader, no tof.
+// setting "tof" says so; "auto" says so when the sensor's reader reports a source (`source_present`: the twin's --sim-tof file); "none" and
+// "sonar" say no. The real rover's default stays the camera alone until the part is fitted and proven. Its own reader (slam_tof_read = on) is
+// not a source here: reading the sensor is for seeing it in the console, using it for the map and the stop is this setting (rover-bot#228).
 inline bool range_sensor_is_tof(const std::string& setting, const std::string& flag, bool source_present) {
   if (!flag.empty()) return flag == "tof";
   if (setting == "tof") return true;
@@ -333,7 +339,7 @@ inline bool is_text_key(const std::string& key) {
          key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount" || key == "slam_off_limits" ||
          key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_floor_model" || key == "slam_camera_view" || key == "slam_floor_seam" || key == "slam_tilt_stop" ||
          key == "slam_home_marker" || key == "slam_corrections" || key == "slam_explore_director" ||
-         key == "slam_explore_rank" || key == "slam_explore_box";
+         key == "slam_explore_rank" || key == "slam_explore_box" || key == "slam_tof_read" || key == "slam_tof_dev";
 }
 
 inline std::string trim(const std::string& s) {
@@ -401,6 +407,9 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_body_margin_mm") ok = std::stoi(val) <= 150;
     if (ok && key == "slam_body_front_mm") ok = std::stoi(val) >= 30 && std::stoi(val) <= 300;
     if (ok && key == "slam_camera_view") ok = val == "on" || val == "off";
+    if (ok && key == "slam_tof_read") ok = val == "on" || val == "off";
+    if (ok && key == "slam_tof_dev") ok = val.compare(0, 5, "/dev/") == 0;
+    if (ok && key == "slam_tof_hz") ok = std::stoi(val) >= 1 && std::stoi(val) <= 15;
     if (ok && key == "slam_camera_view_hz") ok = std::stoi(val) >= 1 && std::stoi(val) <= 10;
     if (ok && key == "slam_home_marker") ok = val == "off" || val == "watch" || val == "fix" || val == "auto";
     if (ok && key == "slam_corrections") ok = val == "off" || val == "shadow" || val == "on" || val == "auto";
