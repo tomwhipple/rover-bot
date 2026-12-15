@@ -117,21 +117,36 @@ with. The corrector's existing check (matches to the same new station that disag
 
 ## 6. What is left
 
-* **Confirm on the plain-carpet worlds**, where PR #224 found its 6 of 60, by a daytime twin batch from a fresh worktree on main. These are the same
-  worlds and seeds as #224, one twin at a time:
-  ```
-  for w in lab_home doorway_home; do
-    ~/code/claude-runs/bin/sim-slot make map-accuracy MA_WORLD=$w MA_SEEDS="1 2 3 4 5" MA_OUT=build/map-accuracy/45-accepts/$w
-  done
-  for w in lab_home doorway_home; do for s in 1 2 3 4 5; do d=build/map-accuracy/45-accepts/$w/seed$s/run
-    make slam-match ARGS="--conf $d/slam.conf --all --truth $d/truth.csv --tsv build/map-accuracy/45-accepts/new-$w-$s.tsv --label $w-$s $d/rec" >/dev/null
-    make slam-match ARGS="--conf $d/slam.conf --all --truth $d/truth.csv --tsv build/map-accuracy/45-accepts/first-$w-$s.tsv --label $w-$s \
-      --knob odo_head_floor_deg=8 --knob odo_head_k=3 --knob odo_head_leg_gain=1 $d/rec" >/dev/null
-  done; done
-  python3 sim/match_truth_summary.py build/map-accuracy/45-accepts/first-*.tsv
-  python3 sim/match_truth_summary.py build/map-accuracy/45-accepts/new-*.tsv
-  ```
-  The 10 runs take 7 to 12 minutes each. Keep the recordings this time; the earlier ones are gone.
+* **Confirm on the plain-carpet worlds:** done, section 7.
 * **Heading errors on uncertain legs** (one of the four left, 9.3 degrees on a 2.3 degree leg). The estimate cannot judge these, and a second
   opinion, a match to a third station, is rarely there (section 5). More overlap between station views (#45 Next 2) is what would give one.
 * **The bar** (#45 Next 3) is still not met on the real runs: at 0.3 to 1.5 m 20 accepted, 2 wrong.
+
+## 7. Confirmed on the plain-carpet twin runs (2026-12-15, main `cddf2f0`, rover-bot#45 Next 0)
+
+Fresh runs of PR #224's worlds and seeds (`lab_home` and `doorway_home`, seeds 1 to 5, exploring, no corrections), recordings kept. Each was
+matched twice with `slam-match --all --truth`: with the first form of the heading test (`odo_head_floor_deg=8 odo_head_k=3 odo_head_leg_gain=1`,
+the leg's sd not counted) and with the new one (the defaults: 4.5, 2, 2.5). The commands are the ones of section 6 above. Wrong = heading over 5 degrees
+or direction over 20 degrees off the twin's truth. The 10 runs are new, so they are not the 60 pairs of #224; the same worlds and seeds do not give the
+same drives.
+
+| world | accepted, first form | wrong, first form | accepted, new | wrong, new | right, first -> new |
+|---|---|---|---|---|---|
+| doorway_home | 62 | 14 | 56 | 8 | 48 -> 48 |
+| lab_home | 41 | 5 | 40 | 5 | 36 -> 35 |
+| both | 103 | 19 | 96 | 13 | 84 -> 83 |
+
+* **Wrong accepts 19 of 103 -> 13 of 96**, and all of the gain is in doorway_home (14 -> 8). Of the 7 pairs the new test refused, 6 were wrong
+  and 1 was right (a lab_home pair; lab_home's wrong accepts did not change).
+* **Refusal reasons:** "heading disagrees with the estimate's" 8 -> 19 pairs, "direction misses the estimate's place" 21 -> 17. Some pairs now stop at the
+  heading test before the place test sees them.
+* **Heading accepts alone:** within 2 claimed sd 87 % -> 93 % (90 of 103 -> 89 of 96 pairs), worst error 8.9 -> 8.7 degrees, rms 2.65 -> 2.04 degrees.
+  doorway_home's worst heading error fell from 8.9 to 6.8 degrees; lab_home's worst, 8.7 degrees on `lab_home-4` 19-24, was accepted by both.
+* **What is left**, 13 wrong accepts: of the 6 the summary lists, 3 are heading errors over 5 degrees (5.4 to 8.7), and the other 3 are directions 25 to 99 degrees
+  off on pairs whose heading is within 5 degrees. Full pairs' direction: 47 of 60 within 2 claimed sd, worst 124 degrees. The other 7 were not looked at one by one (they are in the tsv files).
+* **Against #224's 6 of 60** (doorway_home 4 of 25, lab_home 2 of 35 with the gate on): these 10 runs give more wrong accepts with the gate on,
+  8 of 56 and 5 of 40, so the plain carpet twin has more wrong pairs than #224's 5-seed count showed. The count is small and the drives differ; read it as
+  "the new test is not worse and removes some", not as a rate.
+
+Tables (the tsv of every run, the keyframes' pan check, the two summaries) and the commands: `~/rover-data/analysis/2026-12-15-remaining-accepts/twin-confirm/`.
+The recordings stay in `~/rover-data/analysis/2026-12-15-remaining-accepts/runs/45-accepts/` (`<world>/seed<n>/run/rec`, with `truth.csv` and `slam.conf`).

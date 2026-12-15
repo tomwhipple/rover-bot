@@ -109,11 +109,68 @@ runs come together, not that they come to the right place; that is bounded by th
 **slam-replay** on the twin's recordings `map_a` and `map_b` (`pi/slam/testdata/twin`, with `--map` and `--truth`): the CSV, the summary and the saved
 map are byte for byte main's (the replay keeps no ledger). The matcher is unchanged, so `slam-match --truth` was not re-run.
 
-No twin was run for this record.
+No twin was run for this record; section 4 has the twin's score, run afterwards.
 
-## 4. What is left
+## 4. Scored on the twin (2026-12-15, rover-bot#45 Next 4)
 
-* **The twin's measure with truth**: the map scored against the twin's world with the re-anchor and without, corrections on (daytime, commands in #45).
+The benchmark's runs (`make map-accuracy`, [2026-12-12-map-accuracy.md](2026-12-12-map-accuracy.md)): the real roverslam explores the twin's room, and the
+map and the stations are scored against the twin's truth. Worlds `doorway_home` and `lab_home`, seeds 1 to 3, main `cddf2f0`, `slam_corrections = on`, with
+`slam_corrections_redraw = none` against `reanchor`: 12 runs of 5 to 7 minutes. The map columns are the saved map's occupied cells against the world's
+surfaces (raw: as it stands; aligned: after the best rigid fit); the station column is the stations' poses against truth.
+
+| mean of 6 runs | none | reanchor |
+|---|---|---|
+| station pose error, mean mm | 255 | 247 |
+| map raw median mm | 105 | 83 |
+| map raw p95 mm | 355 | 294 |
+| map aligned median mm | 58 | 54 |
+| map aligned p95 mm | 220 | 207 |
+| true surface in reach mapped % | 30 | 33 |
+| free cells in solids % | 4.3 | 4.0 |
+| end position error, mm | 382 | 420 |
+
+| by world (3 runs each) | none | reanchor |
+|---|---|---|
+| doorway_home: station error mm / map raw p95 mm / aligned p95 mm | 281 / 308 / 240 | 161 / 224 / 174 |
+| lab_home: station error mm / map raw p95 mm / aligned p95 mm | 228 / 403 / 200 | 332 / 363 / 239 |
+
+Every run, with how many times the map was re-anchored (a `the map re-anchored` line in `roverslam.log`):
+
+| world | seed | mode | re-anchors | stations | station err mm | raw median | raw p95 | aligned median | aligned p95 | mapped % |
+|---|---|---|---|---|---|---|---|---|---|---|
+| doorway_home | 1 | none | - | 30 | 186 | 75 | 225 | 42 | 195 | 40 |
+| doorway_home | 1 | reanchor | 0 | 24 | 187 | 75 | 225 | 74 | 219 | 33 |
+| doorway_home | 2 | none | - | 21 | 478 | 135 | 475 | 114 | 335 | 21 |
+| doorway_home | 2 | reanchor | 3 | 23 | 127 | 75 | 223 | 48 | 147 | 42 |
+| doorway_home | 3 | none | - | 19 | 179 | 75 | 225 | 45 | 190 | 37 |
+| doorway_home | 3 | reanchor | 0 | 21 | 170 | 125 | 225 | 48 | 157 | 31 |
+| lab_home | 1 | none | - | 21 | 283 | 225 | 496 | 76 | 231 | 17 |
+| lab_home | 1 | reanchor | 2 | 26 | 269 | 75 | 317 | 82 | 222 | 23 |
+| lab_home | 2 | none | - | 28 | 218 | 53 | 386 | 36 | 206 | 30 |
+| lab_home | 2 | reanchor | 2 | 22 | 358 | 125 | 419 | 37 | 301 | 25 |
+| lab_home | 3 | none | - | 25 | 182 | 70 | 325 | 36 | 162 | 32 |
+| lab_home | 3 | reanchor | 0 | 29 | 370 | 25 | 352 | 37 | 194 | 46 |
+
+**Plain reading.** The re-anchor did not make the map clearly nearer the world on this twin. The means lean its way (raw p95 355 -> 294 mm, aligned
+p95 220 -> 207 mm, mapped share 30 -> 33 %) but they rest on two runs: doorway_home seed 2, whose `none` run was the worst of the twelve (station error
+478 mm, aligned p95 335 mm) and whose re-anchored run was good (127 mm, 147 mm). Take that pair out and the two modes are the same within the spread
+(lab_home went the other way: station error 228 -> 332 mm, aligned p95 200 -> 239 mm). Only 3 of the 6 `reanchor` runs re-anchored at all (2, 2 and 3
+times, a station moved by up to 0.15 m); the other 3 ran as `none` does, so they differ from the `none` runs only because the explorer drove a different
+path (the runs are not repeatable seed for seed: it decides from the map as drawn). The station column is not the re-anchor's to move (it moves the
+drawing, not the stations), and it differs between the modes by that same path difference. Three seeds a world is too few to tell a difference of this size
+from the spread between seeds; the twin gives few accepted corrections (1 to 10 per run, 0 to 3 re-anchors), so there is little for the re-anchor to move.
+
+Not an effect the data can show: the earlier replay (section 3) says the five real runs agree better once re-anchored. The twin's score says only that
+re-anchoring did no visible harm and, in the one run with a clear drift to undo, helped.
+
+How it was run: both worlds' `none` and `reanchor` ran two at a time. The first doorway_home pair ran with no corrections at all, because both
+roverslams wanted the keyframe HTTP port 8081 and one of them failed to get it (`no keyframes: ... Address already in use`, then `--corrections needs the
+keyframes`). Those 6 runs were thrown out and run again with `--set slam_http_port=8091` (none) and `8092` (reanchor). Anyone running two twins at once with
+corrections on must give each its own `slam_http_port`.
+
+## 5. What is left
+
+* **The twin's measure with truth** (section 4) shows no clear gain on 3 seeds a world; more seeds, or a longer run with more accepted corrections, would settle it.
 * **Objects**: the labeller (robo-control) places objects in the map frame of their time; to follow a correction it needs the station each was seen
   from (a keyframe carries its station and pan) and the `map/stations` corrections, which roverslam already publishes.
 * **The epoch's cut at a frame shift**: a person's word (`declare_pose`) or a home fix that shifts the map frame in the middle of an epoch is recorded with
