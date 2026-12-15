@@ -325,6 +325,11 @@ alone told them from right ones; their placement against the estimate's did. Wit
 are heading errors of 5 to 8 degrees and directions under 0.2 m. Not at the bar; corrections stay off:
 [2026-12-14-wrong-accepts.md](2026-12-14-wrong-accepts.md).*
 
+*Status 2026-12-15 (#45 Next 0): the heading errors of 5 to 8 degrees sat on legs the estimate knew well; the gate's heading test now scales the filter's
+leg sd by 2.5 (it is that much too small) and drops its floor to 4.5 degrees and its k to 2 (`odo_head_floor_deg`, `odo_head_k`, `odo_head_leg_gain`).
+Over the 16 twin recordings with truth that are left, wrong accepts 9 of 54 to 4 of 49, all 45 right ones kept. Directions under 0.1 m are already
+ignored by the corrector; none changed: [2026-12-15-remaining-accepts.md](2026-12-15-remaining-accepts.md).*
+
 *Status 2026-12-10 (#45, real baselines and real drift): the five home-map runs (75 m, the pose 0.13 to 1.76 m off the triangle) are the first real
 truth at real baselines. Of 780 station pairs the matcher accepted 50, all with views under 15 degrees apart; at 0.3 to 1.5 m 21 of 473 (none at
 0.7 to 1.5 m), 2 of them wrong, 76 % within 2 claimed sd: the issue's bar (30 accepted, none wrong, 90 %) is NOT met, and corrections are not applied.
