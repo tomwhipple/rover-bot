@@ -332,6 +332,14 @@ struct OdomConfig {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // 34 mm while the rover accelerated to 0.2 m/s, none of them good enough for the flag's "moving" count, which wants a clean residual). A stall's
   // noise (floor-03: bursts of 10 to 20 mm among fits of 0 to 3 mm) fails the minimum, and a wild fit moves a mean but not a median.
   double stuck_loose_speed = 0.08;
+  // A STUCK that the camera raised also ends when the wheel model and the floor fit AGREE on sustained motion, in either direction (rover-bot#226,
+  // docs/2026-12-14-new-head-benchmarks.md, the false pin of 2026-12-15): the last stuck_agree_frames frames each driven, each with a fit of
+  // stuck_loose_inliers or more, each with the model's speed over stuck_min_speed the same way, and the MEDIAN of the fits' speeds the same way and
+  // over stuck_agree_speed. The two rules above need a clean residual (over stuck_rms_unsure_px the head "moves": at the new head's lens every fit
+  // of an acceleration or a back-off read 0.41 to 0.73 px, 66 frames of 66, while the rover truly moved 1.15 m) or six fits all forward (a back-off
+  // reads backward, and its fits swing from -0.8 to +0.2 m/s). A stall's fits (floor-03: bursts of 10 to 20 mm among 0 to 3 mm) have a median
+  // near zero. 0 stuck_agree_frames = off (at most kAgree = 8).
+  double stuck_agree_speed = 0.08;
   // THE IMU'S REST WITNESS (docs/2026-12-07-imu-motion-witness.md, pi/slam/imu_witness.hpp): one more piece of positive evidence for STUCK, one that
   // does not depend on what the camera sees. The input is the gyro's 1.5 to 6 Hz band rms over the last 0.5 s (OdomIn::imu_rms). On the carpet a
   // rover that rolls rocks in that band: creep at 3 to 5 cm/s 0.014 to 0.12 rad/s (floor-02/03/05, x-a), cruise 0.06 to 0.25, pivots 0.015 to 0.25, and
@@ -360,6 +368,7 @@ struct OdomConfig {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int stuck_min_inliers = 25;        // STUCK's good still fit (0 = the old single-frame test)
   int stuck_mean_frames = 3;         // good frames in the mean, at least; they must be less than stuck_mean_gap_s apart
   int stuck_loose_inliers = 8;       // the loosest fit that may end a camera-raised STUCK (see stuck_loose_speed; 0 = that rule is off)
+  int stuck_agree_frames = 8;      // the frames whose fits and model must agree on motion to end a camera-raised STUCK (see stuck_agree_speed; 0 = off)
   int slip_min_inliers = 20;         // and the fit good by its own numbers (0 = any fit that passed the filter's own gate)
   bool gyro_first = true;            // the gyro carries the heading (see "THE GYRO FIRST" above)
   bool gyro_first_fuse = true;       // and the camera's turns still go into w (above)
@@ -551,6 +560,9 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     good_age_s_ = 0;
     for (int i = 0; i < kLoose; ++i) loose_fwd_[i] = loose_dt_[i] = 0, loose_ok_[i] = false;
     loose_head_ = n_loose_ = 0;
+    for (int i = 0; i < kAgree; ++i) agree_fit_[i] = agree_model_[i] = 0, agree_ok_[i] = false;
+    agree_head_ = n_agree_ = 0;
+    agree_motion_ = false;
     pan_quiet_s_ = 0;
     imu_moving_ = loose_motion_ = false;
     dt_ = 0;
@@ -657,6 +669,36 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
           sp[b] = s;
         }
         loose_motion_ = sp[ok / 2] > cfg_.stuck_loose_speed;
+      }
+    }
+    // The model and the fit agree on sustained motion (OdomConfig::stuck_agree_frames): a ring of the last frames' fit speed and model speed.
+    agree_motion_ = false;
+    if (cfg_.stuck_agree_frames > 0) {
+      agree_ok_[agree_head_] = driven_ && in.have_prev && in.floor_valid && cfg_.stuck_loose_inliers > 0 && in.floor_inliers >= cfg_.stuck_loose_inliers &&
+                               !turning_gyro && std::fabs(model_v_) > cfg_.stuck_min_speed;
+      agree_fit_[agree_head_] = in.floor_fwd_m / dt;
+      agree_model_[agree_head_] = model_v_;
+      agree_head_ = (agree_head_ + 1) % kAgree;
+      if (n_agree_ < kAgree) ++n_agree_;
+      const int n = cfg_.stuck_agree_frames < kAgree ? cfg_.stuck_agree_frames : kAgree;
+      if (n_agree_ >= n) {
+        double sp[kAgree];
+        bool all = true;
+        const double sign = model_v_ > 0 ? 1.0 : -1.0;
+        for (int i = 0; i < n; ++i) {
+          const int k = (agree_head_ - 1 - i + kAgree) % kAgree;  // the newest n frames
+          if (!agree_ok_[k] || agree_model_[k] * sign <= 0) all = false;
+          sp[i] = agree_fit_[k] * sign;
+        }
+        if (all) {
+          for (int a = 1; a < n; ++a) {  // insertion sort of at most kAgree
+            const double s = sp[a];
+            int b = a;
+            for (; b > 0 && sp[b - 1] > s; --b) sp[b] = sp[b - 1];
+            sp[b] = s;
+          }
+          agree_motion_ = sp[n / 2] > cfg_.stuck_agree_speed;
+        }
       }
     }
     if (cfg_.stuck_min_inliers > 0) {
@@ -1496,7 +1538,7 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
       loud_frames_ = (imu_on && in.imu_valid && in.imu_rms >= cfg_.imu_rest_release_rms) ? loud_frames_ + 1 : 0;
       off_s_ = driven_ ? 0.0 : off_s_ + dt;
       // What the IMU raised only the IMU or a good fit can end: the camera's scattered frames (the noise that this witness is for) cannot.
-      const bool camera_ends = imu_stuck_ ? strong_frames_ >= 2 : (moving_frames_ >= 2 || loose_motion_);
+      const bool camera_ends = imu_stuck_ ? strong_frames_ >= 2 : (moving_frames_ >= 2 || loose_motion_ || agree_motion_);
       if (camera_ends || (imu_stuck_ && loud_frames_ >= 2) || off_s_ >= cfg_.stuck_release_off_s) {
         flags_ &= ~kFlagStuck;
         stuck_s_ = 0;
@@ -1616,6 +1658,12 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double pan_quiet_s_ = 0;             // how long the head has been still
   bool imu_moving_ = false;            // the gyro band says the body is rolling (this frame)
   bool loose_motion_ = false;          // the last kLoose fits, poor as some are, read the body moving
+  // The wheel model and the floor fit agree on motion (OdomConfig::stuck_agree_frames): the last kAgree frames' fit speed and model speed (ring).
+  static constexpr int kAgree = 8;
+  double agree_fit_[kAgree] = {0, 0, 0, 0, 0, 0, 0, 0}, agree_model_[kAgree] = {0, 0, 0, 0, 0, 0, 0, 0};
+  bool agree_ok_[kAgree] = {false, false, false, false, false, false, false, false};
+  int agree_head_ = 0, n_agree_ = 0;
+  bool agree_motion_ = false;
 };
 
 }  // namespace slam
