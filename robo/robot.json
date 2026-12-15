@@ -31,7 +31,13 @@
     "range_sensor_x_m": 0.02,
     "range_max_cm": 400,
     "standoff_cm": 0,
-    "pan_zero_deg": 0
+    "pan_zero_deg": 0,
+    "mast_lens_x_m": 0.027,
+    "tof_camera": "mast",
+    "tof_fov_deg": 45,
+    "tof_x_m": 0.023,
+    "tof_y_m": 0.021,
+    "tof_height_m": 0.114
   },
   "model": "sim/rover.xml",
   "mapper": true,
