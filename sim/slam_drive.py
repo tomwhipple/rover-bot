@@ -170,7 +170,10 @@ NEW_FLOOR_SCALE_PERMILLE = "1650"  # measured 2026-12-14 (rover-bot#226): truth 
 OLD_FLOOR_PRESET = "plain-carpet-2026-12-07"      # with the fixed pattern: what the old mast's constants (1650) were measured on
 NEW_HEAD_FLOOR_PRESET = "plain-carpet-2026-12-14"  # without it: the new head's
 NEW_REHEARSAL_FLOOR_SCALE_PERMILLE = "1000"
-NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE = "870"       # the scale on the pattern-free preset, twin profile's and rehearsal's (go-home, map accuracy, explore): settled by three legs, as above
+NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE = "870"       # the rehearsal's (explore-run) scale on the pattern-free preset: settled by three legs, as above; the pose reads 1.01 to 1.08 of the truth in 4 runs
+# The twin PROFILE (slam_odom_profile = twin: go-home runs and map accuracy) reads slam_twin_floor_scale_permille and its pose read 0.89 to 0.94 (new head, 5 seeds) and 0.75 to 0.89
+# (old mast, 5 seeds) of the truth at the rehearsal's scales 870 and 760 (2026-12-15, section 4 of the record): both want about 950.
+TWIN_PROFILE_PLAIN_FLOOR_SCALE_PERMILLE = "950"
 
 
 def mount_floor(mount, twin_extra, slam):
@@ -182,10 +185,10 @@ def mount_floor(mount, twin_extra, slam):
     if mount not in ("new", "old-plain") or OLD_FLOOR_PRESET not in twin_extra:
         return twin_extra, slam
     if mount == "old-plain":  # the old mast on the pattern-free floor (2026-12-15): the corner threshold 0.3 too (at 5.0 this floor leaves no floor fit), its scale settled by its own legs
-        slam.update(slam_floor_corner_min_eig_milli="0", slam_twin_floor_scale_permille=OLD_MAST_PLAIN_FLOOR_SCALE_PERMILLE,
-                    slam_floor_scale_permille=OLD_MAST_PLAIN_FLOOR_SCALE_PERMILLE)  # the rehearsal reads the second (as the new head's); the first is the twin profile's
+        slam.update(slam_floor_corner_min_eig_milli="0", slam_twin_floor_scale_permille=TWIN_PROFILE_PLAIN_FLOOR_SCALE_PERMILLE,
+                    slam_floor_scale_permille=OLD_MAST_PLAIN_FLOOR_SCALE_PERMILLE)  # the rehearsal (explore-run) reads the second (as the new head's); the first is the twin profile's (go-home, map accuracy)
     else:
-        slam.update(slam_floor_corner_min_eig_milli="0", slam_twin_floor_scale_permille=NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE,
+        slam.update(slam_floor_corner_min_eig_milli="0", slam_twin_floor_scale_permille=TWIN_PROFILE_PLAIN_FLOOR_SCALE_PERMILLE,
                     slam_floor_scale_permille=NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE)
     return tuple(NEW_HEAD_FLOOR_PRESET if a == OLD_FLOOR_PRESET else a for a in twin_extra), slam
 NEW_MOUNT_SLAM = {"slam_cam_ahead_mm": "107", "slam_floor_scale_permille": NEW_REHEARSAL_FLOOR_SCALE_PERMILLE, "slam_tof_ahead_mm": "23", "slam_tof_left_mm": "21", "slam_tof_height_mm": "114", "slam_cam_height_mm": "114",
