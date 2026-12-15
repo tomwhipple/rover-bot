@@ -116,12 +116,12 @@ def main():
             if i - cur > best[1] - best[0]:
                 best = (cur, i)
             cur = None
-    a, b = best
-    if b <= a:
+    first, last = best
+    if last <= first:
         print("no latch with motion")
         return 0
-    seg = rows[a:b]
-    print("latch frames %d..%d (%.2f..%.2f s): %d frames" % (a, b, rows[a]["t"], rows[b - 1]["t"], len(seg)))
+    seg = rows[first:last]
+    print("latch frames %d..%d (%.2f..%.2f s): %d frames" % (first, last, rows[first]["t"], rows[last - 1]["t"], len(seg)))
     print("  of them: fit valid %d, residual over %.2f px %d, head judged moving %d, inliers>=25 %d, quality>=0.7 %d" % (
         sum(r["valid"] for r in seg), RMS_UNSURE, sum(1 for r in seg if r["valid"] and r["rms"] > RMS_UNSURE), sum(r["head"] for r in seg),
         sum(1 for r in seg if r["inl"] >= 25), sum(1 for r in seg if r["q"] >= 0.7)))
