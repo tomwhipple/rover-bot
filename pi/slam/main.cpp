@@ -78,6 +78,10 @@ namespace {
 
 using namespace rover::slam;
 
+// The re-anchor's ledger (map_ledger.hpp): the cells it may keep, 4 bytes each (32 MB). A run that draws more stops keeping it, and its later corrections
+// move the frame only (corr_reanchor_failures).
+constexpr std::size_t kLedgerMaxEntries = std::size_t{8} * 1024 * 1024;
+
 volatile std::sig_atomic_t g_signal = 0;
 void on_signal(int) { g_signal = 1; }
 
@@ -146,6 +150,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   bool corrections = false; // match each new station against the old ones and correct the map (live_correction.hpp; needs keyframes)
   bool corrections_shadow = false;  // the same, applying nothing: corrections.csv says what it WOULD do (slam_corrections = shadow)
   std::string corrections_setting = "auto", corrections_flag;  // slam_corrections / --corrections-mode, --corrections, --no-corrections
+  std::string corrections_redraw = "reanchor";  // slam_corrections_redraw: what an applied correction does to the map already drawn (reanchor, sweeps, none)
   std::string pose_fix = "off";   // --pose-fix off|shadow|on: the pose fixes of --corrections (corrector.hpp FixGateConfig; docs/2026-12-08-pose-corrections.md)
   std::string corrections_trace;  // a CSV of every station and every candidate pair with the matcher's and the gate's verdict ("" = none)
   int http_port = 8081;     // 0 = no HTTP
@@ -235,8 +240,8 @@ const char* const kUsage =
     "                      in the first 20 s; else a NEW map, saying which check failed (docs/slam.md, \"The start rule\").\n"
     "  --maps-dir DIR      where maps are saved (default slam_maps_dir, /var/lib/rover/maps)\n"
     "  --corrections       match each new station against the earlier ones (keyframes' ORB features, the sonar sweeps as a veto), solve the\n"
-    "                      station graph, redraw the grid from the stations' sweeps and move map_pose (live_correction.hpp; needs keyframes;\n"
-    "                      default: off; --no-corrections says so)\n"
+    "                      station graph, move what was drawn with the stations it was drawn from (slam_corrections_redraw: reanchor, sweeps\n"
+    "                      or none) and move map_pose (live_correction.hpp; needs keyframes; default: off; --no-corrections says so)\n"
     "  --pose-fix MODE     with --corrections: off (default), shadow (the gate is evaluated and traced, nothing is used) or on: an accepted\n"
     "                      heading-only match that passes the gate (corrector.hpp FixGateConfig) is a place fix: the map frame moves, the filter's\n"
     "                      covariance falls (UNCERTAIN and LOST clear when it falls enough), a refusal is counted with its reason\n"
@@ -378,6 +383,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->camera_view_hz = conf.at("slam_camera_view") == "off" ? 0 : std::stoi(conf.at("slam_camera_view_hz"));
   o->home_setting = conf.at("slam_home_marker");
   o->corrections_setting = conf.at("slam_corrections");
+  o->corrections_redraw = conf.at("slam_corrections_redraw");
   o->home_rate_dhz = std::stoi(conf.at("slam_home_rate_decihz"));
   o->home_finds = std::stoi(conf.at("slam_home_finds"));
   o->home_window_ms = std::stoi(conf.at("slam_home_window_ms"));
@@ -1370,7 +1376,12 @@ int main(int argc, char** argv) {
   // the head's place the mapper uses.
   parts.keep.live.enabled = o.corrections && keep_on && describer != nullptr;
   parts.keep.live.trace_path = o.corrections_trace;
-  parts.keep.live.redraw = !o.range_none;  // the redraw is of the sonar's arcs: with none it would blank the camera's map (live_correction.hpp)
+  // What an applied correction does to the map already drawn (slam_corrections_redraw): reanchor moves the ledger's epochs with their stations (map_ledger.hpp;
+  // the mapper keeps the ledger only where the corrector applies, so shadow and off are as they were); sweeps draws the grid again from the sonar's arcs (with
+  // none it would blank the camera's map, so not then: live_correction.hpp); none moves the frame only.
+  parts.keep.live.reanchor = o.corrections_redraw == "reanchor";
+  parts.keep.live.redraw = o.corrections_redraw == "sweeps" && !o.range_none;
+  if (parts.keep.live.enabled && parts.keep.live.reanchor && !o.corrections_shadow) parts.map.config.ledger_max_entries = kLedgerMaxEntries;
   parts.keep.live.corr.fix.enabled = o.pose_fix != "off";
   parts.keep.live.corr.fix.act = o.pose_fix == "on" && !o.corrections_shadow;
   parts.keep.live.apply = !o.corrections_shadow;  // shadow: the record only (live_correction.hpp)

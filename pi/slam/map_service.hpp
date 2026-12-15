@@ -150,7 +150,7 @@ class StationHandler {
  public:
   virtual ~StationHandler() = default;
   // The station is in the ODOMETRY frame (the filter's frame carried by the saved map's origin, never corrected); `last_pose` is in the
-  // MAP frame. The mapper is the handler's to redraw (Mapper::adopt_redraw) when it corrects the stations.
+  // MAP frame. The mapper is the handler's to re-anchor (Mapper::reanchor) or redraw (Mapper::adopt_redraw) when it corrects the stations.
   virtual void on_station(const Station& s, Mapper& m, const PoseIn& last_pose, bool have_last) = 0;
   virtual void on_finish(const Mapper& m, const PoseIn& last_pose, bool have_last) = 0;
   // The console asked for the map to be saved now (and named): a revision as the mapper stands. False with the reason in *why.

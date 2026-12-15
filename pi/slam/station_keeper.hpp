@@ -473,6 +473,9 @@ class Keeper : public StationHandler {
       }
       Pose2 hp{st.x, st.y, st.heading};
       if (frame_shift_ != nullptr && frame_shift_->on) frame_shift_->apply(&hp.x, &hp.y, &hp.h, nullptr);
+      // The re-anchor's ledger (map_ledger.hpp): what was drawn since the last station is an epoch between that station and this one. Only where the
+      // corrector applies (main.cpp gives the mapper a ledger only then).
+      if (applies && mapper.ledger_on()) live_->close_epoch(&mapper, st, frame_shift_);
       cr = live_->add_station(st, std::move(feats), ap, &hp);
     }
     if (applies) {
@@ -527,11 +530,19 @@ class Keeper : public StationHandler {
       next_station_ = std::max(next_station_, st.id + 1);
       if (applies) {
         bool redrawn = false;
-        if (cr.redraw) {
-          redrawn = live_->redraw(&mapper);
+        if (cr.redraw) {  // the map already drawn follows the stations: re-anchored (the ledger's epochs) or drawn again from the sweeps
+          const bool re = live_->config().reanchor;
+          const std::int64_t r0 = boot_ns();
+          redrawn = re ? live_->reanchor(&mapper) : live_->redraw(&mapper);
+          if (re && redrawn) {
+            const MapLedger* lg = mapper.ledger();
+            std::fprintf(stderr, "roverslam: station %u: the map re-anchored: %llu of %llu epochs moved (a station by up to %.3f m), %llu cells rewritten, %.1f ms\n", st.id,
+                         static_cast<unsigned long long>(lg->stats().epochs_moved), static_cast<unsigned long long>(lg->epochs()), lg->stats().max_cell_move_m,
+                         static_cast<unsigned long long>(lg->stats().cells_written), static_cast<double>(boot_ns() - r0) / 1e6);
+          }
           if (!redrawn) {
             ++stats_.redraw_failures;
-            last_error_ = "the redrawn map did not fit the tiles";
+            last_error_ = re ? "the map could not be re-anchored (no ledger, the ledger full, or the moved map did not fit the tiles)" : "the redrawn map did not fit the tiles";
           }
         }
         for (const int k : cr.rep.moved) {  // the rows and the map frame's poses of the stations the solve moved
