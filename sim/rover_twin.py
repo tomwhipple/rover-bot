@@ -178,7 +178,8 @@ class SimSensors:
     }
     RAMP_PWM = (40.0, 70.0)  # the hazard's power factor: 0 at 40 counts, ((pwm - 40) / 30)^2 up to 1 at 70 (0.16 at 52)
 
-    def __init__(self, path, start, seed=0, noise=0.0026, bias0=0.0005, bias_rw=0.00005, dropout_rate=0.0, gaps="off", vibration=False):
+    def __init__(self, path, start, seed=0, noise=0.0026, bias0=0.0005, bias_rw=0.00005, dropout_rate=0.0, gaps="off", vibration=False, gyro_off=False):
+        self.gyro_off = gyro_off  # the IMU is absent (rover-bot#240): every record says "no gyro sample" (flags bit 0), as a hub that never answers
         if gaps != "off" and gaps not in self.GAP_MODELS:
             raise ValueError("gyro gap model %r: off, real, worst or new-bus" % (gaps,))
         self.vibration = imu_vibration.Vibration(seed) if vibration else None  # the real gyro's shake (sim/imu_vibration.py): off unless asked
@@ -206,7 +207,9 @@ class SimSensors:
         self.next_t = sim_t + max(self.PERIOD_S + self.rng.gauss(0.0, self.JITTER_S), 0.004)
         self.bias += self.rng.gauss(0.0, self.bias_rw * math.sqrt(dt))
         flags = 0
-        if self.gaps != "off":
+        if self.gyro_off:
+            flags = 1
+        elif self.gaps != "off":
             flags = self._gap_flag(sim_t, dt, pwm)
         elif self.dropout_rate > 0:
             if sim_t < self.dropout_until:
@@ -646,6 +649,9 @@ def main():
     ap.add_argument("--gyro-dropouts", type=float, default=0.0, metavar="PER_S",
                     help="the hub's pauses under motor load (floor-04, floor-06): the rate per second at full power of a "
                          "gyro dropout of 0.3 to 3 s; 0 = none (default). The first guess; --gyro-gaps is the measured one")
+    ap.add_argument("--gyro-off", action="store_true",
+                    help="the IMU is not there (unplugged, rover-bot#240): the gyro never reports (the sim sensors file carries the true pose and no gyro sample), "
+                         "so roverslam is in its declared no-gyro mode; the filter, the explorer and the recording run as they do with the real rover's IMU unplugged")
     ap.add_argument("--gyro-gaps", choices=("off", "real", "worst", "new-bus"), default="off",
                     help="the hub's gaps as measured in the real floor recordings (SimSensors.GAP_MODELS): real = bursts of 0.3 s restarts and "
                          "now and then 6 s, from a PWM of about 50 up, the gyro away about half of the driven time; worst = at any drive, "
@@ -821,7 +827,7 @@ def main():
         pitch_f.write("boot_ns,pitch_down_deg\n")
 
     sensors = SimSensors(args.sim_sensors, args.start, args.seed, noise=args.gyro_noise,
-                         dropout_rate=args.gyro_dropouts, gaps=args.gyro_gaps, vibration=args.gyro_vibration) if args.sim_sensors else None
+                         dropout_rate=args.gyro_dropouts, gaps=args.gyro_gaps, vibration=args.gyro_vibration, gyro_off=args.gyro_off) if args.sim_sensors else None
 
     tof = tof_model.TofSampler(model, data, site_id, rover_bid, args.sim_tof,
                                tof_model.TofParams(ambient_klux=args.tof_ambient_klux, noise_scale=args.tof_noise, pitch_deg=args.tof_pitch, height_m=tof_height_m,

@@ -865,6 +865,86 @@ void test_the_observer_is_told() {
   rmdir(tmpl.c_str());
 }
 
+// rover-bot#240: "present" is a report that arrived. With the IMU configured and silent, a run goes ahead in a declared no-gyro mode (the answer, the
+// observer's recording line), or is refused with slam_require_imu; a gyro seen in the service's lifetime and away now is today's behaviour (carried).
+void test_the_gyro_presence() {
+  const auto rig = [](bool require) {
+    std::unique_ptr<Rig> r(new Rig());
+    r->parts.gyro.expected = true;
+    r->parts.gyro.require = require;
+    r->parts.gyro.window_ns = 1500000000;
+    r->svc.reset(new ExploreService(r->parts));
+    r->svc->set_actions(&r->actions);
+    r->gyro_ok = false;  // (the filter has no gyro frames: the IMU is silent)
+    return r;
+  };
+  {  // silent and never seen, not required: the run goes ahead, declared
+    auto r = rig(false);
+    ImuPresence pres;
+    FakeObserver obs;
+    r->svc->set_imu_presence(&pres);
+    r->svc->set_run_observer(&obs);
+    ready(*r);
+    r->command(mw::kCmdExplore);
+    r->run(0.3);
+    check(r->st().reply_accepted && r->st().state == mw::kStateExploring, "a silent IMU, slam_require_imu off: the run goes ahead");
+    check(std::strstr(r->st().reply_text, "NO GYRO: imu absent: no report in 1.5 s") != nullptr, "and the answer says: imu absent, no report in 1.5 s");
+    check(std::strstr(r->st().reply_text, "tilt stop") != nullptr, "and which protections are off");
+    check(obs.begins == 1 && obs.b.gyro.find("imu absent: no report in 1.5 s") != std::string::npos && obs.b.gyro.find("gyro heading hold") != std::string::npos,
+          "the recording's run line says so, with the table");
+    check(r->svc->explorer() != nullptr && !r->svc->explorer()->gyro_ever_seen(), "the explorer's gyro hold and limit stay off (never seen)");
+  }
+  {  // required: refused, with the reason, and no run
+    auto r = rig(true);
+    ImuPresence pres;
+    FakeObserver obs;
+    r->svc->set_imu_presence(&pres);
+    r->svc->set_run_observer(&obs);
+    ready(*r);
+    r->command(mw::kCmdExplore);
+    r->run(0.2);
+    check(!r->st().reply_accepted && r->st().reply_refusal == mw::kRefRobotUnfit && std::strstr(r->st().reply_text, "slam_require_imu") != nullptr,
+          "slam_require_imu on, IMU silent: refused as unfit, naming the setting");
+    check(r->st().end_reason == mw::kEndRefused && obs.begins == 0 && r->svc->quiescent(), "no run, no recording");
+  }
+  {  // answering: a plain answer, "gyro on" in the recording
+    auto r = rig(true);
+    ImuPresence pres;
+    FakeObserver obs;
+    r->svc->set_imu_presence(&pres);
+    r->svc->set_run_observer(&obs);
+    ready(*r);
+    pres.note(r->now - 200000000);
+    r->command(mw::kCmdExplore);
+    r->run(0.1);
+    check(r->st().reply_accepted && std::strcmp(r->st().reply_text, "exploring") == 0, "an IMU that answered 0.2 s ago: the plain answer, even with slam_require_imu on");
+    check(obs.b.gyro == "gyro on", "and the recording says 'gyro on'");
+  }
+  {  // seen, then away: today's behaviour, carried to the run
+    auto r = rig(false);
+    ImuPresence pres;
+    r->svc->set_imu_presence(&pres);
+    pres.note(r->now - 30000000000LL);
+    ready(*r);
+    r->command(mw::kCmdExplore);
+    r->run(0.2);
+    check(r->st().reply_accepted && std::strstr(r->st().reply_text, "gyro AWAY") != nullptr, "an IMU seen 30 s ago and silent now: the answer says it is away");
+    check(r->svc->explorer() != nullptr && r->svc->explorer()->gyro_ever_seen(), "and the run knows it was seen: the hold and the 9 s end apply");
+  }
+  {  // no IMU configured, no simulated gyro: declared as well
+    std::unique_ptr<Rig> r(new Rig());
+    r->parts.gyro.expected = false;
+    r->svc.reset(new ExploreService(r->parts));
+    r->svc->set_actions(&r->actions);
+    ImuPresence pres;
+    r->svc->set_imu_presence(&pres);
+    ready(*r);
+    r->command(mw::kCmdExplore);
+    r->run(0.2);
+    check(r->st().reply_accepted && std::strstr(r->st().reply_text, "NO GYRO: no IMU configured") != nullptr, "no IMU configured: a declared no-gyro run");
+  }
+}
+
 }  // namespace
 
 void test_off_limits() {
@@ -1207,6 +1287,7 @@ void test_the_home_map() {
 }
 
 int main() {
+  test_the_gyro_presence();
   test_the_home_map();
   test_go_home();
   test_the_director();

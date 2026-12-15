@@ -38,6 +38,8 @@
 #include "corrector_setup.hpp"
 #include "floor_model_store.hpp"
 #include "frame_source.hpp"
+#include "imu_probe.hpp"
+#include "sensor_presence.hpp"
 #include "keyframe_http.hpp"
 #include "map_dir.hpp"
 #include "map_files.hpp"
@@ -177,6 +179,10 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   std::string sim_sensors;
   std::string sim_tof;     // TWIN ONLY: the twin's time-of-flight frames (--sim-tof, rover-bot#143)
   bool tof = false;        // the time-of-flight sensor beside the camera (rover_conf::range_sensor_is_tof)
+  bool tof_flip_cols = true, tof_flip_rows = false;  // slam_tof_flip_cols / _rows: the sensor's orientation on this mount (tof_frame.hpp orient_tof)
+  bool require_imu = false;  // slam_require_imu: an IMU that is configured and silent refuses a run (default: the run goes ahead, declared "no gyro")
+  int imu_window_ms = 1500;  // slam_imu_window_ms: the IMU is "there" while a valid report came within this long (sensor_presence.hpp)
+  int bus_join_ms = 4000;    // slam_bus_join_ms: stop() waits this long for the IMU's and the time-of-flight reader's threads, then leaves them (slam_app.hpp)
   bool tof_read = false;   // slam_tof_read: roverslam reads the real sensor itself (tof_read_loop.hpp, rover-bot#228)
   std::string tof_dev;     // slam_tof_dev
   int tof_hz = 5;          // slam_tof_hz
@@ -369,6 +375,11 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->map_start = conf.at("slam_map_start");
   o->continue_map = o->map_start == "continue";
   o->range_setting = conf.at("slam_range_sensor");
+  o->tof_flip_cols = conf.at("slam_tof_flip_cols") == "1";
+  o->tof_flip_rows = conf.at("slam_tof_flip_rows") == "1";
+  o->require_imu = conf.at("slam_require_imu") == "on";
+  o->imu_window_ms = std::stoi(conf.at("slam_imu_window_ms"));
+  o->bus_join_ms = std::stoi(conf.at("slam_bus_join_ms"));
   o->tof_read = conf.at("slam_tof_read") == "on";
   o->tof_dev = conf.at("slam_tof_dev");
   o->tof_hz = std::stoi(conf.at("slam_tof_hz"));
@@ -850,22 +861,40 @@ int main(int argc, char** argv) {
 #endif
 
   // The IMU.
-  PiImuBus imu_bus;
+  // The bus object is made on the heap: a call on a bus whose line is held low can block in the kernel for ever (rover-bot#240), and a helper
+  // thread or the IMU's thread left behind in such a call must find its bus object alive when (if ever) it returns. A hung bus is therefore
+  // leaked on purpose (release() below), never destroyed.
+  std::unique_ptr<PiImuBus> imu_bus_owner(new PiImuBus);
   PiImuBus* imu = nullptr;
   DeviceLock imu_lock;  // held for the run: one roverslam on the IMU's bus (single_owner.hpp)
   std::string imu_status = "off";
+  bool imu_bus_hung = false;
   if (o.imu) {
-    if (imu_bus.open(o.imu_dev.c_str(), o.imu_addr)) {
+    // "Present" is the device ANSWERING, not its node opening: the open is made on a helper thread with a deadline (a hung bus must not hang the
+    // start), and the answer is asked for below, once the reports are configured (probe_imu).
+    std::pair<bool, int> opened(false, 0);
+    const bool finished = BoundedCall<std::pair<bool, int>>::run(
+        [bus = imu_bus_owner.get(), dev = o.imu_dev, addr = o.imu_addr]() {
+          const bool ok = bus->open(dev.c_str(), addr);
+          return std::make_pair(ok, ok ? 0 : errno);
+        },
+        3000000000, &opened);
+    if (!finished) {
+      imu_bus_owner.release();  // (leaked: see above)
+      imu_bus_hung = true;
+      imu_status = "absent: bus not answering (the open of " + o.imu_dev + " did not return in 3 s)";
+      std::fprintf(stderr, "roverslam: warning: no IMU (%s)\n", imu_status.c_str());
+    } else if (opened.first) {
       std::string lock_err;
       if (!imu_lock.acquire(o.imu_dev, &lock_err)) {
         std::fprintf(stderr, "roverslam: %s\n", lock_err.c_str());
         return 1;
       }
-      imu = &imu_bus;
-      imu_status = "on";
+      imu = imu_bus_owner.get();
+      imu_status = "opened, not yet answered";  // (probe_imu below says whether it answers)
     } else {
       imu_status = std::string("unavailable: cannot open ") + o.imu_dev + " at " + std::to_string(o.imu_addr) + ": " +
-                   std::strerror(errno);
+                   std::strerror(opened.second);
       std::fprintf(stderr, "roverslam: warning: no IMU (%s)\n", imu_status.c_str());
     }
   }
@@ -1462,6 +1491,48 @@ int main(int argc, char** argv) {
   }
   parts.imu.poll_ns = static_cast<std::int64_t>(poll_ms * 1e6);
   parts.imu_keep_on = o.keep_imu;
+  parts.bus_join_ns = static_cast<std::int64_t>(o.bus_join_ms) * 1000000;
+  // The sensor's orientation: one place decides. The real sensor's frames are mirrored on the new head (slam_tof_flip_cols = 1); the twin's frames
+  // (sim/tof_model.py: row 0 the top, column 0 the left, as seen from behind the sensor) are already the scene's, so the twin profile flips nothing.
+  parts.tof_flip_cols = o.sim_tof.empty() && o.tof_flip_cols;
+  parts.tof_flip_rows = o.sim_tof.empty() && o.tof_flip_rows;
+  if (!o.sim_tof.empty() && (o.tof_flip_cols || o.tof_flip_rows))
+    std::fputs("roverslam: --sim-tof: the twin's frames are already the scene's orientation: slam_tof_flip_cols/rows are not applied\n", stderr);
+  if (o.tof_read || !o.sim_tof.empty()) std::fprintf(stderr, "roverslam: time-of-flight orientation: columns %s, rows %s\n", parts.tof_flip_cols ? "flipped" : "as given", parts.tof_flip_rows ? "flipped" : "as given");
+  // The gyro, once, before anything runs (rover-bot#240): does the IMU ANSWER? Brought up with the IMU thread's own driver and listened to for 3 s, on
+  // a helper thread with a hard deadline. Silent: the service starts anyway (the IMU thread goes on trying, and a gyro that comes up late is used),
+  // and every run says what it is on. Hung: no IMU thread, and the bus object is left alone for ever.
+  if (imu != nullptr) {
+    switch (probe_imu(imu, parts.imu, 3000000000, 5000000000)) {
+      case ProbeResult::kAnswered: imu_status = "on: answered"; break;
+      case ProbeResult::kSilent: imu_status = "absent: no report in 3 s (the device opened, nothing answered)"; break;
+      case ProbeResult::kHung:
+        imu_status = "absent: bus not answering (the IMU's start did not return in 5 s)";
+        imu_bus_owner.release();  // (leaked: a helper thread is left in the kernel with it)
+        imu_bus_hung = true;
+        imu = nullptr;
+        break;
+    }
+    if (imu_status != "on: answered") std::fprintf(stderr, "roverslam: warning: IMU %s\n", imu_status.c_str());
+  }
+  {  // the policy the explore service judges each run by (sensor_presence.hpp): a gyro is expected when an IMU is configured, or the twin supplies one
+    parts.explore.gyro.expected = o.imu || !o.sim_sensors.empty();
+    parts.explore.gyro.require = o.require_imu;
+    parts.explore.gyro.window_ns = static_cast<std::int64_t>(o.imu_window_ms) * 1000000;
+    // MapStatus.end_text while idle (maprun status prints it only after a run, so a console learns of it in the first answer too): said first, short
+    if (parts.explore.gyro.expected && o.sim_sensors.empty() && imu_status != "on: answered" && !parts.keep.start_note.empty())
+      parts.keep.start_note = "NO GYRO: imu absent. " + parts.keep.start_note;
+    if (!parts.explore.gyro.expected) {
+      std::fprintf(stderr, "roverslam: NO GYRO: no IMU is configured: runs go ahead without it; %s\n", gyro_protections_off());
+    } else if (imu == nullptr && o.sim_sensors.empty()) {
+      std::fprintf(stderr, "roverslam: NO GYRO: the IMU is not there (%s): %s; %s\n", imu_status.c_str(),
+                   o.require_imu ? "runs are REFUSED (slam_require_imu = on)" : "runs go ahead without it (slam_require_imu = off)", gyro_protections_off());
+    } else if (imu != nullptr && imu_status != "on: answered") {
+      std::fprintf(stderr, "roverslam: NO GYRO yet: the IMU has not answered: %s; %s\n",
+                   o.require_imu ? "runs are REFUSED until it does (slam_require_imu = on)" : "a run that starts before it does goes ahead without it (slam_require_imu = off)",
+                   gyro_protections_off());
+    }
+  }
 
   // The explore service is what a run is, so a per-run recording needs it (the bus and the map).
   const bool per_run = !runs_dir.empty() && parts.explore.enabled;
@@ -1482,7 +1553,10 @@ int main(int argc, char** argv) {
   std::unique_ptr<rover::tof::Vl53l8cxSource> tof_source;
   std::unique_ptr<TofReadLoop> tof_loop;
   std::string tof_status = "off";
-  if (o.tof_read) {
+  if (o.tof_read && imu_bus_hung && o.tof_dev == o.imu_dev) {  // the same bus, and it does not answer: a reader would only hang on it as well
+    tof_status = "absent: bus not answering (" + o.tof_dev + " did not answer the IMU's start)";
+    std::fprintf(stderr, "roverslam: warning: slam_tof_read = on but no time-of-flight sensor is read (%s)\n", tof_status.c_str());
+  } else if (o.tof_read) {
     if (tof_bus.open(o.tof_dev.c_str(), kTofAddress)) {
       rover::tof::Config tc;
       tc.side = 8;
@@ -1516,10 +1590,15 @@ int main(int argc, char** argv) {
   base_meta.emplace_back("roverslam", ROVERSLAM_VERSION);
   base_meta.emplace_back("host", hostname());
   base_meta.emplace_back("stream_url", o.url);
-  base_meta.emplace_back("imu_status", imu_status);
+  base_meta.emplace_back("imu_status", imu_status);  // "on: answered", or why not ("absent: no report in 3 s ...", "absent: bus not answering ..."): never "on" for a device that only opened
+  base_meta.emplace_back("imu_require", o.require_imu ? "on" : "off");
+  base_meta.emplace_back("imu_window_ms", std::to_string(o.imu_window_ms));
+  base_meta.emplace_back("gyro_protections_without_imu", gyro_protections_off());
   base_meta.emplace_back("imu_dev", o.imu_dev);
   base_meta.emplace_back("imu_addr", std::to_string(o.imu_addr));
   base_meta.emplace_back("tof_read", tof_status);
+  base_meta.emplace_back("tof_flip_cols", parts.tof_flip_cols ? "1" : "0");  // the orientation applied to every frame in the recording (a frame in it is the scene's)
+  base_meta.emplace_back("tof_flip_rows", parts.tof_flip_rows ? "1" : "0");
   base_meta.emplace_back("imu_grv_interval_us", std::to_string(o.grv_us));
   base_meta.emplace_back("imu_gyro_interval_us", std::to_string(o.gyro_us));
   base_meta.emplace_back("imu_accel_interval_us", std::to_string(o.accel_us));
@@ -1966,6 +2045,14 @@ int main(int argc, char** argv) {
   // thread, which makes one more pass after being told so, to put the last pose and the map's last batch. (The
   // bus's callbacks go on filling queues whose readers have ended: a full queue drops, nothing waits.)
   slam.stop();
+  // A bus thread that stop() had to leave behind (stuck in the kernel) will one day return into objects on this stack: so this process never unwinds
+  // it. `leave(code)` ends it with `code` and no destructors, once what this run owes (the map, the recording, the summary) has been written.
+  const auto leave = [&slam](int code) -> int {
+    if (slam.abandoned_threads() == 0) return code;
+    std::fprintf(stderr, "roverslam: ending without unwinding: %d bus thread(s) are stuck in the kernel (exit %d)\n", slam.abandoned_threads(), code);
+    std::fflush(nullptr);
+    std::_Exit(code);
+  };
   drain_results();  // (the last rows, before the bus thread's last pass puts them)
   bus_stop.store(true);
   if (bus_thread.joinable()) bus_thread.join();
@@ -2192,8 +2279,8 @@ int main(int argc, char** argv) {
   }
   if (s.rec_failed) {
     std::fprintf(stderr, "roverslam: the recording failed: %s\n", writer.error().c_str());
-    return 4;
+    return leave(4);
   }
-  if (bus_required_and_failed) return 1;
-  return restart_for_new_map ? 75 : 0;  // 75 = EX_TEMPFAIL: not an error, a restart that was asked for
+  if (bus_required_and_failed) return leave(1);
+  return leave(restart_for_new_map ? 75 : 0);  // 75 = EX_TEMPFAIL: not an error, a restart that was asked for
 }

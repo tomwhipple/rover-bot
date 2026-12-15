@@ -37,6 +37,8 @@ class GyroWatch {
   double away_share_if(double min_driven_s) const { return ever_ok_ && driven_ >= min_driven_s ? away_share() : 0.0; }
   // Whether a pose frame has ever had the gyro.
   bool ever_ok() const { return ever_ok_; }
+  // Carried in: the gyro was seen before this watch began (the service's earlier runs, rover-bot#240).
+  void mark_seen() { ever_ok_ = true; }
 
  private:
   bool ever_ok_ = false;

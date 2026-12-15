@@ -180,7 +180,7 @@ PI_TESTS := build/test/test_map_store_accept build/test/test_map_join build/test
   build/test/test_pan_mount_accept build/test/test_places_accept build/test/test_pose_encode build/test/test_power_cut build/test/test_floor_model_store \
   build/test/test_range_sensor build/test/test_recording build/test/test_retrace 'sh pi/test_rover_args.sh' \
   build/test/test_single_owner build/test/test_spsc_ring build/test/test_station_match build/test/test_station_publish \
-  build/test/test_station build/test/test_tilt_watch build/test/test_tof build/test/test_trail build/test/test_trail_wire \
+  build/test/test_station build/test/test_sensor_presence build/test/test_tilt_watch build/test/test_tof build/test/test_trail build/test/test_trail_wire \
   'sh pi/tof/test_vendor.sh' build/test/test_view_keyframe build/test/test_vl53l8cx build/test/test_tof_source
 
 pi-test: ##pi/rover's argument and config handling and pi/rovercam's (its capture times and its ring of frames, from a stand-in camera), the vision, IMU and roverslam pieces (queues, frame source, recorder, frontiers), without hardware

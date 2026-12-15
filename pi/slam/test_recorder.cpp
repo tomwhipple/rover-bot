@@ -16,6 +16,7 @@
 #include <sys/socket.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +26,7 @@
 #include <thread>
 #include <vector>
 
+#include "imu_probe.hpp"
 #include "recording_info.hpp"
 #include "slam_app.hpp"
 #include "summary.hpp"
@@ -42,6 +44,12 @@ void check(bool ok, const char* what, long long got = 0, long long want = 0) {
   }
 }
 void check_eq(long long got, long long want, const char* what) { check(got == want, what, got, want); }
+
+bool kv_has(const KeyValues& kv, const char* key, const char* prefix) {
+  for (const auto& p : kv)
+    if (p.first == key) return p.second.compare(0, std::strlen(prefix), prefix) == 0;
+  return false;
+}
 
 // ---------------------------------------------------------------------------------------------
 // The fake camera
@@ -448,6 +456,8 @@ void end_to_end_test() {
   check_eq(static_cast<long long>(s.imu_dropped_recorder), 0, "none dropped on the IMU");
   check_eq(static_cast<long long>(s.rec_imu_written), static_cast<long long>(s.imu_samples), "every IMU sample written");
   check(s.imu_samples > 300u, "IMU samples arrived", static_cast<long long>(s.imu_samples), 300);
+  check(slam.imu_presence().ever_seen() && s.imu_reports == s.imu_samples, "each sample made the IMU 'present'");
+  check(kv_has(summary_pairs(s, 1.0, 0), "imu", "yes: answering"), "and the summary says the IMU answered");
   check_eq(static_cast<long long>(s.imu_stats.unsolicited_resets), 1, "the driver saw the hub restart once");
   check_eq(static_cast<long long>(s.rec_imu_restarts_written), 1, "and a restart event was written");
   check_eq(static_cast<long long>(s.core.imu_restarts), 1, "and the library was told");
@@ -730,8 +740,10 @@ class FakeTofSource final : public TofSource {
 
 // The reader's frames reach the recorder (and so the record on the bus, which the console reads) with no time-of-flight map: push_tof
 // records first, whatever the map does with the frame. Each frame read back is the one sent, at its time; the map took none.
-void tof_reader_test() {
-  std::printf("time-of-flight reader, no time-of-flight map\n");
+// `flip_cols`: the mount's orientation (slam_tof_flip_cols, rover-bot#240): the frame the sensor gave is mirrored left to right where it enters, so the
+// event in the recording (which the console and the map read) is the scene's.
+void tof_reader_test(bool flip_cols = false) {
+  std::printf("time-of-flight reader, no time-of-flight map%s\n", flip_cols ? ", columns flipped" : "");
   FakeCamera camera(20000);
   FakeDecoder decoder;
   const std::string parent = make_temp_dir();
@@ -742,6 +754,7 @@ void tof_reader_test() {
   Parts parts;
   check(parse_stream_url(camera.url(), &parts.url, &err), "URL");
   parts.decoder = &decoder;
+  parts.tof_flip_cols = flip_cols;
   FakeTofSource src(false);
   std::vector<std::string> log;
   TofLoopConfig lc;
@@ -775,7 +788,10 @@ void tof_reader_test() {
     if (it.is_frame || it.kind != kEvTof) continue;
     TofFrame f;
     const bool ok = decode_tof(it.boot_ns, it.data, it.size, &f);
-    exact = exact && ok && n < sent.size() && it.boot_ns == sent[n] && f.side == 8 && f.range_mm[0] == 1000 + n && f.range_mm[63] == 1063 + n && f.valid[5] == 1;
+    // sent: zone i (row i / 8, column i % 8) = 1000 + n + i. Flipped columns: the zone read at column c is the one sent at column 7 - c.
+    const std::size_t at0 = flip_cols ? 7 : 0, at7 = flip_cols ? 0 : 7, at56 = flip_cols ? 63 : 56, at63 = flip_cols ? 56 : 63;
+    exact = exact && ok && n < sent.size() && it.boot_ns == sent[n] && f.side == 8 && f.range_mm[0] == 1000 + n + at0 && f.range_mm[7] == 1000 + n + at7 &&
+            f.range_mm[56] == 1000 + n + at56 && f.range_mm[63] == 1000 + n + at63 && f.valid[5] == 1;
     ++n;
   }
   check_eq(static_cast<long long>(n), static_cast<long long>(sent.size()), "a kEvTof event per frame read back");
@@ -810,13 +826,177 @@ void tof_reader_stop_test() {
   check_eq(static_cast<long long>(slam.tof_frames()), 0, "no frame");
 }
 
+// ---------------------------------------------------------------------------------------------
+// A bus that hangs (rover-bot#240): the IMU's bus call and the time-of-flight reader's step block for ever, as an I2C transaction on a bus whose
+// line is held low does in the kernel (out of reach of the stop flag). stop() must still return, inside the join deadline, with the map's and the
+// recording's work done, and say so; the thread is left behind, and the object it returns into is leaked on purpose (never destroyed).
+
+class HangingImuBus {
+ public:
+  std::int64_t now_ns() { return boot_ns(); }
+  void sleep_until(std::int64_t t) { sleep_until_boot(t); }
+  rover::bno08x::ReadResult read_packet(std::uint8_t*, std::size_t) {
+    entered_.store(true);
+    std::unique_lock<std::mutex> lk(mu_);
+    cv_.wait(lk, [this] { return released_; });  // the kernel does not return
+    rover::bno08x::ReadResult r;
+    r.time_ns = boot_ns();
+    r.status = rover::bno08x::IoStatus::kNone;
+    return r;
+  }
+  bool write_packet(const std::uint8_t*, std::size_t) { return true; }
+  bool entered() const { return entered_.load(); }
+  void release() {
+    std::lock_guard<std::mutex> lk(mu_);
+    released_ = true;
+    cv_.notify_all();
+  }
+
+ private:
+  std::atomic<bool> entered_{false};
+  std::mutex mu_;
+  std::condition_variable cv_;
+  bool released_ = false;
+};
+
+class StuckTofSource final : public TofSource {
+ public:
+  std::int64_t now_ns() override { return boot_ns(); }
+  void sleep_until(std::int64_t t_ns) override { sleep_until_boot(t_ns); }
+  std::int64_t step(const std::function<void(const TofFrame&)>&) override {
+    entered_.store(true);
+    std::unique_lock<std::mutex> lk(mu_);
+    cv_.wait(lk, [this] { return released_; });  // ignores the cancel flag: it is inside the kernel
+    return boot_ns();
+  }
+  TofReaderCounts counts() const override { return TofReaderCounts(); }
+  void set_cancel(const std::atomic<bool>*) override {}
+  bool shutdown() override { return true; }
+  std::string describe() const override { return "a stuck sensor"; }
+  bool entered() const { return entered_.load(); }
+  void release() {
+    std::lock_guard<std::mutex> lk(mu_);
+    released_ = true;
+    cv_.notify_all();
+  }
+
+ private:
+  std::atomic<bool> entered_{false};
+  std::mutex mu_;
+  std::condition_variable cv_;
+  bool released_ = false;
+};
+
+void* volatile g_leaked_on_purpose = nullptr;  // (volatile: the store stays, so the object is reachable at exit and not a leak to the sanitizer)
+void* volatile g_probe_bus = nullptr;
+
+void hung_bus_stop_test() {
+  std::printf("a hung I2C bus does not hang the stop\n");
+  FakeCamera camera(15000);
+  FakeDecoder decoder;
+  HangingImuBus imu;
+  StuckTofSource src;
+  TofLoopConfig lc;
+  lc.start_delay_ns = 0;
+  TofReadLoop loop(&src, lc, nullptr);
+  const std::string parent = make_temp_dir();
+  const std::string dir = parent + "/rec";
+  rover::RecordingWriter writer;
+  std::string err;
+  check(writer.open(dir, err), "the recording opens");
+  Parts parts;
+  check(parse_stream_url(camera.url(), &parts.url, &err), "URL");
+  parts.decoder = &decoder;
+  parts.bus_join_ns = 400000000;  // (the service's default is 4 s)
+  // Never destroyed: the stuck threads return into it when the "kernel" lets go.
+  auto* slam = new Slam<rover::RecordingWriter, HangingImuBus>(parts, &writer, &imu);
+  g_leaked_on_purpose = slam;
+  slam->set_tof_reader(&loop);
+  slam->start();
+  const std::int64_t t0 = boot_ns();
+  while ((!imu.entered() || !src.entered()) && boot_ns() - t0 < 3000000000) usleep(2000);
+  check(imu.entered() && src.entered(), "both bus threads are inside their blocked calls");
+  while (boot_ns() - t0 < 700000000) usleep(5000);  // some frames
+  const std::int64_t t_stop = boot_ns();
+  slam->stop();
+  const std::int64_t took = boot_ns() - t_stop;
+  check(took < 1500000000, "stop() returns within the join deadline (0.4 s) and a little more, though both bus calls never return", took / 1000000, 1500);
+  check(took >= 350000000, "... and it did wait the deadline for them first", took / 1000000, 400);
+  check_eq(slam->abandoned_threads(), 2, "both bus threads were left behind, and counted");
+  const Summary s = slam->summary();
+  check_eq(static_cast<long long>(s.bus_threads_abandoned), 2, "the summary says so");
+  check(s.frames_received >= 20, "frames were received", static_cast<long long>(s.frames_received), 20);
+  check_eq(static_cast<long long>(s.rec_frames_written), static_cast<long long>(s.frames_received), "every frame received was written before the close");
+  KeyValues kv = summary_pairs(s, 1.0, writer.bytes_written());
+  for (const auto& p : kv) writer.meta(p.first, p.second);
+  writer.close();  // (the recording is closed properly)
+  rover::RecordingReader rd;
+  check(rd.open(dir, err), "the recording reads back");
+  check_eq(static_cast<long long>(rd.truncated()), 0, "nothing truncated");
+  check(rd.meta("bus_threads_abandoned") == "2", "meta.txt says two bus threads were left behind");
+  check(rd.meta("imu").compare(0, 6, "absent") == 0, "and the IMU, which never answered, is not 'yes'");
+  rover::Item it;
+  std::size_t nframes = 0;
+  while (rd.next(it))
+    if (it.is_frame) ++nframes;
+  check_eq(static_cast<long long>(nframes), static_cast<long long>(s.rec_frames_written), "every written frame reads back");
+  imu.release();  // the kernel lets go: the threads return into the (leaked, still valid) object and end
+  src.release();
+  usleep(150000);
+  remove_recording(parent);
+}
+
+class SilentImuBus {
+ public:
+  std::int64_t now_ns() { return boot_ns(); }
+  void sleep_until(std::int64_t t) { sleep_until_boot(t); }
+  rover::bno08x::ReadResult read_packet(std::uint8_t*, std::size_t) {
+    rover::bno08x::ReadResult r;
+    r.time_ns = boot_ns();
+    r.status = rover::bno08x::IoStatus::kNone;  // the device node is there; nothing comes back
+    return r;
+  }
+  bool write_packet(const std::uint8_t*, std::size_t) { return true; }
+};
+
+// "Present" is the device ANSWERING (imu_probe.hpp): a bus that answers, one that is silent, one that never returns (the helper is left behind).
+void imu_probe_test() {
+  std::printf("the IMU probe: answered, silent, hung\n");
+  rover::bno08x::Config cfg;
+  cfg.game_rotation_us = cfg.gyro_us = cfg.accel_us = 10000;
+  cfg.poll_ns = 10000000;
+  {
+    FakeImuBus bus;
+    check(probe_imu(&bus, cfg, 1500000000, 3000000000) == ProbeResult::kAnswered, "a hub that reports is answering");
+  }
+  {
+    SilentImuBus bus;
+    const std::int64_t t0 = boot_ns();
+    check(probe_imu(&bus, cfg, 300000000, 3000000000) == ProbeResult::kSilent, "a device that opens and says nothing is silent");
+    check(boot_ns() - t0 < 1500000000, "and the probe took about its listening time", (boot_ns() - t0) / 1000000, 300);
+  }
+  {
+    auto* bus = new HangingImuBus;  // (leaked: the helper is still inside it)
+    g_probe_bus = bus;
+    const std::int64_t t0 = boot_ns();
+    check(probe_imu(bus, cfg, 300000000, 600000000) == ProbeResult::kHung, "a bus whose call never returns is hung, at the deadline");
+    const std::int64_t took = boot_ns() - t0;
+    check(took >= 550000000 && took < 2000000000, "and the start was held no longer than the deadline", took / 1000000, 600);
+    bus->release();
+    usleep(400000);
+  }
+}
+
 }  // namespace
 
 int main() {
+  imu_probe_test();
+  hung_bus_stop_test();
   end_to_end_test();
   slow_disk_test();
   failing_disk_test();
   tof_reader_test();
+  tof_reader_test(true);
   tof_reader_stop_test();
   if (failures != 0) {
     std::fprintf(stderr, "pi/slam/recorder: %d failed\n", failures);

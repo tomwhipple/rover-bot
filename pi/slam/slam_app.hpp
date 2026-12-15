@@ -47,6 +47,7 @@
 #include "tof_record.hpp"
 #include "pose_publisher.hpp"
 #include "recorder.hpp"
+#include "sensor_presence.hpp"
 #include "slam_lib.hpp"
 #include "spsc_ring.hpp"
 #include "station_keeper.hpp"
@@ -185,7 +186,10 @@ struct Summary {  // NOLINT(clang-analyzer-optin.performance.Padding): grouped b
   std::uint64_t stream_connects = 0, stream_disconnects = 0, stream_failed_connects = 0, stream_refused = 0,
                 stream_stalls = 0, stream_parts_dropped = 0, stream_bytes = 0;
   // IMU
-  bool imu_present = false;
+  bool imu_present = false;                  // an IMU is configured and its device node opened (NOT that it answered: imu_reports says that, rover-bot#240)
+  std::uint64_t imu_reports = 0;             // valid reports that arrived (the IMU's, or the twin's gyro's)
+  std::int64_t imu_last_report_ns = 0;       // boot clock of the newest, 0 = none
+  std::uint64_t bus_threads_abandoned = 0;   // bus threads stop() left behind (a bus call stuck in the kernel)
   std::uint64_t imu_samples = 0;             // delivered by the reader
   std::uint64_t imu_dropped_recorder = 0;
   std::uint64_t imu_dropped_core = 0;
@@ -276,6 +280,12 @@ struct Parts {
   GreyDecoder* decoder = nullptr;   // null: frames are recorded but not decoded
   bno08x::Config imu;
   bool imu_keep_on = false;         // leave the reports on at the end (default: turn them off)
+  // How long stop() waits for the IMU's and the time-of-flight reader's threads (together) before it leaves them behind and goes on with the
+  // shutdown (slam_bus_join_ms; rover-bot#240). Well inside systemd's 30 s: the explorer's end takes up to 8 s before it.
+  std::int64_t bus_join_ns = 4000000000;
+  // The time-of-flight sensor's orientation on its mount (slam_tof_flip_cols, slam_tof_flip_rows): applied to every frame as it enters (push_tof).
+  // The new head's real sensor is mirrored left to right (bench 2026-12-15, #143, #228): columns flipped. The twin's frames are already the scene's.
+  bool tof_flip_cols = false, tof_flip_rows = false;
   Capacities cap;
   CoreConfig core;                  // the library's settings (camera geometry, gyro and pan signs)
   ImageTracker* tracker = nullptr;  // the front end (front_end.hpp), or null: the library only checks its inputs
@@ -380,6 +390,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (parts.keep.rest.armed && parts.keep.rest.new_on_differ) map_->hold_drawing(true);
     }
     if (explore_ && !parts.keep.start_note.empty()) explore_->set_start_note(parts.keep.start_note.c_str());
+    if (explore_) explore_->set_imu_presence(&imu_presence_);
   }
 
   // The recorder of each run's directory (run_recording.hpp RunRecorder), which a hand drive also begins and ends. Before start(). Without views
@@ -543,7 +554,22 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   Slam(const Slam&) = delete;
   Slam& operator=(const Slam&) = delete;
-  ~Slam() { stop(); }
+  // A Slam with a bus thread left behind (stop() gave up on it) is never destroyed: that thread, stuck in the kernel, will one day return into this
+  // object's members. So the process ends here instead (main ends it itself, with its own exit code, before it gets this far). A caller that
+  // must go on after an abandonment (a test) leaks the object on purpose.
+  ~Slam() {
+    stop();
+    if (abandoned_.load() != 0) {
+      std::fputs("roverslam: BUG: destroying a Slam with an abandoned bus thread: ending the process instead\n", stderr);
+      std::fflush(nullptr);
+      std::_Exit(70);
+    }
+  }
+
+  // Bus threads (the IMU's, the time-of-flight reader's) that did not end within the join deadline and were left behind (stop()).
+  int abandoned_threads() const { return abandoned_.load(); }
+  // The IMU's presence: a valid report within a window (sensor_presence.hpp). Fed by the IMU thread (or the twin's gyro), read by anyone.
+  const ImuPresence& imu_presence() const { return imu_presence_; }
 
   BusIngest& ingest() { return ingest_; }
 
@@ -583,8 +609,18 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // published on the bus, which the console reads: rover-bot#228), whatever the map does with it; then to the mapper (rs-map) when the
   // map has a time-of-flight layer. False when the app has no time-of-flight map (MapConfig::tof.enabled off) or the queue to the mapper
   // was full (counted).
-  bool push_tof(const TofFrame& f) {
+  bool push_tof(const TofFrame& raw) {
     tof_frames_.fetch_add(1, std::memory_order_relaxed);
+    // The one place frames enter: the mount's orientation is applied here, once, so that the recording (and so the console), the map and the stop all
+    // get the scene's left on the left (rover-bot#240 gap 3; slam_tof_flip_cols / slam_tof_flip_rows, tof_frame.hpp orient_tof).
+    TofFrame turned;
+    const TofFrame* use = &raw;
+    if (parts_.tof_flip_cols || parts_.tof_flip_rows) {
+      turned = raw;
+      orient_tof(&turned, parts_.tof_flip_cols, parts_.tof_flip_rows);
+      use = &turned;
+    }
+    const TofFrame& f = *use;
     if (writer_ != nullptr) {
       if (BusMsg* m = rec_tof_.claim()) {
         m->t_ns = static_cast<std::int64_t>(f.boot_ns);
@@ -623,7 +659,12 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (writer_ != nullptr) recorder_thread_ = std::thread([this] { recorder_main(); });
     if (map_) map_thread_ = std::thread([this] { map_main(); });
     core_thread_ = std::thread([this] { core_main(); });
-    if (imu_bus_ != nullptr) imu_thread_ = std::thread([this] { imu_main(); });
+    if (imu_bus_ != nullptr) {
+      imu_thread_ = std::thread([this] {
+        imu_main();
+        imu_done_.store(true, std::memory_order_release);  // (the last thing it does: stop() joins on it, or leaves it behind)
+      });
+    }
     if (!parts_.sim_sensors.empty()) sim_thread_ = std::thread([this] { sim_sensors_main(); });
     // (The twin's frames are read whether or not the map uses them: the recorder takes them either way, push_tof.)
     if (!parts_.sim_tof.empty()) sim_tof_thread_ = std::thread([this] { sim_tof_main(); });
@@ -631,6 +672,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       tof_read_thread_ = std::thread([this] {
         name_thread("rs-tofrd");
         tof_reader_->run(stop_, [this](const TofFrame& f) { push_tof(f); });
+        tof_done_.store(true, std::memory_order_release);
       });
     }
     frame_thread_ = std::thread([this] { frame_main(); });
@@ -649,10 +691,17 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     stop_.store(true, std::memory_order_release);
     if (frame_thread_.joinable()) frame_thread_.join();
-    if (imu_thread_.joinable()) imu_thread_.join();
     if (sim_thread_.joinable()) sim_thread_.join();
     if (sim_tof_thread_.joinable()) sim_tof_thread_.join();
-    if (tof_read_thread_.joinable()) tof_read_thread_.join();  // (the reader's bus calls see stop_ and end within one transaction)
+    // The two threads that touch the I2C bus. A transaction on a bus whose line is held low can block in the kernel for minutes, out of reach of a
+    // signal (rover-bot#240: the IMU's failure on 2026-12-14), and a join waits for ever. So each gets one deadline, together, on the monotonic
+    // clock; a thread that is not done by then is left behind (join_bounded) and the shutdown goes on: the core, the map and the recorder drain, the
+    // map is saved and the recording closed, whatever the bus does. (In the normal case both end within one transaction of stop_, a few ms.)
+    {
+      const std::int64_t deadline = boot_ns() + parts_.bus_join_ns;
+      join_bounded(imu_thread_, imu_done_, deadline, "IMU");
+      join_bounded(tof_read_thread_, tof_done_, deadline, "time-of-flight reader");
+    }
     producers_done_.store(true, std::memory_order_release);
     if (core_thread_.joinable()) core_thread_.join();
     if (map_thread_.joinable()) map_thread_.join();
@@ -661,6 +710,30 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
   void request_stop() { stop_.store(true, std::memory_order_release); }
+
+  // Joins `t` when `done` says it has ended, waiting (asleep, in 5 ms steps) until the boot-clock `deadline_ns`; else leaves it behind: detached and
+  // counted. HOW THAT IS SAFE: the thread keeps running (it is in the kernel), and when it returns it touches this object (its rings, counters and
+  // stats) and the bus object main made. Neither is destroyed while it can run: ~Slam ends the process rather than destroy a Slam with a thread left
+  // behind (abandoned_), main ends the process (std::_Exit, no destructors) before its own stack goes, and the late writes are to atomics and rings
+  // nobody reads any more; the one plain member it writes (imu_stats_) is under imu_stats_mu_ and skipped once the thread is orphaned.
+  void join_bounded(std::thread& t, const std::atomic<bool>& done, std::int64_t deadline_ns, const char* what) {
+    if (!t.joinable()) return;
+    while (!done.load(std::memory_order_acquire) && boot_ns() < deadline_ns) sleep_for_ns(5000000);
+    if (done.load(std::memory_order_acquire)) {
+      t.join();
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> g(imu_stats_mu_);
+      imu_orphaned_ = true;
+    }
+    std::fprintf(stderr,
+                 "roverslam: the %s thread did not end within %.1f s (a bus call stuck in the kernel?): leaving it behind and going on: the map is "
+                 "saved and the recording closed without it\n",
+                 what, static_cast<double>(parts_.bus_join_ns) / 1e9);
+    t.detach();
+    abandoned_.fetch_add(1);
+  }
 
   // The counts so far (final after stop()).
   Summary summary() const {
@@ -688,7 +761,13 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     s.imu_dropped_recorder = writer_ != nullptr ? rec_imu_.dropped() : 0;
     s.imu_dropped_core = core_imu_.dropped();
     s.rec_imu_high_water = rec_imu_.high_water();
-    if (stopped_) s.imu_stats = imu_stats_;
+    if (stopped_) {
+      std::lock_guard<std::mutex> g(imu_stats_mu_);
+      s.imu_stats = imu_stats_;
+    }
+    s.imu_reports = imu_presence_.reports();
+    s.imu_last_report_ns = imu_presence_.last_ns();
+    s.bus_threads_abandoned = static_cast<std::uint64_t>(abandoned_.load());
     s.bus_received = ingest_.received();
     s.bus_oversize = ingest_.oversize();
     s.bus_dropped_recorder = writer_ != nullptr ? rec_bus_.dropped() : 0;
@@ -852,6 +931,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         m.v[k] = static_cast<float>(s.v[k]);
       }
       imu_samples_.fetch_add(1, std::memory_order_relaxed);
+      imu_presence_.note(boot_ns());  // (a report arrived: the device answered; its own sample time may be earlier)
       push(m);
     };
     while (!stop_.load(std::memory_order_relaxed)) {
@@ -889,7 +969,10 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       const std::int64_t now = boot_ns();
       imu_bus_->sleep_until(next < now + 50000000 ? next : now + 50000000);
     }
-    imu_stats_ = drv.stats();
+    {
+      std::lock_guard<std::mutex> g(imu_stats_mu_);
+      if (!imu_orphaned_) imu_stats_ = drv.stats();
+    }
     if (!parts_.imu_keep_on) drv.shutdown();
   }
 
@@ -943,6 +1026,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         m.v[1] = static_cast<float>(m.raw[1] / 512.0);
         m.v[2] = static_cast<float>(m.raw[2] / 512.0);
         imu_samples_.fetch_add(1, std::memory_order_relaxed);
+        imu_presence_.note(boot_ns());  // (the twin's gyro answers while it sends samples: its --gyro-off, or a dropout, sends none)
         if (writer_ != nullptr) {
           if (ImuMsg* s = rec_imu_.claim()) {
             *s = m;
@@ -1274,6 +1358,11 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   // Written by one thread, read after it was joined.
   bno08x::Stats imu_stats_;
+  mutable std::mutex imu_stats_mu_;    // imu_stats_ and imu_orphaned_: a thread left behind (join_bounded) must not write what the summary reads
+  bool imu_orphaned_ = false;
+  ImuPresence imu_presence_;
+  std::atomic<bool> imu_done_{false}, tof_done_{false};
+  std::atomic<int> abandoned_{0};
   Report core_report_;
   std::int64_t core_latency_max_ = 0, core_latency_sum_ = 0;
   std::uint64_t core_frames_taken_ = 0;

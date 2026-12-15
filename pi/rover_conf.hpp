@@ -78,8 +78,19 @@ inline Conf defaults() {
           {"slam_tof_ahead_mm", "23"},                // the sensor's face ahead of the pan axis (design 23.2)
           {"slam_tof_left_mm", "21"},                 // to the left of the pan axis (design 20.8)
           {"slam_tof_height_mm", "0"},                // 0: the lens's height
+          // The sensor's orientation on this mount, applied to every frame as it enters roverslam (slam_app.hpp push_tof; rover-bot#240 gap 3). The bench of
+          // 2026-12-15 (#143) measured the new head's sensor mirrored left to right: columns flipped, rows not. The twin's own frames are already the scene's
+          // and are never flipped (roverslam says so when --sim-tof is on).
+          {"slam_tof_flip_cols", "1"},                // 0 or 1
+          {"slam_tof_flip_rows", "0"},                // 0 or 1
           // roverslam reading the VL53L8CX itself (pi/slam/tof_read_loop.hpp, rover-bot#228, docs/2026-12-15-tof-in-roverslam.md): its frames go to
           // the record (the console shows them) and, with slam_range_sensor = tof, to the map. off until the owner turns it on at the bench.
+          // A sensor is used, and shown, only while it is there and working (rover-bot#240, docs/2026-12-15-sensor-presence.md). The IMU is "there" while a
+          // valid report came within slam_imu_window_ms. With the IMU configured and silent a run goes ahead in a declared no-gyro mode, unless
+          // slam_require_imu = on, which refuses it. slam_bus_join_ms: how long a stop waits for a thread stuck on the I2C bus before leaving it.
+          {"slam_require_imu", "off"},                // off | on
+          {"slam_imu_window_ms", "1500"},             // 200 to 10000
+          {"slam_bus_join_ms", "4000"},               // 500 to 15000: well inside the service's 30 s stop timeout
           {"slam_tof_read", "off"},                   // off | on
           {"slam_tof_dev", "/dev/i2c-3"},             // the sensor's I2C device: the IMU's software bus (docs/2026-12-09-tof-pi-side.md), at 0x29
           {"slam_tof_hz", "5"},                       // the ranging frequency at 8x8, 1 to 15: 5 is the rate the bench proved beside the IMU (#143)
@@ -343,7 +354,7 @@ inline bool is_text_key(const std::string& key) {
          key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount" || key == "slam_off_limits" ||
          key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_floor_model" || key == "slam_camera_view" || key == "slam_floor_seam" || key == "slam_tilt_stop" ||
          key == "slam_home_marker" || key == "slam_corrections" || key == "slam_corrections_redraw" || key == "slam_explore_director" ||
-         key == "slam_explore_rank" || key == "slam_explore_box" || key == "slam_tof_read" || key == "slam_tof_dev";
+         key == "slam_explore_rank" || key == "slam_explore_box" || key == "slam_tof_read" || key == "slam_tof_dev" || key == "slam_require_imu";
 }
 
 inline std::string trim(const std::string& s) {
@@ -412,6 +423,10 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_body_front_mm") ok = std::stoi(val) >= 30 && std::stoi(val) <= 300;
     if (ok && key == "slam_camera_view") ok = val == "on" || val == "off";
     if (ok && key == "slam_tof_read") ok = val == "on" || val == "off";
+    if (ok && key == "slam_require_imu") ok = val == "on" || val == "off";
+    if (ok && (key == "slam_tof_flip_cols" || key == "slam_tof_flip_rows")) ok = val == "0" || val == "1";
+    if (ok && key == "slam_imu_window_ms") ok = std::stoi(val) >= 200 && std::stoi(val) <= 10000;
+    if (ok && key == "slam_bus_join_ms") ok = std::stoi(val) >= 500 && std::stoi(val) <= 15000;
     if (ok && key == "slam_tof_dev") ok = val.compare(0, 5, "/dev/") == 0;
     if (ok && key == "slam_tof_hz") ok = std::stoi(val) >= 1 && std::stoi(val) <= 15;
     if (ok && key == "slam_camera_view_hz") ok = std::stoi(val) >= 1 && std::stoi(val) <= 10;

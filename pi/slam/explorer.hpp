@@ -959,6 +959,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // holding the wheels for the gyro now.
   double gyro_away_share() const { return gyro_.away_share(); }
   bool gyro_holding() const { return gyro_held_; }
+  // The gyro was seen earlier in this service's lifetime (the explore service carries that from run to run, rover-bot#240): a run that begins while it is
+  // away holds the wheels and ends after gyro_wait_s, as one that lost it mid-run does. Without it a gyro that never answered is a no-gyro run.
+  void mark_gyro_seen() { gyro_.mark_seen(); }
+  bool gyro_ever_seen() const { return gyro_.ever_ok(); }  // the gyro hold and the gyro limit act only once it was
 
   // ---- what it is doing ----
   Phase phase() const { return phase_; }

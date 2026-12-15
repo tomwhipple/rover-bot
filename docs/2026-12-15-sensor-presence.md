@@ -1,0 +1,125 @@
+# A sensor is used, and shown, only while it is there and working (2026-12-15, rover-bot#240)
+
+The owner's rule (2026-12-15): **the mapper uses a sensor, and shows it, only while it is there and working, and says so when it is not.**
+The audit of #240 (a reading of cddf2f0, nothing run) found eleven places where `roverslam` used a sensor that was absent or dead. The IMU breakout failed on the bench
+(SCL held low) and is unplugged until a replacement comes, so the next floor sessions run on the camera, the time-of-flight sensor and the wheels, with no gyro.
+This record has one section per pull request. PR 1 (gaps 1, 2, 3 and 8) bites today; PR 2 (gaps 4, 5, 6) is at the end.
+
+## PR 1: no IMU, a hung bus, a mirrored sensor
+
+### Gap 1: a hung I2C bus must not hang the stop (and the start)
+
+**What was wrong (the audit was right).** `Slam::stop()` joined the IMU thread and the time-of-flight reader's thread *before* the core, the map and the recorder
+drained, and a read on a bus whose line is held low blocks in the kernel for ever (the bench: minutes, not killable). systemd then killed the service after 30 s
+(`TimeoutStopSec`), and the last map save and the recording's close were lost. The start had the same exposure: the `open()` of the device was made on the main thread.
+
+**The fix.**
+* `stop()` gives the two bus threads one deadline *together* (`Parts::bus_join_ns`, setting `slam_bus_join_ms`, default 4 s, 0.5 to 15 s) on the monotonic clock. Each thread
+  ends by setting a done flag as its last act; `join_bounded()` sleeps in 5 ms steps (no busy waiting) until the flag is set or the deadline passes. A thread that is done is
+  joined. One that is not is **left behind**: detached, counted (`bus_threads_abandoned` in the summary and `meta.txt`), a line in the journal. Then the shutdown goes on as
+  it always did: the producers are done, the core, the map and the recorder drain, the map is saved and the recording is closed. The explorer's own end takes up to 8 s before
+  that, so a stop is at most about 8 + 4 + the drain, well inside 30 s.
+* The start: `open()` of the IMU's device runs on a helper thread with a 3 s deadline (`BoundedCall`, sensor_presence.hpp); and the question "does it answer" (gap 2) is asked
+  by a probe (imu_probe.hpp) that runs on a helper thread with a 5 s hard deadline. A bus that does not return is "absent: bus not answering"; the service starts without an IMU
+  thread, and the time-of-flight reader is not started either when it shares that bus.
+
+**How a thread stuck in the kernel is left behind safely.** The thread keeps running, in the kernel, and when (if ever) the kernel lets go it returns into objects: the `Slam`
+(its rings, counters, stats) and the bus object `main` made. Neither may be gone by then:
+1. `~Slam` never destroys a `Slam` that has an abandoned thread: it prints a BUG line and ends the process with `_Exit`. (A test that must go on after an abandonment
+   leaks the object on purpose, and says so.)
+2. `main` ends the process itself, with its own exit code and **no destructors**, when `abandoned_threads() > 0` (`leave(code)`: after the map, the recording and the summary
+   have been written; `fflush`, then `_Exit`). Its stack, with the bus objects, the tof reader and everything the stuck threads can touch, is therefore never unwound.
+3. The IMU's bus object is made on the heap; a bus whose probe or open hung is `release()`d (leaked) on purpose, so the helper thread finds it alive.
+4. The late writes a returning thread makes are to atomics and to rings nobody reads any more; the one plain member it writes (`imu_stats_`) is under a mutex and skipped once the
+   thread has been orphaned.
+5. `BoundedCall` (the open and the probe) keeps its function and its result in a `shared_ptr` state the helper owns a reference to, so nothing of the caller's stack is touched after
+   a timeout.
+A process with a thread in uninterruptible sleep still cannot finish exiting until the kernel returns it; that is the kernel's, and by then everything the service owed has been saved.
+
+**The test** (`pi/slam/test_recorder.cpp`, under ASan/UBSan): `hung_bus_stop_test` runs the real `Slam` with a fake IMU bus whose `read_packet` blocks on a condition variable for
+ever and a fake time-of-flight source whose `step` does the same and ignores the cancel flag, with a 0.4 s join deadline and a real recording. `stop()` returns within the
+deadline (and not before it), both threads are counted as abandoned, every frame received was written and reads back, nothing is truncated, `meta.txt` says
+`bus_threads_abandoned=2` and the IMU is "absent", not "yes". Then the fake is released and the threads end into the (deliberately leaked) object. `imu_probe_test`: a hub that
+reports is `kAnswered`, a device that opens and says nothing is `kSilent` after its listening time, a bus that never returns is `kHung` at the deadline.
+
+### Gap 2: "present" means the device ANSWERED
+
+**What was wrong (the audit was right, with one correction).** `imu_status` was `on` once `open()` of the device node succeeded (main.cpp), and `imu yes` in the summary. With the
+IMU unplugged the node still opens (the bus is there), so a run drove with no gyro and said nothing. `GyroWatch::ever_ok` starts false for each run, so a run that begins with the
+gyro absent has no gyro hold and no gyro limit, silently. *Correction:* the explorer's own `gyro_valid` cannot serve as "seen" at the service: the filter's first frame counts as
+valid ("not an absence": `explorer.hpp` `p.gyro_valid = r.gyro_valid || r.prev_t_ns == 0`), so with no IMU at all `ever_ok` would turn true on the first frame. "Seen" is
+therefore taken from the **reports themselves**.
+
+**The fix.**
+* `ImuPresence` (sensor_presence.hpp): the IMU thread (or the twin's simulated gyro) notes each valid report's arrival; "present" is a report within `slam_imu_window_ms`
+  (default 1.5 s). "Seen" (ever, in this service's lifetime) is carried at the service, not per run.
+* At start: the probe above brings the IMU up with the IMU thread's own driver and listens for 3 s. `imu_status` becomes `on: answered`, `absent: no report in 3 s (the device
+  opened, nothing answered)` or `absent: bus not answering ...`, never `on` for a device that only opened. The start-up line says `NO GYRO: ...` with the protections that are off.
+  A silent IMU does not stop the service starting (the IMU thread goes on trying: a gyro that comes up later is used from then on).
+* Before each run (`ExploreService::gyro_verdict`, from the policy and the presence): 
+  * the IMU answered in the window: `gyro on`;
+  * **configured but silent, never seen**: the run goes ahead in a **declared no-gyro mode** (default; the setting `slam_require_imu = off`). Everything says so: the start-up
+    line; the recording's meta (`imu_status = absent: no report in 3 s ...`, per run `run_gyro = NO GYRO: imu absent: no report in 1.5 s; off: gyro heading hold, ...`); the summary
+    (`imu = absent: no report in N s ...: NO GYRO`, never `yes`); and **the map status on the bus**: the answer to the start command (`MapStatus.reply_text`: `exploring: NO GYRO:
+    imu absent: no report in 1.5 s; gyro hold, turn limit, tilt stop off`), and, while the mapper is idle, `MapStatus.end_text` (the start note, prefixed `NO GYRO: imu absent.`),
+    which `maprun status` prints; 
+  * with `slam_require_imu = on` the run is **refused** (`REFUSAL_ROBOT_UNFIT`, text `not started: IMU configured but silent for 1.5 s (slam_require_imu = on)`); also for `--explore`;
+  * **seen in this service's lifetime and away now**: today's behaviour, carried: the Explorer is told the gyro was seen (`mark_gyro_seen`), so it holds the wheels while the gyro is
+    away and ends the run after 9 s (`gyro AWAY (last report 3.2 s ago): wheels held, run ends after 9 s`);
+  * no IMU configured at all (`--no-imu`): the same declared no-gyro mode, never refused (nothing was promised). The twin's simulated gyro counts as an IMU.
+* The maprun field: no new field was added (robo-control is not changed here). `maprun status` prints `end_text` only after a run has ENDED and does not print `reply_text`
+  at all; the answer to a start command is shown by the command's own reply line. **Follow-up for robo-control**: a `string sensors = 38;` on `MapStatus` (and a line in
+  `maprun status`/the console) carrying `gyro on` / `NO GYRO: ...` / `ToF: ...` while idle and during a run.
+
+**The no-gyro table** (what `roverslam` does with no gyro, from the code):
+
+| Protection | With the gyro | In no-gyro mode |
+|---|---|---|
+| Heading | gyro first (`gyro_first`), the camera and wheels correct it | the camera's far-field turn is the heading's witness (`odometry.hpp` integrate_pose: `!gyro_valid && |far_turn - pan| < 0.5`), the wheels carry it between |
+| Gyro hold (wheels held while the gyro is away, run ends after 9 s) | on once the gyro was seen | **off** (`GyroWatch::ever_ok` never true): nothing to wait for |
+| Gyro limit (run ends/refuses when the gyro was away over `gyro_max_away` of the driving) | on once seen | **off** (`away_share_if` is 0 until seen) |
+| Tilt backstop (`slam_tilt_stop`, needs the IMU's quaternion and accelerometer) | on | **off**: no sample is fresh, it never trips |
+| IMU rest witness (a quiet band while driven raises STUCK, `slam_imu_rest_mrads`) | on | **off**: `imu_valid` false (no window of samples): no evidence |
+| STUCK from the camera and the sonar | on | **on**, camera alone (`gyro_still` is true with no gyro, so the camera's "nearly still" decides) |
+| Push stop (`stall_*`: leg commanded at the stall level, no new ground) | on | **on**: it reads the pose's progress, not the gyro |
+| Camera range stop, sweeps, contact back-off | on | on |
+
+Nothing reads a stale or a zero gyro as "at rest": with no report, `GyroIntegrator::integrate` has no samples (`valid` false), `ImuWitness::rms_at` has no window (false), and
+the tilt watch needs a fresh quaternion and accelerometer.
+
+**Gap 8 (a gyro that delivers constant values reads as rest): the audit's premise is the design.** The audit proposed "an exactly zero band is not whole". The IMU witness *is*
+meant to read 0.000 for a gyro at rest (`imu_witness.hpp`: "a rover at rest reads 0.000"; `test_imu_witness`: "nothing in, nothing out"), and a BNO085 at rest does deliver
+unchanging values with fresh timestamps; a frozen or dead stream is already caught by the gap rules (a hole over `gap_ns` clears the filters; fewer than 80 % of the window's
+samples is "not whole"). Changing it would take the witness away exactly where it is meant to work. Not changed; the case that matters today (no IMU) is covered above.
+
+**The tests.** `test_sensor_presence` (verdicts: silent, seen, away, required, not configured; the words, including the 120-character form MapStatus carries); `test_explore_service`
+`test_the_gyro_presence` (silent: goes ahead, the answer and the recording's run line say `imu absent: no report in 1.5 s` and the protections; required: refused with the setting
+named; answering: the plain answer; seen then away: `gyro AWAY` and the Explorer knows it was seen; no IMU: declared); `test_recorder` (the summary says `yes: answering` only when
+reports arrived); `pi/test_rover_args.sh` (the three settings are validated).
+
+### Gap 3: the time-of-flight frames are mirrored on this mount
+
+**What was wrong (the audit was right).** The bench of 2026-12-15 (#143, #228) measured `flip_cols = true`, `flip_rows = false` for the new head; `main.cpp` set neither, so the
+recording's `kEvTof` events, the map (with `slam_range_sensor = tof`) and the console had the scene mirrored left to right.
+
+**The fix.** The orientation is a mount setting: `slam_tof_flip_cols` (default 1, the new head) and `slam_tof_flip_rows` (default 0), applied **once, where frames enter**:
+`Slam::push_tof` orients each frame (`orient_tof`, tof_frame.hpp) before it is recorded or given to the map, so the recording's events (which the console reads), the map and the
+stop all get the scene's left on the left. `meta.txt` says which orientation was applied (`tof_flip_cols`, `tof_flip_rows`).
+
+**The twin.** `sim/tof_model.py` already gives the scene's orientation (row 0 the top, column 0 the left, +y); the new test `test_the_twins_frames_are_the_scenes_orientation`
+pins that. So the **twin profile flips nothing**: with `--sim-tof` roverslam does not apply the settings (and says so), and the one place that decides is `main.cpp`
+(`parts.tof_flip_cols = sim_tof.empty() && slam_tof_flip_cols`). The bench tools (`tof_dump`) keep their own `--flip-cols`.
+
+**The tests.** `test_sensor_presence` `test_orient_tof`: a frame where zone (row r, column c) holds 100 r + c, flipped by columns, by rows, by both and twice, 8 x 8 and 4 x 4, with
+`valid`, `status` and `sigma` moving with the zone; `test_recorder` `tof_reader_test(true)`: the frames of a fake reader come out of the recording mirrored.
+
+## What no-gyro mode is worth (the twin, new head, lab world)
+
+MEASUREMENT
+
+## What was left (PR 1)
+
+* Gap 7 (camera frames: no stale flag, a repeated frame is processed as live), gap 9 (a ToF stream of only corrupted frames is never restarted nor logged), gap 10 (ToF freshness
+  from receipt), gap 11 (`tof_dump`/`imu_dump` take no `DeviceLock`): not touched; none is a few lines.
+* A twin option that makes the IMU's bus reads block (gap 1 end to end on the simulator) was not added: the host test with a fake bus covers `Slam::stop()`; the service's own
+  exit path (`leave()`) is exercised only on the rover.

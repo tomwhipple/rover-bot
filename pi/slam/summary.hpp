@@ -54,7 +54,12 @@ inline KeyValues summary_pairs(const Summary& s, double duration_s, std::uint64_
   add("stream_stalls", num(s.stream_stalls));
   add("stream_parts_dropped", num(s.stream_parts_dropped));
   add("stream_bytes", num(s.stream_bytes));
-  add("imu", s.imu_present ? "yes" : "no");
+  // "yes" only when reports arrived: a device node that opened and said nothing is not an IMU that is there (rover-bot#240).
+  if (s.imu_present && s.imu_reports > 0) add("imu", "yes: answering, " + num(s.imu_reports) + " reports");
+  else if (s.imu_present) add("imu", "absent: no report in " + dec(duration_s, 0) + " s (the device opened, nothing answered): NO GYRO");
+  else if (s.imu_reports > 0) add("imu", "no (a simulated gyro)");
+  else add("imu", "no: NO GYRO");
+  add("bus_threads_abandoned", num(s.bus_threads_abandoned));
   if (s.imu_present) {
     add("imu_samples", num(s.imu_samples));
     add("imu_samples_written", num(s.rec_imu_written));

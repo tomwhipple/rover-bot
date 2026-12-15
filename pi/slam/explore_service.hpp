@@ -45,6 +45,7 @@
 #include "roverd_witness.hpp"
 #include "run_observer.hpp"
 #include "rec_publish.hpp"
+#include "sensor_presence.hpp"
 #include "spsc_ring.hpp"
 
 namespace rover {
@@ -76,6 +77,9 @@ struct ExploreParts {
   std::string trace_path;
   bool have_floors = false;  // the breakaway floors the run starts from (restored from the map, or the last saved ones): forward, reverse, pivot left, pivot right
   float floors[4] = {0, 0, 0, 0};
+  // The gyro: whether one is expected (an IMU is configured, or the twin's gyro), whether a silent one refuses a run (slam_require_imu) and how lately a
+  // report must have come (slam_imu_window_ms). With the presence (set_imu_presence) these decide the run's declared mode (sensor_presence.hpp, rover-bot#240).
+  GyroPolicy gyro;
 };
 
 // What the service asks of the map's keeping (rs-map's thread: the app implements it on the keeper and the maps' directory).
@@ -161,6 +165,16 @@ class ExploreService : private ExploreSink {
   // Told when a run begins and ends (run_observer.hpp): the run's recording. Before the thread starts. A run that began with a command
   // asking for "exploring" says in the answer when the observer could not record it.
   void set_run_observer(RunObserver* o) { observer_ = o; }
+  // Who says whether the gyro is answering (the IMU thread's, or the twin's gyro's): not owned; before the thread starts. Null: no report is ever seen.
+  void set_imu_presence(const ImuPresence* p) { imu_presence_ = p; }
+  // The gyro's verdict now, and its words (the start-up line, the recording's meta, the run's answer). "Seen" is carried at the service: the filter's
+  // own gyro frames (gyro_seen_) and the presence, over this service's lifetime, not this run's.
+  // (The filter's own gyro_valid is not "seen": its first frame counts as valid, "not an absence", with no gyro at all. Only a report is.)
+  GyroVerdict gyro_verdict(std::int64_t now) const { return judge_gyro(parts_.gyro, imu_presence_, now); }
+  void gyro_text(const GyroVerdict& v, std::int64_t now, char* buf, std::size_t cap, bool brief = true) const {
+    const std::int64_t last = imu_presence_ != nullptr ? imu_presence_->last_ns() : 0;
+    gyro_words(v, parts_.gyro, last != 0 ? now - last : 0, buf, cap, brief);
+  }
   // Words for the status while no run is on ("" = none): "mapping (driven by hand): ..." (hand_drive.hpp). rs-map's thread, as step().
   void set_note(const char* text) { map_wire::set_text(note_, map_wire::kMaxText, text); }
   // How this start went with the saved map (rover-bot#198; the line of start-status.txt: "continuing map X ...", "NEW map ...: why"), for the
@@ -335,7 +349,15 @@ class ExploreService : private ExploreSink {
     }
     if (start_pending_) {  // --explore: the run begins with the service (it waits for what it needs itself: ExploreConfig::ready_wait_s)
       start_pending_ = false;
-      begin_run(now, parts_.config, nullptr);
+      const GyroVerdict gv0 = gyro_verdict(now);
+      if (gv0.refuse) {  // (slam_require_imu: the same refusal a MapCommand would get)
+        char gb[160];
+        gyro_text(gv0, now, gb, sizeof gb, true);
+        std::fprintf(stderr, "roverslam: explore: %s\n", gb);
+        refuse_start(map_wire::CommandIn(), map_wire::kRefRobotUnfit, gb);
+      } else {
+        begin_run(now, parts_.config, nullptr);
+      }
     }
     if (running_) {
       if (end_requested_.load(std::memory_order_acquire) && !shutdown_) {
@@ -595,6 +617,13 @@ class ExploreService : private ExploreSink {
                     100 * gyro_seen_.away_share(), parts_.config.gyro_window_s, 100 * parts_.config.gyro_max_away);
       return refuse_start(c, map_wire::kRefRobotUnfit, b);
     }
+    {  // The gyro must be answering when the run is to need it (slam_require_imu): else the run goes ahead in a declared no-gyro mode (begin_run says so)
+      const GyroVerdict gv = gyro_verdict(now);
+      if (gv.refuse) {
+        gyro_text(gv, now, b, sizeof b);
+        return refuse_start(c, map_wire::kRefRobotUnfit, b);
+      }
+    }
     if (map_unverified_)
       return refuse_start(c, map_wire::kRefMapUnverified, "the map was continued without a check of where the robot is (confirm the pose, or let the home marker's fix measure it)");
     ExploreConfig cfg = parts_.config;
@@ -653,6 +682,14 @@ class ExploreService : private ExploreSink {
     ex_->seed_faces(faces_, n_faces_);  // the no-floor faces the runs before it left (rover-bot#159): an exploring run plans round them
     ex_->set_layers(surface_, stuck_layer_);
     ex_->set_trail(trail_);
+    // The gyro, said once for the run (rover-bot#240): a run on no gyro is declared as such, and a gyro that was seen in this service's lifetime and is
+    // away now keeps today's behaviour: the Explorer knows it was seen, holds the wheels and ends the run after gyro_wait_s.
+    const GyroVerdict gv = gyro_verdict(now);
+    char gyro_brief[160], gyro_full[320];
+    gyro_text(gv, now, gyro_brief, sizeof gyro_brief, true);
+    gyro_text(gv, now, gyro_full, sizeof gyro_full, false);
+    if (imu_presence_ != nullptr && imu_presence_->ever_seen()) ex_->mark_gyro_seen();
+    std::fprintf(stderr, "roverslam: explore: %s\n", gyro_full);
     // what the bus said last, as the new run's first inputs
     if (have_state_) ex_->on_state(state_rx_, state_, state_status_);
     if (have_cs_) ex_->on_control_state(cs_rx_, cs_);
@@ -705,6 +742,7 @@ class ExploreService : private ExploreSink {
       rb.time_limit_s = cfg.max_run_s;
       rb.cruise_mps = cfg.cruise_mps;
       rb.range_sensor = cfg.tof_range ? "tof" : cfg.camera_range ? "camera" : "sonar";
+      rb.gyro = gyro_full;
       range_sensor_ = rb.range_sensor;
       rb.creep_mps = cfg.creep_mps;
       const std::string dir = observer_->run_begin(rb, &note);
@@ -719,10 +757,11 @@ class ExploreService : private ExploreSink {
     status_.last_choice_decision_id = 0;
     status_.last_choice_candidate_id = 0;
     if (by != nullptr) {
-      char b[map_wire::kMaxText + 1];
+      char b[600];  // (cut to the answer's 120 characters by answer(): the gyro's words come first, the recording's note after)
       const char* what = cfg.mode == ExploreMode::kHome ? "going home" : "exploring";
-      if (note.empty()) std::snprintf(b, sizeof b, "%s", what);
-      else std::snprintf(b, sizeof b, "%s (%s)", what, note.c_str());
+      const bool say_gyro = gv.mode != GyroMode::kGyro;  // (a gyro that is on is not news; one that is not is the first thing said)
+      if (note.empty()) std::snprintf(b, sizeof b, "%s%s%s", what, say_gyro ? ": " : "", say_gyro ? gyro_brief : "");
+      else std::snprintf(b, sizeof b, "%s%s%s (%s)", what, say_gyro ? ": " : "", say_gyro ? gyro_brief : "", note.c_str());
       answer(*by, true, map_wire::kRefNone, b);
     }
     last_trace_ = 0;
@@ -1124,6 +1163,7 @@ class ExploreService : private ExploreSink {
   explore_wire::StateStatusIn state_status_;
   ExplorePose pose_in_map_;
   GyroWatch gyro_seen_;
+  const ImuPresence* imu_presence_ = nullptr;  // not owned (sensor_presence.hpp)
   std::int64_t cs_rx_ = 0, state_rx_ = 0, pose_rx_ = 0;
   // requests acted on
   static constexpr std::size_t kSeen = 16;
