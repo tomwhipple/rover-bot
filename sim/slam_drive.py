@@ -181,8 +181,9 @@ def mount_floor(mount, twin_extra, slam):
     twin_extra, slam = tuple(twin_extra), dict(slam)
     if mount not in ("new", "old-plain") or OLD_FLOOR_PRESET not in twin_extra:
         return twin_extra, slam
-    if mount == "old-plain":  # the old mast on the pattern-free floor (2026-12-15): its own corner threshold, its scale settled by its own legs
-        slam.update(slam_twin_floor_scale_permille=OLD_MAST_PLAIN_FLOOR_SCALE_PERMILLE)
+    if mount == "old-plain":  # the old mast on the pattern-free floor (2026-12-15): the corner threshold 0.3 too (at 5.0 this floor leaves no floor fit), its scale settled by its own legs
+        slam.update(slam_floor_corner_min_eig_milli="0", slam_twin_floor_scale_permille=OLD_MAST_PLAIN_FLOOR_SCALE_PERMILLE,
+                    slam_floor_scale_permille=OLD_MAST_PLAIN_FLOOR_SCALE_PERMILLE)  # the rehearsal reads the second (as the new head's); the first is the twin profile's
     else:
         slam.update(slam_floor_corner_min_eig_milli="0", slam_twin_floor_scale_permille=NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE,
                     slam_floor_scale_permille=NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE)
