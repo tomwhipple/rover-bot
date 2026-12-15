@@ -714,6 +714,7 @@ class ExploreService : private ExploreSink {
     char gyro_brief[160], gyro_full[320];
     gyro_text(gv, now, gyro_brief, sizeof gyro_brief, true);
     gyro_text(gv, now, gyro_full, sizeof gyro_full, false);
+    run_no_gyro_ = gv.no_gyro();  // (MapStatus.no_gyro_run for as long as the run goes on)
     if (imu_presence_ != nullptr && imu_presence_->ever_seen()) ex_->mark_gyro_seen();
     std::fprintf(stderr, "roverslam: explore: %s\n", gyro_full);
     // what the bus said last, as the new run's first inputs
@@ -1003,6 +1004,54 @@ class ExploreService : private ExploreSink {
     status_.home_stage_y_m = status_.home_stage_valid ? static_cast<float>(sy) : 0.0f;
   }
 
+  // The mapper's own judgment of each sensor, in every status, idle too (MapStatus 38 and 39, robo-control#205). A sensor nobody judges (no presence set:
+  // a harness without the IMU thread, or a twin without the reader) is left out: the console reads that as "unknown". The camera is not judged yet.
+  void fill_sensors(std::int64_t now) {
+    status_.n_sensors = 0;
+    const auto add = [this](std::uint32_t kind, std::uint32_t state, const char* reason) {
+      map_wire::StatusOut::SensorOut& s = status_.sensors[status_.n_sensors++];
+      s.kind = kind;
+      s.state = state;
+      map_wire::set_text(s.reason, map_wire::kMaxSensorReason, reason);
+    };
+    if (imu_presence_ != nullptr) {
+      const GyroVerdict gv = gyro_verdict(now);
+      const double window_s = static_cast<double>(parts_.gyro.window_ns) / 1e9;
+      char why[map_wire::kMaxSensorReason + 1];
+      why[0] = '\0';
+      std::uint32_t st = map_wire::kSensorPresent;
+      switch (gv.mode) {
+        case GyroMode::kGyro:
+          break;
+        case GyroMode::kNoGyroNotConfigured:
+          st = map_wire::kSensorNotConfigured;
+          break;
+        case GyroMode::kNoGyroSilent:
+          st = map_wire::kSensorAbsent;
+          std::snprintf(why, sizeof why, "no report in %.1f s", window_s);
+          break;
+        case GyroMode::kGyroLost:
+          st = map_wire::kSensorFailed;
+          std::snprintf(why, sizeof why, "last report %.1f s ago", static_cast<double>(now - imu_presence_->last_ns()) / 1e9);
+          break;
+      }
+      add(map_wire::kSensorGyro, st, why);
+    }
+    if (tof_presence_ != nullptr) {
+      char why[map_wire::kMaxSensorReason + 1];
+      tof_presence_->reason(now, parts_.tof_window_ns, why, sizeof why);
+      std::uint32_t st = map_wire::kSensorNotConfigured;
+      switch (tof_presence_->state(now, parts_.tof_window_ns)) {
+        case TofPresence::State::kOff: break;
+        case TofPresence::State::kAbsent: st = map_wire::kSensorAbsent; break;
+        case TofPresence::State::kOn: st = map_wire::kSensorPresent; break;
+        case TofPresence::State::kLost: st = map_wire::kSensorFailed; break;
+      }
+      add(map_wire::kSensorTof, st, why);
+    }
+    status_.no_gyro_run = running_ && ex_ != nullptr && !ex_->ended() && run_no_gyro_;
+  }
+
   void fill_progress(std::int64_t now) {
     status_.explore_time_s = static_cast<float>(ex_->elapsed_s(now));
     status_.path_m = static_cast<float>(ex_->stats().path_m);
@@ -1021,6 +1070,7 @@ class ExploreService : private ExploreSink {
 
   // On change, each second while a run is on, each 2 s otherwise (so the console knows the mapper is there).
   void publish_status(std::int64_t now) {
+    fill_sensors(now);
     if (running_) {
       status_.activity = activity_of(ex_->phase());
       fill_progress(now);
@@ -1059,6 +1109,13 @@ class ExploreService : private ExploreSink {
     pub_ = status_;
     pub_lists_rev_ = lists_rev_;
   }
+  // (the kinds and states only: a reason that counts seconds goes out with the next status, not as a change of its own)
+  static bool sensors_changed(const map_wire::StatusOut& a, const map_wire::StatusOut& b) {
+    if (a.n_sensors != b.n_sensors) return true;
+    for (std::size_t i = 0; i < a.n_sensors; ++i)
+      if (a.sensors[i].kind != b.sensors[i].kind || a.sensors[i].state != b.sensors[i].state) return true;
+    return false;
+  }
   bool changed() const {
     const map_wire::StatusOut& a = status_;
     const map_wire::StatusOut& b = pub_;
@@ -1071,7 +1128,7 @@ class ExploreService : private ExploreSink {
            std::strcmp(a.home_phase, b.home_phase) != 0 || std::strcmp(a.last_choice_reason, b.last_choice_reason) != 0 || a.home_seen != b.home_seen ||
            a.home_park_error_m != b.home_park_error_m || a.map_unverified != b.map_unverified || a.home_fixes != b.home_fixes ||
            a.home_fix_shift_m != b.home_fix_shift_m || a.home_stage_valid != b.home_stage_valid || a.home_stage_x_m != b.home_stage_x_m ||
-           a.home_stage_y_m != b.home_stage_y_m;  // (the age goes out with the next status: each second in a run, each 2 s otherwise)
+           a.home_stage_y_m != b.home_stage_y_m || a.no_gyro_run != b.no_gyro_run || sensors_changed(a, b);  // (the age goes out with the next status: each second in a run, each 2 s otherwise)
   }
 
   // ---- the Explorer's wishes, encoded for the bus thread ----
@@ -1195,6 +1252,7 @@ class ExploreService : private ExploreSink {
   explore_wire::StateStatusIn state_status_;
   ExplorePose pose_in_map_;
   GyroWatch gyro_seen_;
+  bool run_no_gyro_ = false;                   // the run on began without the gyro (a declared no-gyro run)
   const ImuPresence* imu_presence_ = nullptr;  // not owned (sensor_presence.hpp)
   const TofPresence* tof_presence_ = nullptr;  // not owned
   std::int64_t cs_rx_ = 0, state_rx_ = 0, pose_rx_ = 0;

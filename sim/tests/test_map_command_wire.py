@@ -239,6 +239,34 @@ def test_the_status_carries_the_home_map_fields():
         assert (got.home_map, got.home_fixes, got.home_stage_valid) == (bool(int(home_map)), int(fixes), bool(int(valid)))
 
 
+HAS_SENSORS = "sensors" in pb.MapStatus.DESCRIPTOR.fields_by_name
+needs_sensors = pytest.mark.skipif(not HAS_SENSORS, reason="robo-control without MapStatus.sensors (robo-control#205): ROBO_CONTROL_DIR must have it")
+
+
+@needs_sensors
+def test_the_status_carries_the_sensors_state():
+    """MapStatus 38 (sensors) and 39 (no_gyro_run): the C++ bytes are the library's for a message built here from the same values."""
+    out = subprocess.run([str(BIN), "--emit-sensors"], check=True, capture_output=True, text=True, timeout=60).stdout
+    rows = [line.split() for line in out.splitlines() if line.startswith("se ")]
+    assert len(rows) == 4
+    for seq, r in enumerate(rows, start=1):
+        _, no_gyro, n, desc, hexb = r
+        want = pb.MapStatus(header=pb.Header(source_time_ns=1765000000123456789, synced=True, seq=seq), map_id="map-20261215-090000",
+                            no_gyro_run=bool(int(no_gyro)))
+        for item in ([] if desc == "-" else desc.split(",")):
+            kind, state, reason = item.split(":")
+            want.sensors.add(kind=int(kind), state=int(state), reason=s(reason))
+        want.explore_state = pb.EXPLORE_IDLE
+        want.activity = pb.ACTIVITY_NONE
+        want.end_reason = pb.END_NONE
+        want.limits.SetInParent()
+        assert bytes.fromhex(hexb) == want.SerializeToString(deterministic=True), r
+        got = pb.MapStatus()
+        got.ParseFromString(bytes.fromhex(hexb))
+        assert len(got.sensors) == int(n) and got.no_gyro_run == bool(int(no_gyro))
+    assert pb.MapStatus.FromString(bytes.fromhex(rows[2][4])).sensors[0].state == pb.SENSOR_ABSENT
+
+
 TRAIL_BIN = pathlib.Path(os.environ.get("TRAIL_WIRE_BIN", REPO / "build/test/test_trail_wire"))
 
 

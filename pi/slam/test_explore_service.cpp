@@ -938,6 +938,67 @@ void test_the_tof_settings_need_frames() {
   }
 }
 
+// robo-control#205: the mapper's judgment of each sensor is in every status, idle too, and a no-gyro run is marked for as long as it runs.
+void test_the_status_carries_each_sensors_state() {
+  const auto find = [](const mw::StatusOut& s, std::uint32_t kind) -> const mw::StatusOut::SensorOut* {
+    for (std::size_t i = 0; i < s.n_sensors; ++i)
+      if (s.sensors[i].kind == kind) return &s.sensors[i];
+    return nullptr;
+  };
+  {  // no presence set anywhere: nothing is said (the console reads "unknown")
+    Rig r;
+    r.svc.reset(new ExploreService(r.parts));
+    r.svc->set_actions(&r.actions);
+    ready(r);
+    check(r.st().n_sensors == 0 && !r.st().no_gyro_run, "no presence to ask: no sensor is judged, no no-gyro run");
+  }
+  std::unique_ptr<Rig> r(new Rig());
+  r->parts.gyro.expected = true;
+  r->parts.gyro.window_ns = 1500000000;
+  r->svc.reset(new ExploreService(r->parts));
+  r->svc->set_actions(&r->actions);
+  r->gyro_ok = false;
+  ImuPresence imu;
+  TofPresence tp;
+  tp.set_expected(true);
+  tp.set_reader(false, 3, 3, 0, 5);
+  r->svc->set_imu_presence(&imu);
+  r->svc->set_tof_presence(&tp);
+  ready(*r);
+  const mw::StatusOut::SensorOut* g = find(r->st(), mw::kSensorGyro);
+  const mw::StatusOut::SensorOut* t = find(r->st(), mw::kSensorTof);
+  check(g != nullptr && g->state == mw::kSensorAbsent && std::strcmp(g->reason, "no report in 1.5 s") == 0, "idle: the IMU is configured and silent: gyro absent, with the reason");
+  check(t != nullptr && t->state == mw::kSensorAbsent && std::strstr(t->reason, "no ranging frame yet") != nullptr, "idle: the sensor never ranged: time-of-flight absent");
+  check(!r->st().no_gyro_run, "idle: no run, no no-gyro mark");
+  r->command(mw::kCmdExplore);
+  r->run(0.3);
+  check(r->st().state == mw::kStateExploring && r->st().no_gyro_run, "a run on a silent IMU is marked no-gyro while it runs");
+  imu.note(r->now);  // the IMU comes back mid-run: the gyro is judged present, the run stays what it began as
+  tp.note_frame(r->now);
+  r->run(0.1);
+  g = find(r->st(), mw::kSensorGyro);
+  t = find(r->st(), mw::kSensorTof);
+  check(g != nullptr && g->state == mw::kSensorPresent && t != nullptr && t->state == mw::kSensorPresent, "reports and frames arriving: both present");
+  check(r->st().no_gyro_run, "and the run that began without the gyro is still marked");
+  r->run(4.0);  // the frames stop: failed
+  t = find(r->st(), mw::kSensorTof);
+  check(t != nullptr && t->state == mw::kSensorFailed && std::strstr(t->reason, "no frame for") != nullptr, "frames that stopped: time-of-flight failed");
+  {  // not configured: reported as such
+    std::unique_ptr<Rig> q(new Rig());
+    q->parts.gyro.expected = false;
+    q->svc.reset(new ExploreService(q->parts));
+    q->svc->set_actions(&q->actions);
+    ImuPresence none;
+    TofPresence off;
+    q->svc->set_imu_presence(&none);
+    q->svc->set_tof_presence(&off);
+    ready(*q);
+    const mw::StatusOut::SensorOut* a = find(q->st(), mw::kSensorGyro);
+    const mw::StatusOut::SensorOut* b = find(q->st(), mw::kSensorTof);
+    check(a != nullptr && a->state == mw::kSensorNotConfigured && b != nullptr && b->state == mw::kSensorNotConfigured, "no IMU and no reader configured: both not configured");
+  }
+}
+
 // rover-bot#240: "present" is a report that arrived. With the IMU configured and silent, a run goes ahead in a declared no-gyro mode (the answer, the
 // observer's recording line), or is refused with slam_require_imu; a gyro seen in the service's lifetime and away now is today's behaviour (carried).
 void test_the_gyro_presence() {
@@ -1362,6 +1423,7 @@ void test_the_home_map() {
 int main() {
   test_the_tof_settings_need_frames();
   test_the_gyro_presence();
+  test_the_status_carries_each_sensors_state();
   test_the_home_map();
   test_go_home();
   test_the_director();

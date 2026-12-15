@@ -190,6 +190,14 @@ yet (starts 4, failed 4` in the answer and `camera` in the observer's run line; 
 **The fix.** `CoreConfig::use_state_range` (`!o.range_none` in main: false for `none` and `tof`): `SlamCore::on_bus` clears `have_range` on a decoded State before the filter's history and the map's tap see it: one
 place for both. **The test.** `test_inputs` `test_the_states_range_can_be_ignored`: States carrying a valid range: with the flag the tap sees no range and no frame result carries one; without it all three do.
 
+## The sensors on the bus (robo-control#205)
+
+`MapStatus.sensors` (38) and `no_gyro_run` (39) now carry the verdicts of this document in every status, idle too (`ExploreService::fill_sensors`, encoded in `map_command_wire.hpp`).
+Gyro: present (reports arriving), not configured (no IMU, no simulated gyro), absent (configured, never answered: reason `no report in N s`), failed (seen, silent now: `last report N s ago`).
+Time-of-flight: not configured (no reader), absent (no ranging frame yet), present, failed (`no frame for N s`). A service with no presence to ask leaves the sensor out of the list (the console reads
+that as unknown). The camera is not judged yet. `no_gyro_run` is set from the run's declared mode for as long as the run goes on. A change of a sensor's state is a change of the status (it goes out at once); a reason's
+counting seconds ride on the next one.
+
 ## What was left (PR 2)
 
 Gaps 7, 9, 10 and 11 as in PR 1. The sensor going away *during* a run is not re-planned (the sweep and look stay the sensor's; the stop is safe). The `MapStatus` field for sensors is a robo-control follow-up.
