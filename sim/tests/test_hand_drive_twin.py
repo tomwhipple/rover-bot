@@ -45,6 +45,22 @@ class HandTap(Tap):
         with self.lock:
             self.statuses.append((time.time_ns(), msg))
 
+    def settle(self, deadline_s=60):
+        """Keeps roverslam up after the script's last step (the stop with the wide sweep) until the stop's station has been announced and every
+        keyframe announced so far has been fetched from roverslam's HTTP endpoint (rover-bot#183: on a loaded machine roverslam was stopped 1.3 s
+        after the script's last step, whatever it had then made: "the swept stop made 0 stations"). At the deadline it returns and the test's
+        own assertions say what is missing."""
+        def done():
+            with self.lock:
+                return bool(self.stations) and all(m.id in self.fetched for _, m in self.keyframes)
+        end = time.monotonic() + deadline_s
+        while time.monotonic() < end:
+            if done():
+                time.sleep(0.5)       # a keyframe or station still on its way would show now
+                if done():
+                    return
+            time.sleep(0.05)
+
 
 def test_hand_drive_maps(tools, tmp_path):  # noqa: F811
     port = free_port()
@@ -56,6 +72,7 @@ def test_hand_drive_maps(tools, tmp_path):  # noqa: F811
         conf = dict(slam_drive.TWIN_CAMERA, slam_record_dir=str(runs), slam_view_gap_ms="1000")
         drive = slam_drive.run_scenario("hand_drive", str(tmp_path), roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB), jpeg_gray=True,
                                         jpeg_quality=10, service=True, run_recordings=True, on_bus_ready=tap.start, bus_listen=True, quiet=True, slam_conf=conf,
+                                        before_stop=tap.settle,
                                         slam_args=("--maps-dir", str(maps), "--http-port", str(port), "--keyframe-host", "127.0.0.1"))
         time.sleep(0.8)
     finally:
