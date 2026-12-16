@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -111,9 +112,21 @@ struct FakeActions : MapActions {
     }
     return true;
   }
+  int join_throws = 0;  // 1: the join throws a std::runtime_error, 2: something that is not a std::exception
+  bool join_waits_for_cancel = false;  // the join runs until the service's cancel (as map_join.hpp's loops look at it)
   JoinVerdict join(const JoinAsk& ask) override {
     if (std::this_thread::get_id() == main_id) join_on_main = true;
+    if (join_waits_for_cancel) {
+      for (int k = 0; k < 5000 && !(ask.cancel != nullptr && ask.cancel->load()); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      JoinVerdict v;
+      v.text = ask.cancel != nullptr && ask.cancel->load() ? "cancelled" : "not cancelled";
+      last_ask = ask;
+      ++joins;
+      return v;
+    }
     while (!join_go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (join_throws == 1) throw std::runtime_error("out of tiles \xc3\xa9");
+    if (join_throws == 2) throw 7;
     last_ask = ask;
     JoinVerdict v = verdict;
     v.result_name = ask.name.empty() ? join_default_name(ask.a, ask.b) : ask.name;
@@ -1616,6 +1629,38 @@ void test_join_maps() {
     r.svc->wait_join();
     check(r.actions.joins == 1, "wait_join returns once the join is done");
     go.join();
+  }
+  {  // a stop cuts a join short: stop_join sets the join's cancel and waits (systemd gives a stop 30 s; a join on the Pi takes longer)
+    Rig r;
+    ready(r);
+    joined_verdict(r);
+    r.actions.join_waits_for_cancel = true;
+    r.join("hall", "kitchen");
+    r.run(0.1);
+    check(r.svc->joining(), "a long join runs");
+    const auto t0 = std::chrono::steady_clock::now();
+    r.svc->stop_join();
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    check(r.actions.joins == 1 && r.actions.last_ask.cancel != nullptr && took < 2.0, "stop_join cancels the join under way and returns at once");
+    r.run(0.1);
+    check(!r.svc->joining() && !r.st().reply_accepted && !std::strcmp(r.st().reply_text, "cancelled"), "the cancelled join is answered");
+    r.join("hall", "kitchen");
+    r.run(0.1);
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefBusy && r.actions.joins == 1, "no join starts after the stop");
+  }
+  for (int kind = 1; kind <= 2; ++kind) {  // a join that throws is refused with what it said, and the mapper goes on (no std::terminate)
+    Rig r;
+    ready(r);
+    joined_verdict(r);
+    r.actions.join_throws = kind;
+    r.join("hall", "kitchen", "", false, false, 700 + static_cast<std::uint64_t>(kind));
+    check(r.until_joined(), "the throwing join ends");
+    check(!r.st().reply_accepted && r.st().reply_to == 700 + static_cast<std::uint64_t>(kind) && !r.st().join.joined && !r.st().join.running,
+          "a join that throws: refused, the report says done");
+    check(std::strstr(r.st().reply_text, kind == 1 ? "the join failed: out of tiles" : "unknown error") != nullptr, r.st().reply_text);
+    r.command(mw::kCmdExplore);
+    r.run(0.3);
+    check(r.st().state == mw::kStateExploring, "and the service goes on: it explores");
   }
 }
 

@@ -2,8 +2,16 @@
 // directory with map_join.hpp as `make slam-join` does it: A and B are only read, the result is a NEW map (named, so a load can use it),
 // or with a dry run nothing is written. Runs on the explore service's worker thread (explore_service.hpp): it reads and writes files and
 // touches nothing of the mapper's. Seconds on the lab server, about five times that on the rover's Pi 4.
+//
+// The new map is built under <maps>/.join-staging/ and renamed into place when it is whole: a join cut short (cancelled at a stop, or the
+// process killed) leaves no half map among the saved ones, and what it left in the staging directory is removed before the next join and at
+// roverslam's start (remove_join_staging).
 #ifndef ROVER_SLAM_JOIN_SERVICE_HPP
 #define ROVER_SLAM_JOIN_SERVICE_HPP
+
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -17,15 +25,63 @@
 #include "map_command_wire.hpp"
 #include "map_dir.hpp"
 #include "map_join.hpp"
+#include "utf8_cut.hpp"
 
 namespace rover {
 namespace slam {
+
+// The directory under the maps' root a join builds its new map in (a dot: never a map id, list_maps passes it by).
+constexpr const char* kJoinStaging = ".join-staging";
+
+namespace join_service_detail {
+// Removes `path` and all under it, never following a link (a link is removed, not what it names). True when it is gone.
+inline bool remove_all(const std::string& path) {
+  struct stat st;
+  if (::lstat(path.c_str(), &st) != 0) return true;
+  if (!S_ISDIR(st.st_mode)) return ::unlink(path.c_str()) == 0;
+  if (DIR* d = ::opendir(path.c_str())) {
+    while (const dirent* e = ::readdir(d)) {
+      const std::string n = e->d_name;
+      if (n == "." || n == "..") continue;
+      remove_all(path + "/" + n);
+    }
+    ::closedir(d);
+  }
+  return ::rmdir(path.c_str()) == 0;
+}
+}  // namespace join_service_detail
+
+// Removes what a join cut short left in <root>/.join-staging (that directory alone, nothing else under root). True when there is none left.
+inline bool remove_join_staging(const std::string& root) {
+  if (root.empty()) return false;
+  return join_service_detail::remove_all(root + "/" + kJoinStaging);
+}
 
 // The id of the saved map called `name` (the newest of that name, as a load takes it), or "".
 inline std::string saved_map_id(const std::string& root, const std::string& name) {
   for (const auto& m : named_maps(root))
     if (m.first == name) return m.second;
   return "";
+}
+
+// The names of a join checked against the saved maps (quick: reads the names, not the maps): A and B saved, and the joined map's name not one a
+// saved map has already (a load by that name would take the newer, and the other would be hidden from the list). False with *why and the
+// MapRefusal in *refusal.
+inline bool join_names_ok(const std::string& root, const JoinAsk& ask, std::string* why, std::uint32_t* refusal) {
+  for (const std::string* n : {&ask.a, &ask.b}) {
+    if (saved_map_id(root, *n).empty()) {
+      *refusal = map_wire::kRefNoSuchMap;
+      *why = "no saved map called '" + utf8_cut(*n, 80) + "'";
+      return false;
+    }
+  }
+  const std::string name = ask.name.empty() ? join_default_name(ask.a, ask.b) : ask.name;
+  if (!saved_map_id(root, name).empty()) {
+    *refusal = map_wire::kRefBadName;
+    *why = "a saved map is called '" + utf8_cut(name, 80) + "' already: ask for another name";
+    return false;
+  }
+  return true;
 }
 
 // A fresh map id for the join of the maps `ida` and `idb` under `root`: "join-<A>--<B>" (slam-join's), cut to the id's 64 characters,
@@ -40,29 +96,37 @@ inline std::string join_map_id(const std::string& root, const std::string& ida, 
 }
 
 // The join itself. `now_wall_ns`: the new revision's time. `match`: the matcher (null: the corrector's, as slam-join; a test's stand-in). A map that
-// cannot be read is a refusal with why.
+// cannot be read is a refusal with why. ask.cancel set: ends early, "cancelled", nothing saved.
 inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const JoinConfig& cfg0, std::int64_t now_wall_ns, Corrector::MatchFn match = nullptr) {
   const auto t0 = std::chrono::steady_clock::now();
   JoinVerdict v;
   v.result_name = ask.name.empty() ? join_default_name(ask.a, ask.b) : ask.name;
   const auto done = [&](std::uint32_t refusal, const std::string& text) {
     v.refusal = refusal;
-    v.text = text;
+    v.text = utf8_cut(text, map_wire::kMaxReplyText);
     v.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return v;
   };
+  {
+    std::string why;
+    std::uint32_t refusal = map_wire::kRefNone;
+    if (!join_names_ok(root, ask, &why, &refusal)) return done(refusal, why);
+  }
   const std::string ida = saved_map_id(root, ask.a), idb = saved_map_id(root, ask.b);
-  if (ida.empty()) return done(map_wire::kRefNoSuchMap, "no saved map called '" + ask.a.substr(0, 80) + "'");
-  if (idb.empty()) return done(map_wire::kRefNoSuchMap, "no saved map called '" + ask.b.substr(0, 80) + "'");
-  if (ida == idb) return done(map_wire::kRefBadName, "'" + ask.a.substr(0, 80) + "' and '" + ask.b.substr(0, 80) + "' are the same saved map (" + ida + ")");
+  if (ida == idb) return done(map_wire::kRefBadName, "'" + utf8_cut(ask.a, 80) + "' and '" + utf8_cut(ask.b, 80) + "' are the same saved map (" + ida + ")");
+  JoinConfig base = cfg0;
+  base.cancel = ask.cancel;
   JoinSide A, B;
   std::string why;
-  if (!open_join_side(root, ida, cfg0, &A, &why) || !open_join_side(root, idb, cfg0, &B, &why)) return done(map_wire::kRefNone, "cannot read: " + why);
+  if (!open_join_side(root, ida, base, &A, &why) || !open_join_side(root, idb, base, &B, &why)) return done(map_wire::kRefNone, "cannot read: " + why);
   JoinConfig cfg;  // the matcher through the maps' own mount (map_join.hpp join_config_for)
-  if (!join_config_for(A, B, cfg0, &cfg, &why)) return done(map_wire::kRefJoinRefused, why);
+  if (!join_config_for(A, B, base, &cfg, &why)) return done(map_wire::kRefJoinRefused, why);
+  cfg.cancel = ask.cancel;
+  const auto cancelled = [&]() { return done(map_wire::kRefNone, "cancelled: roverslam is stopping (nothing saved)"); };
   v.stations_a = A.size();
   v.stations_b = B.size();
   const JoinTransform T = estimate_join(A, B, cfg, std::move(match));
+  if (cfg.cancelled()) return cancelled();
   v.matches_used = T.support;
   v.matches_left_out = T.contradicting;
   v.home_used = T.home && (!cfg.pairwise || T.home_in_set || T.support == 0);
@@ -77,28 +141,40 @@ inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const J
   v.t_heading = T.t.h;
   v.t_sd_m = std::sqrt(std::max(T.cov[0], T.cov[4]));
   v.t_sd_heading = std::sqrt(std::max(T.cov[8], 0.0));
-  std::string out_root, out_id;
+  std::string stage, out_id;
   if (!ask.dry_run) {
     out_id = join_map_id(root, ida, idb);
     if (out_id.empty()) return done(map_wire::kRefNone, "no free map id for the join of " + ida + " and " + idb);
-    out_root = root;
+    stage = root + "/" + kJoinStaging;
+    if (!remove_join_staging(root)) return done(map_wire::kRefNone, "cannot clear " + stage + " (left by a join cut short)");
   }
-  const JoinResult R = join_maps(A, B, T, cfg, out_root, out_id, v.result_name, now_wall_ns);
+  const JoinResult R = join_maps(A, B, T, cfg, stage, out_id, v.result_name, now_wall_ns);
   v.frame_is_b = R.frame_is_b;
   if (!R.ok) {
+    if (!stage.empty()) remove_join_staging(root);
+    if (cfg.cancelled()) return cancelled();
     v.stations_a = v.stations_b = 0;
     const bool evidence = R.why.find("evidence") != std::string::npos || R.why.find("gate") != std::string::npos || R.why.find("rejected") != std::string::npos;
     return done(evidence ? map_wire::kRefJoinRefused : map_wire::kRefNone, R.why);
+  }
+  if (!ask.dry_run) {  // whole: into place (one rename, the same file system), then the staging directory goes
+    const std::string from = stage + "/" + out_id, to = root + "/" + out_id;
+    if (map_dir_detail::is_dir(to) || std::rename(from.c_str(), to.c_str()) != 0) {
+      remove_join_staging(root);
+      return done(map_wire::kRefNone, "the joined map could not be moved into place as " + out_id);
+    }
+    remove_join_staging(root);
   }
   v.joined = true;
   if (!ask.dry_run) v.result_id = out_id;
   v.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   const std::string where = ask.dry_run ? std::string(" (dry run: nothing saved)") : " (" + out_id + ")";
-  char b[map_wire::kMaxReplyText + 1];
-  std::snprintf(b, sizeof b, "%s '%.40s' + '%.40s' as '%.64s'%s: %zu + %zu stations; B in A's frame (%.3f, %.3f) m, %.2f deg; %d matches used, %d left out; home %s; %.1f s",
-                ask.dry_run ? "would join" : "joined", ask.a.c_str(), ask.b.c_str(), v.result_name.c_str(), where.c_str(), v.stations_a, v.stations_b, v.t_x, v.t_y,
-                v.t_heading * 180.0 / geom::kPi, v.matches_used, v.matches_left_out, v.home_used ? "used" : "not used", v.seconds);
-  v.text = b;
+  char b[1024];  // (the names cut to fit 400 together; cut again at a character below)
+  std::snprintf(b, sizeof b, "%s '%s' + '%s' as '%s'%s: %zu + %zu stations; B in A's frame (%.3f, %.3f) m, %.2f deg; %d matches used, %d left out; home %s; %.1f s",
+                ask.dry_run ? "would join" : "joined", utf8_cut(ask.a, 40).c_str(), utf8_cut(ask.b, 40).c_str(), utf8_cut(v.result_name, 64).c_str(), where.c_str(),
+                v.stations_a, v.stations_b, v.t_x, v.t_y, v.t_heading * 180.0 / geom::kPi, v.matches_used, v.matches_left_out, v.home_used ? "used" : "not used",
+                v.seconds);
+  v.text = utf8_cut(b, map_wire::kMaxReplyText);
   return v;
 }
 

@@ -4,6 +4,7 @@
 #ifndef ROVER_SLAM_JOIN_REQUEST_HPP
 #define ROVER_SLAM_JOIN_REQUEST_HPP
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -17,6 +18,7 @@ struct JoinAsk {
   bool dry_run = false;   // compute and report, save nothing
   bool load = false;      // after a saved join, go on with it (as LOAD_MAP)
   std::string who;        // the requester, for the log
+  const std::atomic<bool>* cancel = nullptr;  // set (by the service's stop): the join ends early, "cancelled", nothing saved
 };
 
 struct JoinVerdict {

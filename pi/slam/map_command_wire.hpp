@@ -259,14 +259,13 @@ constexpr std::uint32_t kSensorGyro = 1, kSensorTof = 2, kSensorCamera = 3;
 constexpr std::uint32_t kSensorUnknown = 0, kSensorNotConfigured = 1, kSensorPresent = 2, kSensorAbsent = 3, kSensorFailed = 4;
 
 inline void set_text(char* dst, std::size_t cap_without_nul, const char* src) {
-  std::size_t n = std::strlen(src);
-  if (n > cap_without_nul) n = cap_without_nul;
+  const std::size_t n = utf8_fit(src, std::strlen(src), cap_without_nul);  // (never inside a character: robo-control's protobuf refuses a split one)
   std::memcpy(dst, src, n);
   dst[n] = '\0';
 }
 
-// robot/<id>/map/status. Returns the size, 0 when it does not fit. Strings are cut at their limits (at a byte: the
-// console's texts are ASCII except a map's name, which the console keeps to 64 characters).
+// robot/<id>/map/status. Returns the size, 0 when it does not fit. Strings are cut at their limits, never inside a UTF-8 character
+// (utf8_cut.hpp: a map's name may hold any character, and a split one makes robo-control refuse the whole status).
 inline std::size_t encode_map_status(const StatusOut& s, const explore_wire::Stamp& st, unsigned char* buf, std::size_t cap) {
   pb_out::Writer w(buf, cap);
   explore_wire::write_header(&w, st);

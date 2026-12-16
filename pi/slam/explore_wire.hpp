@@ -19,6 +19,7 @@
 #include "explore_director.hpp"
 #include "pb_encode.hpp"
 #include "state_decode.hpp"
+#include "utf8_cut.hpp"
 
 namespace rover {
 namespace slam {
@@ -41,10 +42,7 @@ struct Stamp {
   std::uint64_t seq = 0;
 };
 
-inline std::size_t clip(const char* s, std::size_t max) {
-  const std::size_t n = std::strlen(s);
-  return n > max ? max : n;
-}
+inline std::size_t clip(const char* s, std::size_t max) { return utf8_fit(s, std::strlen(s), max); }  // (never inside a character)
 
 inline void write_header(pb_out::Writer* w, const Stamp& st) {
   const std::size_t m = w->begin(1);

@@ -1136,7 +1136,8 @@ int main(int argc, char** argv) {
         }
       }
     }
-    const std::vector<MapSummary> saved = list_maps(o.maps_dir);
+    // (less a join's output nothing has gone on with: the rover was never on it, map_dir.hpp kJoinedMarker; a load names its map)
+    const std::vector<MapSummary> saved = continuable_maps(o.maps_dir);
     // The start rule (docs/slam.md, "The start rule"): "verified" (the default) continues the newest saved map only when the rest check below finds
     // the rover where that map left it; "continue" always continues (the old --continue-map: the check only ends "unverified"); "new" never does;
     // "load" is the console's load by name (continued as it is, unverified, when no check can be made or it fails).
