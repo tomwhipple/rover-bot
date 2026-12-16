@@ -456,42 +456,49 @@ slam-rehearse: $(ROVERSLAM_BIN) $(ROVERD_BIN) rover-core-lib $(_roverd_py)/robo_
 
 # slam-replay: runs the library over a recording the way roverslam would (docs/slam.md "Building it
 # without the rover"): make slam-replay REC=name ARGS="--csv out.csv".
-slam-replay: $(ROVERSLAM_BIN) ## replay a recording (DIR=path or REC=name under ~/rover-data/recordings) through the front end: ARGS="--csv out.csv --summary out.txt"; needs `make opencv`
+slam-replay: $(ROVERSLAM_BIN) ## replay a recording (REC=<id>|last from the lab's sessions, slam-fetch's copy or a hand recording's name only as a fallback that says so; or DIR=path) through the front end: ARGS="--csv out.csv --summary out.txt"; needs `make opencv`
 	@test -n "$(_slam_cv)" || { echo "slam-replay: needs OpenCV 5.1.0 (make opencv)"; exit 1; }
-	@d='$(if $(DIR),$(DIR),$(if $(REC),$(SLAM_LOCAL)/$(REC)))'; \
-	  [ -n "$$d" ] || { echo "slam-replay: DIR=recording-directory (or REC=name in $(SLAM_LOCAL))"; exit 2; }; \
+	@d='$(DIR)'; \
+	  if [ -z "$$d" ]; then \
+	    [ -n "$(REC)" ] || { echo "slam-replay: REC=<id>|last|name or DIR=recording-directory"; exit 2; }; \
+	    $(call _slam_dirs,"$(REC)"); d=$$dirs; \
+	  fi; \
 	  cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-replay >/dev/null && $(ROVERSLAM_BUILD)/slam-replay "$$d" $(ARGS)
 
 # slam-home-marker: the home triangle detector (docs/2026-12-09-home-marker.md) over a recording, with a table and overlay JPEGs:
 # make slam-home-marker REC=name ARGS="--table out.csv --overlay outdir".
-slam-home-marker: $(ROVERSLAM_BIN) ## run the home-triangle detector over a recording (DIR=path or REC=name): ARGS="--table out.csv --overlay outdir"; needs `make opencv`
+slam-home-marker: $(ROVERSLAM_BIN) ## run the home-triangle detector over a recording (REC=<id>|last|name as slam-replay, or DIR=path): ARGS="--table out.csv --overlay outdir"; needs `make opencv`
 	@test -n "$(_slam_cv)" || { echo "slam-home-marker: needs OpenCV 5.1.0 (make opencv)"; exit 1; }
-	@d='$(if $(DIR),$(DIR),$(if $(REC),$(SLAM_LOCAL)/$(REC)))'; \
-	  [ -n "$$d" ] || { echo "slam-home-marker: DIR=recording-directory (or REC=name in $(SLAM_LOCAL))"; exit 2; }; \
+	@d='$(DIR)'; \
+	  if [ -z "$$d" ]; then \
+	    [ -n "$(REC)" ] || { echo "slam-home-marker: REC=<id>|last|name or DIR=recording-directory"; exit 2; }; \
+	    $(call _slam_dirs,"$(REC)"); d=$$dirs; \
+	  fi; \
 	  cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-home-marker >/dev/null && $(ROVERSLAM_BUILD)/slam-home-marker "$$d" $(ARGS)
 
 # slam-home-fix: the home fix (docs/2026-12-09-home-fix.md) over one map's recordings in order, fix off and on:
 # make slam-home-fix RECS="20261210-001129 20261210-001645" ARGS="--finds-on out.csv".
-slam-home-fix: $(ROVERSLAM_BIN) ## run the home fix over one map's recordings in order (RECS="name name ..." under SLAM_LOCAL, or DIRS=paths): ARGS="--finds-on f.csv --fixes x.csv"; needs `make opencv`
+slam-home-fix: $(ROVERSLAM_BIN) ## run the home fix over one map's recordings in order (RECS="id id ..." from the lab's sessions, slam-fetch's copies only as a fallback that says so; or DIRS=paths): ARGS="--finds-on f.csv --fixes x.csv"; needs `make opencv`
 	@test -n "$(_slam_cv)" || { echo "slam-home-fix: needs OpenCV 5.1.0 (make opencv)"; exit 1; }
-	@[ -n "$(RECS)$(DIRS)" ] || { echo "slam-home-fix: RECS=\"name name ...\" (in $(SLAM_LOCAL)) or DIRS=\"path path ...\""; exit 2; }
-	@cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-home-fix >/dev/null && $(ROVERSLAM_BUILD)/slam-home-fix $(DIRS) $(foreach r,$(RECS),$(SLAM_LOCAL)/$(r)) $(ARGS)
+	@[ -n "$(RECS)$(DIRS)" ] || { echo "slam-home-fix: RECS=\"id id ...\" or DIRS=\"path path ...\""; exit 2; }
+	@dirs=; $(if $(RECS),$(call _slam_dirs,$(RECS));) \
+	  cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-home-fix >/dev/null && $(ROVERSLAM_BUILD)/slam-home-fix $(DIRS) $$dirs $(ARGS)
 
 # slam-landmarks-truth / slam-landmarks-triangle: can landmark matching be trusted to correct the position? (docs/2026-12-10-landmark-matching-real.md)
-# Both replay the five runs of the home map in order (override with RECS=/DIRS=) and print their table; the pair and station CSVs go to build/landmarks.
+# Both replay the five runs of the home map in order (override with RECS=/DIRS=; the runs come as _slam_dirs says) and print their table; the pair and station CSVs go to build/landmarks.
 LANDMARK_RECS ?= 20261210-001129 20261210-001645 20261210-002726 20261210-003452 20261210-004214
 slam-landmarks-truth: $(ROVERSLAM_BIN) ## the real matcher's truth table, by baseline and view angle, judged against the home marker's sightings (RECS="name ..." defaults to the five home-map runs; ARGS="--max-path 0.4")
 	@test -n "$(_slam_cv)" || { echo "slam-landmarks-truth: needs OpenCV 5.1.0 (make opencv)"; exit 1; }
-	@cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-landmarks >/dev/null && mkdir -p build/landmarks && $(ROVERSLAM_BUILD)/slam-landmarks $(DIRS) $(foreach r,$(or $(RECS),$(LANDMARK_RECS)),$(SLAM_LOCAL)/$(r)) --conf pi/rover.conf --what truth --out build/landmarks $(ARGS)
+	@$(call _slam_dirs,$(or $(RECS),$(LANDMARK_RECS))); cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-landmarks >/dev/null && mkdir -p build/landmarks && $(ROVERSLAM_BUILD)/slam-landmarks $(DIRS) $$dirs --conf pi/rover.conf --what truth --out build/landmarks $(ARGS)
 slam-landmarks-triangle: $(ROVERSLAM_BIN) ## the corrector over the runs in order, corrections on and the home fix unseen: the triangle's distance from (0, 0) per run with and without them (RECS defaults to the five home-map runs)
 	@test -n "$(_slam_cv)" || { echo "slam-landmarks-triangle: needs OpenCV 5.1.0 (make opencv)"; exit 1; }
-	@cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-landmarks >/dev/null && mkdir -p build/landmarks && $(ROVERSLAM_BUILD)/slam-landmarks $(DIRS) $(foreach r,$(or $(RECS),$(LANDMARK_RECS)),$(SLAM_LOCAL)/$(r)) --conf pi/rover.conf --what triangle --out build/landmarks $(ARGS)
+	@$(call _slam_dirs,$(or $(RECS),$(LANDMARK_RECS))); cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-landmarks >/dev/null && mkdir -p build/landmarks && $(ROVERSLAM_BUILD)/slam-landmarks $(DIRS) $$dirs --conf pi/rover.conf --what triangle --out build/landmarks $(ARGS)
 
 # slam-live: the service's rs-map side (MapWorker, Keeper, LiveCorrector, HomeService) over the home map's runs with the shipped settings:
 # make slam-live MODE=shadow (or off, on) writes build/live/<mode>/runN/{corrections.csv,run.txt} and prints the digest of what the service publishes.
 slam-live: $(ROVERSLAM_BIN) ## the service's map side over the five home-map runs: MODE=off|shadow|on (default shadow); same digest for off and shadow means shadow changes nothing
 	@test -n "$(_slam_cv)" || { echo "slam-live: needs OpenCV 5.1.0 (make opencv)"; exit 1; }
-	@cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-live >/dev/null && mkdir -p build/live && $(ROVERSLAM_BUILD)/slam-live $(DIRS) $(foreach r,$(or $(RECS),$(LANDMARK_RECS)),$(SLAM_LOCAL)/$(r)) --conf pi/rover.conf --corrections $(or $(MODE),shadow) --out build/live/$(or $(MODE),shadow) $(ARGS) 2>/dev/null
+	@$(call _slam_dirs,$(or $(RECS),$(LANDMARK_RECS))); cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-live >/dev/null && mkdir -p build/live && $(ROVERSLAM_BUILD)/slam-live $(DIRS) $$dirs --conf pi/rover.conf --corrections $(or $(MODE),shadow) --out build/live/$(or $(MODE),shadow) $(ARGS) 2>/dev/null
 
 # slam-info, the tool that says what a recording holds (it only reads).
 build/slam-info: pi/slam/slam_info.cpp $(SLAM_HEADERS)
@@ -510,17 +517,22 @@ _slam_tty    := $(shell [ -t 0 ] && echo -t)
 
 # The camera as a range sensor (docs/2026-12-07-camera-range.md): the study's replays and its tables. RANGE_OUT is the directory the replays write to.
 RANGE_OUT ?= build/range-study
-range-study: $(ROVERSLAM_BIN) ## the camera-as-range-sensor study (rover-bot#123): replay the lab recordings with the camera layer (3 variants), print the tables of tools/range_study.py; RANGE_OUT=dir; needs `make opencv` and ~/rover-data
+# The study's recordings were made by hand (slam-record), so no lab session holds them: each comes from SLAM_LOCAL through _slam_dirs, which
+# says so (FALLBACK); tools/range_study.py reads their frames by name there too (RECORDINGS).
+RANGE_RECS ?= tape-leg1 tape-leg2 tape-leg3 tape-leg4 tape-leg5 tape-leg6 tape-leg7 x-leg1 x-a floor-02 floor-03 floor-04-pivots floor-05-straight \
+  floor-06-wander50 starts-fwd-rev-01
+range-study: $(ROVERSLAM_BIN) ## the camera-as-range-sensor study (rover-bot#123): replay the lab recordings with the camera layer (3 variants), print the tables of tools/range_study.py; RANGE_OUT=dir, RANGE_RECS=names; needs `make opencv` and ~/rover-data
 	@test -n "$(_slam_cv)" || { echo "range-study: needs OpenCV 5.1.0 (make opencv)"; exit 1; }
 	@cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-replay >/dev/null
-	@R=$(SLAM_LOCAL); SLAM_REPLAY=$(ROVERSLAM_BUILD)/slam-replay tools/range_study_run.sh $(RANGE_OUT) \
-	  $$R/tape-leg1 $$R/tape-leg2 $$R/tape-leg3 $$R/tape-leg4 $$R/tape-leg5 $$R/tape-leg6 $$R/tape-leg7 $$R/x-leg1 $$R/x-a $$R/floor-02 $$R/floor-03 \
-	  $$R/floor-04-pivots $$R/floor-05-straight $$R/floor-06-wander50 $$R/starts-fwd-rev-01 >/dev/null
+	@$(call _slam_dirs,$(RANGE_RECS)); SLAM_REPLAY=$(ROVERSLAM_BUILD)/slam-replay tools/range_study_run.sh $(RANGE_OUT) $$dirs >/dev/null
 	@for c in legs sonar reach ends points; do RECORDINGS=$(SLAM_LOCAL) python3 -I tools/range_study.py $$c $(RANGE_OUT) exp; echo; done
 
-slam-info: build/slam-info ## say what a recording holds: duration, frames, IMU, State, size (DIR=path, or REC=name under ~/rover-data/recordings)
-	@d='$(if $(DIR),$(DIR),$(if $(REC),$(SLAM_LOCAL)/$(REC)))'; \
-	  [ -n "$$d" ] || { echo "slam-info: DIR=recording-directory (or REC=name in $(SLAM_LOCAL))"; exit 2; }; \
+slam-info: build/slam-info ## say what a recording holds: duration, frames, IMU, State, size (REC=<id>|last|name as slam-replay, or DIR=path)
+	@d='$(DIR)'; \
+	  if [ -z "$$d" ]; then \
+	    [ -n "$(REC)" ] || { echo "slam-info: REC=<id>|last|name or DIR=recording-directory"; exit 2; }; \
+	    $(call _slam_dirs,"$(REC)"); d=$$dirs; \
+	  fi; \
 	  build/slam-info "$$d"
 
 # roverslam runs on the Pi as a service (pi/roverslam.service), and only one roverslam may use the IMU's
@@ -584,6 +596,18 @@ slam-fetch: build/slam-info ## copy the recording REC (a run's stamp, last, or a
 _slam_run = PYTHONPATH=$(abspath $(ROBO_CONTROL_DIR)):$(abspath $(ROBO_CONTROL_DIR))/build/gen/py $(PY) tools/slam_run.py
 _slam_run_where = $(if $(SESSIONS_DIR),--sessions-dir $(abspath $(SESSIONS_DIR))) $(if $(LAB),--lab $(LAB)) $(if $(SESSION),--session "$(SESSION)")
 
+# The runs a tool reads (robo-control#137 Next 3): REC=/RECS= of slam-report, slam-info, slam-replay, slam-home-marker,
+# slam-home-fix, slam-landmarks-*, slam-live and range-study come from the lab's sessions. $(call _slam_dirs,NAMES) is the
+# shell that sets $$dirs to their directories, in order: tools/slam_run.py view extracts each run into SLAM_LAB_RUNS/<id>
+# (again only when its sessions have changed), and reads slam-fetch's copy in SLAM_LOCAL only when the lab cannot give it
+# (no session holds it, holes without ALLOW_HOLES=1, a session that cannot be read, a recording made by hand), saying so
+# in two `slam-view: FALLBACK:` lines. That fallback goes with slam-fetch (rover-bot#163 step 10). DIR=/DIRS= read
+# directories as they are. SESSION=, SESSIONS_DIR= and LAB=bus choose the sessions as for slam-run.
+SLAM_LAB_RUNS ?= $(HOME)/rover-data/lab-runs
+_slam_dirs = out=$$($(_slam_run) view $(1) --cache $(abspath $(SLAM_LAB_RUNS)) --fallback $(abspath $(SLAM_LOCAL)) $(_slam_run_where) $(if $(ALLOW_HOLES),--allow-holes)) || exit $$?; \
+  dirs=$$(printf '%s\n' "$$out" | sed -n 's/^slam-view: \(\/.*\)$$/\1/p'); \
+  [ -n "$$dirs" ] || { echo "$@: tools/slam_run.py view named no run directory"; exit 1; }
+
 slam-run: build/slam-info ## extract the run REC (<id> or last) from the lab's sessions into ~/rover-data/recordings/REC (beside a slam-fetch copy as REC-lab, compared): SESSION=name|auto, ALLOW_HOLES=1, SESSIONS_DIR=dir, LAB=bus
 	@test -n "$(REC)" || { echo "slam-run: REC=<id> or last (make slam-runs-lab lists the lab's runs)"; exit 2; }
 	@out=$$($(_slam_run) extract "$(REC)" --dest $(SLAM_LOCAL) $(_slam_run_where) $(if $(ALLOW_HOLES),--allow-holes)) || exit $$?; \
@@ -593,19 +617,13 @@ slam-run: build/slam-info ## extract the run REC (<id> or last) from the lab's s
 slam-runs-lab: ## the rover runs in the lab's newest sessions (ALL=1: every session; SESSION=name,...), with the holes in each
 	@$(_slam_run) list $(_slam_run_where) $(if $(ALL),--all)
 
-# slam-report REC=<id>|last reads the run from the lab's sessions (robo-control#137 Next 3): tools/slam_run.py view extracts it into
-# SLAM_LAB_RUNS/<id> (again only when its sessions have changed) and the report reads that. Only when the lab cannot give the run (no
-# session holds it, holes without ALLOW_HOLES=1) does it read slam-fetch's copy in SLAM_LOCAL, and it says so, as the report's second
-# line does; that fallback goes with slam-fetch (rover-bot#163 step 10). DIR=path reads that directory as it is.
-SLAM_LAB_RUNS ?= $(HOME)/rover-data/lab-runs
+# slam-report REC=<id>|last reads the run from the lab's sessions (_slam_dirs above); the report's second line says where it came from.
 
 slam-report: ## a plain-text report of a run (REC=<id>|last from the lab's sessions, slam-fetch's copy only as a fallback that says so; or DIR=path): legs, pivots, stops, gyro, gains, and lab-camera frames beside it (tools/run_report.py; ARGS="--session NAME --no-frames"; SESSION=, SESSIONS_DIR=, LAB=bus, ALLOW_HOLES=1 as slam-run)
 	@d='$(DIR)'; \
 	  if [ -z "$$d" ]; then \
 	    [ -n "$(REC)" ] || { echo "slam-report: REC=<id> or last (make slam-runs-lab lists the lab's runs) or DIR=recording-directory"; exit 2; }; \
-	    out=$$($(_slam_run) view "$(REC)" --cache $(abspath $(SLAM_LAB_RUNS)) --fallback $(abspath $(SLAM_LOCAL)) $(_slam_run_where) $(if $(ALLOW_HOLES),--allow-holes)) || exit $$?; \
-	    d=$$(printf '%s\n' "$$out" | sed -n 's/^slam-view: \(\/.*\)$$/\1/p' | tail -1); \
-	    [ -n "$$d" ] || { echo "slam-report: tools/slam_run.py view named no run directory"; exit 1; }; \
+	    $(call _slam_dirs,"$(REC)"); d=$$dirs; \
 	  fi; \
 	  python3 -I tools/run_report.py "$$d" $(if $(SESSIONS_DIR),--lab-root $(abspath $(SESSIONS_DIR))) $(ARGS)
 
