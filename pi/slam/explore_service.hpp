@@ -32,13 +32,20 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
+#ifdef __linux__
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 #include "boot_clock.hpp"
 #include "explore_wire.hpp"
 #include "explore_box.hpp"
 #include "explorer.hpp"
 #include "frame_origin.hpp"
+#include "join_request.hpp"
 #include "map_command_wire.hpp"
 #include "messages.hpp"
 #include "off_limits.hpp"
@@ -123,6 +130,22 @@ class MapActions {
     *why = "this run keeps no saved maps";
     return false;
   }
+  // A join of two saved maps (JOIN_MAPS, rover-bot#164). join_check is rs-map's and quick: whether both names are saved maps; false with
+  // *why and the MapRefusal in *refusal. join is the join itself (join_service.hpp run_join), on the service's worker thread, alone: it
+  // reads and writes only the maps' directory and must touch nothing else of the app's.
+  virtual bool join_check(const JoinAsk& ask, std::string* why, std::uint32_t* refusal) {
+    (void)ask;
+    *why = "this run cannot join maps";
+    *refusal = map_wire::kRefNotSupported;
+    return false;
+  }
+  virtual JoinVerdict join(const JoinAsk& ask) {
+    (void)ask;
+    JoinVerdict v;
+    v.refusal = map_wire::kRefNotSupported;
+    v.text = "this run cannot join maps";
+    return v;
+  }
 };
 
 class ExploreService : private ExploreSink {
@@ -150,6 +173,7 @@ class ExploreService : private ExploreSink {
     }
   }
   ~ExploreService() override {
+    wait_join();
     if (trace_ != nullptr) std::fclose(trace_);
     if (run_trace_ != nullptr) std::fclose(run_trace_);
     if (decisions_ != nullptr) std::fclose(decisions_);
@@ -226,6 +250,14 @@ class ExploreService : private ExploreSink {
   bool holding() const { return holding_flag_.load(std::memory_order_acquire); }
   // Whether a new map was asked for: roverslam ends (exit code 75) for the service manager to start it again (any thread).
   bool restart_requested() const { return restart_flag_.load(std::memory_order_acquire); }
+
+  // A join of saved maps (JOIN_MAPS) is being computed on the worker thread (rs-map's thread, or the tests).
+  bool joining() const { return joining_; }
+  // Waits for a join's worker to end (it cannot be cut short: it may be writing the new map). For the app's stop(), before the MapActions
+  // the worker uses are destroyed, and the destructor. The verdict of a join that ends here is not answered: the mapper is ending.
+  void wait_join() {
+    if (join_thread_.joinable()) join_thread_.join();
+  }
 
   // Whether a start from the console is still refused because the continued map's pose was never checked (rs-map's thread, or the tests).
   bool map_unverified() const { return map_unverified_; }
@@ -382,6 +414,10 @@ class ExploreService : private ExploreSink {
       if (ex_->ended()) end_run(now);
       write_trace(now);
     }
+    if (joining_ && join_done_.load(std::memory_order_acquire)) {
+      finish_join();
+      any = true;
+    }
     publish_status(now);
     return any;
   }
@@ -400,7 +436,7 @@ class ExploreService : private ExploreSink {
     status_.reply_kind = c.kind;
     status_.reply_accepted = accepted;
     status_.reply_refusal = refusal;
-    map_wire::set_text(status_.reply_text, map_wire::kMaxText, text);
+    map_wire::set_text(status_.reply_text, map_wire::kMaxReplyText, text);
   }
 
   void handle_command(std::int64_t now, const map_wire::CommandIn& c) {
@@ -420,6 +456,7 @@ class ExploreService : private ExploreSink {
         return answer(c, true, map_wire::kRefNone, "stopping");
       case map_wire::kCmdNewMap: {
         if (running_) return answer(c, false, map_wire::kRefBusy, "stop exploring first");
+        if (joining_) return answer(c, false, map_wire::kRefBusy, "a join of saved maps is being computed: wait for its answer");
         if (actions_ == nullptr || !parts_.have_store) return answer(c, false, map_wire::kRefNoMapStore, "the robot keeps no saved maps");
         std::string why;
         if (!actions_->new_map(&why)) return answer(c, false, map_wire::kRefNone, why.c_str());
@@ -430,8 +467,118 @@ class ExploreService : private ExploreSink {
       case map_wire::kCmdSetOffLimits: return off_limits_request(now, c);
       case map_wire::kCmdLoadMap: return load_request(c);
       case map_wire::kCmdConfirmPose: return confirm_pose_request(now, c);
+      case map_wire::kCmdJoinMaps: return join_request(c);
       default: return answer(c, false, map_wire::kRefNotSupported, "unknown command");
     }
+  }
+
+  // JOIN_MAPS (rover-bot#164): two saved maps joined into a new saved one by map_join.hpp, as `make slam-join` does, or a dry run. It runs where
+  // the maps are, here, on a worker thread (seconds on the lab server, about five times that on the Pi 4: the mapper's loop must not wait), and the
+  // answer (reply_to) comes when it is done; MapStatus.join says it is running meanwhile. Refused at once while a run is on (exploring or going
+  // home), while another join runs, for a name no saved map has; refused when done on evidence that is thin or disagrees (JOIN_REFUSED, the
+  // numbers in reply_text). Nothing of the map being built changes: A and B are read, the new map is written beside them.
+  void join_request(const map_wire::CommandIn& c) {
+    if (running_) return answer(c, false, map_wire::kRefBusy, "stop the run first: a join is refused while the rover explores or goes home");
+    if (joining_) return answer(c, false, map_wire::kRefBusy, "another join is being computed");
+    if (restart_flag_.load(std::memory_order_acquire)) return answer(c, false, map_wire::kRefBusy, "roverslam is restarting");
+    if (end_requested_.load(std::memory_order_acquire)) return answer(c, false, map_wire::kRefBusy, "roverslam is shutting down");
+    char b[map_wire::kMaxText + 1];
+    const struct {
+      const char* what;
+      const char* name;
+      bool cut;
+    } names[] = {{"A", c.join_a, c.join_a_cut}, {"B", c.join_b, c.join_b_cut}, {"the name", c.name, c.name_cut}};
+    for (std::size_t i = 0; i < 3; ++i) {
+      const auto& n = names[i];
+      if (i == 2 && n.name[0] == '\0' && !n.cut) continue;  // (the joined map's name may be left out: the default)
+      if (const char* bad = name_problem(n.name, n.cut)) {
+        std::snprintf(b, sizeof b, "%s: %s", n.what, bad);
+        return answer(c, false, map_wire::kRefBadName, b);
+      }
+    }
+    if (std::strcmp(c.join_a, c.join_b) == 0) return answer(c, false, map_wire::kRefBadName, "A and B are the same map");
+    if (actions_ == nullptr || !parts_.have_store) return answer(c, false, map_wire::kRefNoMapStore, "the robot keeps no saved maps");
+    JoinAsk ask;
+    ask.a = c.join_a;
+    ask.b = c.join_b;
+    ask.name = c.name;
+    ask.dry_run = c.dry_run;
+    ask.load = c.load_joined && !c.dry_run;
+    ask.who = c.requester[0] != '\0' ? c.requester : "(unnamed requester)";
+    std::string why;
+    std::uint32_t refusal = map_wire::kRefNone;
+    if (!actions_->join_check(ask, &why, &refusal)) return answer(c, false, refusal, why.c_str());
+    map_wire::StatusOut::JoinOut& j = status_.join;
+    j = map_wire::StatusOut::JoinOut();
+    j.request_id = c.request_id != 0 ? c.request_id : 1;  // (a request without an id still gets a report)
+    j.running = true;
+    j.dry_run = ask.dry_run;
+    map_wire::set_text(j.map_a, map_wire::kMaxName, c.join_a);
+    map_wire::set_text(j.map_b, map_wire::kMaxName, c.join_b);
+    map_wire::set_text(j.result_name, map_wire::kMaxName, ask.name.empty() ? join_default_name(ask.a, ask.b).c_str() : ask.name.c_str());
+    ++lists_rev_;
+    join_cmd_ = c;
+    join_done_.store(false, std::memory_order_relaxed);
+    std::fprintf(stderr, "roverslam: %s asks to join '%s' and '%s'%s%s: computing\n", ask.who.c_str(), c.join_a, c.join_b, ask.dry_run ? " (dry run)" : "",
+                 ask.load ? " and load the result" : "");
+    try {
+      join_thread_ = std::thread([this, ask]() {
+#ifdef __linux__
+        (void)setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 10);  // (behind the mapper's own threads)
+#endif
+        join_verdict_ = actions_->join(ask);
+        join_done_.store(true, std::memory_order_release);
+      });
+    } catch (const std::exception& e) {
+      j = map_wire::StatusOut::JoinOut();
+      std::snprintf(b, sizeof b, "the join could not start: %.80s", e.what());
+      return answer(c, false, map_wire::kRefNone, b);
+    }
+    joining_ = true;
+  }
+
+  // The verdict of a join (rs-map's thread, once join_done_ is set): the report, the answer, the saved maps' list, and the load when asked.
+  void finish_join() {
+    wait_join();
+    joining_ = false;
+    const JoinVerdict& v = join_verdict_;
+    const map_wire::CommandIn& c = join_cmd_;
+    map_wire::StatusOut::JoinOut& j = status_.join;
+    j.running = false;
+    j.joined = v.joined;
+    map_wire::set_text(j.result_name, map_wire::kMaxName, v.result_name.c_str());
+    j.has_transform = v.has_transform;
+    j.t_x_m = static_cast<float>(v.t_x);
+    j.t_y_m = static_cast<float>(v.t_y);
+    j.t_heading_rad = static_cast<float>(v.t_heading);
+    j.t_sd_m = static_cast<float>(v.t_sd_m);
+    j.t_sd_heading_rad = static_cast<float>(v.t_sd_heading);
+    j.matches_used = static_cast<std::uint32_t>(std::max(0, v.matches_used));
+    j.matches_left_out = static_cast<std::uint32_t>(std::max(0, v.matches_left_out));
+    j.home_used = v.home_used;
+    j.frame_is_b = v.frame_is_b;
+    j.stations_a = static_cast<std::uint32_t>(v.stations_a);
+    j.stations_b = static_cast<std::uint32_t>(v.stations_b);
+    j.seconds = static_cast<float>(v.seconds);
+    ++lists_rev_;
+    std::string text = v.text;
+    if (v.joined && !c.dry_run) {
+      describe_saved_maps();  // (the joined map's name is one a load can use now)
+      if (c.load_joined) {
+        std::string why;
+        bool no_such = false;
+        if (running_ || restart_flag_.load(std::memory_order_acquire) || end_requested_.load(std::memory_order_acquire)) {
+          text += "; not loaded: the mapper is busy";
+        } else if (actions_->load_map(v.result_name.c_str(), "", &why, &no_such)) {
+          restart_flag_.store(true, std::memory_order_release);
+          text += "; loading it: roverslam restarts";
+        } else {
+          text += "; not loaded: " + why;
+        }
+      }
+    }
+    std::fprintf(stderr, "roverslam: join of '%s' and '%s': %s%s\n", c.join_a, c.join_b, v.joined ? "" : "REFUSED: ", text.c_str());
+    answer(c, v.joined, v.joined ? map_wire::kRefNone : v.refusal, text.c_str());
   }
 
   // The rectangles of a SET_OFF_LIMITS as a list, all or nothing: false with `why` ("rectangle 3: ...", counted from 1) at the first
@@ -484,10 +631,11 @@ class ExploreService : private ExploreSink {
     ++lists_rev_;
   }
 
-  static const char* name_problem(const map_wire::CommandIn& c) {
-    if (c.name_cut) return "the name is too long";
+  static const char* name_problem(const map_wire::CommandIn& c) { return name_problem(c.name, c.name_cut); }
+  static const char* name_problem(const char* name, bool cut) {
+    if (cut) return "the name is too long";
     std::size_t chars = 0, nonblank = 0;
-    for (const char* p = c.name; *p != '\0'; ++p) {
+    for (const char* p = name; *p != '\0'; ++p) {
       const unsigned char b = static_cast<unsigned char>(*p);
       if (b < 32 || b == 127) return "the name has a control character";
       if ((b & 0xc0) != 0x80) ++chars;
@@ -513,6 +661,7 @@ class ExploreService : private ExploreSink {
   // continues the saved map called `name` (MapActions::load_map's marker), as --continue-map --map-id would: its poses say MAP_UNVERIFIED.
   void load_request(const map_wire::CommandIn& c) {
     if (running_) return answer(c, false, map_wire::kRefBusy, "stop exploring first");
+    if (joining_) return answer(c, false, map_wire::kRefBusy, "a join of saved maps is being computed: wait for its answer");
     if (restart_flag_.load(std::memory_order_acquire)) return answer(c, false, map_wire::kRefBusy, "roverslam is restarting");
     if (const char* bad = name_problem(c)) return answer(c, false, map_wire::kRefBadName, bad);
     if (actions_ == nullptr || !parts_.have_store) return answer(c, false, map_wire::kRefNoMapStore, "the robot keeps no saved maps");
@@ -603,6 +752,7 @@ class ExploreService : private ExploreSink {
     if (running_) return answer(c, false, map_wire::kRefAlreadyExploring, "already exploring");
     if (end_requested_.load(std::memory_order_acquire)) return refuse_start(c, map_wire::kRefBusy, "roverslam is shutting down");
     if (restart_flag_.load(std::memory_order_acquire)) return refuse_start(c, map_wire::kRefBusy, "roverslam is restarting for a new map");
+    if (joining_) return refuse_start(c, map_wire::kRefBusy, "a join of saved maps is being computed: wait for its answer");
     if (const char* bad = limits_problem(c.limits)) return refuse_start(c, map_wire::kRefBadLimits, bad);
     char b[map_wire::kMaxText + 1];
     if (!have_cs_) return refuse_start(c, map_wire::kRefRobotUnfit, "no ControlState from the robot yet");
@@ -1281,6 +1431,13 @@ class ExploreService : private ExploreSink {
   char note_[map_wire::kMaxText + 1] = {0};          // set_note(): what the mapper is doing with no run (hand_drive.hpp), shown in end_text
   char saved_end_text_[map_wire::kMaxText + 1] = {0};  // the end text the note replaced
   bool note_shown_ = false;
+  // A join of saved maps (JOIN_MAPS, rover-bot#164): computed on join_thread_ (MapActions::join, seconds to a minute), answered by step()
+  // once join_done_ says the verdict is in join_verdict_ (written by the worker before it sets the flag, read here only after).
+  std::thread join_thread_;
+  std::atomic<bool> join_done_{false};
+  bool joining_ = false;
+  JoinVerdict join_verdict_;
+  map_wire::CommandIn join_cmd_;
 };
 
 }  // namespace slam
