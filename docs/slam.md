@@ -563,6 +563,13 @@ ID` does (its poses say `MAP_UNVERIFIED`, a start from the console is refused un
 load can use are those of `<map>/name` (a save's), newest saved first; a map never named is not listed, and of two maps with one name
 the newer is the one loaded.
 
+*The camera's mount goes with the map (rover-bot#164).* A manifest says which mount the map's keyframes were taken with: a `mount <key> <value>`
+line for each of the settings' mount keys (`rover_conf.hpp` `mount_keys()`, the lines a recording's meta.txt carries as `mount_<key>`), set
+when the map is made and kept by every revision. The keyframes' features are pixels that the matcher makes rays of through the mount, so a saved
+map is matched through its own (`pi/slam/recording_mount.hpp` `saved_map_mount`); a manifest with none is of before these lines: saved before
+2026-12-14 (MST) it is the old mast's (`pi/mounts/mast-2026-12-06.conf`), after it the settings'. A map continued from one with none takes the
+mount that rule gives it.
+
 *The floor model goes with the map (rover-bot#123).* Every revision carries the camera's learnt floor model as it stands
 (`FloorModel::to_bytes`: its own magic and version, six prototypes, 104 bytes) in `rev-N/floor.rvfm`, written temp + fsync + rename inside
 the revision before its manifest, which names it by a `floor_model <bytes> <crc32>` line; an empty model (nothing learnt yet) is not
@@ -664,13 +671,15 @@ was begun on the home marker), or refuses and says why with the numbers (exit 3)
 from: the home marker (both maps begun on it: the identity, each origin good to 0.05 m and 2 degrees), `--handover` (B was begun where A ended: A's
 saved last pose, used only when matching A's last station with B's first agrees), and the corrector's matcher on B's stations against the A
 stations that look alike. An accepted match says the transform's heading, and a heading-only one that the cameras stood at one place (0.15 m); a
-match's direction is not trusted on real pictures and is used only with `--directions`. The matches are judged against each other, not against one
-rigid transform (a map's saved poses drift): two agree when their headings of the transform, and for two one-place matches their places, agree within
+match's direction is not trusted on real pictures and is used only with `--directions`. Each map is matched through the camera mount it was
+made with (its manifest's, above; `ROVER_MOUNT=conf` keeps the settings'), and two maps of different mounts are refused: the matcher reads both
+through one. The matches are judged against each other, not against one rigid transform (a map's saved poses drift): two agree when their headings of the transform, and for two one-place matches their places, agree within
 the drift each map's own legs allow between their stations (2 cm plus 3 % a leg, 0.6 degrees a leg: the real maps' own figure), the home being one
 more such claim; the largest set that agrees is the evidence, the rest are outliers. A join is REFUSED when the home is outside that set, when a
 rival set holds at least half as many claims of its own (ambiguous), when over half the accepted matches are outside it, when fewer than 3 matches
-from 2 stations of B agree and there is no home or hand-over, when the matcher's placement gate (#45) refuses over half the inter-map matches against
-the first solve, or when the solved home edge's chi-square is over 14.2 (`--rigid`: one transform that every match must agree with, PR #215's test).
+from 2 stations of B agree and there is no home or hand-over, when the matcher's placement gate (#45, with its heading test's first form: 8
+degrees or 3 sd of the match, not the within-map 4.5 degrees and 2 sd) refuses over half the inter-map matches against the first solve, or when
+the solved home edge's chi-square is over 14.2 (`--rigid`: one transform that every match must agree with, PR #215's test).
 The join is one pose graph: both maps' stations and own edges (at the drift model, so the solve may bend each map as far as its legs allow), the
 home's or hand-over's edge and every agreeing match as a match edge, solved once. The grid is re-drawn from both maps'
 cells, not pasted: each cell moves with its nearest stations' corrections (joined o saved^-1), and the two maps' log-odds add; the surface layer

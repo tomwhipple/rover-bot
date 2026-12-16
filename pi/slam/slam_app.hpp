@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -256,6 +257,8 @@ struct KeepParts {
   FrameOrigin origin;                   // where the filter's frame is in that map
   std::size_t frame_ring = 64;          // frames waiting for rs-map
   LiveCorrectionConfig live;            // the corrector at each station (live_correction.hpp); needs keyframes and a maps directory
+  MountLines mount;                     // the settings' camera mount (recording_mount.hpp mount_lines): a new map's manifest says it
+  std::function<CorrectorConfig(const MountLines&)> join_corr_for_mount;  // a join's matcher for a saved map's mount (map_join.hpp JoinConfig); null: live's
   ViewConfig view;                      // single-view keyframes while no run is on (view_keyframe.hpp): off unless view.enabled
   HandDriveConfig hand;                 // a hand drive as a recorded, announced episode (hand_drive.hpp)
   RestArm rest;                         // the start-up check of where the rover is (rest_check.hpp); armed when a saved map is continued and has a rest record
@@ -555,6 +558,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       {  // a join (JOIN_MAPS) matches with the corrector's settings, as slam-join does with the profile's (corrector_setup.hpp)
         JoinConfig jc;
         jc.corr = parts_.keep.live.corr;
+        jc.corr_for_mount = parts_.keep.join_corr_for_mount;  // each map through the mount it was made with (map_join.hpp, rover-bot#164)
+        jc.settings_mount = parts_.keep.mount;
         jc.clamp_lo = parts_.map.config.clamp_lo;
         jc.clamp_hi = parts_.map.config.clamp_hi;
         actions_->set_join_config(jc);
