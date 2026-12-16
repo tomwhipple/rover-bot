@@ -26,7 +26,8 @@ namespace map_wire {
 // MapCommandKind
 constexpr std::uint32_t kCmdExplore = 1, kCmdStopExploring = 2, kCmdNewMap = 3, kCmdSaveMap = 4, kCmdSetOffLimits = 5, kCmdLoadMap = 6,
                         kCmdGoHome = 7,  // go home (rover-bot#149): the limits' time limit and speed cap apply, the box does not
-                        kCmdConfirmPose = 8;  // the operator says the rover is where the map says (rover-bot#46): ends a continued map's "unverified"
+                        kCmdConfirmPose = 8,  // the operator says the rover is where the map says (rover-bot#46): ends a continued map's "unverified"
+                        kCmdJoinMaps = 9;     // two saved maps joined into a new saved one, or a dry run (rover-bot#164, map_join.hpp)
 // ExploreState
 constexpr std::uint32_t kStateIdle = 1, kStateExploring = 2, kStateEnded = 3;
 // ExploreActivity
@@ -38,12 +39,14 @@ constexpr std::uint32_t kEndNone = 1, kEndDone = 2, kEndStoppedByRequest = 3, kE
 // MapRefusal
 constexpr std::uint32_t kRefNone = 0, kRefControlHeld = 1, kRefStopLatched = 2, kRefPoseLost = 3, kRefMapUnverified = 4, kRefRobotUnfit = 5,
                         kRefAlreadyExploring = 6, kRefBadLimits = 7, kRefBadName = 8, kRefNoMapStore = 9, kRefNotSupported = 10,
-                        kRefBusy = 11, kRefControlNotGranted = 12, kRefBadOffLimits = 13, kRefNoSuchMap = 14;
+                        kRefBusy = 11, kRefControlNotGranted = 12, kRefBadOffLimits = 13, kRefNoSuchMap = 14,
+                        kRefJoinRefused = 15;  // a join's evidence is too thin or disagrees (rover-bot#164): reply_text has the numbers
 
 constexpr std::size_t kMaxNameChars = 64;  // a map's name: 1 to 64 characters (the console's rule; the service counts UTF-8 characters)
 constexpr std::size_t kMaxName = 256;      // ... and so many bytes at most (4 per character)
 constexpr std::size_t kMaxMapId = 64;
-constexpr std::size_t kMaxText = 120;      // end_text, reply_text
+constexpr std::size_t kMaxText = 120;      // end_text (and the service's own words for a reply)
+constexpr std::size_t kMaxReplyText = 400; // reply_text: a join's refusal carries slam-join's numbers (rover-bot#164)
 constexpr std::size_t kMaxRequester = 48;
 constexpr std::size_t kMaxHomePhase = 16;  // "approach", "search", "final", "parked"
 constexpr std::size_t kMaxRects = 64;      // off-limits rectangles in a command and in the status (OffLimits::kMax)
@@ -51,7 +54,9 @@ constexpr std::size_t kMaxSavedMaps = 16;  // names in MapStatus.saved_maps
 // The largest MapStatus (every string at its limit, 64 rectangles, 16 names of 256 bytes): test_map_command_wire checks it fits.
 constexpr std::size_t kMaxSensors = 4;         // entries in MapStatus.sensors (gyro, time-of-flight, camera, one spare)
 constexpr std::size_t kMaxSensorReason = 64;   // SensorStatus.reason
-constexpr std::size_t kMaxStatusBytes = 7200;  // (the director's five fields, rover-bot#148, are up to 230 bytes of it; go home's three 28; the home map's seven 31; the sensors, robo-control#205, 4 x 76 + 2)
+// (the director's five fields, rover-bot#148, are up to 230 bytes of it; go home's three 28; the home map's seven 31; the sensors, robo-control#205,
+// 4 x 76 + 2; the join's report, rover-bot#164, three names of 256 and 17 numbers: under 900; reply_text 400 instead of 120: 280 more)
+constexpr std::size_t kMaxStatusBytes = 8400;
 
 // MapRect: a rectangle in the map frame, metres (the schema says min <= max; the service checks it).
 struct RectIn {
@@ -73,6 +78,12 @@ struct CommandIn {
   char name[kMaxName + 1] = {0};
   bool name_cut = false;  // longer than kMaxName: the service refuses it
   bool at_home = false;   // MAP_COMMAND_LOAD_MAP (MapCommand 8): the operator says the rover is on the home marker (rover-bot#46)
+  // MAP_COMMAND_JOIN_MAPS (MapCommand 9 to 12, rover-bot#164): the two saved maps by name (cut and flagged as `name` is), a dry run, load the result.
+  char join_a[kMaxName + 1] = {0};
+  char join_b[kMaxName + 1] = {0};
+  bool join_a_cut = false, join_b_cut = false;
+  bool dry_run = false;
+  bool load_joined = false;
   char requester[kMaxRequester + 1] = {0};
   // MAP_COMMAND_SET_OFF_LIMITS: the rectangles, in the order sent; the first kMaxRects are kept and `rects_over` says there were more
   // (the service refuses that).
@@ -137,7 +148,7 @@ inline bool decode_map_command(const unsigned char* data, std::size_t len, Comma
   std::uint32_t f = 0, w = 0;
   while (r.p < r.end) {
     if (!r.tag(&f, &w)) return false;
-    if ((f == 2 || f == 5 || f == 6 || f == 7) && w == 2) {
+    if ((f == 2 || f == 5 || f == 6 || f == 7 || f == 9 || f == 10) && w == 2) {
       const unsigned char* d = nullptr;
       std::size_t n = 0;
       if (!r.bytes(&d, &n)) return false;
@@ -145,6 +156,10 @@ inline bool decode_map_command(const unsigned char* data, std::size_t len, Comma
         explore_wire::copy_string(d, n, c.requester, sizeof c.requester, nullptr);
       } else if (f == 6) {
         explore_wire::copy_string(d, n, c.name, sizeof c.name, &c.name_cut);
+      } else if (f == 9) {
+        explore_wire::copy_string(d, n, c.join_a, sizeof c.join_a, &c.join_a_cut);
+      } else if (f == 10) {
+        explore_wire::copy_string(d, n, c.join_b, sizeof c.join_b, &c.join_b_cut);
       } else if (f == 7) {  // one MapRect of off_limits (each one must parse, also those past the limit)
         RectIn q;
         if (!decode_rect(d, n, &q)) return false;
@@ -153,11 +168,13 @@ inline bool decode_map_command(const unsigned char* data, std::size_t len, Comma
       } else if (!decode_limits(d, n, &c.limits)) {
         return false;
       }
-    } else if ((f == 3 || f == 4 || f == 8) && w == 0) {
+    } else if ((f == 3 || f == 4 || f == 8 || f == 11 || f == 12) && w == 0) {
       std::uint64_t v = 0;
       if (!r.varint(&v)) return false;
       if (f == 3) c.request_id = v;
       else if (f == 8) c.at_home = v != 0;
+      else if (f == 11) c.dry_run = v != 0;
+      else if (f == 12) c.load_joined = v != 0;
       else c.kind = static_cast<std::uint32_t>(v);
     } else if (!r.skip(w)) {
       return false;
@@ -184,7 +201,7 @@ struct StatusOut {  // NOLINT(clang-analyzer-optin.performance.Padding): one per
   std::uint32_t reply_kind = 0;
   bool reply_accepted = false;
   std::uint32_t reply_refusal = kRefNone;
-  char reply_text[kMaxText + 1] = {0};
+  char reply_text[kMaxReplyText + 1] = {0};
   RectIn off_limits[kMaxRects];  // the rectangles in force (all of them, always written)
   std::size_t n_off = 0;
   char saved_maps[kMaxSavedMaps][kMaxName + 1] = {};  // names a LOAD_MAP can use, newest saved first (MapActions::saved_map_names)
@@ -220,6 +237,23 @@ struct StatusOut {  // NOLINT(clang-analyzer-optin.performance.Padding): one per
   SensorOut sensors[kMaxSensors];
   std::size_t n_sensors = 0;
   bool no_gyro_run = false;
+  // The newest join asked for (MapStatus 40, a MapJoinReport; rover-bot#164): written once request_id is set. While `running` the answer
+  // (reply_to) has not come; after, the verdict: B's transform into A's frame (A's pose = T o B's), the matches in and out of the set
+  // that agrees, whether the home was used, the stations, the seconds.
+  struct JoinOut {
+    std::uint64_t request_id = 0;
+    bool running = false, dry_run = false;
+    char map_a[kMaxName + 1] = {0};
+    char map_b[kMaxName + 1] = {0};
+    bool joined = false;
+    char result_name[kMaxName + 1] = {0};
+    bool has_transform = false;
+    float t_x_m = 0, t_y_m = 0, t_heading_rad = 0, t_sd_m = 0, t_sd_heading_rad = 0;
+    std::uint32_t matches_used = 0, matches_left_out = 0;
+    bool home_used = false, frame_is_b = false;
+    std::uint32_t stations_a = 0, stations_b = 0;
+    float seconds = 0;
+  } join;
 };
 constexpr std::uint32_t kSensorGyro = 1, kSensorTof = 2, kSensorCamera = 3;
 constexpr std::uint32_t kSensorUnknown = 0, kSensorNotConfigured = 1, kSensorPresent = 2, kSensorAbsent = 3, kSensorFailed = 4;
@@ -262,7 +296,7 @@ inline std::size_t encode_map_status(const StatusOut& s, const explore_wire::Sta
   w.varint_field(16, s.reply_kind);
   w.bool_field(17, s.reply_accepted);
   w.varint_field(18, s.reply_refusal);
-  w.string_field(19, s.reply_text, explore_wire::clip(s.reply_text, kMaxText));
+  w.string_field(19, s.reply_text, explore_wire::clip(s.reply_text, kMaxReplyText));
   for (std::size_t i = 0; i < s.n_off && i < kMaxRects; ++i) {
     const std::size_t r = w.begin(20);
     w.float_field(1, s.off_limits[i].min_x);
@@ -297,6 +331,31 @@ inline std::size_t encode_map_status(const StatusOut& s, const explore_wire::Sta
     w.end(sm);
   }
   w.bool_field(39, s.no_gyro_run);
+  if (s.join.request_id != 0) {
+    const StatusOut::JoinOut& j = s.join;
+    const std::size_t jm = w.begin(40);
+    w.varint_field(1, j.request_id);
+    w.bool_field(2, j.running);
+    w.bool_field(3, j.dry_run);
+    w.string_field(4, j.map_a, explore_wire::clip(j.map_a, kMaxName));
+    w.string_field(5, j.map_b, explore_wire::clip(j.map_b, kMaxName));
+    w.bool_field(6, j.joined);
+    w.string_field(7, j.result_name, explore_wire::clip(j.result_name, kMaxName));
+    w.bool_field(8, j.has_transform);
+    w.float_field(9, j.t_x_m);
+    w.float_field(10, j.t_y_m);
+    w.float_field(11, j.t_heading_rad);
+    w.float_field(12, j.t_sd_m);
+    w.float_field(13, j.t_sd_heading_rad);
+    w.varint_field(14, j.matches_used);
+    w.varint_field(15, j.matches_left_out);
+    w.bool_field(16, j.home_used);
+    w.bool_field(17, j.frame_is_b);
+    w.varint_field(18, j.stations_a);
+    w.varint_field(19, j.stations_b);
+    w.float_field(20, j.seconds);
+    w.end(jm);
+  }
   return w.size();
 }
 

@@ -21,6 +21,7 @@
 #include <pthread.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -39,6 +40,7 @@
 #include "frame_source.hpp"
 #include "hand_drive.hpp"
 #include "home_service.hpp"
+#include "join_service.hpp"
 #include "live_correction.hpp"
 #include "messages.hpp"
 #include "map_publisher.hpp"
@@ -495,8 +497,31 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     std::uint64_t saved_revision() const override { return keeper_ != nullptr ? keeper_->saved_revision() : 0; }
     const char* map_name() const override { return keeper_ != nullptr ? keeper_->map_name() : ""; }
     void set_off_limits(const OffLimits& list) override { map_->set_off_limits(list); }  // the layer, and through the mapper the saved revisions
+    // A join of two saved maps (rover-bot#164, join_service.hpp): the names are checked here (rs-map), the join runs on the service's worker
+    // and reads only root_ and join_cfg_, which do not change after the start.
+    bool join_check(const JoinAsk& ask, std::string* why, std::uint32_t* refusal) override {
+      if (keeper_ == nullptr || root_.empty()) {
+        *refusal = map_wire::kRefNoMapStore;
+        *why = "this run keeps no saved map (no maps directory)";
+        return false;
+      }
+      for (const std::string* n : {&ask.a, &ask.b}) {
+        if (saved_map_id(root_, *n).empty()) {
+          *refusal = map_wire::kRefNoSuchMap;
+          *why = "no saved map called '" + n->substr(0, 80) + "'";
+          return false;
+        }
+      }
+      return true;
+    }
+    JoinVerdict join(const JoinAsk& ask) override {
+      const std::int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+      return run_join(root_, ask, join_cfg_, now);
+    }
+    void set_join_config(const JoinConfig& c) { join_cfg_ = c; }
 
    private:
+    JoinConfig join_cfg_;
     MapWorker* map_;
     Keeper* keeper_;
     std::string root_;
@@ -527,6 +552,13 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     map_->set_frame_sink([](void* c, const FrameOrigin& f, std::int64_t t) { static_cast<SharedFrame*>(c)->store(f, t); }, &shared_frame_);
     if (explore_) {
       actions_.reset(new Actions(map_.get(), keeper_.get(), parts_.keep.keeper.root, &fix_slot_, parts_.home.map_at_home));
+      {  // a join (JOIN_MAPS) matches with the corrector's settings, as slam-join does with the profile's (corrector_setup.hpp)
+        JoinConfig jc;
+        jc.corr = parts_.keep.live.corr;
+        jc.clamp_lo = parts_.map.config.clamp_lo;
+        jc.clamp_hi = parts_.map.config.clamp_hi;
+        actions_->set_join_config(jc);
+      }
       explore_->set_actions(actions_.get());
     }
     if (!keeper_) return true;
@@ -718,6 +750,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     producers_done_.store(true, std::memory_order_release);
     if (core_thread_.joinable()) core_thread_.join();
     if (map_thread_.joinable()) map_thread_.join();
+    if (explore_) explore_->wait_join();  // a join of saved maps under way finishes writing (it uses actions_, destroyed after this)
     if (hand_) hand_->finish(boot_ns());  // (a hand drive under way ends its recording while the recorder still runs)
     if (recorder_thread_.joinable()) recorder_thread_.join();
   }

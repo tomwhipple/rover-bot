@@ -3,6 +3,8 @@
 // starting at once, and the status it publishes. Scripted bus messages and simulated time; no zenoh, protobuf or OpenCV.
 #include <unistd.h>
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -10,6 +12,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "explore_service.hpp"
@@ -86,6 +89,37 @@ struct FakeActions : MapActions {
   void set_off_limits(const OffLimits& l) override {
     ++off_sets;
     off = l;
+  }
+  // joins (rover-bot#164): checked against `names`; the worker waits for `join_go` (so a test sees the join running), then gives `verdict`
+  int join_checks = 0;
+  std::atomic<int> joins{0};
+  std::atomic<bool> join_go{true};
+  std::atomic<bool> join_on_main{false};  // the join ran on the thread that steps the service (it must not)
+  std::thread::id main_id = std::this_thread::get_id();
+  JoinAsk last_ask;
+  JoinVerdict verdict;
+  bool join_check(const JoinAsk& ask, std::string* why, std::uint32_t* refusal) override {
+    ++join_checks;
+    for (const std::string* n : {&ask.a, &ask.b}) {
+      bool found = false;
+      for (const std::string& s : names) found = found || s == *n;
+      if (!found) {
+        *refusal = mw::kRefNoSuchMap;
+        *why = "no saved map called '" + *n + "'";
+        return false;
+      }
+    }
+    return true;
+  }
+  JoinVerdict join(const JoinAsk& ask) override {
+    if (std::this_thread::get_id() == main_id) join_on_main = true;
+    while (!join_go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    last_ask = ask;
+    JoinVerdict v = verdict;
+    v.result_name = ask.name.empty() ? join_default_name(ask.a, ask.b) : ask.name;
+    if (v.joined && !ask.dry_run) names.insert(names.begin(), v.result_name);  // (as the maps' directory would list it)
+    ++joins;
+    return v;
   }
 };
 
@@ -202,6 +236,29 @@ struct Rig {
     }
     w.string_field(6, name, std::strlen(name));
     put(kEvMapCommand, b, w.size());
+  }
+  // MAP_COMMAND_JOIN_MAPS (rover-bot#164): MapCommand 9 to 12, the name in 6.
+  void join(const char* a, const char* b, const char* name = "", bool dry = false, bool load = false, std::uint64_t id = 0) {
+    unsigned char m[1024];
+    pb_out::Writer w(m, sizeof m);
+    w.string_field(2, "tom@mac console", 15);
+    w.varint_field(3, id != 0 ? id : ++next_id);
+    w.varint_field(4, mw::kCmdJoinMaps);
+    w.string_field(6, name, std::strlen(name));
+    w.string_field(9, a, std::strlen(a));
+    w.string_field(10, b, std::strlen(b));
+    if (dry) w.bool_field(11, true);
+    if (load) w.bool_field(12, true);
+    put(kEvMapCommand, m, w.size());
+  }
+  // Steps until the join's answer is in (the worker is a real thread), at most `s` seconds of steps.
+  bool until_joined(double s = 5) {
+    for (int i = 0; i < static_cast<int>(s / 0.02); ++i) {
+      run(0.02);
+      if (!svc->joining()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
   }
   // MAP_COMMAND_SET_OFF_LIMITS with these rectangles (min_x, min_y, max_x, max_y each).
   void set_off_limits(const std::vector<mw::RectIn>& rs) {
@@ -1104,7 +1161,7 @@ void test_off_limits() {
   const auto refused = [&](const std::vector<mw::RectIn>& rs, const char* text) {
     r.set_off_limits(rs);
     r.run(0.1);
-    char b[200];
+    char b[600];
     std::snprintf(b, sizeof b, "refused with '%s' (got '%s')", text, r.st().reply_text);
     check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefBadOffLimits && !std::strcmp(r.st().reply_text, text), b);
     check(r.st().n_off == 2 && r.actions.off_sets == 1, "a refused set changes nothing");
@@ -1420,7 +1477,150 @@ void test_the_home_map() {
   }
 }
 
+// JOIN_MAPS (rover-bot#164): refused at once when it cannot be done, computed on a worker thread while the service goes on stepping (the status
+// says it runs, other map commands that would restart or drive wait), answered when done with the verdict in MapStatus.join and the reply.
+void test_join_maps() {
+  const auto joined_verdict = [](Rig& r) {
+    JoinVerdict& v = r.actions.verdict;
+    v.joined = true;
+    v.has_transform = true;
+    v.t_x = 0.12;
+    v.t_y = -0.04;
+    v.t_heading = 0.05;
+    v.t_sd_m = 0.07;
+    v.t_sd_heading = 0.0496;
+    v.matches_used = 56;
+    v.matches_left_out = 7;
+    v.home_used = true;
+    v.stations_a = 132;
+    v.stations_b = 74;
+    v.seconds = 11.5;
+    v.text = "would join";
+  };
+  {  // a dry run: running on the worker, then the verdict; nothing saved, nothing loaded
+    Rig r;
+    ready(r);
+    joined_verdict(r);
+    r.actions.join_go = false;
+    const int st0 = r.n.status;
+    r.join("hall", "kitchen", "", true, false, 500);
+    r.run(0.1);
+    check(r.svc->joining() && r.st().join.request_id == 500 && r.st().join.running && r.st().join.dry_run, "a join runs on the worker: the status says so");
+    check(r.n.status > st0, "... at once");
+    check(!std::strcmp(r.st().join.map_a, "hall") && !std::strcmp(r.st().join.map_b, "kitchen") && !std::strcmp(r.st().join.result_name, "join-hall-kitchen"),
+          "the names, and the default name of the result");
+    check(r.st().reply_to != 500, "no answer while it runs");
+    r.command(mw::kCmdExplore);
+    r.run(0.1);
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefBusy && r.svc->quiescent(), "a start while a join runs: busy");
+    r.join("hall", "kitchen", "", true);
+    r.run(0.1);
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefBusy && std::strstr(r.st().reply_text, "another join") != nullptr, "a second join: busy");
+    r.command(mw::kCmdNewMap);
+    r.run(0.1);
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefBusy && r.actions.new_maps == 0, "a new map while a join runs: busy");
+    r.command(mw::kCmdLoadMap, "hall");
+    r.run(0.1);
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefBusy && r.actions.loads == 0, "a load while a join runs: busy");
+    r.command(mw::kCmdSaveMap, "porch");
+    r.run(0.1);
+    check(r.st().reply_accepted && r.actions.saves == 1, "a save goes on meanwhile");
+    r.actions.join_go = true;
+    check(r.until_joined(), "the join ends");
+    check(r.st().reply_to == 500 && r.st().reply_kind == mw::kCmdJoinMaps && r.st().reply_accepted && r.st().reply_refusal == mw::kRefNone, "then the answer");
+    const mw::StatusOut::JoinOut& j = r.st().join;
+    check(!j.running && j.joined && j.has_transform && j.t_x_m == 0.12f && j.t_y_m == -0.04f && j.t_heading_rad == 0.05f && j.matches_used == 56 &&
+              j.matches_left_out == 7 && j.home_used && j.stations_a == 132 && j.stations_b == 74 && j.seconds == 11.5f,
+          "the report carries B's transform and the evidence");
+    check(!r.actions.join_on_main && r.actions.joins == 1, "the join ran on the worker, once");
+    check(r.actions.last_ask.dry_run && !r.actions.last_ask.load && r.actions.last_ask.who == "tom@mac console", "the ask: dry, from the requester");
+    check(r.actions.loads == 0 && !r.svc->restart_requested() && r.st().n_saved == 3, "a dry run saves and loads nothing");
+  }
+  {  // a saved join that loads: listed, then loaded (roverslam restarts for it)
+    Rig r;
+    ready(r);
+    joined_verdict(r);
+    r.join("hall", "kitchen", "both", false, true);
+    check(r.until_joined(), "the join ends");
+    check(r.st().reply_accepted && std::strstr(r.st().reply_text, "loading it") != nullptr, "joined, and loading it");
+    check(r.st().n_saved == 3 && !std::strcmp(r.st().saved_maps[0], "both"), "the joined map is listed first");
+    check(r.actions.loaded == "both" && r.svc->restart_requested() && r.actions.at_home.empty(), "loaded as a load does, unverified");
+  }
+  {  // a dry run never loads, even when asked to
+    Rig r;
+    ready(r);
+    joined_verdict(r);
+    r.join("hall", "kitchen", "", true, true);
+    check(r.until_joined() && r.st().reply_accepted && r.actions.loads == 0 && !r.actions.last_ask.load, "dry with load: not loaded");
+  }
+  {  // the evidence refuses: JOIN_REFUSED, slam-join's whole text in the reply
+    Rig r;
+    ready(r);
+    r.actions.verdict.refusal = mw::kRefJoinRefused;
+    r.actions.verdict.text =
+        "the matches are ambiguous: a rival set that agrees within itself has 6 claims the largest set (34 matches) has not, against 8 of the largest set's it "
+        "has not (the limit 3); and more words to pass the 120 characters of an end text";
+    r.actions.verdict.matches_used = 34;
+    r.actions.verdict.matches_left_out = 37;
+    r.join("hall", "kitchen");
+    check(r.until_joined(), "the join ends");
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefJoinRefused && r.actions.verdict.text == r.st().reply_text, "refused, with the whole text");
+    check(!r.st().join.joined && !r.st().join.running && r.st().join.matches_used == 34 && r.st().n_saved == 2, "the report says refused; nothing listed");
+  }
+  {  // refused at once, without a worker
+    Rig r;
+    ready(r);
+    r.join("hall", "attic");
+    r.run(0.1);
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefNoSuchMap && std::strstr(r.st().reply_text, "attic") != nullptr && !r.svc->joining(),
+          "a name no saved map has");
+    r.join("hall", "hall");
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefBadName && std::strstr(r.st().reply_text, "same map") != nullptr, "A and B the same");
+    r.join("", "hall");
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefBadName && !std::strcmp(r.st().reply_text, "A: the name is empty"), "no A");
+    const std::string long_name(70, 'x');
+    r.join("hall", "kitchen", long_name.c_str());
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefBadName && std::strstr(r.st().reply_text, "the name:") != nullptr, "a result name over 64 characters");
+    check(r.actions.joins == 0 && r.st().join.request_id == 0, "none of them started a join or a report");
+    Rig n(false, false, false);
+    ready(n);
+    n.join("hall", "kitchen");
+    n.run(0.1);
+    check(n.st().reply_refusal == mw::kRefNoMapStore, "no maps' directory");
+  }
+  {  // a run on (exploring or going home): refused
+    Rig r;
+    ready(r);
+    r.command(mw::kCmdExplore);
+    r.run(0.3);
+    check(r.st().state == mw::kStateExploring, "exploring");
+    r.join("hall", "kitchen", "", true);
+    r.run(0.1);
+    check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefBusy && std::strstr(r.st().reply_text, "run") != nullptr && r.actions.join_checks == 0,
+          "a join while a run is on: busy");
+  }
+  {  // the end waits for a join under way (its worker uses the app's actions, which go after the service's stop)
+    Rig r;
+    ready(r);
+    joined_verdict(r);
+    r.actions.join_go = false;
+    r.join("hall", "kitchen");
+    r.run(0.1);
+    std::thread go([&r]() {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      r.actions.join_go = true;
+    });
+    r.svc->wait_join();
+    check(r.actions.joins == 1, "wait_join returns once the join is done");
+    go.join();
+  }
+}
+
 int main() {
+  test_join_maps();
   test_the_tof_settings_need_frames();
   test_the_gyro_presence();
   test_the_status_carries_each_sensors_state();

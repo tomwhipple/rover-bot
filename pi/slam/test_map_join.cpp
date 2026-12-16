@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "join_service.hpp"
 #include "map_join.hpp"
 
 namespace {
@@ -736,7 +737,65 @@ void b_home() {
 
 }  // namespace
 
+// The join asked for over the bus (join_service.hpp run_join, MapCommand JOIN_MAPS, rover-bot#164): by the maps' names, a dry run writes nothing,
+// a join writes a new named map that a load finds by that name (A and B untouched), a second gets a fresh id, a missing name and evidence that
+// disagrees are refused with the right MapRefusal and slam-join's words.
+void service() {
+  namespace mw = map_wire;
+  Pair p = make_pair_maps(Pose2{}, 0.0, 1.0);  // both maps begun on the triangle
+  p.a.home = p.b.home = true;
+  check(write_map(p.root, p.a) && write_map(p.root, p.b), "service: the maps are written");
+  std::string err;
+  check(map_dir_detail::atomic_write(p.root + "/map-a/name", "lab", 3, &err) && map_dir_detail::atomic_write(p.root + "/map-b/name", "lab later", 9, &err),
+        "service: the maps are named");
+  std::map<std::string, std::uint32_t> before, after;
+  snapshot(p.root, &before);
+  const JoinConfig cfg = test_config();
+  JoinAsk ask;
+  ask.a = "lab";
+  ask.b = "lab later";
+  ask.dry_run = true;
+  JoinVerdict v = run_join(p.root, ask, cfg, 3000, matcher(&p.truth));
+  check(v.joined && v.refusal == mw::kRefNone && v.has_transform && v.home_used && v.result_id.empty(), ("service: a dry run would join: " + v.text).c_str());
+  check(v.result_name == "join-lab-lab later" && v.stations_a == 12 && v.stations_b == 10 && v.matches_used > 0, "service: its name, stations and matches");
+  check(std::fabs(v.t_x) < 0.05 && std::fabs(v.t_y) < 0.05 && std::fabs(v.t_heading) < rad(2), "service: B's transform is the identity (the home)", std::hypot(v.t_x, v.t_y));
+  check(v.text.find("would join 'lab' + 'lab later'") == 0 && v.text.find("dry run") != std::string::npos, ("service: the words: " + v.text).c_str());
+  snapshot(p.root, &after);
+  check(after == before && list_maps(p.root).size() == 2, "service: a dry run writes nothing");
+  ask.dry_run = false;
+  ask.name = "both";
+  v = run_join(p.root, ask, cfg, 3000, matcher(&p.truth));
+  check(v.joined && v.result_id == "join-map-a--map-b" && v.result_name == "both", ("service: joined: " + v.text).c_str());
+  check(saved_map_id(p.root, "both") == v.result_id && named_maps(p.root).front().first == "both", "service: a load finds it by its name, newest first");
+  after.clear();
+  snapshot(p.root, &after);
+  for (const auto& f : before) check(after.count(f.first) == 1 && after[f.first] == f.second, ("service: A and B untouched: " + f.first).c_str());
+  LoadedMap J;
+  check(load_map(p.root, v.result_id, 1024, &J, &err) && J.info.stations.size() == 22 && J.info.home_marker, "service: the joined map loads, 12 + 10 stations, home");
+  v = run_join(p.root, ask, cfg, 4000, matcher(&p.truth));
+  check(v.joined && v.result_id == "join-map-a--map-b-2", ("service: a second join gets a fresh id: " + v.result_id).c_str());
+  ask.b = "attic";
+  v = run_join(p.root, ask, cfg, 5000, matcher(&p.truth));
+  check(!v.joined && v.refusal == mw::kRefNoSuchMap && v.text == "no saved map called 'attic'", ("service: a missing name: " + v.text).c_str());
+  remove_tree(p.root);
+
+  // evidence that disagrees (both say home, B's frame is 0.5 m and 10 deg off): JOIN_REFUSED with slam-join's words, nothing written
+  Pair q = make_pair_maps(Pose2{0.5, 0.2, rad(10)}, 0.0, 1.0);
+  q.a.home = q.b.home = true;
+  check(write_map(q.root, q.a) && write_map(q.root, q.b), "service-bad: the maps are written");
+  check(map_dir_detail::atomic_write(q.root + "/map-a/name", "lab", 3, &err) && map_dir_detail::atomic_write(q.root + "/map-b/name", "hall", 4, &err),
+        "service-bad: the maps are named");
+  JoinAsk bad;
+  bad.a = "lab";
+  bad.b = "hall";
+  v = run_join(q.root, bad, cfg, 3000, matcher(&q.truth));
+  check(!v.joined && v.refusal == mw::kRefJoinRefused && v.text.find("disagree") != std::string::npos && list_maps(q.root).size() == 2,
+        ("service-bad: refused, with the numbers: " + v.text).c_str());
+  remove_tree(q.root);
+}
+
 int main() {
+  service();
   split(true);
   split(false);
   wrong_match();

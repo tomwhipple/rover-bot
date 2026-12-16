@@ -377,3 +377,48 @@ def test_the_status_carries_the_go_home_fields():
                             home_seen=got.home_seen, reply_kind=got.reply_kind)
         want.limits.SetInParent()
         assert bytes.fromhex(hexb) == want.SerializeToString(deterministic=True)
+
+
+HAS_JOIN = hasattr(pb, "MapJoinReport")
+needs_join = pytest.mark.skipif(not HAS_JOIN, reason="robo-control without MAP_COMMAND_JOIN_MAPS and MapStatus.join (rover-bot#164): ROBO_CONTROL_DIR "
+                                "must have that schema")
+
+
+@needs_join
+def test_the_status_carries_the_join_report():
+    """MapStatus.join (40, MapJoinReport) and a reply_text of up to 400 bytes (a join's refusal carries slam-join's numbers): the C++ bytes
+    are the library's, for a join running, a dry run that would join and a refusal."""
+    out = subprocess.run([str(BIN), "--emit-join"], check=True, capture_output=True, text=True, timeout=60).stdout
+    rows = [line.split()[1] for line in out.splitlines() if line.startswith("sj ")]
+    assert len(rows) == 3
+    base = dict(map_a="lab", map_b="lab later", result_name="join-lab-lab later")
+    reports = [pb.MapJoinReport(request_id=900, running=True, dry_run=True, **base),
+               pb.MapJoinReport(request_id=901, dry_run=True, joined=True, has_transform=True, t_x_m=0.125, t_y_m=-0.0625, t_heading_rad=0.05,
+                                t_sd_m=0.0707, t_sd_heading_rad=0.0496, matches_used=56, matches_left_out=7, home_used=True, frame_is_b=True,
+                                stations_a=132, stations_b=74, seconds=11.5, **base),
+               pb.MapJoinReport(request_id=902, matches_used=34, matches_left_out=37, seconds=9.75, **base)]
+    replies = [(False, pb.REFUSAL_NONE, ""), (True, pb.REFUSAL_NONE, "would join"), (False, pb.REFUSAL_JOIN_REFUSED, "w" * 400)]
+    for k, (hexb, report, (acc, ref, text)) in enumerate(zip(rows, reports, replies)):
+        got = pb.MapStatus.FromString(bytes.fromhex(hexb))
+        want = pb.MapStatus(header=got.header, map_id="map-20261216-010000", explore_state=pb.EXPLORE_IDLE, activity=pb.ACTIVITY_NONE,
+                            end_reason=pb.END_NONE, reply_to=900 + k, reply_kind=pb.MAP_COMMAND_JOIN_MAPS, reply_accepted=acc, reply_refusal=ref,
+                            reply_text=text, join=report)
+        want.limits.SetInParent()
+        assert got.header.seq == 40 + k
+        assert bytes.fromhex(hexb) == want.SerializeToString(deterministic=True), k
+    assert pb.MapStatus.FromString(bytes.fromhex(rows[1])).join.t_x_m == pytest.approx(0.125)
+
+
+@needs_join
+def test_cpp_reads_a_join_command():
+    """MapCommand JOIN_MAPS with join_a (9), join_b (10), dry_run (11), load_joined (12) and the name (6): read as the library wrote them."""
+    cmds = [pb.MapCommand(requester="tom@mac console", request_id=61, kind=pb.MAP_COMMAND_JOIN_MAPS, join_a="lab", join_b="lab later",
+                          name="both", dry_run=True),
+            pb.MapCommand(request_id=62, kind=pb.MAP_COMMAND_JOIN_MAPS, join_a="lab", join_b="hall", load_joined=True),
+            pb.MapCommand(request_id=63, kind=pb.MAP_COMMAND_JOIN_MAPS, join_a="ł" * 100, join_b="b")]
+    inp = "".join(c.SerializeToString().hex() + "\n" for c in cmds)
+    out = subprocess.run([str(BIN), "--decode-join"], input=inp, check=True, capture_output=True, text=True, timeout=60).stdout
+    rows = [line.split() for line in out.splitlines() if line.strip()]
+    assert rows[0] == ["jn", "1", str(pb.MAP_COMMAND_JOIN_MAPS), "lab".encode().hex(), "lab later".encode().hex(), "both".encode().hex(), "1", "0"]
+    assert rows[1] == ["jn", "1", str(pb.MAP_COMMAND_JOIN_MAPS), "lab".encode().hex(), "hall".encode().hex(), "-", "0", "1"]
+    assert s(rows[2][3]) == "ł" * 100 and s(rows[2][4]) == "b"

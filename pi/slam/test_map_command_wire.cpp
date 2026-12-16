@@ -273,6 +273,23 @@ void decode() {
 
 void checks() {
   unsigned char buf[mw::kMaxStatusBytes];
+  {  // JOIN_MAPS (9) "lab" + "hall" (MapCommand 9, 10), dry_run (11), load_joined (12), name "both" (6): read; a join without them reads as none
+    const unsigned char jm[] = {0x20, 0x09, 0x32, 0x04, 'b', 'o', 't', 'h', 0x4a, 0x03, 'l', 'a', 'b', 0x52, 0x04, 'h', 'a', 'l', 'l', 0x58, 0x01, 0x60, 0x01};
+    mw::CommandIn c;
+    check(mw::decode_map_command(jm, sizeof jm, &c) && c.kind == mw::kCmdJoinMaps && !std::strcmp(c.join_a, "lab") && !std::strcmp(c.join_b, "hall") &&
+              !std::strcmp(c.name, "both") && c.dry_run && c.load_joined && !c.join_a_cut && !c.join_b_cut,
+          "a join command is read");
+    const unsigned char bare[] = {0x20, 0x09};
+    mw::CommandIn d;
+    check(mw::decode_map_command(bare, sizeof bare, &d) && d.kind == mw::kCmdJoinMaps && d.join_a[0] == '\0' && !d.dry_run && !d.load_joined, "a bare join reads empty");
+    check(!mw::decode_map_command(jm, sizeof jm - 8, &c), "a join cut inside a name is refused");
+    mw::StatusOut s;
+    ew::Stamp st;
+    const std::size_t n0 = mw::encode_map_status(s, st, buf, sizeof buf);
+    s.join.request_id = 0;
+    s.join.running = true;
+    check(mw::encode_map_status(s, st, buf, sizeof buf) == n0, "no join asked: no report written (field 40 absent)");
+  }
   {  // LOAD_MAP "hall" with MapCommand.at_home (8): read; without the field: false
     const unsigned char ah[] = {0x12, 0x03, 't', '@', 'c', 0x20, 0x06, 0x32, 0x04, 'h', 'a', 'l', 'l', 0x40, 0x01};
     mw::CommandIn c;
@@ -612,9 +629,113 @@ void emit_sensors() {
   check(n > 0 && n <= mw::kMaxStatusBytes, "the largest status, with the sensors' entries full, fits", static_cast<double>(n), mw::kMaxStatusBytes);
 }
 
+// The join's report (MapStatus 40, rover-bot#164) and a long reply_text (400): one line per status:
+//   sj <hex of the message>
+// with the values below (the Python side builds the same message and compares the bytes), and the largest status still fits.
+void emit_join() {
+  unsigned char buf[mw::kMaxStatusBytes];
+  const std::string long_reply(mw::kMaxReplyText + 30, 'w');
+  for (int k = 0; k < 3; ++k) {
+    mw::StatusOut s;
+    mw::set_text(s.map_id, mw::kMaxMapId, "map-20261216-010000");
+    s.reply_to = 900 + static_cast<std::uint64_t>(k);
+    s.reply_kind = mw::kCmdJoinMaps;
+    mw::StatusOut::JoinOut& j = s.join;
+    j.request_id = 900 + static_cast<std::uint64_t>(k);
+    mw::set_text(j.map_a, mw::kMaxName, "lab");
+    mw::set_text(j.map_b, mw::kMaxName, "lab later");
+    mw::set_text(j.result_name, mw::kMaxName, "join-lab-lab later");
+    if (k == 0) {  // running
+      j.running = true;
+      j.dry_run = true;
+    } else if (k == 1) {  // a dry run that would join
+      j.dry_run = true;
+      j.joined = true;
+      j.has_transform = true;
+      j.t_x_m = 0.125f;
+      j.t_y_m = -0.0625f;
+      j.t_heading_rad = 0.05f;
+      j.t_sd_m = 0.0707f;
+      j.t_sd_heading_rad = 0.0496f;
+      j.matches_used = 56;
+      j.matches_left_out = 7;
+      j.home_used = true;
+      j.frame_is_b = true;
+      j.stations_a = 132;
+      j.stations_b = 74;
+      j.seconds = 11.5f;
+      s.reply_accepted = true;
+      mw::set_text(s.reply_text, mw::kMaxReplyText, "would join");
+    } else {  // refused, with a reply longer than the end text's 120 (cut at 400)
+      j.matches_used = 34;
+      j.matches_left_out = 37;
+      j.seconds = 9.75f;
+      s.reply_refusal = mw::kRefJoinRefused;
+      mw::set_text(s.reply_text, mw::kMaxReplyText, long_reply.c_str());
+    }
+    ew::Stamp st;
+    st.seq = 40 + static_cast<std::uint64_t>(k);
+    const std::size_t n = mw::encode_map_status(s, st, buf, sizeof buf);
+    std::printf("sj %s\n", hex(buf, n).c_str());
+  }
+  // the widest status, with a full join report and a reply of 400, still fits
+  mw::StatusOut s;
+  const std::string text(mw::kMaxText + 20, 't');
+  mw::set_text(s.end_text, mw::kMaxText, text.c_str());
+  mw::set_text(s.reply_text, mw::kMaxReplyText, long_reply.c_str());
+  const std::string choice(rover::slam::kMaxChoiceReason + 5, 'c');
+  mw::set_text(s.last_choice_reason, rover::slam::kMaxChoiceReason, choice.c_str());
+  for (std::size_t i = 0; i < mw::kMaxRects; ++i) s.off_limits[i] = {-999.9f, -999.5f, 999.25f, 998.0f};
+  s.n_off = mw::kMaxRects;
+  const std::string nm(mw::kMaxName, 'n');
+  for (std::size_t i = 0; i < mw::kMaxSavedMaps; ++i) mw::set_text(s.saved_maps[i], mw::kMaxName, nm.c_str());
+  s.n_saved = mw::kMaxSavedMaps;
+  const std::string why(mw::kMaxSensorReason + 10, 'r');
+  for (std::size_t i = 0; i < mw::kMaxSensors; ++i) {
+    s.sensors[i].kind = 3;
+    s.sensors[i].state = 4;
+    mw::set_text(s.sensors[i].reason, mw::kMaxSensorReason, why.c_str());
+  }
+  s.n_sensors = mw::kMaxSensors;
+  s.join.request_id = ~std::uint64_t{0};
+  mw::set_text(s.join.map_a, mw::kMaxName, nm.c_str());
+  mw::set_text(s.join.map_b, mw::kMaxName, nm.c_str());
+  mw::set_text(s.join.result_name, mw::kMaxName, nm.c_str());
+  s.join.running = s.join.dry_run = s.join.joined = s.join.has_transform = s.join.home_used = s.join.frame_is_b = true;
+  s.join.t_x_m = s.join.t_y_m = s.join.t_heading_rad = s.join.t_sd_m = s.join.t_sd_heading_rad = s.join.seconds = 1.5f;
+  s.join.matches_used = s.join.matches_left_out = s.join.stations_a = s.join.stations_b = 0xffffffffu;
+  ew::Stamp st;
+  st.seq = ~std::uint64_t{0};
+  st.source_time_ns = ~std::uint64_t{0} >> 1;
+  const std::size_t n = mw::encode_map_status(s, st, buf, sizeof buf);
+  check(n > 0 && n <= mw::kMaxStatusBytes, "the largest status, with a full join report and a reply of 400, fits", static_cast<double>(n), mw::kMaxStatusBytes);
+}
+
+// One line per MapCommand read from stdin (hex): jn <read ok> <kind> <join_a hex|-> <join_b hex|-> <name hex|-> <dry_run> <load_joined>
+void decode_join() {
+  static char h[32768];
+  while (std::scanf("%32767s", h) == 1) {
+    static unsigned char b[16384];
+    std::size_t n = 0;
+    unhex(h, b, &n);
+    mw::CommandIn c;
+    const bool ok = mw::decode_map_command(b, n, &c);
+    std::printf("jn %d %u %s %s %s %d %d\n", ok ? 1 : 0, c.kind, dash(c.join_a).c_str(), dash(c.join_b).c_str(), dash(c.name).c_str(), c.dry_run ? 1 : 0,
+                c.load_joined ? 1 : 0);
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc > 1 && !std::strcmp(argv[1], "--emit-join")) {
+    emit_join();
+    return failures == 0 ? 0 : 1;
+  }
+  if (argc > 1 && !std::strcmp(argv[1], "--decode-join")) {
+    decode_join();
+    return 0;
+  }
   if (argc > 1 && !std::strcmp(argv[1], "--emit-sensors")) {
     emit_sensors();
     return failures == 0 ? 0 : 1;

@@ -680,6 +680,13 @@ lab) 6 join and 2 are refused as ambiguous; whether the joined walls agree withi
 do not repeat between runs), and with the home marker held out the matches alone put B's origin 0.18 to 0.74 m from A's:
 [2026-12-14-join-maps.md](2026-12-14-join-maps.md) section 6.
 
+*Joining two maps on the rover (rover-bot#164).* The same join runs where the maps are, in roverslam's map service, when the console asks
+(`MAP_COMMAND_JOIN_MAPS`, `maprun join A B [--name N] [--dry-run | --load]`; On the bus below): `pi/slam/join_service.hpp` names the maps by
+their saved names, joins them with `map_join.hpp` and the corrector's settings as slam-join does, and writes a NEW map under the maps' directory
+(id `join-<A id>--<B id>`, `-2` and on when taken; named by the command, default `join-<A>-<B>`), not loaded unless asked. A dry run does the same
+computation and writes nothing. It takes 3 to 15 s a pair of the real lab maps on the lab server, so it runs on a worker thread of the explore
+service at nice 10, and the answer comes when it is done.
+
 ## On the bus
 
 Additive messages in robo-control's schema, none of them specific to this rover:
@@ -727,9 +734,22 @@ Additive messages in robo-control's schema, none of them specific to this rover:
   first"), while restarting (`REFUSAL_BUSY`), for a bad name (`REFUSAL_BAD_NAME`), without a maps directory (`REFUSAL_NO_MAP_STORE`) and
   for a name no saved map has (`REFUSAL_NO_SUCH_MAP`, "no saved map called '<name>'"); accepted, "saving this map and loading '<name>':
   roverslam restarts". `MapStatus.off_limits` is always the list in force (all of it, as the robot holds it: rounded to 0.1 mm) and
-  `saved_maps` the names a load can use, newest first, at most 16 (read at the start and after each save). The codec is strict as before: a
+  `saved_maps` the names a load can use, newest first, at most 16 (read at the start and after each save, and after a join is saved). The codec is strict as before: a
   `MapRect` that does not parse refuses the message. `sim/tests/test_off_limits_bus.py` runs it all on the twin: set, refuse, the layer's
   cells on the bus, save, load, and the next start continuing the map with its list.
+  `MAP_COMMAND_JOIN_MAPS` (rover-bot#164) joins the saved maps `join_a` and `join_b` (by name) into a new saved map called `name` (empty:
+  `join-<A>-<B>`), or with `dry_run` only computes it; `load_joined` loads the result as `LOAD_MAP` does (roverslam restarts). Refused at once
+  during a run (`REFUSAL_BUSY`, "stop the run first ..."), while another join runs or roverslam restarts (`REFUSAL_BUSY`), for a bad name or A
+  the same as B (`REFUSAL_BAD_NAME`), without a maps directory (`REFUSAL_NO_MAP_STORE`) and for a name no saved map has (`REFUSAL_NO_SUCH_MAP`).
+  Otherwise the join runs on the explore service's worker thread (`join_service.hpp`: seconds on the lab server, about five times that on the
+  Pi 4) and `MapStatus.join` (a `MapJoinReport`) says `running`; meanwhile a start, a new map, a load and another join are refused
+  (`REFUSAL_BUSY`, "a join of saved maps is being computed"), and a save, the off-limits list and a pose confirmation go on. When it is done the
+  answer comes (`reply_to`) and `MapStatus.join` keeps the verdict: joined or not, the result's name, B's transform into A's frame (A's pose =
+  T o B's) with its sd, the matches used and left out, the home used, whether the joined map is in B's frame, the stations and the seconds. A
+  refusal on the evidence is `REFUSAL_JOIN_REFUSED` with slam-join's words and numbers in `reply_text` (up to 400 bytes; the other texts stay at
+  120); accepted, "joined 'A' + 'B' as 'N' (id): ..." or "would join ... (dry run: nothing saved)". The mapper's end waits for a join under way
+  (it may be writing the new map). `test_explore_service` (the service, a stand-in join on a real thread), `test_map_join` (`service`: the join
+  in a maps' directory) and `test_map_command_wire` with `sim/tests/test_map_command_wire.py` (the bytes against robo-control's classes) test it.
 - `robot/<id>/map/stations`: the station graph, so the path redraws after a correction. *Built (2026-12-06):* the
   whole graph (stations, and the chain of `odometry` edges, since no correction exists yet) at each station and every
   30 s, in parts of 150 stations.
