@@ -113,6 +113,31 @@ struct MountGeometry {
   double home_min_range_m() const { return 0.5 * strip_scale(); }
   // ... to this far: where a 2 cm tape line is as many rows thick as it was at 1.3 m (a row of floor is x^2 / (f h) metres: the range goes with the root of the height).
   double home_max_range_m() const { return 1.3 * std::sqrt(lens_height_m / old_height_m); }
+  // ---- Go home's distances (rover-bot#226, #149). Chosen on the old mast against ITS detector window (0.50 to 1.30 m from the pivot); on a lower lens the
+  // window is nearer (new head: 0.26 to 1.08 m), so each is written as its old value moved with the window: ----
+  // How far the window's far end moved, new over old (1 for the old mast): what is "seen from here" is this much nearer.
+  double home_range_ratio() const { return home_max_range_m() / 1.3; }
+  // The staging pose: the triangle's centroid this far from the pivot, in the middle of the window as the old mast's 0.85 m was (the whole triangle,
+  // 0.09 m nearer to 0.17 m farther than its centroid, inside it): the old value moved by the mean of the two ends' moves (new head 0.62 m).
+  double home_stage_m() const { return 0.85 + 0.5 * ((home_min_range_m() - 0.5) + (home_max_range_m() - 1.3)); }
+  // The settings' bounds round it (0.75 to 0.90 against 0.85).
+  double home_stage_min_m() const { return home_stage_m() - 0.10; }
+  double home_stage_max_m() const { return home_stage_m() + 0.05; }
+  // A glimpse of the triangle farther than this is driven nearer to before the stare (ExploreConfig::home_glimpse_near_m). A mount whose window is the old
+  // mast's or longer keeps the stare where it stands (0: five of five seen from it); a shorter window (the new head: finds come about once a second at 0.9 to
+  // 1.1 m, the stare wants 2.7) goes to the staging distance when the glimpse is more than a quarter of a metre beyond it.
+  double home_glimpse_near_m() const { return home_range_ratio() < 0.999 ? home_stage_m() + 0.25 : 0.0; }
+  // The driven path's staging point lies between these from the marker (0.62 and 1.30 m on the old mast: the detector's window, 0.12 m in at the near end for
+  // the triangle's near edge).
+  double home_retrace_min_m() const { return home_min_range_m() + 0.12; }
+  double home_retrace_max_m() const { return home_max_range_m(); }
+  // A sighting farther than this from the rover is first driven nearer to the staging pose (1.05 m: where the old mast's window is 0.8 gone).
+  double home_final_max_m() const { return 1.05 * home_range_ratio(); }
+  // Within this of the origin the tape is in the picture whatever the leg is (1.30 m: the detector's far end, 1.10 m for the final leg's own), and the length of
+  // a leg there taken as clear (0.80 m).
+  double home_nofloor_near_m() const { return home_max_range_m(); }
+  double home_nofloor_exempt_m() const { return 1.10 * home_range_ratio(); }
+  double home_near_cert_m() const { return 0.80 * home_range_ratio(); }
   // The learning patch has been driven over when the rover is this far ahead of the snapshot (0.55 m: the patch's middle 0.6 m away less the body's reach,
   // the margin the same): moves with the patch's middle.
   double drive_along_m() const { return 0.55 + (patch_mid_m - old_patch_mid_m); }

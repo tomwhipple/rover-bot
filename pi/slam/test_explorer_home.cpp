@@ -553,6 +553,26 @@ void home_glimpse_test() {
   check(r.ex->stats().home_glimpses_acted >= 1 && r.sink.logged("a glimpse of the triangle"), "glimpse: one stopped the rover to look", static_cast<double>(r.ex->stats().home_glimpses_acted), 1);
 }
 
+// The same, with the new head's rule (rover-bot#226: a glimpse beyond home_glimpse_near_m is driven nearer to, to the staging distance from it, before the stare):
+// the rover drives toward the glimpse first, then stares, and the sighting makes the final leg.
+void home_glimpse_approach_test() {
+  Run r;
+  home_cfg(&r);
+  r.mk_x = 1.5;
+  r.mk_y = 2.6;
+  r.cfg.home_y = 1.3;
+  r.cfg.home_glimpse_near_m = 1.0;
+  r.glimpses = true;
+  r.still_only = true;
+  r.start();
+  r.run(700);
+  report("home, glimpse approach", r);
+  check(r.ex->ended() && r.ex->home_parked() && r.ex->home_seen(), "glimpse approach: parked, seen");
+  check(r.dist_to(r.mk_x, r.mk_y) <= 0.15, "glimpse approach: on the marker", r.dist_to(r.mk_x, r.mk_y), 0.15);
+  check(r.ex->stats().home_glimpse_approaches >= 1 && r.sink.logged("nearer to it, then the stare"), "glimpse approach: it drove nearer to the glimpse first",
+        static_cast<double>(r.ex->stats().home_glimpse_approaches), 1);
+}
+
 void home_never_found_test() {
   Run r;
   home_cfg(&r);
@@ -1066,6 +1086,7 @@ int main() {
   home_final_vision_lost_test();
   home_off_test();
   home_glimpse_test();
+  home_glimpse_approach_test();
   home_never_found_test();
   home_staging_test();
   home_wall_sonar_test();

@@ -89,8 +89,19 @@ def _caught_up(m, early_poses, asked_boot, pb) -> bool:
     return ref > 0 and abs(_trail_length(m, pb.TRAIL_SEGMENT_START) / ref - 1.0) <= LENGTH_TOLERANCE
 
 
+def _old_mast_config(slam_drive):
+    """(the twin's arguments, roverslam's extra settings) of this test: the old mast. The new head's test (test_home_trail_twin_new_head.py) runs _run with its own."""
+    return (slam_drive.OLD_MOUNT_TWIN,
+            # (the old mast: this test's world and thresholds were made on it; the new head is benchmarked by home_runs.py --mount new, rover-bot#226)
+            dict(slam_drive.OLD_MOUNT_SLAM, slam_range_sensor="sonar"))
+
+
 @pytest.fixture(scope="module")
 def result(tmp_path_factory):
+    return _run(tmp_path_factory, _old_mast_config)
+
+
+def _run(tmp_path_factory, mount_config):
     for p in (ROVERD, ROVERSLAM, CORE_LIB):
         if not p.exists():
             pytest.fail("%s is not built (make sim-test builds roverd, roverslam and the firmware library)" % p)
@@ -115,10 +126,10 @@ def result(tmp_path_factory):
 
     root = tmp_path_factory.mktemp("home_trail")
     start = (-1.1, 0.0, 0.0)    # the triangle's centroid in lab_2026_12_07_home_mid, the rover on it, facing the point
+    twin_extra, mount_slam = mount_config(slam_drive)
     ch = console_run.Chain(root / "chain", world=WORLD, start=start, roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB),
-                           jpeg=(80, False), twin_extra=slam_drive.OLD_MOUNT_TWIN,
-                           # (the old mast: this test's world and thresholds were made on it; the new head is benchmarked by home_runs.py --mount new, rover-bot#226)
-                           conf_extra=dict(console_run.HOME_TWIN_CONF, slam_explore_return_home="0", **dict(slam_drive.OLD_MOUNT_SLAM,slam_range_sensor="sonar")))
+                           jpeg=(80, False), twin_extra=twin_extra,
+                           conf_extra=dict(console_run.HOME_TWIN_CONF, slam_explore_return_home="0", **mount_slam))
     res: dict = {"pb": pb}
     late = None
     try:
@@ -260,7 +271,8 @@ def test_the_late_console_hears_that_the_map_began_at_home(result):
     assert st is not None, "the late console heard no status in 8 s"
     assert st.home_map is True
     assert st.home_fixes >= 0 and st.home_fix_age_s >= 0.0
-    assert (st.home_fixes == 0) == (st.home_fix_age_s == 0.0), "the age is 0 exactly when there is no fix"
+    # (the age is whole seconds, floored: a fix less than a second old reads 0 too, as one run on the new head showed, 2026-12-15, 2 fixes and age 0.0)
+    assert st.home_fixes > 0 or st.home_fix_age_s == 0.0, "the age is 0 when there is no fix"
     assert not st.home_stage_valid, "no go-home run is on: no staging pose"
 
 

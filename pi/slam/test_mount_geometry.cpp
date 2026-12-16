@@ -14,6 +14,7 @@
 #include <map>
 #include <string>
 
+#include "explorer.hpp"
 #include "mount_geometry.hpp"
 #include "slam_config.hpp"
 
@@ -45,6 +46,29 @@ void test_old_mast_gives_the_old_literals() {
   near(g.home_min_range_m(), 0.5, 1e-9, "the detector's nearest range is 0.5 m");
   near(g.home_max_range_m(), 1.3, 1e-9, "and its farthest 1.3 m");
   near(g.drive_along_m(), 0.55, 1e-9, "the learning patch is driven over after 0.55 m");
+  // Go home's distances, the old mast's literals (rover-bot#226: they must not move for the old mast)
+  const ExploreConfig xc;
+  near(g.home_stage_m(), 0.85, 1e-12, "the staging distance is 0.85 m");
+  near(g.home_stage_min_m(), 0.75, 1e-12, "... its bounds 0.75");
+  near(g.home_stage_max_m(), 0.90, 1e-12, "... and 0.90");
+  near(g.home_final_max_m(), 1.05, 1e-12, "a sighting is driven to first beyond 1.05 m");
+  near(g.home_glimpse_near_m(), 0.0, 1e-12, "the old mast stares at a glimpse where it stands");
+  near(xc.home_glimpse_near_m, 0.0, 1e-12, "(ExploreConfig's literal too)");
+  near(g.home_retrace_min_m(), 0.62, 1e-12, "the driven path's staging point is at least 0.62 m from the marker");
+  near(g.home_retrace_max_m(), 1.30, 1e-12, "... and at most 1.30 m");
+  near(xc.home_retrace_min_m, g.home_retrace_min_m(), 1e-12, "(ExploreConfig's literals ...");
+  near(xc.home_retrace_max_m, g.home_retrace_max_m(), 1e-12, "... are these)");
+  near(g.home_nofloor_near_m(), 1.30, 1e-12, "the tape is in the picture within 1.30 m of the origin");
+  near(g.home_nofloor_exempt_m(), 1.10, 1e-12, "the final leg's no-floor exemption is 1.10 m");
+  near(g.home_near_cert_m(), 0.80, 1e-12, "a leg near the tape is taken as clear for 0.80 m");
+  near(xc.home_stage_m, g.home_stage_m(), 1e-12, "ExploreConfig's literals are the old mast's");
+  near(xc.home_stage_min_m, g.home_stage_min_m(), 1e-12, "...");
+  near(xc.home_stage_max_m, g.home_stage_max_m(), 1e-12, "...");
+  near(xc.home_final_max_m, g.home_final_max_m(), 1e-12, "...");
+  near(xc.home_nofloor_near_m, g.home_nofloor_near_m(), 1e-12, "...");
+  near(xc.home_nofloor_exempt_m, g.home_nofloor_exempt_m(), 1e-12, "...");
+  near(xc.home_near_cert_m, g.home_near_cert_m(), 1e-12, "...");
+  near(xc.home_blind_m, g.home_blind_m(), 1e-12, "...");
   // the old literals the structs still carry are the same numbers
   const CameraStopConfig cs;
   near(cs.stop_m, g.stop_m(), 1e-9, "CameraStopConfig's literal stop is the old mast's");
@@ -91,6 +115,17 @@ void test_new_head_follows_the_picture() {
   near(g.stop_m(), 0.62 * g.strip_scale(), 1e-9, "the far stop moves with the strip");
   check(g.stop_m() < 0.35 && g.stop_m() > 0.30, "to about 0.33 m", g.stop_m(), 0.33);
   check(g.home_max_range_m() < 1.3 && g.home_max_range_m() > 1.0, "the detector looks less far: a tape line is as thick in rows at 1.08 m as it was at 1.3", g.home_max_range_m(), 1.08);
+  // Go home's distances on the new head: inside its detector's window (0.26 to 1.08 m from the pivot), the whole triangle (0.09 m nearer to 0.17 m farther
+  // than its centroid) in view from the staging pose, the first-stop distance short of the window's far end
+  near(g.home_stage_m(), 0.62, 0.01, "the staging distance is about 0.62 m");
+  check(g.home_stage_m() - 0.0866 > g.home_min_range_m() + 0.1 && g.home_stage_m() + 0.1732 < g.home_max_range_m(), "the whole triangle is in the detector's window from the staging pose", g.home_stage_m(), 0.62);
+  check(g.home_stage_min_m() < g.home_stage_m() && g.home_stage_m() < g.home_stage_max_m(), "the bounds enclose it");
+  near(g.home_final_max_m(), 1.05 * 1.081 / 1.3, 0.01, "a sighting is driven to first beyond about 0.87 m");
+  check(g.home_final_max_m() < g.home_max_range_m(), "... short of the window's far end", g.home_final_max_m(), g.home_max_range_m());
+  near(g.home_glimpse_near_m(), g.home_stage_m() + 0.25, 1e-12, "a glimpse beyond a quarter metre past the staging distance is driven nearer to");
+  check(g.home_retrace_min_m() < g.home_stage_m() && g.home_retrace_max_m() > g.home_stage_m() && g.home_retrace_max_m() < 1.3, "the driven path's staging window is the detector's", g.home_retrace_max_m(), 1.08);
+  near(g.home_nofloor_near_m(), g.home_max_range_m(), 1e-12, "the tape is in the picture within the detector's far end");
+  check(g.home_near_cert_m() < 0.80 && g.home_nofloor_exempt_m() < 1.10, "and the other two are shorter too");
   check(g.drive_along_m() < 0.55 && g.drive_along_m() > 0.1, "the learning patch is nearer the lens: driven over after about 0.19 m", g.drive_along_m(), 0.19);
   // the picture's row at 1 m stands for a larger distance: the same row of pixels at 1 m is 1.45 times coarser
   const MountGeometry o = geo(defaults_old_mast());
@@ -232,6 +267,11 @@ void print_table() {
   row("go-home blind stretch (home_blind_m)", o.home_blind_m(), n.home_blind_m());
   row("home detector nearest range", o.home_min_range_m(), n.home_min_range_m());
   row("home detector farthest range", o.home_max_range_m(), n.home_max_range_m());
+  row("go-home staging distance (home_stage_m)", o.home_stage_m(), n.home_stage_m());
+  row("go-home first-stop distance (home_final_max_m)", o.home_final_max_m(), n.home_final_max_m());
+  row("go-home tape-in-picture distance (nofloor_near)", o.home_nofloor_near_m(), n.home_nofloor_near_m());
+  row("go-home final leg no-floor exemption", o.home_nofloor_exempt_m(), n.home_nofloor_exempt_m());
+  row("go-home leg near the tape taken as clear", o.home_near_cert_m(), n.home_near_cert_m());
   row("learning patch driven over after (drive_along_m)", o.drive_along_m(), n.drive_along_m());
   row("sensor lowest row, cone edge on the floor", to.band.lo_m, tn.band.lo_m);
   row("sensor lowest row, centre ray on the floor", to.band.hi_m, tn.band.hi_m);
