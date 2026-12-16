@@ -1441,6 +1441,9 @@ int main(int argc, char** argv) {
   if (o.pose_fix != "off" && !o.corrections) std::fputs("roverslam: warning: --pose-fix needs --corrections: no fixes\n", stderr);
   if (o.corrections && !parts.keep.live.enabled) std::fputs("roverslam: warning: --corrections needs the keyframes (the maps' directory, the HTTP port, OpenCV and a JPEG decoder): no corrections\n", stderr);
   corrector_config_from(parts.core, parts.map.config, o.pan_tau_ms, &parts.keep.live.corr);  // (corrector_setup.hpp: shared with slam-landmarks)
+  // A join on the bus (JOIN_MAPS) matches each saved map through the mount it was made with, and a new map's manifest says this run's (rover-bot#164).
+  parts.keep.mount = mount_lines(core_conf);
+  parts.keep.join_corr_for_mount = corrector_for_mount(core_conf, parts.keep.live.corr, o.pan_tau_ms);
   // The camera's floor (--floor): rs-map's own colour decoder; off unless asked (docs/2026-12-06-floor-follower.md says why).
   GreyDecoder* floor_decoder = nullptr;
   const bool want_floor = o.floor || o.range_none;  // (no range sensor: the camera's floor is what stops the rover, whatever --floor says)
@@ -1601,6 +1604,7 @@ int main(int argc, char** argv) {
   {
     std::string kerr;
     if (slam.keeper() != nullptr) slam.keeper()->set_home_marker(home_map);  // a NEW map's manifest says whether its origin is the home marker (a saved map's own stays)
+    if (slam.keeper() != nullptr) slam.keeper()->set_mount(parts.keep.mount);  // ... and the camera's mount (a saved map's own stays; map_dir.hpp)
     if (!slam.prepare_keep(&kerr)) {
       std::fprintf(stderr, "roverslam: %s\n", kerr.c_str());
       return 1;

@@ -44,6 +44,7 @@
 #include "live_correction.hpp"
 #include "map_dir.hpp"
 #include "map_service.hpp"
+#include "recording_mount.hpp"
 #include "rest_check.hpp"
 #include "spsc_ring.hpp"
 #include "station_publisher.hpp"
@@ -129,6 +130,9 @@ class Keeper : public StationHandler {
       saved_revision_ = info_.map_revision;
       carried_floor_ = loaded->floor_model;  // kept by every revision of a run with no camera floor (one with it saves its own)
     }
+    // The mount: a new map's is the settings'; a saved map keeps its own, and one saved before the manifests said it gets the one it was made with
+    // (recording_mount.hpp saved_map_mount), so the next revision says it.
+    if (have_mount_ && info_.mount.empty()) info_.mount = loaded != nullptr ? saved_map_mount(MountLines(), loaded->info.saved_wall_ns, mount_, nullptr) : mount_;
     info_.map_id = cfg_.map_id;
     info_.cell_m = cfg_.cell_m;
     info_.boot_id = cfg_.boot_id;
@@ -702,6 +706,12 @@ class Keeper : public StationHandler {
   void set_fix_slot(FixSlot* s) { fix_slot_ = s; }
   // The map frame's home-marker shift (MapWorker::frame_shift(); read on rs-map, where the worker changes it): put on the rows of the stations saved.
   void set_frame_shift(const FrameOrigin* s) { frame_shift_ = s; }
+  // The camera's mount from the settings (recording_mount.hpp mount_lines): a NEW map's manifest says it (map_dir.hpp RevisionInfo mount); a saved
+  // map's own stays. Set before start().
+  void set_mount(const MountLines& m) {
+    mount_ = m;
+    have_mount_ = true;
+  }
   // The map's home metadata (map_dir.hpp RevisionInfo::has_home): set on a NEW map; a saved map's own stays.
   void set_home_marker(bool home) {
     if (!info_.has_home) {
@@ -1065,6 +1075,8 @@ class Keeper : public StationHandler {
   bool open_ = false, saved_once_ = false;
   bool have_floors_ = false;
   float floors_[4] = {0, 0, 0, 0};
+  MountLines mount_;  // set_mount
+  bool have_mount_ = false;
   std::vector<unsigned char> carried_floor_;  // the continued map's floor model's bytes (saved again by a run with no camera floor)
   std::uint64_t next_seq_ = 1, saved_revision_ = 0, saved_map_revision_ = 0;  // the last: the layers' changes count too
   std::uint32_t next_station_ = 0, next_kf_ = 0;

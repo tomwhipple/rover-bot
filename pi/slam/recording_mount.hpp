@@ -6,11 +6,13 @@
 // and the replay tools read a recording with its own mount (apply_recording_mount): a replay never reads an old recording with a new head's height.
 //
 // A recording whose meta.txt has no mount lines was made before the change, on the old mast (to 2026-12-12; pi/mounts/mast-2026-12-06.conf), and is
-// replayed with that mount. Plain functions on text and a directory; replay-side only (the frame loop never calls them).
+// replayed with that mount. A saved map says its mount in its manifest (saved_map_mount, below). Plain functions on text and a directory; never
+// called by the frame loop.
 #ifndef ROVER_SLAM_RECORDING_MOUNT_HPP
 #define ROVER_SLAM_RECORDING_MOUNT_HPP
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -90,6 +92,68 @@ inline std::string apply_recording_mount(rover_conf::Conf* conf, const std::stri
   std::ifstream in(dir + "/meta.txt");
   if (in) text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
   return apply_mount_text(conf, text);
+}
+
+// A SAVED MAP's mount (rover-bot#164): the keyframes' features are pixels, and the matcher makes rays of them through the mount, so a map is matched
+// through the mount it was made with, not the settings'. A manifest says it in "mount <key> <value>" lines (map_dir.hpp RevisionInfo mount), the
+// settings' keys as rover_conf.hpp mount_keys() names them. A map saved with none was saved before the lines were written: before the new head
+// (2026-12-14, MST) on the old mast, after it with the head the settings describe.
+using MountLines = std::vector<std::pair<std::string, std::string>>;
+
+// 2026-12-14 00:00 MST: the pan head replaced the old mast that day (pi/mounts/mast-2026-12-06.conf); the last map saved on the old mast is of 12-12.
+constexpr std::int64_t kNewHeadFromWallNs = 1797231600LL * 1000000000LL;
+
+// The mount keys of a settings map, in mount_keys() order.
+inline MountLines mount_lines(const rover_conf::Conf& conf) {
+  MountLines out;
+  std::size_t n = 0;
+  const char* const* keys = rover_conf::mount_keys(&n);
+  for (std::size_t i = 0; i < n; ++i) {
+    const auto it = conf.find(keys[i]);
+    if (it != conf.end()) out.emplace_back(keys[i], it->second);
+  }
+  return out;
+}
+
+// The old mast's, in mount_keys() order.
+inline MountLines old_mast_lines() {
+  MountLines out;
+  std::size_t n = 0;
+  const char* const* keys = rover_conf::mount_keys(&n);
+  const char* const* vals = rover_conf::old_mast_values();
+  for (std::size_t i = 0; i < n; ++i) out.emplace_back(keys[i], vals[i]);
+  return out;
+}
+
+// The mount a saved map was made with: its own lines, else by its save time (above). *source: "own", "old mast (saved before 2026-12-14 with no
+// mount)" or "the settings' (saved with no mount)".
+inline MountLines saved_map_mount(const MountLines& own, std::int64_t saved_wall_ns, const MountLines& settings, std::string* source) {
+  if (!own.empty()) {
+    if (source != nullptr) *source = "own";
+    return own;
+  }
+  if (saved_wall_ns < kNewHeadFromWallNs) {
+    if (source != nullptr) *source = "old mast (saved before 2026-12-14 with no mount)";
+    return old_mast_lines();
+  }
+  if (source != nullptr) *source = "the settings' (saved with no mount)";
+  return settings;
+}
+
+// Whether two mounts put the camera at one place and attitude (every key but the time-of-flight sensor's, which the matcher does not use).
+inline bool same_camera_mount(const MountLines& a, const MountLines& b) {
+  std::map<std::string, std::string> ma, mb;
+  for (const auto& kv : a)
+    if (kv.first.compare(0, 9, "slam_tof_") != 0) ma[kv.first] = kv.second;
+  for (const auto& kv : b)
+    if (kv.first.compare(0, 9, "slam_tof_") != 0) mb[kv.first] = kv.second;
+  return ma == mb;
+}
+
+// Puts a mount into conf (the keys the conf does not know are ignored).
+inline void apply_mount_lines(rover_conf::Conf* conf, const MountLines& m) {
+  for (const auto& kv : m)
+    if (conf->count(kv.first) != 0) (*conf)[kv.first] = kv.second;
 }
 
 }  // namespace slam

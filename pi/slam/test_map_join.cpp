@@ -12,7 +12,9 @@
 //   home     both maps begun on the home marker, no match at all: joined on the home alone;
 //   home-bad both say home but B's frame is really turned: the matches contradict the home (the solved home edge), refused;
 //   handover B begun where A ended (A's saved last pose), checked by A's last station against B's first; and a wrong hand-over refused;
-//   b-home   only B has home: the joined map is in B's frame, its home is B's.
+//   b-home   only B has home: the joined map is in B's frame, its home is B's;
+//   mounts   each map is matched through the mount it was made with (its manifest's, else the old mast's before 2026-12-14, else the settings'):
+//            two maps of different mounts are refused, the joined map says the mount; the join's placement gate keeps its own heading test.
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -152,6 +154,7 @@ struct MapSpec {
   std::int64_t saved_ns = 1000;
   bool off_limits = false;       // a rectangle at the world's (3.2..3.5, 0.9..1.1), drawn as the station nearest it saw it
   bool stuck = false;            // a stuck mark at the world's (3.9, 0.3)
+  MountLines mount;              // the manifest's mount lines (none: a map saved before they were written)
 };
 
 // A world point as the map draws it: seen from the station nearest it (truth), placed by that station's saved pose.
@@ -195,6 +198,7 @@ bool write_map(const std::string& root, const MapSpec& m) {
   info.seq = seq;
   info.map_revision = 1;
   info.saved_wall_ns = m.saved_ns;
+  info.mount = m.mount;
   info.clean = true;
   info.boot_id = "boot-" + m.id;
   info.cell_m = static_cast<float>(kCell);
@@ -794,8 +798,76 @@ void service() {
   remove_tree(q.root);
 }
 
+void mounts() {
+  // The rule for a manifest with no mount lines.
+  const MountLines settings = []() {
+    MountLines m = old_mast_lines();
+    for (auto& kv : m)
+      if (kv.first == "slam_cam_height_mm" || kv.first == "slam_mount_height_mm") kv.second = "114";
+    return m;
+  }();
+  std::string src;
+  check(saved_map_mount(MountLines(), 1000, settings, &src) == old_mast_lines() && src.find("old mast") == 0, "mounts: no lines, saved before the head: the old mast");
+  check(saved_map_mount(MountLines(), kNewHeadFromWallNs + 1, settings, &src) == settings && src.find("settings") != std::string::npos,
+        "mounts: no lines, saved after: the settings'");
+  check(saved_map_mount(settings, 1000, old_mast_lines(), &src) == settings && src == "own", "mounts: its own lines win");
+  check(!same_camera_mount(old_mast_lines(), settings), "mounts: the heights differ");
+  MountLines tof_moved = old_mast_lines();
+  for (auto& kv : tof_moved)
+    if (kv.first == "slam_tof_left_mm") kv.second = "21";
+  check(same_camera_mount(old_mast_lines(), tof_moved), "mounts: the time-of-flight sensor's place is not the camera's");
+
+  // The join: the matcher's settings come from the hook, for the maps' mount.
+  Pair p = make_pair_maps(Pose2{}, 0.0, 1.0);
+  p.a.home = p.b.home = true;
+  p.b.mount = settings;  // B says the new head; A says nothing and is of before the head: the old mast
+  check(write_map(p.root, p.a) && write_map(p.root, p.b), "mounts: the maps are written");
+  p.truth.none = true;
+  JoinConfig cfg = test_config();
+  std::vector<MountLines> asked;
+  cfg.settings_mount = settings;
+  cfg.corr_for_mount = [&asked, base = cfg.corr](const MountLines& m) {
+    asked.push_back(m);
+    CorrectorConfig c = base;
+    c.match.cam.f = same_camera_mount(m, old_mast_lines()) ? 165.0 : 114.0;  // a mark of which mount
+    return c;
+  };
+  JoinSide A, B;
+  if (!open_both(p, cfg, &A, &B)) return;
+  check(A.mount == old_mast_lines() && B.mount == settings && B.mount_source == "own", "mounts: each side's mount");
+  JoinConfig jc;
+  std::string why;
+  check(!join_config_for(A, B, cfg, &jc, &why) && why.find("different camera mounts") != std::string::npos, ("mounts: different mounts refused: " + why).c_str());
+  // Both of the old mast: joined through it, and the joined map says it.
+  p.b.mount = old_mast_lines();
+  check(write_map(p.root, p.b), "mounts: B again, of the old mast");
+  if (!open_both(p, cfg, &A, &B)) return;
+  check(join_config_for(A, B, cfg, &jc, &why) && jc.corr.match.cam.f == 165.0, "mounts: the matcher through the old mast", jc.corr.match.cam.f, 165.0);
+  const JoinTransform T = estimate_join(A, B, jc, matcher(&p.truth));
+  check(T.ok, ("mounts: joined on the home: " + T.why).c_str());
+  const JoinResult R = join_maps(A, B, T, jc, p.root, "map-ab", "", 3000);
+  check(R.ok, ("mounts: the join is written: " + R.why).c_str());
+  LoadedMap J;
+  check(load_map(p.root, "map-ab", 1024, &J, &why) && J.info.mount == old_mast_lines(), "mounts: the joined map's manifest says the old mast");
+  remove_tree(p.root);
+
+  // The placement gate against the joined estimate: 6 degrees off with a match of 2 degrees sd passes the join's (8, 3 sd), not the corrector's
+  // within-map test (4.5, 2 sd).
+  geom::TwoView tv;
+  tv.ok = true;
+  tv.delta = rad(6.0);
+  tv.sd_delta = rad(2.0);
+  tv.translation = false;
+  const JoinConfig gc = test_config();
+  check(odometry_disagrees(tv, join_gate_params(gc), 0.0, 0.0, 0.0, 0.0, 0.0)[0] == '\0', "mounts: the join's gate keeps a 6 degree match");
+  check(odometry_disagrees(tv, gc.corr.match, 0.0, 0.0, 0.0, 0.0, 0.0)[0] == 'h', "mounts: the within-map gate would refuse it");
+  tv.delta = rad(9.5);
+  check(odometry_disagrees(tv, join_gate_params(gc), 0.0, 0.0, 0.0, 0.0, 0.0)[0] == 'h', "mounts: the join's gate refuses 9.5 degrees at 2 sd");
+}
+
 int main() {
   service();
+  mounts();
   split(true);
   split(false);
   wrong_match();

@@ -146,6 +146,10 @@ struct RevisionInfo {
   // named in the manifest by a "floor_model <bytes> <crc32>" line (rover-bot#123). A revision saved with no model, or before, has none.
   bool has_floor_model = false;
   std::uint32_t floor_model_bytes = 0, floor_model_crc = 0;
+  // The camera's mount the map's keyframes were taken with (the settings' mount keys and values, rover_conf.hpp mount_keys()): a "mount <key>
+  // <value>" line each, set when the map is made and kept by every revision. A manifest from before has none (recording_mount.hpp
+  // saved_map_mount: by the save's time, the old mast or the settings'). The matcher makes rays of the keyframes' pixels through it (rover-bot#164).
+  std::vector<std::pair<std::string, std::string>> mount;
 };
 
 // The floor model's file in a revision.
@@ -542,6 +546,7 @@ class MapDir {
     if (r.have_last_pose) add("last_pose %.17g %.17g %.17g\n", r.last_x, r.last_y, r.last_heading);
     if (r.has_home) add("home %d\n", r.home_marker ? 1 : 0);
     if (r.has_floor_model) add("floor_model %u %08x\n", static_cast<unsigned>(r.floor_model_bytes), static_cast<unsigned>(r.floor_model_crc));
+    for (const auto& kv : r.mount) add("mount %.63s %.63s\n", kv.first.c_str(), kv.second.c_str());
     if (r.has_off_limits) {  // OffLimits::to_text: its first line as it is, each rectangle's behind "offrect "
       std::size_t p = 0;
       for (bool first = true; p < r.off_limits_text.size(); first = false) {
@@ -674,6 +679,13 @@ inline bool parse_manifest(const std::vector<unsigned char>& bytes, RevisionInfo
       r.has_floor_model = true;
       r.floor_model_bytes = n;
       r.floor_model_crc = crc;
+    } else if (k == "mount") {
+      char mk[64], mv[64];
+      if (std::sscanf(s, "%63s %63s", mk, mv) != 2) {
+        *why = "a mount line is wrong";
+        return false;
+      }
+      r.mount.emplace_back(mk, mv);
     } else if (k == "offlimits") {
       if (std::atoi(s) != 1) {
         *why = "an offlimits line is wrong";

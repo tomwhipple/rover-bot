@@ -41,7 +41,7 @@ inline std::string join_map_id(const std::string& root, const std::string& ida, 
 
 // The join itself. `now_wall_ns`: the new revision's time. `match`: the matcher (null: the corrector's, as slam-join; a test's stand-in). A map that
 // cannot be read is a refusal with why.
-inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const JoinConfig& cfg, std::int64_t now_wall_ns, Corrector::MatchFn match = nullptr) {
+inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const JoinConfig& cfg0, std::int64_t now_wall_ns, Corrector::MatchFn match = nullptr) {
   const auto t0 = std::chrono::steady_clock::now();
   JoinVerdict v;
   v.result_name = ask.name.empty() ? join_default_name(ask.a, ask.b) : ask.name;
@@ -57,7 +57,9 @@ inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const J
   if (ida == idb) return done(map_wire::kRefBadName, "'" + ask.a.substr(0, 80) + "' and '" + ask.b.substr(0, 80) + "' are the same saved map (" + ida + ")");
   JoinSide A, B;
   std::string why;
-  if (!open_join_side(root, ida, cfg, &A, &why) || !open_join_side(root, idb, cfg, &B, &why)) return done(map_wire::kRefNone, "cannot read: " + why);
+  if (!open_join_side(root, ida, cfg0, &A, &why) || !open_join_side(root, idb, cfg0, &B, &why)) return done(map_wire::kRefNone, "cannot read: " + why);
+  JoinConfig cfg;  // the matcher through the maps' own mount (map_join.hpp join_config_for)
+  if (!join_config_for(A, B, cfg0, &cfg, &why)) return done(map_wire::kRefJoinRefused, why);
   v.stations_a = A.size();
   v.stations_b = B.size();
   const JoinTransform T = estimate_join(A, B, cfg, std::move(match));

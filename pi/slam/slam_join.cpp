@@ -1,6 +1,7 @@
 // slam-join: two saved maps joined into a new one (pi/slam/map_join.hpp, rover-bot#164). Runs on the lab server against copies of the
 // rover's maps (make pull-maps); it reads the two maps and writes only the new one. The matcher is roverslam's (the settings of the profile,
-// or of --conf FILE), the keyframes' features are read from the maps' .rvkf files: no picture is decoded.
+// or of --conf FILE, with each map's own camera mount: recording_mount.hpp saved_map_mount; ROVER_MOUNT=conf keeps the settings'), the keyframes'
+// features are read from the maps' .rvkf files: no picture is decoded. Two maps made with different mounts are refused.
 //
 //   slam-join [--conf FILE] [--handover] [--handover-unchecked] [--no-home] [--no-matches] [--matches-csv FILE] [--rigid [--max-contradicting N]]
 //             [--drift-deg-leg D] [--drift-m-leg M] [--drift-frac F] [--place-sd M] [--b-from N] [--directions] (--dry-run | --out ROOT [--id ID] [--name NAME]) MAP_A_DIR MAP_B_DIR
@@ -119,9 +120,17 @@ int main(int argc, char** argv) {
   const rover_conf::Conf conf = conf_path.empty() ? rover_conf::defaults() : rover_conf::read("slam-join");
   const CoreConfig core = core_config_from(conf);
   const MapConfig mapc = map_config_from(core);
-  corrector_config_from(core, mapc, std::stoi(conf.at("slam_pan_tau_ms")), &cfg.corr);
+  const int pan_tau_ms = std::stoi(conf.at("slam_pan_tau_ms"));
+  corrector_config_from(core, mapc, pan_tau_ms, &cfg.corr);
   cfg.clamp_lo = mapc.clamp_lo;
   cfg.clamp_hi = mapc.clamp_hi;
+  // Each map is matched through the mount it was made with (recording_mount.hpp saved_map_mount), as the replay tools read a recording with its
+  // own; ROVER_MOUNT=conf keeps the settings' for any map (to try a map on another mount on purpose).
+  const char* mount_env = std::getenv("ROVER_MOUNT");
+  if (mount_env == nullptr || std::string(mount_env) != "conf") {
+    cfg.corr_for_mount = corrector_for_mount(conf, cfg.corr, pan_tau_ms);
+    cfg.settings_mount = mount_lines(conf);
+  }
 
   std::string root[2], id[2];
   for (int k = 0; k < 2; ++k)
@@ -139,12 +148,20 @@ int main(int argc, char** argv) {
   const auto describe = [](const char* tag, const JoinSide& s) {
     std::size_t kf = 0;
     for (const StationRec& r : s.recs) kf += r.kf.size();
-    std::printf("%s %s: revision %llu, %zu stations, %zu keyframes, %u tiles, %s%s\n", tag, s.id.c_str(), static_cast<unsigned long long>(s.map.info.seq), s.size(), kf,
-                static_cast<unsigned>(s.map.info.tile_count), s.home() ? "begun on the home marker" : "no home",
-                s.map.revisions_refused > 0 ? " (newer revisions refused)" : "");
+    std::printf("%s %s: revision %llu, %zu stations, %zu keyframes, %u tiles, %s%s; mount: %s\n", tag, s.id.c_str(), static_cast<unsigned long long>(s.map.info.seq), s.size(),
+                kf, static_cast<unsigned>(s.map.info.tile_count), s.home() ? "begun on the home marker" : "no home",
+                s.map.revisions_refused > 0 ? " (newer revisions refused)" : "", s.mount_source.empty() ? "the settings' (ROVER_MOUNT=conf)" : s.mount_source.c_str());
   };
   describe("A", A);
   describe("B", B);
+  {
+    JoinConfig own;
+    if (!join_config_for(A, B, cfg, &own, &why)) {
+      std::printf("REFUSED: %s\n", why.c_str());
+      return 3;
+    }
+    cfg = own;
+  }
   const auto t0 = std::chrono::steady_clock::now();
   const JoinTransform T = estimate_join(A, B, cfg);
   const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

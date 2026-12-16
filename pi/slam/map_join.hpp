@@ -56,6 +56,7 @@
 #include "corrector.hpp"
 #include "map_dir.hpp"
 #include "off_limits.hpp"
+#include "recording_mount.hpp"
 
 namespace rover {
 namespace slam {
@@ -94,6 +95,19 @@ struct JoinConfig {
   double ambiguous_share = 0.5;
   long clique_budget = 2000000;  // the largest-set search's steps (it reports when it stopped short)
   double gate_k = 3.0;        // a match agrees in heading and direction within this many sd
+  // The matcher's placement gate against the joined estimate (join_maps, after the first solve): its heading test is the first form of #45's
+  // (station_match.hpp odometry_disagrees: the larger of the floor and k sd of the match), not the within-map one the corrector's settings carry
+  // (4.5 degrees, 2 sd and the filter's leg sd x 2.5: docs/2026-12-15-remaining-accepts.md). Across two maps there is no filter's leg, and the joined
+  // estimate's heading between the two stations carries both maps' drift: on the real lab pairs the set's matches lie a median 2.0, p90 5.1 and up
+  // to 10.9 degrees from it (231 matches of 6 joined pairs), on the twin the right ones up to 10.4 to 13.2 degrees from the truth and the wrong ones
+  // left out all over 8.5 (docs/2026-12-14-join-maps.md section 8).
+  double gate_head_floor_deg = 8.0, gate_head_k = 3.0;
+  // The matcher looks through the mount each map was made with (recording_mount.hpp saved_map_mount): the keyframes' features are pixels, made
+  // rays through the mount, and the sweep's head offset is the mount's (rover-bot#164: the old mast's maps read through the new head's settings
+  // lost up to 37 % of their accepted matches). corr_for_mount gives the settings for a mount; settings_mount is the settings' own (a map saved
+  // with none after the head change). Null: corr for any map (the tests' maps say no mount).
+  std::function<CorrectorConfig(const MountLines&)> corr_for_mount;
+  MountLines settings_mount;
   double place_chi2 = 11.8;   // ... and in place within this chi-square (2 dof, 99.7 %)
   double agree_chi2 = 14.2;   // two sources of T agree within this chi-square (3 dof, 99.7 %)
   double max_sd_m = 0.30, max_sd_rad = 0.10;  // a transform less certain than this is too thin
@@ -111,6 +125,8 @@ struct JoinConfig {
 struct JoinSide {
   std::string root, id;
   LoadedMap map;
+  MountLines mount;          // the mount its keyframes were taken with (JoinConfig corr_for_mount; empty when that is null)
+  std::string mount_source;  // recording_mount.hpp saved_map_mount: own, old mast, or the settings'
   std::vector<StationRec> recs;  // manifest order; pose the map frame's (as saved)
   bool home() const { return map.info.has_home && map.info.home_marker; }
   std::size_t size() const { return map.info.stations.size(); }
@@ -130,6 +146,10 @@ inline bool open_join_side(const std::string& root, const std::string& id, const
   }
   const std::string dir = root + "/" + id;
   const RevisionInfo& info = out->map.info;
+  out->mount.clear();
+  out->mount_source.clear();
+  if (cfg.corr_for_mount) out->mount = saved_map_mount(info.mount, info.saved_wall_ns, cfg.settings_mount, &out->mount_source);
+  const CorrectorConfig corr = cfg.corr_for_mount ? cfg.corr_for_mount(out->mount) : cfg.corr;  // the sweep's head offset is the mount's
   out->recs.clear();
   for (std::size_t k = 0; k < info.stations.size(); ++k) {
     const StationRow& row = info.stations[k];
@@ -158,10 +178,34 @@ inline bool open_join_side(const std::string& root, const std::string& id, const
       kf.desc = std::move(fs.descriptors);
       rec.kf.push_back(std::move(kf));
     }
-    rec.sweep.build(*out->map.stations[k], cfg.corr.match.sweep);
-    rec.finish(cfg.corr.match.screen_features);
+    rec.sweep.build(*out->map.stations[k], corr.match.sweep);
+    rec.finish(corr.match.screen_features);
     out->recs.push_back(std::move(rec));
   }
+  return true;
+}
+
+// The matcher's placement gate as the join applies it against the joined estimate: the corrector's, with the heading test's first form
+// (JoinConfig gate_head_floor_deg, gate_head_k; the leg's sd is not used: there is no filter's leg between two maps).
+inline StationMatchParams join_gate_params(const JoinConfig& cfg) {
+  StationMatchParams p = cfg.corr.match;
+  p.odo_head_floor_deg = cfg.gate_head_floor_deg;
+  p.odo_head_k = cfg.gate_head_k;
+  p.odo_head_leg_gain = 1.0;
+  return p;
+}
+
+// The settings to join A and B with (after open_join_side): the matcher through their mount. False with why when the two were made with
+// different camera mounts: the matcher makes both stations' rays through one (station_match.hpp StationMatchParams mount).
+inline bool join_config_for(const JoinSide& A, const JoinSide& B, const JoinConfig& cfg, JoinConfig* out, std::string* why) {
+  *out = cfg;
+  if (!cfg.corr_for_mount) return true;
+  if (!same_camera_mount(A.mount, B.mount)) {
+    *why = "the maps were made with different camera mounts (" + A.id + ": " + A.mount_source + "; " + B.id + ": " + B.mount_source +
+           "): the matcher reads both through one";
+    return false;
+  }
+  out->corr = cfg.corr_for_mount(A.mount);
   return true;
 }
 
@@ -1198,6 +1242,7 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
     // where the solve put its two stations, at the gate's floors (8 deg; 0.4 m off the claimed direction's ray). It gates the claims the join
     // uses: the heading, and the direction only with use_directions. (The direction part on its own is counted, not used: the joined estimate's
     // places far from the one-place matches are not good to 0.4 m, and the join does not use the direction.)
+    const StationMatchParams gate = join_gate_params(cfg);
     int set = 0;
     for (const Inter& e : inter) {
       if (!e.match) continue;
@@ -1212,7 +1257,7 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
       tv.alpha = m.alpha;
       tv.sd_alpha = m.raw_sd_alpha;
       const double c = std::cos(rel.h), s = std::sin(rel.h), h = cfg.corr.match.sweep.head_ahead_m;
-      const char* w = odometry_disagrees(tv, cfg.corr.match, rel.h, rel.x + (c - 1.0) * h, rel.y + s * h, 0.0, 0.0);
+      const char* w = odometry_disagrees(tv, gate, rel.h, rel.x + (c - 1.0) * h, rel.y + s * h, 0.0, 0.0);
       const bool by_heading = w[0] == 'h';
       if (w[0] != '\0' && !by_heading) ++res.gate_direction_only;
       if (by_heading || (w[0] != '\0' && m.dir)) {
@@ -1441,6 +1486,7 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
   info.cell_m = A.map.info.cell_m;
   info.has_home = true;
   info.home_marker = res.home;
+  info.mount = A.mount;  // the same as B's (join_config_for); empty when the join was not told the mounts
   std::uint32_t st_off = 0, kf_off = 0;
   for (const StationRow& r : A.map.info.stations) st_off = std::max(st_off, r.id + 1);
   for (const KeyframeRow& r : A.map.info.keyframes) kf_off = std::max(kf_off, r.id + 1);

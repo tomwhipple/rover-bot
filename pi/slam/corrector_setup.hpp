@@ -4,11 +4,16 @@
 #define ROVER_SLAM_CORRECTOR_SETUP_HPP
 
 #include <cstdint>
+#include <functional>
 
+#include "../rover_conf.hpp"
 #include "camera_model.hpp"
 #include "corrector.hpp"
 #include "frame_result.hpp"
+#include "map_service.hpp"
 #include "mapper.hpp"
+#include "recording_mount.hpp"
+#include "slam_config.hpp"
 
 namespace rover {
 namespace slam {
@@ -27,6 +32,20 @@ inline void corrector_config_from(const CoreConfig& core, const MapConfig& map, 
   mp.sweep.pan_lag_ns = map.pan_lag_ns;
   mp.sweep.pan_tau_ns = static_cast<std::int64_t>(pan_tau_ms) * 1000000LL;
   out->solve.head_ahead_m = map.head_ahead_m;
+}
+
+// The matcher's settings for a saved map made with another mount (map_join.hpp JoinConfig corr_for_mount, rover-bot#164): `base` (the settings'
+// own corrector, with whatever the caller set on it) with the camera, the head's mount and the head's offset worked out again from `conf` with
+// the mount put in. The settings and base are copied into the function.
+inline std::function<CorrectorConfig(const MountLines&)> corrector_for_mount(const rover_conf::Conf& conf, const CorrectorConfig& base, int pan_tau_ms) {
+  return [conf, base, pan_tau_ms](const MountLines& m) {
+    rover_conf::Conf c = conf;
+    apply_mount_lines(&c, m);
+    const CoreConfig core = core_config_from(c);
+    CorrectorConfig out = base;
+    corrector_config_from(core, map_config_from(core), pan_tau_ms, &out);
+    return out;
+  };
 }
 
 }  // namespace slam
