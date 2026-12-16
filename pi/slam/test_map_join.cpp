@@ -14,7 +14,8 @@
 //   handover B begun where A ended (A's saved last pose), checked by A's last station against B's first; and a wrong hand-over refused;
 //   b-home   only B has home: the joined map is in B's frame, its home is B's;
 //   mounts   each map is matched through the mount it was made with (its manifest's, else the old mast's before 2026-12-14, else the settings'):
-//            two maps of different mounts are refused, the joined map says the mount; the join's placement gate keeps its own heading test.
+//            every station carries its map's camera; two maps of different mounts are placed but not written as one; the joined map says
+//            the mount; the join's placement gate keeps its own heading test.
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -920,7 +921,18 @@ void mounts() {
   check(A.mount == old_mast_lines() && B.mount == settings && B.mount_source == "own", "mounts: each side's mount");
   JoinConfig jc;
   std::string why;
-  check(!join_config_for(A, B, cfg, &jc, &why) && why.find("different camera mounts") != std::string::npos, ("mounts: different mounts refused: " + why).c_str());
+  check(A.recs.front().own_camera && B.recs.front().own_camera, "mounts: every station carries its own map's camera");
+  // (the hook's matcher settings differ only in their mark; the cameras the stations carry are each map's)
+  check(join_config_for(A, B, cfg, &jc, &why) && jc.corr.match.cam.f == 165.0, "mounts: different mounts: the settings are A's", jc.corr.match.cam.f, 165.0);
+  {
+    // Matched and solved, not written: a manifest says one mount.
+    const JoinTransform T0 = estimate_join(A, B, jc, matcher(&p.truth));
+    check(T0.ok, ("mounts: different mounts are matched and placed: " + T0.why).c_str());
+    const JoinResult D = join_maps(A, B, T0, jc, "", "map-ab", "", 3000);
+    check(D.ok, ("mounts: different mounts: a dry run joins: " + D.why).c_str());
+    const JoinResult W = join_maps(A, B, T0, jc, p.root, "map-ab", "", 3000);
+    check(!W.ok && W.why.find("different camera mounts") != std::string::npos, ("mounts: different mounts not written as one: " + W.why).c_str());
+  }
   // Both of the old mast: joined through it, and the joined map says it.
   p.b.mount = old_mast_lines();
   check(write_map(p.root, p.b), "mounts: B again, of the old mast");

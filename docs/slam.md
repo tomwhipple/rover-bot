@@ -676,8 +676,9 @@ from: the home marker (both maps begun on it: the identity, each origin good to 
 saved last pose, used only when matching A's last station with B's first agrees), and the corrector's matcher on B's stations against the A
 stations that look alike. An accepted match says the transform's heading, and a heading-only one that the cameras stood at one place (0.15 m); a
 match's direction is not trusted on real pictures and is used only with `--directions`. Each map is matched through the camera mount it was
-made with (its manifest's, above; `ROVER_MOUNT=conf` keeps the settings'), and two maps of different mounts are refused: the matcher reads both
-through one. The matches are judged against each other, not against one rigid transform (a map's saved poses drift): two agree when their headings of the transform, and for two one-place matches their places, agree within
+made with (its manifest's, above; `ROVER_MOUNT=conf` keeps the settings'): each station's keyframes become rays through its own map's camera,
+so an old-mast map and a new-head map are matched each through its own. Two maps of different mounts are matched and solved (a dry run gives B's
+transform and the evidence) but not written as one map, since a manifest says one mount for all its keyframes. The matches are judged against each other, not against one rigid transform (a map's saved poses drift): two agree when their headings of the transform, and for two one-place matches their places, agree within
 the drift each map's own legs allow between their stations (2 cm plus 3 % a leg, 0.6 degrees a leg: the real maps' own figure), the home being one
 more such claim; the largest set that agrees is the evidence, the rest are outliers. A join is REFUSED when the home is outside that set, when a
 rival set holds at least half as many claims of its own (ambiguous), when over half the accepted matches are outside it, when fewer than 3 matches

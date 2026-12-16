@@ -137,11 +137,21 @@ struct KeyframeFeat {
   std::vector<unsigned char> self_dist;
 };
 
+// The camera a station's keyframes were taken with, when it is not the matcher's own (StationMatchParams mounted, mount, cam.tilt_rad and
+// cam.roll_rad): a saved map made on another mount (map_join.hpp: the old mast's maps against the new head's, rover-bot#164).
+struct StationCamera {
+  bool mounted = false;
+  PanMount mount;
+  double tilt_rad = 0, roll_rad = 0;
+};
+
 struct StationRec {
   std::uint32_t id = 0;
   double x = 0, y = 0, heading = 0;  // the graph's current estimate
   double cov[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};  // the filter's at the anchor (odometry frame)
   std::vector<KeyframeFeat> kf;
+  bool own_camera = false;  // true: its keyframes' rays come from `camera`, not from the matcher's settings
+  StationCamera camera;
   SweepSet sweep;
 
   void finish(int screen_features) {
@@ -271,6 +281,17 @@ inline geom::Ray keyframe_ray(const StationMatchParams& p, const geom::CameraInt
   return out;
 }
 
+// The matcher's settings for station s's keyframes: p itself, or (s.own_camera) a copy in *tmp with s's camera.
+inline const StationMatchParams& station_params(const StationMatchParams& p, const StationRec& s, StationMatchParams* tmp) {
+  if (!s.own_camera) return p;
+  *tmp = p;
+  tmp->mounted = s.camera.mounted;
+  tmp->mount = s.camera.mount;
+  tmp->cam.tilt_rad = s.camera.tilt_rad;
+  tmp->cam.roll_rad = s.camera.roll_rad;
+  return *tmp;
+}
+
 // The cheap screen: mutual matches among the strongest features of every keyframe pair.
 inline int screen_score(const StationRec& a, const StationRec& b, const StationMatchParams& p, MatchScratch* sc) {
   int total = 0;
@@ -327,12 +348,15 @@ inline PairMatch match_pair(const StationRec& a, const StationRec& b, const Stat
   std::vector<geom::RayMatch> rays;
   std::vector<DescMatch> dm;
   std::vector<int> dists;
+  StationMatchParams own_a, own_b;  // each station's rays through its own camera (StationRec own_camera)
+  const StationMatchParams& cam_a = station_params(p, a, &own_a);
+  const StationMatchParams& cam_b = station_params(p, b, &own_b);
   for (std::size_t ia = 0; ia < a.kf.size(); ++ia) {
     const KeyframeFeat& ka = a.kf[ia];
-    const geom::CameraIntrinsics cka = keyframe_cam(p, ka);
+    const geom::CameraIntrinsics cka = keyframe_cam(cam_a, ka);
     for (std::size_t ib = 0; ib < b.kf.size(); ++ib) {
       const KeyframeFeat& kb = b.kf[ib];
-      const geom::CameraIntrinsics ckb = keyframe_cam(p, kb);
+      const geom::CameraIntrinsics ckb = keyframe_cam(cam_b, kb);
       match_descriptors(ka.desc.data(), static_cast<int>(ka.pts.size()), kb.desc.data(), static_cast<int>(kb.pts.size()), p.desc, sc, &dm);
       if (dm.empty()) continue;
       const bool twins = p.self_twin_factor > 0 && ka.self_dist.size() == ka.pts.size() && kb.self_dist.size() == kb.pts.size();
@@ -347,8 +371,8 @@ inline PairMatch match_pair(const StationRec& a, const StationRec& b, const Stat
         const KeyPointRec& pa = ka.pts[static_cast<std::size_t>(m.q)];
         const KeyPointRec& pb = kb.pts[static_cast<std::size_t>(m.t)];
         geom::RayMatch rm;
-        rm.a = keyframe_ray(p, cka, ka, static_cast<double>(pa.x), static_cast<double>(pa.y));
-        rm.b = keyframe_ray(p, ckb, kb, static_cast<double>(pb.x), static_cast<double>(pb.y));
+        rm.a = keyframe_ray(cam_a, cka, ka, static_cast<double>(pa.x), static_cast<double>(pa.y));
+        rm.b = keyframe_ray(cam_b, ckb, kb, static_cast<double>(pb.x), static_cast<double>(pb.y));
         rays.push_back(rm);
         PixelMatch px;
         px.ua = pa.x;

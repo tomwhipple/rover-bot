@@ -154,7 +154,8 @@ inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const J
     if (!stage.empty()) remove_join_staging(root);
     if (cfg.cancelled()) return cancelled();
     v.stations_a = v.stations_b = 0;
-    const bool evidence = R.why.find("evidence") != std::string::npos || R.why.find("gate") != std::string::npos || R.why.find("rejected") != std::string::npos;
+    const bool evidence = R.why.find("evidence") != std::string::npos || R.why.find("gate") != std::string::npos || R.why.find("rejected") != std::string::npos ||
+                          R.why.find("camera mounts") != std::string::npos;  // (two mounts: placed, not written as one map)
     return done(evidence ? map_wire::kRefJoinRefused : map_wire::kRefNone, R.why);
   }
   if (!ask.dry_run) {  // whole: into place (one rename, the same file system), then the staging directory goes
