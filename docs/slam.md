@@ -107,6 +107,12 @@ afterwards from the recording (`tools/run_report.py`). Not a second `roverslam` 
   the sessions that span the run's time, `SESSION=name` one by name. On mira the sessions are `~/lab-sessions/robo`; on the Mac
   (`LAB=bus`, the default where that directory is missing) the lab's session service fetches them, video included, into
   `~/robo-sessions/lab/robo` first. `tools/slam_run.py` has the details; `tools/test_slam_run.sh` checks it in pi-test.
+- **The report reads the lab's sessions** (robo-control#137 Next 3). `make slam-report REC=<stamp>|last` takes the run from the lab's
+  sessions as `slam-run` does, into `~/rover-data/lab-runs/<stamp>/` (`SLAM_LAB_RUNS`; extracted again only when its sessions have
+  changed), whether or not a `slam-fetch` copy is there, and the report's second line names the sessions and the holes. Only when the
+  lab cannot give the run (no session holds it, or it has holes and `ALLOW_HOLES=1` is not given) does it read the `slam-fetch` copy
+  in `~/rover-data/recordings`, and then it says so, with the reason, on the terminal and in the report ("from a copy of the rover's
+  own run directory"). That fallback goes with `slam-fetch` at step 10. `DIR=path` reads a directory as it is.
 
 ## Time
 

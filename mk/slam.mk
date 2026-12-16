@@ -593,10 +593,21 @@ slam-run: build/slam-info ## extract the run REC (<id> or last) from the lab's s
 slam-runs-lab: ## the rover runs in the lab's newest sessions (ALL=1: every session; SESSION=name,...), with the holes in each
 	@$(_slam_run) list $(_slam_run_where) $(if $(ALL),--all)
 
-slam-report: ## a plain-text report of a fetched run (REC=<stamp> under ~/rover-data/recordings, or DIR=path): legs, pivots, stops, gyro, gains, and lab-camera frames beside it (tools/run_report.py; ARGS="--session NAME --no-frames")
-	@d='$(if $(DIR),$(DIR),$(if $(REC),$(SLAM_LOCAL)/$(REC)))'; \
-	  [ -n "$$d" ] || { echo "slam-report: REC=<stamp> (fetched with make slam-fetch) or DIR=recording-directory"; exit 2; }; \
-	  python3 -I tools/run_report.py "$$d" $(ARGS)
+# slam-report REC=<id>|last reads the run from the lab's sessions (robo-control#137 Next 3): tools/slam_run.py view extracts it into
+# SLAM_LAB_RUNS/<id> (again only when its sessions have changed) and the report reads that. Only when the lab cannot give the run (no
+# session holds it, holes without ALLOW_HOLES=1) does it read slam-fetch's copy in SLAM_LOCAL, and it says so, as the report's second
+# line does; that fallback goes with slam-fetch (rover-bot#163 step 10). DIR=path reads that directory as it is.
+SLAM_LAB_RUNS ?= $(HOME)/rover-data/lab-runs
+
+slam-report: ## a plain-text report of a run (REC=<id>|last from the lab's sessions, slam-fetch's copy only as a fallback that says so; or DIR=path): legs, pivots, stops, gyro, gains, and lab-camera frames beside it (tools/run_report.py; ARGS="--session NAME --no-frames"; SESSION=, SESSIONS_DIR=, LAB=bus, ALLOW_HOLES=1 as slam-run)
+	@d='$(DIR)'; \
+	  if [ -z "$$d" ]; then \
+	    [ -n "$(REC)" ] || { echo "slam-report: REC=<id> or last (make slam-runs-lab lists the lab's runs) or DIR=recording-directory"; exit 2; }; \
+	    out=$$($(_slam_run) view "$(REC)" --cache $(abspath $(SLAM_LAB_RUNS)) --fallback $(abspath $(SLAM_LOCAL)) $(_slam_run_where) $(if $(ALLOW_HOLES),--allow-holes)) || exit $$?; \
+	    d=$$(printf '%s\n' "$$out" | sed -n 's/^slam-view: \(\/.*\)$$/\1/p' | tail -1); \
+	    [ -n "$$d" ] || { echo "slam-report: tools/slam_run.py view named no run directory"; exit 1; }; \
+	  fi; \
+	  python3 -I tools/run_report.py "$$d" $(if $(SESSIONS_DIR),--lab-root $(abspath $(SESSIONS_DIR))) $(ARGS)
 
 slam-list: ## the recordings on PI_HOST and their sizes
 	ssh $(PI_HOST) 'cd $(SLAM_REC_DIR) 2>/dev/null && du -sh * || echo "no recordings in ~/$(SLAM_REC_DIR)"'
