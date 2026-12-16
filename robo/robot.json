@@ -48,7 +48,7 @@
         "cmd": ["{python}", "{repo}/sim/rover_twin.py", "--pty-link", "{run_dir}/rover-tty",
                 "--http-port", "{port:camera}", "--http-host", "{bind}", "--dump-pose-file", "{run_dir}/pose.json",
                 "--world", "lab_hall_home", "--start", "-2.2", "0", "0",
-                "--cam-height-m", "0.165", "--cam-tilt-up-deg", "4.7", "--pan-kp", "5.0",
+                "--mount", "new", "--pan-kp", "5.0",
                 "--jpeg-quality", "80", "--wheel-mismatch", "0.0", "--sim-sensors", "{run_dir}/sim_sensors.bin",
                 "--sim-tof", "{run_dir}/sim_tof.bin"],
         "ready_file": ["{run_dir}/rover-tty", "{run_dir}/sim_sensors.bin", "{run_dir}/sim_tof.bin"]

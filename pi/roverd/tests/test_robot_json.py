@@ -61,3 +61,53 @@ def test_the_simulated_stack_carries_the_twins_tof_frames_and_keeps_the_sonar():
     assert "--range-sensor" not in mapper
     conf = (REPO / "sim" / "slam_twin.conf").read_text()
     assert re.search(r"^slam_range_sensor = none$", conf, re.M)
+
+
+def test_the_simulated_twin_wears_the_mount_the_mapper_is_set_for():
+    """The recipe's twin and roverslam's settings for the simulated stack (sim/slam_twin.conf) are one camera: the twin's `--mount new`
+    puts the lens where slam_cam_height_mm says and the ToF sensor where robot.json's geometry does. They drifted once (the twin on the
+    old mast, 165 mm and 4.7 degrees up, under a mapper set for the new head), so "parked at home" was 0.7 m off."""
+    sim = {s["name"]: s for s in json.loads((REPO / "robo" / "robot.json").read_text())["launch"]["sim"]}
+    twin = sim["twin"]["cmd"]
+    assert twin[twin.index("--mount") + 1] == "new"
+    assert "--cam-height-m" not in twin and "--cam-tilt-up-deg" not in twin  # flags that would override the mount
+    conf = (REPO / "sim" / "slam_twin.conf").read_text()
+    m_height = re.search(r"^slam_cam_height_mm = (\d+)$", conf, re.M)
+    assert m_height
+    height = int(m_height.group(1))
+    assert re.search(r"^slam_cam_tilt_decideg = 0$", conf, re.M)
+    m_mounts = re.search(r"^MOUNTS\b.*?^}", (REPO / "sim" / "rover_twin.py").read_text(), re.M | re.S)
+    assert m_mounts
+    new = re.search(r'"new": dict\(cam_height_m=([\d.]+), cam_tilt_up_deg=([\d.]+)', m_mounts.group(0))
+    assert new and float(new.group(1)) * 1000 == pytest.approx(height) and float(new.group(2)) == 0.0
+    g = json.loads((REPO / "robo" / "robot.json").read_text())["geometry"]
+    assert g["tof_height_m"] * 1000 == pytest.approx(height)
+
+
+def _conf_pairs(text: str) -> dict[str, str]:
+    return {k: v.strip() for k, v in re.findall(r"^(\w+)\s*=(.*)$", text, re.M)}
+
+
+def test_the_simulated_mapper_has_the_settings_the_gates_twin_tests_give_it():
+    """sim/slam_twin.conf is what the gate's twin tests give roverslam for the real rover's mount (slam_drive.REAL_MOUNT_SLAM) and for
+    Go home (console_run.HOME_TWIN_CONF): every key, the same value, so the simulated rover's mapper runs the mounted model the twin's
+    `--mount new` head needs (the lens swings 27 mm ahead of the pan axis)."""
+    import importlib.util
+    import sys
+    spec = importlib.util.spec_from_file_location("slam_drive_for_conf_test", REPO / "sim" / "slam_drive.py")
+    assert spec and spec.loader
+    sys.path.insert(0, str(REPO / "sim"))  # slam_drive imports its neighbour ports
+    try:
+        slam_drive = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(slam_drive)
+    finally:
+        sys.path.remove(str(REPO / "sim"))
+    m = re.search(r"^HOME_TWIN_CONF = (\{.*\})$", (REPO / "sim" / "console_run.py").read_text(), re.M)
+    assert m
+    import ast
+    home_twin_conf = ast.literal_eval(m.group(1))  # console_run imports numpy and the explore driver: read the literal
+    conf = _conf_pairs((REPO / "sim" / "slam_twin.conf").read_text())
+    for name, want in (("REAL_MOUNT_SLAM", slam_drive.REAL_MOUNT_SLAM), ("HOME_TWIN_CONF", home_twin_conf)):
+        for key, value in want.items():
+            assert conf.get(key) == value, f"{key}: sim/slam_twin.conf has {conf.get(key)!r}, {name} has {value!r}"
+    assert slam_drive.REAL_MOUNT_TWIN == ("--mount", "new")
