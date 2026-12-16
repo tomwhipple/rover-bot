@@ -241,6 +241,28 @@ void test_head_pan_model() {
   check(!head_pan_at(*st, 5000000000LL, 0, 190000000LL, &p), "far outside the sweep: none");
 }
 
+// A station that carries its own camera (StationRec own_camera: a saved map of another mount, map_join.hpp) is matched through it, the
+// other through the matcher's settings (rover-bot#164).
+void test_station_camera() {
+  StationMatchParams p;
+  p.mounted = true;
+  p.mount.pivot_height_m = 0.114;
+  p.mount.mount_pitch = 0.0;
+  StationRec own, plain;
+  own.own_camera = true;
+  own.camera.mounted = true;
+  own.camera.mount.pivot_height_m = 0.165;
+  own.camera.mount.mount_pitch = -0.047;
+  own.camera.tilt_rad = -0.08;
+  StationMatchParams tmp;
+  const StationMatchParams& po = station_params(p, own, &tmp);
+  check(&po == &tmp && po.mount.mount_pitch == -0.047 && po.mount.pivot_height_m == 0.165 && po.cam.tilt_rad == -0.08, "its own camera");
+  check(&station_params(p, plain, &tmp) == &p, "the matcher's for a station with none");
+  KeyframeFeat k;
+  const geom::Ray ro = keyframe_ray(po, keyframe_cam(po, k), k, 324.0, 100.0), rp = keyframe_ray(p, keyframe_cam(p, k), k, 324.0, 100.0);
+  check(std::fabs(std::atan2(ro.z, std::hypot(ro.x, ro.y)) - std::atan2(rp.z, std::hypot(rp.x, rp.y))) > 0.02, "the ray's elevation follows the camera's pitch");
+}
+
 // The sonar's preferred length is believed only with a margin: a wall's sweep fits at every shift along it (the real 0.09 m pair that
 // preferred 1.45 m by 30 points), so a flat score profile decides nothing.
 void test_length_needs_margin() {
@@ -320,6 +342,7 @@ void test_odometry_gate() {
 int main() {
   test_head_pan_model();
   test_length_needs_margin();
+  test_station_camera();
   test_truth_pair();
   test_hamming();
   test_descriptor_matching();

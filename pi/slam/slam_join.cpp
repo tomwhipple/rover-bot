@@ -1,7 +1,8 @@
 // slam-join: two saved maps joined into a new one (pi/slam/map_join.hpp, rover-bot#164). Runs on the lab server against copies of the
 // rover's maps (make pull-maps); it reads the two maps and writes only the new one. The matcher is roverslam's (the settings of the profile,
 // or of --conf FILE, with each map's own camera mount: recording_mount.hpp saved_map_mount; ROVER_MOUNT=conf keeps the settings'), the keyframes'
-// features are read from the maps' .rvkf files: no picture is decoded. Two maps made with different mounts are refused.
+// features are read from the maps' .rvkf files: no picture is decoded. Two maps of different mounts are matched each through its own, and
+// not written as one (a manifest says one mount).
 //
 //   slam-join [--conf FILE] [--handover] [--handover-unchecked] [--no-home] [--no-matches] [--matches-csv FILE] [--rigid [--max-contradicting N]]
 //             [--drift-deg-leg D] [--drift-m-leg M] [--drift-frac F] [--place-sd M] [--b-from N] [--directions] (--dry-run | --out ROOT [--id ID] [--name NAME]) MAP_A_DIR MAP_B_DIR

@@ -185,6 +185,13 @@ inline bool open_join_side(const std::string& root, const std::string& id, const
     }
     rec.sweep.build(*out->map.stations[k], corr.match.sweep);
     rec.finish(corr.match.screen_features);
+    if (cfg.corr_for_mount) {  // its keyframes' rays through this map's own camera (station_match.hpp StationRec own_camera), whatever the other map's
+      rec.own_camera = true;
+      rec.camera.mounted = corr.match.mounted;
+      rec.camera.mount = corr.match.mount;
+      rec.camera.tilt_rad = corr.match.cam.tilt_rad;
+      rec.camera.roll_rad = corr.match.cam.roll_rad;
+    }
     out->recs.push_back(std::move(rec));
   }
   return true;
@@ -200,17 +207,15 @@ inline StationMatchParams join_gate_params(const JoinConfig& cfg) {
   return p;
 }
 
-// The settings to join A and B with (after open_join_side): the matcher through their mount. False with why when the two were made with
-// different camera mounts: the matcher makes both stations' rays through one (station_match.hpp StationMatchParams mount).
+// The settings to join A and B with (after open_join_side): A's mount's. Each station's keyframes are matched through its own map's camera
+// (open_join_side sets StationRec own_camera), so two maps of different mounts are matched each through its own: the old mast's maps (to
+// 2026-12-12) against the new head's (rover-bot#164). The head's offset (the sweep's, the solve's) is the pan axis's place, 80 mm on both.
+// Always true; *why is for a refusal the settings could give.
 inline bool join_config_for(const JoinSide& A, const JoinSide& B, const JoinConfig& cfg, JoinConfig* out, std::string* why) {
+  (void)B;
+  (void)why;
   *out = cfg;
-  if (!cfg.corr_for_mount) return true;
-  if (!same_camera_mount(A.mount, B.mount)) {
-    *why = "the maps were made with different camera mounts (" + A.id + ": " + A.mount_source + "; " + B.id + ": " + B.mount_source +
-           "): the matcher reads both through one";
-    return false;
-  }
-  out->corr = cfg.corr_for_mount(A.mount);
+  if (cfg.corr_for_mount) out->corr = cfg.corr_for_mount(A.mount);
   return true;
 }
 
@@ -1119,6 +1124,13 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
     return res;
   }
   const bool dry = out_root.empty();  // everything but the writing: the solve, the gate, the home's check, the grid re-drawn and measured
+  // A manifest says one mount for all its keyframes (map_dir.hpp RevisionInfo mount), so two maps of different mounts are matched and solved
+  // (a dry run says B's transform and the evidence) but not written as one map.
+  if (!dry && cfg.corr_for_mount && !same_camera_mount(A.mount, B.mount)) {
+    res.why = "the maps were made with different camera mounts (" + A.id + ": " + A.mount_source + "; " + B.id + ": " + B.mount_source +
+              "): a saved map says one mount for all its keyframes, so they are not written as one (a dry run gives B's transform)";
+    return res;
+  }
   if (!dry && !valid_map_id(out_id)) {
     res.why = "not a usable map id: " + out_id;
     return res;
@@ -1501,7 +1513,7 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
   info.cell_m = A.map.info.cell_m;
   info.has_home = true;
   info.home_marker = res.home;
-  info.mount = A.mount;  // the same as B's (join_config_for); empty when the join was not told the mounts
+  info.mount = A.mount;  // the same camera as B's (refused above otherwise); empty when the join was not told the mounts
   std::uint32_t st_off = 0, kf_off = 0;
   for (const StationRow& r : A.map.info.stations) st_off = std::max(st_off, r.id + 1);
   for (const KeyframeRow& r : A.map.info.keyframes) kf_off = std::max(kf_off, r.id + 1);
