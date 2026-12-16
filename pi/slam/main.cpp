@@ -434,7 +434,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   // Go home (rover-bot#149)
   o->explore_cfg.return_home = conf.at("slam_explore_return_home") == "1";
   o->explore_cfg.return_home_s = std::stod(conf.at("slam_home_return_s"));
-  o->explore_cfg.home_stage_m = std::stod(conf.at("slam_home_stage_mm")) / 1000.0;
+  o->explore_cfg.home_stage_m = std::stod(conf.at("slam_home_stage_mm")) / 1000.0;  // 0: the mount's, set where the geometry is known (below)
   o->explore_cfg.home_near_m = std::stod(conf.at("slam_home_near_mm")) / 1000.0;
   o->explore_cfg.home_search_pivots = std::stoi(conf.at("slam_home_search_pivots"));
   o->explore_cfg.home_search_s = std::stod(conf.at("slam_home_search_s"));
@@ -979,6 +979,20 @@ int main(int argc, char** argv) {
     }
     parts.explore.config.camera_range = o.range_none;  // the camera is the range sensor (camera_stop.hpp)
     parts.explore.config.tof_range = o.tof;            // ... with the time-of-flight sensor's rules beside it (tof_stop.hpp)
+    {  // Go home's distances follow the home detector's window for the mount; an explicit staging distance (slam_home_stage_mm not 0) is kept as set
+      ExploreConfig& hc = parts.explore.config;
+      if (!(hc.home_stage_m > 0)) hc.home_stage_m = mount_geo.home_stage_m();
+      hc.home_blind_m = mount_geo.home_blind_m();
+      hc.home_stage_min_m = mount_geo.home_stage_min_m();
+      hc.home_stage_max_m = mount_geo.home_stage_max_m();
+      hc.home_glimpse_near_m = mount_geo.home_glimpse_near_m();
+      hc.home_retrace_min_m =mount_geo.home_retrace_min_m();
+      hc.home_retrace_max_m = mount_geo.home_retrace_max_m();
+      hc.home_final_max_m = mount_geo.home_final_max_m();
+      hc.home_nofloor_near_m = mount_geo.home_nofloor_near_m();
+      hc.home_nofloor_exempt_m = mount_geo.home_nofloor_exempt_m();
+      hc.home_near_cert_m = mount_geo.home_near_cert_m();
+    }
     if (o.range_none) {
       // The close approach and the body (docs/2026-12-09-close-approach.md): ONE half-width and margin for the planner's clearance and the stop's
       // corridor (the mapper's FloorConfig::corridor_half_m, set below); the sonar's explorer keeps the planner's own 0.10 + 0.08.
@@ -991,8 +1005,7 @@ int main(int argc, char** argv) {
       cs.body_front_m = o.body_front_mm / 1000.0;
       cs.lens_ahead_m = std::stod(conf.at("slam_cam_ahead_mm")) / 1000.0;
       follow_mount(mount_geo, &cs);  // the strip's far edge, the see-again distance and the no-floor mark move with the picture
-      parts.explore.config.home_blind_m = mount_geo.home_blind_m();
-      if (!rest_gap_valid(cs.rest_gap_m)) {
+      parts.explore.config.home_blind_m = mount_geo.home_blind_m();      if (!rest_gap_valid(cs.rest_gap_m)) {
         std::fprintf(stderr, "roverslam: the rest gap %d mm is over the owner's limit of 100 mm: refused\n", o.rest_gap_mm);
         return 2;
       }

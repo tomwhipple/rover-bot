@@ -510,11 +510,11 @@ the run "no known way home" (it never explores to find one). Go home is that mod
 `home` column:
 
 - **approach, along the driven path** (`slam_home_retrace`, default 1; docs/2026-12-12-go-home-retrace.md): the way home is the path the rover drove, backwards,
-  from the mapper's trail: the staging pose is the point of it nearest 0.85 m from the origin, and the legs follow it (a loop skipped, a corner cut only inside
+  from the mapper's trail: the staging pose is the point of it nearest the staging distance (0.85 m on the old mast, 0.62 m on the new head: `slam_home_stage_mm` 0 = from the mount) from the origin, and the legs follow it (a loop skipped, a corner cut only inside
   the 10 cm corridor). On a leg inside the corridor "no floor in the picture" and a bottom-row bound do not stop the rover; a measured foot, the push and tilt
   stops and the stuck handling do. Blocked twice at one place: the planner below takes over, and the end text says so. No trail (a new map, a restart of
   roverslam), the rover off the path, or no point of it in range: the ring below.
-- **approach, by the planner**: to a staging pose 0.85 m (`slam_home_stage_mm`) from the origin, chosen from the map: one of 24 places round the triangle (every bearing
+- **approach, by the planner**: to a staging pose 0.85 m (the old mast's; 0.62 m on the new head; `slam_home_stage_mm`, 0 = from the mount) from the origin, chosen from the map: one of 24 places round the triangle (every bearing
   equal) with a free line of sight to it, reachable over known free floor, the nearest to the rover by the straight line (the one chosen is kept while it
   stays good; one whose legs are stopped twice is given up for the next); the rover faces the triangle there, and the final leg and the last pivot (to the
   point's direction when it was read, else to map +x) work from whichever side that is; within 2 m

@@ -726,3 +726,79 @@ A camera-raised STUCK ends when the wheel model and the floor fit **agree on sus
 * That a live twin pin is gone: the pin is rare and not repeatable; only the replay is deterministic.
 * The push stop's firing on a true pin at both mounts (no such run was made).
 * The real rover: its stalls are in the real-recording tests, which pass unchanged; no taped drive or stall on the new head.
+
+# 2026-12-15: Go home on the new head (rover-bot#226, #149)
+
+Nothing here is a real drive. Everything is the twin (real time, camera alone, `make home-runs HOME_RUNS_ARGS="--world lab_2026_12_07_home_wall --mount M --seeds 1,2,3,4,5 --explore-min 4 --record --floor-preset plain-carpet-2026-12-07"`, `mount_floor` swaps in the pattern-free preset), main 31cd738 for "before". The exploring minutes before Go home are not repeatable (the twin's threads run in real time): the same seeds give different runs.
+
+## 1. Why the new head saw the marker in 3 of 5 and parked in 3 of 5
+
+Numbers (half-size picture, f = 316 px, the triangle 0.30 m a side, 0.26 m deep, its centroid at the distance given from the pivot, the lens 0.05 / 0.027 m ahead of it):
+
+| centroid from the pivot | old mast: rows tall / base px | new head: rows tall / base px |
+|---|---|---|
+| 0.60 m | 42.7 / 205 | 25.8 / 195 |
+| 0.85 m (the old staging distance) | 20.3 / 133 | 12.8 / 129 |
+| 1.00 m | 14.5 / 110 | 9.2 / 107 |
+| 1.08 m (the new detector's far end) | 12.3 / 100 | 7.9 / 98 |
+| 1.30 m (the old detector's far end) | 8.4 / 82 | 5.5 / 80 |
+
+(`row = cy + f tan(atan(h / x) - pitch_down)`; a lower lens leaves the width and takes the height: at the same distance the new head's triangle is 0.63 of the old one's in rows. At 0.85 m it is 12.8 rows, what the old mast has at 1.18 m, near its own limit.)
+
+1. **The staging pose was at the far end of the window.** The window (pi/slam/mount_geometry.hpp) is 0.50 to 1.30 m on the old mast and 0.26 to 1.08 m on the new head. The staging distance 0.85 m puts the triangle's point (0.17 m beyond the centroid) at 1.02 m, 0.06 m inside the far end; the pose after four minutes is 0.2 to 0.4 m out (sd 0.19 to 0.22 m recorded), so the rover stood with the marker at 0.9 to 1.2 m in most runs.
+2. **The finds come too seldom there.** A stare wants four agreeing finds in 1.5 s, 2.7 a second at three frames a second. Recording of seed 1 of the "distances only" batch (rows of home.csv): 35 detections in 31 s at 0.88 to 0.92 m, about 1 a second (38 % of the 3 frames a second), one fix after 23 s; at 0.3 to 0.6 m detections come in nearly every frame (the before batch's seed 4: 127 rows, 49 of them fix rows). The old mast at 0.7 to 0.9 m gets its fix in the first stare.
+3. **The glimpse was stared at from where it was.** The three baseline misses (new seeds 1, 2; and the same in the first rerun, seeds 1 and 4) each log "a glimpse of the triangle 0.94 to 1.21 m away ... stopping to look at it", then seven pivots of nothing: the marker at the edge of the window gives a glimpse and no sighting, and the stare was at the glimpse's own place, which the rover knew to the centimetre.
+4. **Other numbers that were old-mast literals**: the driven path's staging point was allowed up to 1.30 m from the marker (0.62 to 1.30, in retrace.hpp), 0.2 m beyond the new detector's end; the near look "within 2.0 m" stands at 1.5 to 1.9 m where nothing can be seen (1.08 m) and spends a full all-round look (8 stares) to learn it (the staging pose follows it anyway; not changed, it costs seconds, not the marker).
+5. **The final leg** was not the problem: in the runs where the marker was seen, the final leg parked within 0.15 m in 3 of 3 (new, before) and the park error was 0.03 to 0.08 m; the 0.15 m misses before were runs where the marker was not seen (parked by the estimate, 0.23 to 0.28 m).
+
+## 2. What changed
+
+Mount-derived (`MountGeometry`, one place; the old mast's values come out as the literals, a test says so with a tolerance of 1e-12, and `ExploreConfig`'s own literals are the old mast's, so the host tests and every old recording are untouched):
+
+| | old mast | new head |
+|---|---|---|
+| staging distance `home_stage_m` (`slam_home_stage_mm` 0 = this; 300 to 1000 overrides) | 0.85 | 0.620 |
+| its bounds | 0.75 to 0.90 | 0.52 to 0.67 |
+| first-stop distance `home_final_max_m` (a sighting beyond goes to the staging pose first) | 1.05 | 0.873 |
+| tape in the picture within `home_nofloor_near_m` of the origin | 1.30 | 1.081 |
+| final leg no-floor exemption `home_nofloor_exempt_m` | 1.10 | 0.914 |
+| leg near the tape taken as clear `home_near_cert_m` | 0.80 | 0.665 |
+| driven path's staging point `home_retrace_min_m` to `home_retrace_max_m` (were 0.62 and 1.30 in retrace.hpp) | 0.62 to 1.30 | 0.38 to 1.08 |
+| blind stretch `home_blind_m` (already derived; now also set when a ToF sensor is configured) | 0.60 | 0.312 |
+| glimpse approach `home_glimpse_near_m` (new rule, below) | 0 (off) | 0.87 |
+
+The rule is the old values moved with the window: the staging distance by the mean of the two ends' moves, the others by the far end's ratio (1.081 / 1.3). A margin is not retuned.
+
+Search change (the smallest one that the numbers asked for): a glimpse of the triangle farther than `home_glimpse_near_m` (the staging distance plus 0.25 m) is no longer stared at from where the rover stands. It drives one straight leg toward it, to the staging distance from it by the pose, and stares from there (`stats.home_glimpse_approaches`, the log line "the glimpse is beyond 0.87 m: first 0.45 m nearer to it, then the stare"). On the old mast it is off (0): its stares at a glimpse have always sufficed. Host test: `home_glimpse_approach_test` in test_explorer_home.cpp.
+
+## 3. Before and after, the same seeds (true error m against the start pose by the truth; seen = the run's report)
+
+| mount | batch | seed 1 | seed 2 | seed 3 | seed 4 | seed 5 | seen | within 0.15 m |
+|---|---|---|---|---|---|---|---|---|
+| new | before (main) | 0.228 no | 0.278 no | 0.057 | 0.075 | 0.034 | 3 of 5 | 3 of 5 |
+| new | distances from the mount only | 0.324 no | 0.061 | 0.037 | 0.326 no | 0.017 | 3 of 5 | 3 of 5 |
+| new | + glimpse approach (run 1) | 0.074 | 0.037 | 0.102 | 0.121 | 0.187 | 5 of 5 | 4 of 5 |
+| new | + glimpse approach (run 2) | 0.060 | 0.055 | 0.034 | 0.031 | 0.045 | 5 of 5 | 5 of 5 |
+| old-plain | before (main) | 0.154 | 0.452 no | 0.326 | 0.151 | 0.065 | 4 of 5 | 1 of 5 |
+| old-plain | distances from the mount | 0.019 | 0.053 | 0.080 | 0.051 | 0.097 | 5 of 5 | 5 of 5 |
+| old-plain | final code (run 1) | 0.213 no | 0.128 | 0.238 no | 0.047 | 0.049 | 3 of 5 | 3 of 5 |
+| old-plain | final code (run 2) | 0.136 | 0.179 no | 0.102 | 0.085 | 0.122 | 4 of 5 | 4 of 5 |
+
+Heading error 0.1 to 3.0 degrees in every run that was seen. New head, final code: the glimpse approach was taken in 9 of the 10 runs (0.41 to 0.59 m of leg), the fixes then come at 0.53 to 0.59 m from the marker (before: 0.6 to 0.9 m or none), and the marker's first detection is at 0.95 to 1.13 m in the Go home recording (the window's end), as before.
+
+**The old mast.** Its code path is the same numbers (the test, and the staging lines of the logs: 0.82 to 0.87 m from the marker), so its four batches differ by the exploring minutes alone: 1, 5, 3 and 4 of 5 within 0.15 m, 4, 5, 3 and 4 of 5 seen, from the same seeds (the batch of 2026-12-15's first part: 5 of 5 seen, 2 of 5 parked: one more draw of that spread). The three batches with the changed binary pool to 12 of 15 seen and 12 of 15 within 0.15 m against the one before's 4 and 1 of 5; that is not evidence of an improvement (same code path, same numbers), only of how wide the draw is. The old mast is not changed by this work.
+
+**The new head.** Moving the distances alone did not change the count (3 and 3 of 5 again, both misses a glimpse stared at from the window's edge); the glimpse approach did: 10 of 10 seen, 9 of 10 within 0.15 m (median error 0.06 m). Ten runs are a small sample; the two batches differ by a seed's luck (4 and 5 of 5 parked).
+
+## 4. The tests
+
+`sim/tests/test_go_home_twin_new_head.py` and `sim/tests/test_home_trail_twin_new_head.py`: the new head (`slam_drive.mount_floor("new", ...)`, `slam_range_sensor` none: the camera alone; the time-of-flight sensor is not in these worlds' stops), the world and the checks of the old-mast tests, which stay as they are (they bound the old-recording path and the old mast's sonar run). Bounds: Go home ends DONE and parked with the marker seen, the truth within 0.40 m and 20 degrees (the measured runs above are 0.03 to 0.19 m and 0.1 to 3.0 degrees, where the marker was seen); the staging pose in the status 0.38 to 1.08 m from the marker (the detector's window; the staging distance is 0.62). The trail test shares the old test's checks (it now runs through `_run` with the mount given; its one assertion that the fix age is 0 exactly when there are no fixes was wrong, the age is floored whole seconds and a fix under a second old reads 0: one run of the new-head test showed it, the check is now "no fix implies age 0"). Passes of five runs each (make sim-test, one at a time, a batch of home-runs beside): `test_go_home_twin_new_head.py` 5 of 5 (4 tests each, 2 to 3 minutes); `test_home_trail_twin_new_head.py` 4 of 5 before the age check was corrected and 5 of 5 after (the one failure was that check, not the rover). The old-mast tests, one run each after the change: both pass.
+
+## 5. What is not proven
+
+* Nothing here is a real drive. The real marker's range on the new head is not measured: the window 0.26 to 1.08 m is the old range moved by the lens's height (the tape line as many rows thick as at 1.3 m), and the finds-a-second at 0.9 to 1.1 m is the twin's. The real tape is to be taped at distances from 0.3 to 1.3 m at the next floor session and the first detection and the find rate read from home.csv.
+* The twin's tape colour and floor are the twin's. A real floor's glimpse rate at the edge may be better or worse.
+* The glimpse approach drives a straight leg of 0.4 to 0.6 m on the pose and the glimpse, not the planner; the tape fills the picture there (the no-floor exemption, the near-certified length), the camera foot stops, the push and tilt stops and the stuck handling still apply. No run met an obstacle on it.
+* The staging distance's margin (the point at 0.17 m beyond the centroid is 0.29 m inside the far end) and the quarter metre of the glimpse rule are one choice each, tried once.
+* Ten new-head runs and three old-mast batches; the old mast's spread (1 to 5 of 5) is as wide as the difference the new head's change made.
+

@@ -400,29 +400,32 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   double goto_near_m = 0.30;           // the goal need not be a free cell itself: the reachable cell within this of it with the cheapest way is taken
   // kHome. The marker is where the map says it is (home_x, home_y: the origin) until a sighting (the home fixer's agreeing finds) says otherwise.
   double home_x = 0, home_y = 0, home_heading = 0;  // the triangle's centroid, and the direction of its point (map +x)
-  double home_stage_m = 0.85;          // APPROACH: the staging pose is this far in front of the triangle's point side's opposite, facing the point: 0.75 to 0.9
-  double home_stage_min_m = 0.75, home_stage_max_m = 0.90;  // (the detector finds it from 0.62 to 1.3 m and reads the point to 1.1 m; docs/2026-12-10-go-home.md)
+  // The distances below that say "old mast" are its values, which are these structs' literals; roverslam sets each from the mount (MountGeometry in
+  // mount_geometry.hpp: the detector's window is 0.50 to 1.30 m from the pivot on the old mast, 0.26 to 1.08 m on the new head; rover-bot#226).
+  double home_stage_m = 0.85;          // APPROACH: the staging pose is this far in front of the triangle's point side's opposite, facing the point (old mast; new head 0.62)
+  double home_stage_min_m = 0.75, home_stage_max_m = 0.90;  // (its bounds, the stage less 0.10 and plus 0.05; the detector's window reaches 1.1 m for the point on the old mast; docs/2026-12-10-go-home.md)
   double home_stage_tol_m = 0.15;      // the staging pose is reached within this
   double home_near_m = 2.0;            // within this of the marker's expected place the rover stands once and looks, before it goes on to the staging pose
   double home_stand_s = 0.8;           // a sighting is stood on this long before the final leg: a home fix needs the rover still 0.5 s, and moves the pose
   int home_search_pivots = 7;          // SEARCH: after the first look, up to this many pivots of the body (home_search_step_deg each) ...
   double home_search_step_deg = 45;    // (the camera sees 54 degrees across: 8 looks of 45 degrees cover the circle with an overlap)
-  int home_glimpse_max = 4;            // a glimpse of the triangle (one find) while driving or pivoting stops the rover to look at it, this many times a run
+  double home_glimpse_near_m = 0;      // a glimpse farther than this: drive to home_stage_m from it, then stare (0: stare where the rover stands; the new head's mount sets it)
+  int home_glimpse_max = 4;           // a glimpse of the triangle (one find) while driving or pivoting stops the rover to look at it, this many times a run
   double home_stare_s = 2.5;          // ... each look standing still, the head ahead, this long (four agreeing finds within 1.5 s at three frames a second)
   double home_search_s = 90;           // ... and at most this long in all; then the marker "was not seen" and the rover parks by its estimate
   double home_sight_age_s = 6;         // FINAL: a sighting this old is still in hand
   double home_max_spread_m = 0.20;     // ... if its finds scatter by no more than this (a cluster that wide is not a triangle's centroid)
-  // The tape is in the picture all the way from the staging pose (the detector finds it from 1.3 m, the floor strip is 0.55 to 0.62 m ahead of the lens), and
+  // The tape is in the picture all the way from the staging pose (the old mast's detector finds it from 1.3 m, the floor strip is 0.55 to 0.62 m ahead of the lens), and
   // the floor model does not describe tape: "no floor in the picture" for 3 frames in a row at the staging pose, 0.75 m from the marker, 2026-12-11 (twin
   // batch, seeds 1 and 2: both ended "a camera stop on the last leg" 0 and 0.17 m into it). The no-floor stop is off on the whole final leg, which is
   // never longer than the staging distance plus its tolerance.
   double home_nofloor_exempt_m = 1.10;
-  // And any leg of a go-home run that starts, or is, within this of the map's origin by the pose (the detector sees the tape from 1.3 m): the tape is in the
+  // And any leg of a go-home run that starts, or is, within this of the map's origin by the pose (the detector's far end: 1.3 m on the old mast, 1.08 on the new head): the tape is in the
   // picture, so "no floor" is not "blocked ahead" (twin, 2026-12-11: a rover that stood 0.4 m from the triangle after exploring had every leg to the staging pose
   // stopped 0.00 m into it, "no leg could be driven", 0.9 m from home in 2 of 6 camera-only runs). 0: off.
   double home_nofloor_near_m = 1.30;
   double home_near_cert_m = 0.80;      // ... and the length of such a leg taken as clear (no frame certifies the floor under the tape)
-  double home_blind_m = 0.60;         // the last stretch of the final leg is on odometry alone: the camera cannot see the floor nearer than 0.55 to 0.6 m
+  double home_blind_m = 0.60;         // the last stretch of the final leg is on odometry alone: the camera cannot see the floor nearer than its strip (0.55 to 0.6 m on the old mast, 0.30 on the new head)
   double home_heading_tol_deg = 4;     // the park pivot turns the rover to the point's direction when it is off by more than this
   // The way home is the path the rover drove, backwards (retrace.hpp, docs/2026-12-12-go-home-retrace.md; the trail the explorer is given with set_trail()):
   // the staging pose is a point of it, the approach follows it, and a leg that follows it inside the driven corridor is floor the rover has driven over:
@@ -431,6 +434,10 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   bool home_retrace = true;
   double home_retrace_corridor_m = 0.10;  // a place within this of the driven path is on it: the body's half width
   double home_retrace_join_m = 0.60;      // the rover is on the path when the nearest point of it is within this
+  // The staging point of the driven path is one this far from the marker, nearest the staging distance: from a point nearer than the first the detector's
+  // window has the triangle's near edge outside it, from one farther than the second the point's far end (old mast 0.62 and 1.30, the detector's 0.50 to
+  // 1.30 m; the new head 0.38 and 1.08: roverslam sets both from the mount).
+  double home_retrace_min_m = 0.62, home_retrace_max_m = 1.30;
   // The one predicate for "this leg can be driven on this map" (corridor_blocked with leg_rules; the leg maker and the abandon check both ask it): the rover's
   // own footprint at the start is the body radius plus this, and in a go-home run the triangle's own cells are those within home_tri_m of the marker.
   double leg_foot_extra_m = 0.05;
@@ -446,7 +453,7 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // picture's bottom row only when the tape could be that close to the lens (see foot_is_marker). 0: off.
   double home_foot_exempt_m = 0.25;
   double home_final_max_m = 1.05;      // a sighting farther than this from the rover (a glimpse at 1.4 m): once, to the staging pose first, so that the final leg's
-                                       // odometry (10 to 40 % short on the twin's flat floor) is over 0.85 m and not 1.4
+                                       // odometry (10 to 40 % short on the twin's flat floor) is over the staging distance and not 1.4 (old mast: 1.05 of a window to 1.3)
   int home_final_tries = 2;           // final legs that may end short of the marker before the run says it cannot get onto it
   // The pose's own scale, learned from the home fixes of the run (docs/2026-12-11-park-error.md): between two fixes the rover drove E by the pose, and the second fix
   // moved the pose along that stretch by A: the stretch was E + A. The ratio over the run (true / by the pose) is what the final leg is driven by: its length is
@@ -623,6 +630,7 @@ struct ExploreStats {
   // Going to a pose and going home (rover-bot#149): the run.txt's home_* counters beside the home service's
   std::uint64_t goto_plans = 0, goto_legs = 0, goto_no_way = 0;       // plans to a goal, the legs they made, the plans that found no way
   std::uint64_t goto_blind_legs = 0;   // legs driven on the wheels because VISION_LOST stopped the same leg three times at one place
+  std::uint64_t home_glimpse_approaches = 0;  // glimpses farther than home_glimpse_near_m that the rover drove nearer to before it stared
   std::uint64_t home_glimpses = 0, home_glimpses_acted = 0;  // single finds of the triangle told to a go-home run; the ones it stopped to look at
   std::uint64_t home_runs = 0, home_approach_legs = 0, home_near_looks = 0, home_search_steps = 0, home_search_pivots = 0, home_sightings = 0,
                 home_sightings_dropped = 0, home_replans_after_fix = 0, home_final_legs = 0, home_feet_exempt = 0, home_stage_fallbacks = 0,
@@ -781,6 +789,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     ++stats_.frame_changes;
     have_glimpse_ = false;  // (its place is in the old frame)
+    glimpse_leg_ = false;
     if (have_sight_) {  // the sighting is in the old frame (a home fix moved the pose, or a correction did): the finds that follow make a new one
       have_sight_ = false;
       sight_seen_t_ = 0;
@@ -1351,8 +1360,32 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       search_step_ = 0;
       sight_seen_t_ = 0;
       const double bearing = std::atan2(glimpse_.y - pose_.y, glimpse_.x - pose_.x);
-      note("explore: home: a glimpse of the triangle %.2f m away, bearing %.0f deg: stopping to look at it", std::hypot(glimpse_.x - pose_.x, glimpse_.y - pose_.y), bearing * 180.0 / kPi);
+      const double dg = std::hypot(glimpse_.x - pose_.x, glimpse_.y - pose_.y);
+      note("explore: home: a glimpse of the triangle %.2f m away, bearing %.0f deg: stopping to look at it", dg, bearing * 180.0 / kPi);
       set_cmd(0, 0, 0);
+      // Seen from the far end of the detector's window the triangle is a few rows tall and its finds come too seldom for four to agree in a stare (the new head,
+      // twin 2026-12-15: about one find a second at 0.9 to 1.1 m, the stare wants 2.7): the glimpse says where it is, so the rover drives to the staging distance
+      // from it first (one straight leg, the tape in the picture so its floor is taken as clear) and stares from there. Off (0) where a stare from the glimpse's own
+      // place has always sufficed (the old mast).
+      if (cfg_.home_glimpse_near_m > 0 && dg > cfg_.home_glimpse_near_m && dg - cfg_.home_stage_m >= 0.10) {
+        Leg leg;
+        leg.heading = bearing;
+        leg.length = (dg - cfg_.home_stage_m) / stats_.home_scale;
+        leg.x = pose_.x + std::cos(bearing) * leg.length;
+        leg.y = pose_.y + std::sin(bearing) * leg.length;
+        leg.last = false;
+        leg_ = leg;
+        leg_sx_ = pose_.x;
+        leg_sy_ = pose_.y;
+        have_target_ = false;
+        look_station_ = false;
+        glimpse_leg_ = true;
+        ++stats_.legs;
+        ++stats_.home_glimpse_approaches;
+        note("explore: home: the glimpse is beyond %.2f m: first %.2f m nearer to it, then the stare", cfg_.home_glimpse_near_m, dg - cfg_.home_stage_m);
+        begin_turn(now, bearing, After::kDrive);
+        return;
+      }
       begin_turn(now, bearing, After::kStation);
       return;
     }
@@ -2157,6 +2190,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       rp.join_m = cfg_.home_retrace_join_m;
       rp.leg_max_m = cfg_.leg_max_m;
       rp.stage_m = cfg_.home_stage_m;
+      rp.stage_min_m = cfg_.home_retrace_min_m;
+      rp.stage_max_m = cfg_.home_retrace_max_m;
       const auto sees = [&](double x, double y) { return stage_sees_marker(grid, x, y, mx, my); };
       retrace_->load(*trail_);
       const RetraceStatus st = retrace_->plan(pose_.x, pose_.y, mx, my, rp, sees, nullptr, nullptr, 0);
@@ -2481,6 +2516,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (final_leg_) {
       final_leg_ = false;
       return finish_park(now);
+    }
+    if (glimpse_leg_) {  // nearer to a glimpse: a stare, not the quick station of a leg that went to a place
+      glimpse_leg_ = false;
+      return begin_station(now, false);
     }
     begin_quick_station(now);
   }
@@ -4407,6 +4446,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int stage_last_i_ = -1, stage_fail_ = 0;
   std::uint64_t stage_stops_seen_ = 0;
   bool already_home_ = false;               // the run began with the rover on the marker by the pose (home_already_m): nothing driven (home_approach)
+  bool glimpse_leg_ = false;  // the leg in progress carries the rover nearer to a glimpse of the triangle, to stare at it from there (home_glimpse_near_m)
   bool goto_on_ = false, home_ = false, final_leg_ = false, near_looked_ = false, near_search_ = false, home_not_seen_ = false, park_pivoted_ = false, arrived_ = false;
   bool have_sight_ = false;
   HomePhase hp_ = HomePhase::kApproach;

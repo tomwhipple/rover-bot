@@ -202,7 +202,7 @@ inline Conf defaults() {
           // Go home (rover-bot#149, docs/2026-12-10-go-home.md). slam_explore_return_home: 1 = an exploring run that ends in order (time limit, distance limit,
           // explored, give-up; never after stuck, hit, lost or a Stop) goes home before it reports its end (up to slam_home_return_s more seconds), and
           // the run's record carries how far from the triangle it believes it parked. slam_home_stage_mm: the staging pose is this far from the
-          // triangle, facing its point (750 to 900); slam_home_near_mm: within this of where the map says the marker is, the rover stands once and looks;
+          // triangle, facing its point (0: the middle of the detector's window for the mount, 850 on the old mast and 620 on the new head; or 300 to 1000); slam_home_near_mm: within this of where the map says the marker is, the rover stands once and looks;
           // slam_home_search_pivots / slam_home_search_s: the search's bounds (pivots of 45 degrees after the first look, each look standing 2.5 s; seconds per search, at the rover's own place and again at the staging pose).
           {"slam_explore_return_home", "0"},
           // The explore box of a run that is asked for none (rover-bot#193): "none" (the default) = no box, the run covers the whole map; or
@@ -211,7 +211,7 @@ inline Conf defaults() {
           {"slam_explore_box", "none"},
           {"slam_explore_box_margin_mm", "3000"},
           {"slam_home_return_s", "180"},
-          {"slam_home_stage_mm", "850"},
+          {"slam_home_stage_mm", "0"},  // 0 = follow the mount (mount_geometry.hpp: 850 on the old mast, 620 on the new head); 300 to 1000 = this, whatever the mount
           {"slam_home_near_mm", "2000"},
           {"slam_home_search_pivots", "7"},
           {"slam_home_search_s", "120"},
@@ -454,7 +454,7 @@ inline Conf read(const char* prog) {
     }
     if (ok && key == "slam_explore_box_margin_mm") ok = std::stoi(val) >= 500 && std::stoi(val) <= 10000;
     if (ok && key == "slam_home_return_s") ok = std::stoi(val) >= 30 && std::stoi(val) <= 1800;
-    if (ok && key == "slam_home_stage_mm") ok = std::stoi(val) >= 750 && std::stoi(val) <= 900;
+    if (ok && key == "slam_home_stage_mm") ok = std::stoi(val) == 0 || (std::stoi(val) >= 300 && std::stoi(val) <= 1000);
     if (ok && key == "slam_home_near_mm") ok = std::stoi(val) >= 1000 && std::stoi(val) <= 4000;
     if (ok && key == "slam_home_search_pivots") ok = std::stoi(val) >= 0 && std::stoi(val) <= 12;
     if (ok && key == "slam_home_search_s") ok = std::stoi(val) >= 10 && std::stoi(val) <= 600;
