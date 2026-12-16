@@ -4,8 +4,10 @@ The session is robo-control's own test session (tests/test_logger_runs.py's reco
 fake rover's record (robo/testing/record_fake.py) with the mast camera's numbered frames beside it. `make slam-run`
 must write the run's directory as the rover itself would have (FakeRecord.write_run_dir), byte for byte, under
 SLAM_LOCAL/<id>; leave a run that is there alone and put the lab's copy beside it, compared; refuse a run with holes
-unless ALLOW_HOLES=1; and tools/run_report.py must read what it wrote. Everything is in a temporary directory, HOME
-included. slam-replay is not run: the fake's frames are not real JPEGs.
+unless ALLOW_HOLES=1; and tools/run_report.py must read what it wrote. `make slam-report REC=` must read the run from
+the lab's sessions even beside a slam-fetch copy, and fall back to that copy, saying so, only when the lab cannot give
+the run (robo-control#137 Next 3). Everything is in a temporary directory, HOME included. slam-replay is not run: the
+fake's frames are not real JPEGs.
 
 Run with robo-control's Python: ROBO_CONTROL_DIR and PY from the environment (pi-test passes them).
 """
@@ -40,6 +42,82 @@ def make(t: Path, target: str, *args: str) -> tuple[int, str]:
                         f"SLAM_LOCAL={t / 'recordings'}", *args],
                        env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
     return p.returncode, p.stdout + p.stderr
+
+
+def report_from_lab(t: Path, run_id: str, sess: Path, want: Path, where: str) -> None:
+    """make slam-report REC= reads the run from the lab's sessions (robo-control#137 Next 3), even with a slam-fetch copy
+    of it in SLAM_LOCAL; it falls back to that copy only when the lab cannot give the run, and says so (stderr and the
+    report's second line). SLAM_LOCAL/<id> is a stand-in for slam-fetch's copy: the rover's own run directory
+    (FakeRecord.write_run_dir), with a line added to run.txt to tell it apart. t/holed holds the same run with holes."""
+    lab_runs = f"SLAM_LAB_RUNS={t / 'lab-runs'}"
+    fetched = t / "fetched" / run_id
+    fetched.mkdir(parents=True)
+    for p in want.iterdir():
+        (fetched / p.name).write_bytes(p.read_bytes())
+    (fetched / "run.txt").write_text((fetched / "run.txt").read_text() + "changed=1\n")
+    local = f"SLAM_LOCAL={t / 'fetched'}"
+    rc, out = make(t, "slam-report", f"REC={run_id}", local, where, lab_runs, "ARGS=--no-frames")
+    got = t / "lab-runs" / run_id
+    check(rc == 0 and got.is_dir() and f"from the lab's sessions ({sess.name}), 0 hole(s)" in out
+          and "FALLBACK" not in out and "changed=1" not in (got / "run.txt").read_text(),
+          "slam-report REC=<id> reads the lab's run, not the slam-fetch copy beside it", out)
+    if got.is_dir():
+        files_only = t / "lab-run-files"          # the run's own files, without the report written beside them
+        files_only.mkdir()
+        for p in got.iterdir():
+            if p.is_file():
+                (files_only / p.name).write_bytes(p.read_bytes())
+        try:
+            assert_same_run(files_only, want)
+        except AssertionError as exc:
+            check(False, f"the lab's run for the report is the rover's own: {exc}")
+        check((got / "report" / "report.txt").is_file(), "the report is written beside the lab's run")
+    check(fetched.is_dir() and "changed=1" in (fetched / "run.txt").read_text(), "the slam-fetch copy is not touched")
+    check(not [p for p in (t / "lab-runs").iterdir() if p.name.startswith(".")], "no temporary directory left in lab-runs")
+
+    rc, out = make(t, "slam-report", "REC=last", local, where, lab_runs, "ARGS=--no-frames")
+    check(rc == 0 and "extracted before" in out and f"from the lab's sessions ({sess.name})" in out,
+          "a run whose sessions are finalised is not extracted again", out)
+
+    # the lab cannot give it: holes (fall back to slam-fetch's copy, saying why), or no session at all
+    holed = f"SESSIONS_DIR={t / 'holed'}"
+    rc, out = make(t, "slam-report", f"REC={run_id}", local, holed, lab_runs, "ARGS=--no-frames")
+    check(rc == 0 and "FALLBACK" in out and "rec/events seq 100-104" in out and str(fetched) in out
+          and "rover-bot#163 step 10" in out and "from a copy of the rover's own run directory (slam-fetch)" in out,
+          "a run with holes in the lab falls back to slam-fetch's copy and says so, in the report too", out)
+    rc, out = make(t, "slam-report", f"REC={run_id}", local, holed, lab_runs, "ALLOW_HOLES=1", "ARGS=--no-frames")
+    check(rc == 0 and "FALLBACK" not in out and "from the lab's sessions" in out and "hole(s): see lab-record.txt" in out,
+          "ALLOW_HOLES=1 reports the lab's run with its holes counted", out)
+    rc, out = make(t, "slam-report", f"REC={run_id}", local, where, lab_runs, "ARGS=--no-frames")
+    check(rc == 0 and "0 hole(s)" in out and "extracted before" not in out,
+          "a run extracted with holes is extracted again when holes are not allowed", out)
+    (t / "no-sessions").mkdir()              # today's lab: no rover run recorded yet; REC=last is slam-fetch's newest
+    rc, out = make(t, "slam-report", "REC=last", local, f"SESSIONS_DIR={t / 'no-sessions'}", lab_runs, "ARGS=--no-frames")
+    check(rc == 0 and "FALLBACK" in out and f"reading {fetched}," in out and "from a copy of the rover's own" in out,
+          "REC=last with no run in the lab falls back to slam-fetch's newest copy and says so", out)
+    rc, out = make(t, "slam-report", "REC=20200101-000000", local, where, lab_runs, "ARGS=--no-frames")
+    check(rc != 0 and "no session" in out and "no slam-fetch copy" in out,
+          "a run neither the lab nor slam-fetch has is named as missing from both", out)
+    rc, out = make(t, "slam-report", "REC=../x", local, where, lab_runs)
+    check(rc != 0 and "not a run id" in out, "slam-report takes only a run id or last", out)
+
+    # the lab's run has no meta.txt clock pair (the recorder's own lines): the report takes run.txt's, as the rover writes it
+    clock = t / "clock"
+    clock.mkdir()
+    for p in got.iterdir():
+        if p.is_file():
+            (clock / p.name).write_bytes(p.read_bytes())
+    (clock / "run.txt").write_text((clock / "run.txt").read_text()
+                                   + "started_boot_ns=1000000000000\nstarted_wall_ns=1797100101000000000\n")
+    # the fake's trace has its own columns; the report's clock is read from these rows' t_s (the rover's boot clock, s)
+    (clock / "explore-trace.csv").write_text("t_s,phase,x,y,heading\n1001.0,drive,0,0,0\n1002.0,drive,0.1,0,0\n")
+    (t / "no-lab").mkdir()
+    res = subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "run_report.py"), str(clock), "--lab-root",
+                          str(t / "no-lab"), "--out", str(t / "clock-report")],
+                         capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    check(res.returncode == 0 and "starts 2026-12-12 18:28:22 UTC" in res.stdout and "no lab session under" in res.stdout
+          and "neither meta.txt nor run.txt" not in res.stdout,
+          "the report puts a lab run on the wall clock from run.txt's started_* pair", res.stdout + res.stderr)
 
 
 def main() -> int:
@@ -111,6 +189,8 @@ def main() -> int:
         check(rc == 0 and len(wrote) == 1 and "rec/events seq 100-104" in (wrote[0] / "lab-record.txt").read_text(),
               "ALLOW_HOLES=1 writes the run with its holes listed", out)
         check(holed.is_dir(), "the session is still there")
+
+        report_from_lab(t, run_id, sess, want, where)
     if FAILS:
         print(f"test_slam_run: {len(FAILS)} failure(s)")
         return 1

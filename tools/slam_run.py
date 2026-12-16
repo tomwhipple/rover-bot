@@ -1,7 +1,9 @@
-"""A rover run from the lab's sessions, for `make slam-run` and `make slam-runs-lab` (rover-bot#163, step 7).
+"""A rover run from the lab's sessions, for `make slam-run`, `make slam-runs-lab` and `make slam-report` (rover-bot#163,
+step 7; robo-control#137 Next 3).
 
     tools/slam_run.py list    [--session NAME,...] [--all] [--sessions-dir DIR | --lab bus]
     tools/slam_run.py extract REC [--session NAME,...|auto] [--allow-holes] --dest DIR [--sessions-dir DIR | --lab bus]
+    tools/slam_run.py view    REC [--session NAME,...|auto] [--allow-holes] --cache DIR [--fallback DIR] [--sessions-dir DIR | --lab bus]
 
 Runs with robo-control's Python (its venv, PYTHONPATH = the checkout and its build/gen/py), as hw-check does.
 The reading is robo-control's (`robo.logger.runs`, docs/recording.md "The reader: a run from a lab session"); this
@@ -20,6 +22,15 @@ the reference until step 10 retires slam-fetch), the lab's copy goes beside it a
 compared file by file, which is the acceptance check of #163 (a run through slam-run equals its slam-fetch copy).
 When DEST/<id>-lab is there too, nothing is written. The copy is written into a hidden directory in DEST and renamed
 into place, so a failed extract leaves no half run under the run's name.
+
+What a report reads (`view`, for `make slam-report REC=`). The run comes from the lab's sessions, not from a copy of the
+rover's files: it is extracted into CACHE/<id> (~/rover-data/lab-runs, the lab's own, beside the map archive and the
+keyframe mirror) and the last line on stdout is `slam-view: <that directory>`. A run extracted before is read again
+as it is when its sessions are all finalised and the same ones; otherwise it is extracted afresh and replaces it.
+Only when the lab cannot give the run (no session holds it, the sessions cannot be read, or it has holes and
+--allow-holes is not given) does it fall back to FALLBACK/<id> (~/rover-data/recordings, slam-fetch's copy; for
+REC=last the newest run there), and it says so on stderr: why the lab could not, and that the directory is a copy
+of the rover's own files. That fallback goes when step 10 of rover-bot#163 retires slam-fetch.
 
 Where the sessions are. On the lab server (mira) they are a local directory: --sessions-dir, else
 $ROBO_SESSIONS_DIR, else ~/lab-sessions/robo. Elsewhere (the Mac) `--lab bus`, the default when that directory
@@ -243,14 +254,138 @@ def cmd_extract(args, lab: Lab) -> int:
     return 0
 
 
+VIEW = "slam-view"
+RETIRED_BY = "rover-bot#163 step 10 retires slam-fetch and this fallback"
+
+
+class NotInLab(Exception):
+    """The lab cannot give the run: why, in words."""
+
+
+def lab_record(d: Path) -> dict[str, list[str]]:
+    """lab-record.txt's lines, key -> values in order (`session` comes once per session)."""
+    out: dict[str, list[str]] = {}
+    try:
+        for line in (d / "lab-record.txt").read_text().splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                out.setdefault(k, []).append(v)
+    except OSError:
+        pass
+    return out
+
+
+def settled(d: Path, paths: list[str], allow_holes: bool) -> bool:
+    """Is the run directory d, extracted before, still what the sessions give? Yes when it is a closed run, read from
+    exactly these sessions, and every one of them is finalised (nothing more will be written to it); and when it has
+    holes, only if holes are allowed this time too."""
+    rec = lab_record(d)
+    if rec.get("open") != ["no"] or not (d / "events.bin").is_file():
+        return False
+    if rec.get("holes") != ["0"] and not allow_holes:
+        return False
+    same = sorted(os.path.realpath(s) for s in rec.get("session", [])) == sorted(os.path.realpath(p) for p in paths)
+    if not same:
+        return False
+    for p in paths:
+        try:
+            if not json.loads((Path(p) / "manifest.json").read_text()).get("finalized"):
+                return False
+        except (OSError, ValueError):
+            return False
+    return True
+
+
+def view_from_lab(args, lab: Lab) -> Path:
+    """The run's directory extracted from the lab's sessions into the cache (or the one extracted before, when it
+    still stands). Raises NotInLab when the lab cannot give it."""
+    runs = _runs_module()
+    try:
+        run_id, sessions = pick_sessions(args, lab)
+    except (LookupError, FileNotFoundError) as exc:
+        raise NotInLab(str(exc)) from exc
+    cache = Path(args.cache).expanduser()
+    final = cache / run_id
+    paths = lab.paths(sessions, video=True)
+    if final.is_dir() and settled(final, paths, args.allow_holes):
+        print(f"{VIEW}: run {run_id} from the lab's sessions, extracted before into {final} (its sessions are finalised)",
+              file=sys.stderr)
+        return final
+    rec = runs.load(paths)
+    try:
+        run = runs.find_run(rec, run_id, args.robot)
+    except LookupError as exc:
+        raise NotInLab(f"{exc} ({lab.where})") from exc
+    ex = runs.extract(rec, run)
+    if ex.holes and not args.allow_holes:
+        raise NotInLab(f"run {run_id} has {len(ex.holes)} hole(s) in the lab's record: "
+                       + "; ".join(h.text() for h in ex.holes[:5]) + ("; ..." if len(ex.holes) > 5 else "")
+                       + " (ALLOW_HOLES=1 reads what the lab has, with the holes listed)")
+    print(f"{VIEW}: run {run_id} from {', '.join(s.id for s in sessions)} in {lab.where}"
+          + (f", with {len(ex.holes)} hole(s) (lab-record.txt lists them)" if ex.holes else ""), file=sys.stderr)
+    cache.mkdir(parents=True, exist_ok=True)
+    tmp = cache / f".{VIEW}-{run_id}.{os.getpid()}"
+    old = cache / f".{VIEW}-{run_id}.{os.getpid()}.old"
+    try:
+        runs.write_dir(rec, ex, tmp)
+        if final.exists():
+            os.rename(final, old)
+        os.rename(tmp, final)
+    finally:
+        for d in (tmp, old):
+            if d.exists():
+                shutil.rmtree(d)
+    return final
+
+
+def fall_back(args, why: str) -> int:
+    """slam-fetch's copy of the run, saying that it is one; 1 when there is none either."""
+    root = Path(args.fallback).expanduser() if args.fallback else None
+    d: Path | None = None
+    if root is not None and root.is_dir():
+        if args.rec == "last":
+            got = sorted(p for p in root.iterdir() if p.is_dir() and RUN_ID.match(p.name))
+            d = got[-1] if got else None
+        elif (root / args.rec).is_dir():
+            d = root / args.rec
+    if d is None:
+        where = f"; no slam-fetch copy in {root} either" if root is not None else ""
+        print(f"{VIEW}: the lab cannot give run {args.rec}: {why}{where}", file=sys.stderr)
+        return 1
+    print(f"{VIEW}: FALLBACK: the lab cannot give run {args.rec}: {why}", file=sys.stderr)
+    print(f"{VIEW}: FALLBACK: reading {d}, slam-fetch's copy of the rover's own files, not the lab's record "
+          f"({RETIRED_BY})", file=sys.stderr)
+    print(f"{VIEW}: {d}")
+    return 0
+
+
+def cmd_view(args, lab: Lab | None, lab_error: str = "") -> int:
+    if lab is None:
+        return fall_back(args, f"cannot read the lab's sessions: {lab_error}")
+    try:
+        d = view_from_lab(args, lab)
+    except NotInLab as exc:
+        return fall_back(args, str(exc))
+    except ImportError as exc:               # robo-control's reader is not there: the lab's record cannot be read
+        return fall_back(args, f"cannot read the lab's sessions here: {exc}")
+    print(f"{VIEW}: {d}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="tools/slam_run.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("list", "extract"):
+    for name in ("list", "extract", "view"):
         p = sub.add_parser(name)
         if name == "extract":
             p.add_argument("rec", help="the run id (20261212-212816) or last")
             p.add_argument("--dest", required=True, help="where run directories go (~/rover-data/recordings)")
+            p.add_argument("--allow-holes", action="store_true")
+        elif name == "view":
+            p.add_argument("rec", help="the run id (20261212-212816) or last")
+            p.add_argument("--cache", required=True, help="where runs extracted from the lab go (~/rover-data/lab-runs)")
+            p.add_argument("--fallback", default=None,
+                           help="slam-fetch's runs (~/rover-data/recordings), read only when the lab cannot give the run")
             p.add_argument("--allow-holes", action="store_true")
         else:
             p.add_argument("--all", action="store_true", help="every session, not the newest RECENT")
@@ -263,15 +398,26 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--recent", type=int, default=RECENT)
     args = ap.parse_args(argv)
     args.session = [s for s in re.split(r"[,\s]+", args.session) if s and s != "auto"]
+    me = VIEW if args.cmd == "view" else "slam-run"
+    if args.cmd != "list" and args.rec != "last":
+        try:
+            run_time_ns(args.rec)            # a run id, nothing else, names a directory
+        except ValueError as exc:
+            print(f"{me}: {exc}", file=sys.stderr)
+            return 1
     try:
         lab = Lab(args.sessions_dir, None if args.lab is None else args.lab)
     except Exception as exc:                 # noqa: BLE001 - no lab service, a bus error: say so, no trace
+        if args.cmd == "view":
+            return cmd_view(args, None, str(exc))
         print(f"slam-run: cannot reach the sessions: {exc}", file=sys.stderr)
         return 1
     try:
+        if args.cmd == "view":
+            return cmd_view(args, lab)
         return (cmd_list if args.cmd == "list" else cmd_extract)(args, lab)
     except (LookupError, FileNotFoundError, ValueError, OSError) as exc:
-        print(f"slam-run: {exc}", file=sys.stderr)
+        print(f"{me}: {exc}", file=sys.stderr)
         return 1
     finally:
         lab.close()

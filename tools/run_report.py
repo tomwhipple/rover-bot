@@ -2,12 +2,14 @@
 """A plain-text report of one exploring run, from its recording alone (rover-bot#46).
 
     tools/run_report.py RUN_DIR [--out DIR] [--trace FILE] [--lab-root DIR] [--session NAME] [--no-frames]
-    make slam-report REC=last            (a recording fetched with make slam-fetch)
+    make slam-report REC=<id>|last       (the run from the lab's sessions; slam-fetch's copy only when the lab cannot give it)
 
 RUN_DIR is a recording the service made for one run (pi/slam/run_recording.hpp): explore-trace.csv (the explorer's trace, 10 rows a second;
 `--trace` names it when it is somewhere else, as in a recording made by hand with --explore-trace), odom.csv (the filter's row for each camera
 frame), meta.txt, events.bin (the IMU's reports) and run.txt (the MapCommand's limits, the map, how it ended). The report is printed and written
-to OUT/report.txt (OUT defaults to RUN_DIR/report).
+to OUT/report.txt (OUT defaults to RUN_DIR/report). `make slam-report REC=` gives it the run as robo-control's reader extracts it from the lab's
+sessions (tools/slam_run.py view, into ~/rover-data/lab-runs/<id>); the report's second line says where the run came from: the lab's sessions
+(lab-record.txt, with its holes) or a copy of the rover's own files, the fallback until rover-bot#163 step 10 retires slam-fetch.
 
 It says: the time line of the explorer's phases; for each straight leg its length by the estimate, how well the heading (the filter's, with the
 gyro) held against the wanted one after the first second, the peak turn rate, and how it ended (goal, range stop at N cm, stuck, the run's end);
@@ -15,8 +17,8 @@ for each pivot what was asked and what was turned, the overshoot and the reversa
 the gaps in the gyro; the wheel gains (min, max, end). The trace's headings and turn rates are radians; they are printed in degrees.
 
 When a lab-camera session covers the run (~/lab-sessions/robo/<session>/video/lab-emeet-*.frames.csv beside the .mjpg files, rows
-`capture_ns,offset,length`; the recording's meta.txt has started_wall_ns and started_boot_ns, which put the run's boot-clock times on the wall
-clock), the frames at each leg's start, middle and end and at each stuck or stop are written to OUT/frames/ as JPEGs, so that a claim of
+`capture_ns,offset,length`; the recording's meta.txt, or for a run from the lab's sessions its run.txt, has started_wall_ns and started_boot_ns,
+which put the run's boot-clock times on the wall clock), the frames at each leg's start, middle and end and at each stuck or stop are written to OUT/frames/ as JPEGs, so that a claim of
 "stuck" can be checked by eye: the estimate may say the rover did not move while the lab camera shows that it did.
 """
 from __future__ import annotations
@@ -186,10 +188,30 @@ class Report:
 
     # -- the clocks -------------------------------------------------------------------------------------------
     def wall_of(self, t_boot: float) -> float | None:
+        # the recorder's own pair (meta.txt), else the run's (run.txt): a run from the lab's sessions has only the latter
+        for kv in (self.meta, self.run):
+            try:
+                return int(kv["started_wall_ns"]) / 1e9 + (t_boot - int(kv["started_boot_ns"]) / 1e9)
+            except (KeyError, ValueError):
+                continue
+        return None
+
+    def source(self) -> str:
+        """Where the run directory came from, in words: the lab's sessions (robo-control's reader wrote lab-record.txt)
+        or a copy of the rover's own files (slam-fetch, retired by rover-bot#163 step 10)."""
+        rec: dict[str, list[str]] = {}
         try:
-            return int(self.meta["started_wall_ns"]) / 1e9 + (t_boot - int(self.meta["started_boot_ns"]) / 1e9)
-        except (KeyError, ValueError):
-            return None
+            with open(os.path.join(self.dir, "lab-record.txt")) as f:
+                for line in f:
+                    if "=" in line:
+                        k, v = line.rstrip("\n").split("=", 1)
+                        rec.setdefault(k, []).append(v)
+        except OSError:
+            return ("a copy of the rover's own run directory (slam-fetch), not the lab's record: a fallback until "
+                    "rover-bot#163 step 10 retires slam-fetch")
+        sessions = ", ".join(os.path.basename(s.rstrip("/")) for s in rec.get("session", [])) or "?"
+        holes = (rec.get("holes") or ["?"])[0]
+        return "the lab's sessions (%s), %s hole(s)%s" % (sessions, holes, "" if holes == "0" else ": see lab-record.txt")
 
     def rel(self, t: float) -> float:
         return t - self.trace[0].t
@@ -198,6 +220,7 @@ class Report:
     def header(self) -> None:
         tr = self.trace
         self.p("RUN REPORT: %s" % os.path.basename(os.path.abspath(self.dir)))
+        self.p("  from %s" % self.source())
         w0 = self.wall_of(tr[0].t)
         when = ""
         if w0 is not None:
@@ -756,7 +779,7 @@ def lab_frames(rep: Report, root: str, session: str | None) -> None:
     rep.p("LAB CAMERA FRAMES")
     w0, w1 = rep.wall_of(rep.trace[0].t), rep.wall_of(rep.trace[-1].t)
     if w0 is None or w1 is None:
-        rep.p("  none: meta.txt has no started_wall_ns and started_boot_ns, so the run cannot be put on the lab camera's clock")
+        rep.p("  none: neither meta.txt nor run.txt has started_wall_ns and started_boot_ns, so the run cannot be put on the lab camera's clock")
         rep.p()
         return
     lv = find_session(root, w0, w1, session)
