@@ -42,6 +42,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -119,6 +120,10 @@ struct JoinConfig {
   double warp_soft_m = 0.5;
   int warp_nearest = 3;
   std::size_t max_tiles = 1024;                // per layer of a map read
+  // Set by another thread to cut a join short (roverslam stopping, rover-bot#164: a join takes up to a minute and more on the Pi, systemd
+  // gives a stop 30 s): the matching, the grid's re-drawing and the copying look at it and end with why "cancelled". Null: never.
+  const std::atomic<bool>* cancel = nullptr;
+  bool cancelled() const { return cancel != nullptr && cancel->load(std::memory_order_relaxed); }
 };
 
 // One saved map as the join reads it: the newest revision that checks out, and each station as the matcher sees it.
@@ -670,6 +675,10 @@ inline JoinTransform estimate_join(const JoinSide& A, const JoinSide& B, const J
   // ---- the matches: B's stations against the A stations that look alike ----
   if (cfg.use_matches && A.size() > 0 && B.size() > 0) {
     for (std::size_t b = static_cast<std::size_t>(std::max(cfg.b_from, 0)); b < B.size(); ++b) {
+      if (cfg.cancelled()) {
+        out.why = "cancelled";
+        return out;
+      }
       struct Cand {
         int a, score;
       };
@@ -683,6 +692,7 @@ inline JoinTransform estimate_join(const JoinSide& A, const JoinSide& B, const J
       std::sort(cands.begin(), cands.end(), [](const Cand& x, const Cand& y) { return x.score > y.score; });
       if (static_cast<int>(cands.size()) > cfg.corr.match.max_candidates) cands.resize(static_cast<std::size_t>(cfg.corr.match.max_candidates));
       for (const Cand& c : cands) {
+        if (cfg.cancelled()) break;  // (the station's loop above returns)
         const PairMatch pm = match(A.recs[static_cast<std::size_t>(c.a)], B.recs[b], false, 0, 0, 0);
         ++out.tried;
         if (pm.ok) out.matches.push_back(make_match(c.a, static_cast<int>(b), pm));
@@ -1376,7 +1386,11 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
       return res;
     }
     const double soft2 = cfg.warp_soft_m * cfg.warp_soft_m;
-    for (int cy = cy0; cy <= cy1; ++cy)
+    for (int cy = cy0; cy <= cy1; ++cy) {
+      if (cfg.cancelled()) {
+        res.why = "cancelled";
+        return res;
+      }
       for (int cx = cx0; cx <= cx1; ++cx) {
         const double qx = (cx + 0.5) * cell, qy = (cy + 0.5) * cell;
         int v[2][3] = {{0, 0, 0}, {0, 0, 0}};
@@ -1404,6 +1418,7 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
         const int ko = std::max(v[0][2], v[1][2]);
         if (ko != 0) put(&stuck, cx, cy, static_cast<std::int8_t>(ko));
       }
+    }
   }
   {  // the walls' agreement (JoinResult walls_*)
     res.walls_a = wall_a.size();
@@ -1540,6 +1555,10 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
       }
       info.stations.push_back(out);
       for (const std::uint32_t kid : row.keyframe_ids) {
+        if (cfg.cancelled()) {  // (what is written so far is the caller's to remove: join_service.hpp builds under a hidden directory)
+          res.why = "cancelled";
+          return res;
+        }
         const auto it = kfrows.find(kid);
         if (it == kfrows.end()) {
           res.why = "map " + M.id + ": station " + std::to_string(row.id) + " names keyframe " + std::to_string(kid) + ", which its manifest does not list";
@@ -1633,6 +1652,14 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
     std::string err;
     if (!map_dir_detail::atomic_write(out_root + "/" + out_id + "/name", name.data(), name.size(), &err)) {
       res.why = "joined, but the name was not written: " + err;
+      return res;
+    }
+  }
+  {  // a join's output: the start rule passes it by until something goes on with it (map_dir.hpp kJoinedMarker)
+    const std::string s = std::to_string(info.seq);
+    std::string err;
+    if (!map_dir_detail::atomic_write(out_root + "/" + out_id + "/" + kJoinedMarker, s.data(), s.size(), &err)) {
+      res.why = "joined, but the join's marker was not written: " + err;
       return res;
     }
   }

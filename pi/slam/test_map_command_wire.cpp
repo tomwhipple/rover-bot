@@ -273,6 +273,27 @@ void decode() {
 
 void checks() {
   unsigned char buf[mw::kMaxStatusBytes];
+  {  // texts are cut at a UTF-8 character, never inside one (robo-control's protobuf refuses the whole status for a split character, rover-bot#164)
+    char t[8];
+    mw::set_text(t, 5, "abcd\xc3\xa9");
+    check(!std::strcmp(t, "abcd"), "set_text: a 2-byte character that does not fit is left out whole");
+    mw::set_text(t, 6, "abcd\xc3\xa9");
+    check(!std::strcmp(t, "abcd\xc3\xa9"), "set_text: one that fits is kept");
+    mw::set_text(t, 5, "a\xe2\x82\xac\xe2\x82\xac");
+    check(!std::strcmp(t, "a\xe2\x82\xac"), "set_text: a 3-byte one cut after its first byte");
+    check(rover::slam::explore_wire::clip("ab\xc3\xa9", 3) == 2 && rover::slam::explore_wire::clip("ab\xc3\xa9", 4) == 4 &&
+              rover::slam::explore_wire::clip("abc", 9) == 3,
+          "clip: at a character");
+    mw::StatusOut s;
+    std::string long_text(mw::kMaxReplyText - 1, 'x');
+    long_text += "\xc3\xa9";
+    mw::set_text(s.reply_text, mw::kMaxReplyText, long_text.c_str());  // (401 bytes: the last character does not fit)
+    check(std::strlen(s.reply_text) == mw::kMaxReplyText - 1, "set_text: the reply's last character left out whole");
+    const std::size_t n = mw::encode_map_status(s, rover::slam::explore_wire::Stamp{}, buf, sizeof buf);
+    bool split = false;
+    for (std::size_t i = 0; i + 1 < n; ++i) split = split || (buf[i] == 0xc3 && buf[i + 1] != 0xa9);
+    check(n > 0 && !split, "encode_map_status: no split character in the status");
+  }
   {  // JOIN_MAPS (9) "lab" + "hall" (MapCommand 9, 10), dry_run (11), load_joined (12), name "both" (6): read; a join without them reads as none
     const unsigned char jm[] = {0x20, 0x09, 0x32, 0x04, 'b', 'o', 't', 'h', 0x4a, 0x03, 'l', 'a', 'b', 0x52, 0x04, 'h', 'a', 'l', 'l', 0x58, 0x01, 0x60, 0x01};
     mw::CommandIn c;

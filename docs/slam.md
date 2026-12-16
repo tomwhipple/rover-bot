@@ -607,7 +607,8 @@ frame does not move them.
 
 *The start rule (rover-bot#46, 2026-12-10).* A restart no longer throws the map away. `slam_map_start` is `verified` by default:
 
-1. The newest saved map is the candidate (`pi/slam/start_rule.hpp` decides what can check it). Every clean shutdown, every save made while
+1. The newest saved map is the candidate (`pi/slam/start_rule.hpp` decides what can check it; a join's output nothing has gone on with is
+   not one, rover-bot#164: below, *Joining two maps on the rover*). Every clean shutdown, every save made while
    the rover stood still, and every **settle save** writes a **rest record** beside the revision: `rest.jpg` (the newest frame taken with the
    head steady) and `rest.txt` (the head's pan, the pose and its variances, the time, the Pi's `boot_id`, what roverd said: its State count
    `header.seq`, its clock's `synced`, its `last_intent_seq`, State's rate; and the frame's size and CRC-32, so that a cut between the two
@@ -697,7 +698,13 @@ do not repeat between runs), and with the home marker held out the matches alone
 their saved names, joins them with `map_join.hpp` and the corrector's settings as slam-join does, and writes a NEW map under the maps' directory
 (id `join-<A id>--<B id>`, `-2` and on when taken; named by the command, default `join-<A>-<B>`), not loaded unless asked. A dry run does the same
 computation and writes nothing. It takes 3 to 15 s a pair of the real lab maps on the lab server, so it runs on a worker thread of the explore
-service at nice 10, and the answer comes when it is done.
+service at nice 10, and the answer comes when it is done. A name a saved map has already is refused (`REFUSAL_BAD_NAME`: a load by it would take
+the newer and hide the other). The new map is built under `<maps>/.join-staging/` and renamed into place when whole; a stop of roverslam cancels
+a join under way (the matching, the grid's re-drawing and the copying look at the flag: it ends within about a station's matching, well inside
+systemd's 30 s), and what a kill left in `.join-staging` is removed at the next start and before the next join. A join's output is stamped with
+the time of the join, so it is the newest saved map; it carries a `joined` file (the revision the join wrote), and while that is still its newest
+revision the start rule passes it by (`map_dir.hpp continuable_maps`): the next boot goes on with the map the rover was on, not the join. A load
+of it goes on with it, and its first saving after that makes it a map like any other.
 
 ## On the bus
 

@@ -33,6 +33,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #ifdef __linux__
 #include <sys/resource.h>
@@ -173,7 +174,7 @@ class ExploreService : private ExploreSink {
     }
   }
   ~ExploreService() override {
-    wait_join();
+    stop_join();
     if (trace_ != nullptr) std::fclose(trace_);
     if (run_trace_ != nullptr) std::fclose(run_trace_);
     if (decisions_ != nullptr) std::fclose(decisions_);
@@ -253,11 +254,20 @@ class ExploreService : private ExploreSink {
 
   // A join of saved maps (JOIN_MAPS) is being computed on the worker thread (rs-map's thread, or the tests).
   bool joining() const { return joining_; }
-  // Waits for a join's worker to end (it cannot be cut short: it may be writing the new map). For the app's stop(), before the MapActions
-  // the worker uses are destroyed, and the destructor. The verdict of a join that ends here is not answered: the mapper is ending.
+  // Waits for a join's worker to end (finish_join, once it said it is done).
   void wait_join() {
     if (join_thread_.joinable()) join_thread_.join();
   }
+  // Cuts a join under way short and waits for its worker: the matching, the grid's re-drawing and the copying look at the flag (map_join.hpp
+  // JoinConfig cancel), so it ends within about a station's matching (a second or two on the Pi), and the half-built map is removed
+  // (join_service.hpp builds under a hidden directory). For the app's stop(), before the MapActions the worker uses are destroyed (systemd gives a
+  // stop 30 s; a join takes a minute and more on the Pi), and the destructor. Its verdict is not answered: the mapper is ending.
+  void stop_join() {
+    cancel_join();
+    wait_join();
+  }
+  // The same without the wait (any thread; the app's stop() sets it first, so the join winds down while the rest stops). No join starts after.
+  void cancel_join() { join_cancel_.store(true, std::memory_order_relaxed); }
 
   // Whether a start from the console is still refused because the continued map's pose was never checked (rs-map's thread, or the tests).
   bool map_unverified() const { return map_unverified_; }
@@ -505,6 +515,8 @@ class ExploreService : private ExploreSink {
     ask.dry_run = c.dry_run;
     ask.load = c.load_joined && !c.dry_run;
     ask.who = c.requester[0] != '\0' ? c.requester : "(unnamed requester)";
+    ask.cancel = &join_cancel_;
+    if (join_cancel_.load(std::memory_order_relaxed)) return answer(c, false, map_wire::kRefBusy, "roverslam is shutting down");
     std::string why;
     std::uint32_t refusal = map_wire::kRefNone;
     if (!actions_->join_check(ask, &why, &refusal)) return answer(c, false, refusal, why.c_str());
@@ -526,12 +538,25 @@ class ExploreService : private ExploreSink {
 #ifdef __linux__
         (void)setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 10);  // (behind the mapper's own threads)
 #endif
-        join_verdict_ = actions_->join(ask);
+        // Whatever the join throws (a bad allocation on a large map, a library's error) is its refusal, never std::terminate: the mapper goes on.
+        JoinVerdict v;
+        try {
+          v = actions_->join(ask);
+        } catch (const std::exception& e) {
+          v = JoinVerdict();
+          v.result_name = ask.name.empty() ? join_default_name(ask.a, ask.b) : ask.name;
+          v.text = utf8_cut(std::string("the join failed: ") + e.what(), map_wire::kMaxReplyText);
+        } catch (...) {
+          v = JoinVerdict();
+          v.result_name = ask.name.empty() ? join_default_name(ask.a, ask.b) : ask.name;
+          v.text = "the join failed (an unknown error)";
+        }
+        join_verdict_ = std::move(v);
         join_done_.store(true, std::memory_order_release);
       });
     } catch (const std::exception& e) {
       j = map_wire::StatusOut::JoinOut();
-      std::snprintf(b, sizeof b, "the join could not start: %.80s", e.what());
+      std::snprintf(b, sizeof b, "the join could not start: %s", utf8_cut(e.what(), 80).c_str());
       return answer(c, false, map_wire::kRefNone, b);
     }
     joining_ = true;
@@ -653,7 +678,7 @@ class ExploreService : private ExploreSink {
     if (!actions_->save(c.name, &why)) return answer(c, false, map_wire::kRefNone, why.c_str());
     describe_saved_maps();  // (the name is one a load can use now)
     char b[map_wire::kMaxText + 1];
-    std::snprintf(b, sizeof b, "saved revision %llu as '%.60s'", static_cast<unsigned long long>(actions_->saved_revision()), c.name);
+    std::snprintf(b, sizeof b, "saved revision %llu as '%s'", static_cast<unsigned long long>(actions_->saved_revision()), utf8_cut(c.name, 60).c_str());
     answer(c, true, map_wire::kRefNone, b);
   }
 
@@ -672,7 +697,7 @@ class ExploreService : private ExploreSink {
     restart_flag_.store(true, std::memory_order_release);
     if (c.at_home) std::fprintf(stderr, "roverslam: %s says the rover is on the home marker: '%s' is loaded with the rover at its origin\n", who, c.name);
     char b[map_wire::kMaxText + 1];
-    std::snprintf(b, sizeof b, "saving this map and loading '%.50s'%s: roverslam restarts", c.name, c.at_home ? " at home" : "");
+    std::snprintf(b, sizeof b, "saving this map and loading '%s'%s: roverslam restarts", utf8_cut(c.name, 50).c_str(), c.at_home ? " at home" : "");
     answer(c, true, map_wire::kRefNone, b);
   }
 
@@ -1435,6 +1460,7 @@ class ExploreService : private ExploreSink {
   // once join_done_ says the verdict is in join_verdict_ (written by the worker before it sets the flag, read here only after).
   std::thread join_thread_;
   std::atomic<bool> join_done_{false};
+  std::atomic<bool> join_cancel_{false};  // stop_join(): the worker ends early (JoinAsk cancel)
   bool joining_ = false;
   JoinVerdict join_verdict_;
   map_wire::CommandIn join_cmd_;

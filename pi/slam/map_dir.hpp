@@ -989,7 +989,14 @@ struct MapSummary {
   std::string id;
   std::int64_t saved_wall_ns = 0;
   std::uint64_t seq = 0;
+  bool join_only = false;  // a join's output nothing has gone on with yet (kJoinedMarker): not where the rover has been
 };
+
+// A file in a map's directory that a join of saved maps writes (map_join.hpp join_maps, rover-bot#164): the revision it wrote, in decimal. While
+// that is still the map's newest, the map is a join's output only, and the start rule passes it by (continuable_maps): its revision is
+// stamped with the time of the join, so it would otherwise be "the newest saved map" and be continued at the next boot, though the rover was
+// never on it. A load of it (by name) goes on with it, and its first saving after that makes it a map like any other.
+constexpr const char* kJoinedMarker = "joined";
 
 inline std::vector<MapSummary> list_maps(const std::string& root) {
   std::vector<MapSummary> out;
@@ -1008,7 +1015,13 @@ inline std::vector<MapSummary> list_maps(const std::string& root) {
       std::string why;
       if (map_dir_detail::read_whole(root + "/" + id + "/" + map_dir_detail::rev_name(seq) + "/manifest", &mb, std::size_t{16} << 20) &&
           parse_manifest(mb, &info, &why)) {
-        out.push_back(MapSummary{id, info.saved_wall_ns, seq});
+        MapSummary s{id, info.saved_wall_ns, seq};
+        std::vector<unsigned char> jb;
+        if (map_dir_detail::read_whole(root + "/" + id + "/" + kJoinedMarker, &jb, 64)) {
+          const std::string t(jb.begin(), jb.end());
+          s.join_only = std::strtoull(t.c_str(), nullptr, 10) == seq;
+        }
+        out.push_back(s);
         break;
       }
     }
@@ -1016,6 +1029,15 @@ inline std::vector<MapSummary> list_maps(const std::string& root) {
   std::sort(out.begin(), out.end(), [](const MapSummary& a, const MapSummary& b) {
     return a.saved_wall_ns != b.saved_wall_ns ? a.saved_wall_ns > b.saved_wall_ns : a.id > b.id;
   });
+  return out;
+}
+
+// The saved maps the start rule may go on with (main.cpp: slam_map_start verified, continue), newest first: list_maps less a join's output that
+// nothing has gone on with (MapSummary join_only). A load names its map and takes any.
+inline std::vector<MapSummary> continuable_maps(const std::string& root) {
+  std::vector<MapSummary> out;
+  for (MapSummary& m : list_maps(root))
+    if (!m.join_only) out.push_back(std::move(m));
   return out;
 }
 
@@ -1062,9 +1084,10 @@ inline bool write_start_status(const std::string& root, const std::string& line)
 
 // The floors (breakaway.hpp) of the newest saved map under `root` that has any: what a NEW map starts from (the floors belong to the rover and
 // the floors it lives on, not to one room; the explorer lets a floor that is too high sink by 0.02 at each start that moves at once). `from` (if
-// not null) gets that map's id. Reads only manifests, not tiles. False when no saved map has floors.
+// not null) gets that map's id. Reads only manifests, not tiles. False when no saved map has floors. (A join's output nothing went on with is
+// passed by: its floors are older maps'.)
 inline bool last_saved_floors(const std::string& root, float out[4], std::string* from = nullptr) {
-  for (const MapSummary& m : list_maps(root)) {
+  for (const MapSummary& m : continuable_maps(root)) {
     for (const std::uint64_t seq : map_dir_detail::list_revisions(root + "/" + m.id)) {
       std::vector<unsigned char> mb;
       RevisionInfo info;

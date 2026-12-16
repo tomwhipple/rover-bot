@@ -479,7 +479,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (id.empty()) {
         *no_such = true;
         char b[map_wire::kMaxText + 1];
-        std::snprintf(b, sizeof b, "no saved map called '%.80s'", name);
+        std::snprintf(b, sizeof b, "no saved map called '%s'", utf8_cut(name, 80).c_str());
         *why = b;
         return false;
       }
@@ -508,14 +508,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         *why = "this run keeps no saved map (no maps directory)";
         return false;
       }
-      for (const std::string* n : {&ask.a, &ask.b}) {
-        if (saved_map_id(root_, *n).empty()) {
-          *refusal = map_wire::kRefNoSuchMap;
-          *why = "no saved map called '" + n->substr(0, 80) + "'";
-          return false;
-        }
-      }
-      return true;
+      return join_names_ok(root_, ask, why, refusal);  // A and B saved, the joined map's name not taken
     }
     JoinVerdict join(const JoinAsk& ask) override {
       const std::int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -563,6 +556,9 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         jc.clamp_lo = parts_.map.config.clamp_lo;
         jc.clamp_hi = parts_.map.config.clamp_hi;
         actions_->set_join_config(jc);
+        // a join cut short by a kill (no stop to cancel it) left its half-built map under the maps' .join-staging: gone at the start
+        if (!parts_.keep.keeper.root.empty() && !remove_join_staging(parts_.keep.keeper.root))
+          std::fprintf(stderr, "roverslam: could not remove %s/%s (a join's leftovers)\n", parts_.keep.keeper.root.c_str(), kJoinStaging);
       }
       explore_->set_actions(actions_.get());
     }
@@ -735,6 +731,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // An explorer that holds control ends its run the way a limit does (zero, HOME, RELEASE) while everything
     // still runs: up to 8 s.
     if (explore_) {
+      explore_->cancel_join();  // a join of saved maps under way winds down meanwhile (stop_join below waits for it)
       explore_->request_end();
       const std::int64_t give_up = boot_ns() + 8000000000;
       while (!explore_->quiescent() && boot_ns() < give_up) sleep_for_ns(20000000);
@@ -755,7 +752,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     producers_done_.store(true, std::memory_order_release);
     if (core_thread_.joinable()) core_thread_.join();
     if (map_thread_.joinable()) map_thread_.join();
-    if (explore_) explore_->wait_join();  // a join of saved maps under way finishes writing (it uses actions_, destroyed after this)
+    if (explore_) explore_->stop_join();  // a join of saved maps under way ends, cancelled (it uses actions_, destroyed after this)
     if (hand_) hand_->finish(boot_ns());  // (a hand drive under way ends its recording while the recorder still runs)
     if (recorder_thread_.joinable()) recorder_thread_.join();
   }

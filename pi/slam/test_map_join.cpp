@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -43,6 +44,19 @@ void check(bool ok, const char* what, double got = 0, double want = 0) {
     std::fprintf(stderr, "FAIL: %s (got %g, want %g)\n", what, got, want);
     ++failures;
   }
+}
+
+// Whether s is whole UTF-8 (no character split; what robo-control's protobuf asks of a string field).
+bool utf8_ok(const std::string& s) {
+  for (std::size_t i = 0; i < s.size();) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    const std::size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+    if (n == 0 || i + n > s.size()) return false;
+    for (std::size_t k = 1; k < n; ++k)
+      if ((static_cast<unsigned char>(s[i + k]) & 0xc0) != 0x80) return false;
+    i += n;
+  }
+  return true;
 }
 
 constexpr double kPi = 3.14159265358979323846;
@@ -768,19 +782,88 @@ void service() {
   check(after == before && list_maps(p.root).size() == 2, "service: a dry run writes nothing");
   ask.dry_run = false;
   ask.name = "both";
+  {  // a join cancelled before it starts (roverslam stopping): nothing saved, nothing left in the staging directory
+    std::atomic<bool> stop{true};
+    JoinAsk c = ask;
+    c.cancel = &stop;
+    v = run_join(p.root, c, cfg, 3000, matcher(&p.truth));
+    check(!v.joined && v.refusal == mw::kRefNone && v.text.find("cancelled") == 0, ("service: cancelled at once: " + v.text).c_str());
+    // ... and in the matching: the flag set by the third match the matcher is asked for
+    stop = false;
+    int calls = 0;
+    Corrector::MatchFn inner = matcher(&p.truth);
+    Corrector::MatchFn m = [&](const StationRec& a, const StationRec& b, bool o, double d, double dx, double dy) {
+      if (++calls == 3) stop = true;
+      return inner(a, b, o, d, dx, dy);
+    };
+    v = run_join(p.root, c, cfg, 3000, m);
+    check(!v.joined && v.text.find("cancelled") == 0 && calls == 3, ("service: cancelled in the matching: " + v.text).c_str(), calls, 3);
+    after.clear();
+    snapshot(p.root, &after);
+    check(after == before && list_maps(p.root).size() == 2 && !map_dir_detail::is_dir(p.root + "/" + kJoinStaging), "service: a cancelled join writes nothing");
+  }
+  // a join killed while it wrote left its half map in the staging directory: the next join removes it, without following a link out of it
+  check(::mkdir((p.root + "/" + kJoinStaging).c_str(), 0755) == 0 && ::mkdir((p.root + "/" + kJoinStaging + "/join-x").c_str(), 0755) == 0 &&
+            map_dir_detail::atomic_write(p.root + "/" + kJoinStaging + "/join-x/half", "x", 1, &err) &&
+            ::symlink((p.root + "/map-a").c_str(), (p.root + "/" + kJoinStaging + "/join-x/link").c_str()) == 0,
+        "service: a killed join's leftovers");
+  const std::vector<MapSummary> start_before = continuable_maps(p.root);
   v = run_join(p.root, ask, cfg, 3000, matcher(&p.truth));
   check(v.joined && v.result_id == "join-map-a--map-b" && v.result_name == "both", ("service: joined: " + v.text).c_str());
   check(saved_map_id(p.root, "both") == v.result_id && named_maps(p.root).front().first == "both", "service: a load finds it by its name, newest first");
+  check(!map_dir_detail::is_dir(p.root + "/" + kJoinStaging), "service: the staging directory is gone (the leftovers with it)");
   after.clear();
   snapshot(p.root, &after);
   for (const auto& f : before) check(after.count(f.first) == 1 && after[f.first] == f.second, ("service: A and B untouched: " + f.first).c_str());
+  {  // the start rule: the join is the newest saved map by its stamp, but not one the next boot continues (the rover was never on it)
+    const std::vector<MapSummary> all = list_maps(p.root), start = continuable_maps(p.root);
+    check(all.size() == 3 && all.front().id == v.result_id && all.front().join_only, "service: listed newest, as a join's output");
+    check(start.size() == 2 && start_before.size() == 2 && start.front().id == start_before.front().id && start.front().id == "map-b",
+          "service: the start rule's choice is unchanged by a join without load");
+  }
   LoadedMap J;
   check(load_map(p.root, v.result_id, 1024, &J, &err) && J.info.stations.size() == 22 && J.info.home_marker, "service: the joined map loads, 12 + 10 stations, home");
+  const std::string joined_id = v.result_id;
+  // the same name again: refused (a load by it would take the newer, the other hidden from the list), nothing written
+  v = run_join(p.root, ask, cfg, 4000, matcher(&p.truth));
+  check(!v.joined && v.refusal == mw::kRefBadName && v.text.find("already") != std::string::npos && list_maps(p.root).size() == 3,
+        ("service: a name already saved: " + v.text).c_str());
+  ask.name = "both again";
   v = run_join(p.root, ask, cfg, 4000, matcher(&p.truth));
   check(v.joined && v.result_id == "join-map-a--map-b-2", ("service: a second join gets a fresh id: " + v.result_id).c_str());
+  {  // a load of the join, then its first saving: a map like any other, the one the next boot continues
+    MapDir md(p.root, joined_id);
+    std::uint64_t seq = 0;
+    RevisionInfo ri = J.info;
+    check(md.open(&seq) && seq > J.info.seq, "service: the loaded join saves again");
+    ri.seq = seq;
+    ri.saved_wall_ns = 9000;
+    ri.clean = true;
+    check(md.commit(&ri, nullptr, 0), ("service: its next revision: " + md.error()).c_str());
+    const std::vector<MapSummary> start = continuable_maps(p.root);
+    check(!start.empty() && start.front().id == joined_id && !start.front().join_only, "service: saved after a load, the join is the map the start rule continues");
+  }
   ask.b = "attic";
   v = run_join(p.root, ask, cfg, 5000, matcher(&p.truth));
   check(!v.joined && v.refusal == mw::kRefNoSuchMap && v.text == "no saved map called 'attic'", ("service: a missing name: " + v.text).c_str());
+  {  // names cut for the words never inside a UTF-8 character (robo-control's protobuf refuses a split one, and the whole status with it)
+    const std::string a = std::string(39, 'a') + "\xc3\xa9" + "x", b = std::string(79, 'b') + "\xe2\x82\xac";
+    check(map_dir_detail::atomic_write(p.root + "/map-a/name", a.data(), a.size(), &err) && map_dir_detail::atomic_write(p.root + "/map-b/name", b.data(), b.size(), &err),
+          "service-utf8: the maps renamed");
+    JoinAsk u;
+    u.a = a;
+    u.b = std::string(79, 'z') + "\xc3\xa9";
+    v = run_join(p.root, u, cfg, 6000, matcher(&p.truth));
+    check(v.refusal == mw::kRefNoSuchMap && utf8_ok(v.text) && v.text == "no saved map called '" + std::string(79, 'z') + "'", ("service-utf8: " + v.text).c_str());
+    u.b = b;
+    u.dry_run = true;
+    v = run_join(p.root, u, cfg, 6000, matcher(&p.truth));
+    check(v.joined && utf8_ok(v.text) && utf8_ok(v.result_name) && v.text.find("'" + std::string(39, 'a') + "' + '") != std::string::npos,
+          ("service-utf8: the words: " + v.text).c_str());
+    check(utf8_ok(utf8_cut(b, 80)) && utf8_cut(b, 80).size() == 79 && utf8_cut(b, 82).size() == 82 && utf8_cut(a, 40) == std::string(39, 'a') &&
+              utf8_cut("ab", 5) == "ab" && utf8_cut("\xc3\xa9", 1).empty(),
+          "service-utf8: utf8_cut");
+  }
   remove_tree(p.root);
 
   // evidence that disagrees (both say home, B's frame is 0.5 m and 10 deg off): JOIN_REFUSED with slam-join's words, nothing written
