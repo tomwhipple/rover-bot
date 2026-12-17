@@ -1680,6 +1680,29 @@ void test_join_maps() {
     r.run(0.1);
     check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefBusy && r.actions.joins == 1, "no join starts after the stop");
   }
+  {  // the app's stop (slam_app.hpp stop): cancel_join and request_end, then the passes go on while join_under_way(); the pass that ends it has
+     // published the answer, so the bus puts "cancelled" before it closes (rover-bot#164: before, a stop during the matching sent none)
+    Rig r;
+    ready(r);
+    joined_verdict(r);
+    r.actions.join_waits_for_cancel = true;
+    r.join("hall", "kitchen", "", false, false, 910);
+    r.run(0.1);
+    check(r.svc->joining() && r.svc->join_under_way(), "a long join runs, and says so to any thread");
+    r.svc->cancel_join();
+    r.svc->request_end();
+    bool published_answer = false;
+    for (int i = 0; i < 250 && r.svc->join_under_way(); ++i) {  // (the stop's loop: 20 ms steps, within its 8 s)
+      const int before = r.n.status;
+      r.run(0.02);
+      if (!r.svc->join_under_way()) published_answer = r.n.status > before;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(!r.svc->join_under_way() && !r.svc->joining(), "the cancelled join ends while the passes go on");
+    check(published_answer, "the pass that ends it put the answer on the out ring");
+    check(r.st().reply_to == 910 && !r.st().reply_accepted && !std::strcmp(r.st().reply_text, "cancelled") && !r.st().join.running,
+          "the answer: cancelled, to the join's request");
+  }
   for (int kind = 1; kind <= 2; ++kind) {  // a join that throws is refused with what it said, and the mapper goes on (no std::terminate)
     Rig r;
     ready(r);

@@ -272,6 +272,9 @@ class ExploreService : private ExploreSink {
   }
   // The same without the wait (any thread; the app's stop() sets it first, so the join winds down while the rest stops). No join starts after.
   void cancel_join() { join_cancel_.store(true, std::memory_order_relaxed); }
+  // A join is computing, or its answer has not been published yet (any thread). The app's stop() keeps the passes going (within its 8 s) until
+  // this is false, so that a join cancelled by the stop is answered "cancelled" on the bus before it closes (rover-bot#164).
+  bool join_under_way() const { return join_flag_.load(std::memory_order_acquire); }
 
   // Whether a start from the console is still refused because the continued map's pose was never checked (rs-map's thread, or the tests).
   bool map_unverified() const { return map_unverified_; }
@@ -428,11 +431,14 @@ class ExploreService : private ExploreSink {
       if (ex_->ended()) end_run(now);
       write_trace(now);
     }
+    bool join_answered = false;
     if (joining_ && join_done_.load(std::memory_order_acquire)) {
       finish_join();
       any = true;
+      join_answered = true;
     }
     publish_status(now);
+    if (join_answered) join_flag_.store(false, std::memory_order_release);  // (the answer is on the out ring now: the app's stop may end the passes)
     return any;
   }
 
@@ -564,6 +570,7 @@ class ExploreService : private ExploreSink {
       return answer(c, false, map_wire::kRefNone, b);
     }
     joining_ = true;
+    join_flag_.store(true, std::memory_order_release);
   }
 
   // The verdict of a join (rs-map's thread, once join_done_ is set): the report, the answer, the saved maps' list, and the load when asked.
@@ -1483,6 +1490,7 @@ class ExploreService : private ExploreSink {
   std::atomic<bool> join_done_{false};
   std::atomic<bool> join_cancel_{false};  // stop_join(): the worker ends early (JoinAsk cancel)
   bool joining_ = false;
+  std::atomic<bool> join_flag_{false};  // join_under_way(): from the join's start until the pass that published its answer
   JoinVerdict join_verdict_;
   map_wire::CommandIn join_cmd_;
 };
