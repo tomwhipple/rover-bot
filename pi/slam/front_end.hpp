@@ -94,6 +94,14 @@ struct FrontEndParams {
   // The gyro's pitch against the far field's vertical shift: when they differ by more than this (pixels, at the far band) the gyro
   // is not believed for that frame (one frame of leg 5 had a 13 degree spike the picture did not show) and the far field's shift is the pitch.
   double far_check_px = 1.5;
+  // Where the far field's shift is the pitch (no gyro, or the gyro not believed), it is the camera's rotation only: the parallax of the body's own
+  // travel is taken out (rover-bot#226, docs/2026-12-14-new-head-benchmarks.md "2026-12-17"). Every far point is above the horizon, so driving
+  // ahead moves each one up, away from the travel's vanishing point, by its distance from it over its depth: the median of the vertical shifts
+  // read 0.008 degrees of "pitch" per mm driven on the twin, and the floor fit with that taken out over-read the travel by 0.19 to 0.26 (new head)
+  // and 0.38 to 0.46 (old mast) with no gyro. With it the far points' shifts are fitted to a rotation (pitch and turn) plus a motion away from the
+  // vanishing point, which no depth changes (mounted camera; the level model keeps the median). The check of the gyro and its window search
+  // keep the median: the real rover's taped legs and its floor scale were fitted with it.
+  bool far_pitch_parallax = true;
   double shutter_search_ms = 6.0;       // the frame-to-frame jitter of the camera's stamp against the gyro's clock that is searched for (0: none)
   double shutter_search_step_ms = 2.0;
 };
@@ -116,7 +124,7 @@ class CvTracker : public ImageTracker {
     const std::int64_t t = now();
     Slot& s = slots_[static_cast<std::size_t>((out->fit_ticket - 1) % slots_.size())];
     if (s.ticket != out->fit_ticket) return;
-    fit_floor(s.pairs.data(), s.n, s.t_prev, s.t_cur, s.pose_prev, s.pose_cur, s.cam_in_body, s.far_ok, s.far_dy, rot_ != nullptr, out);
+    fit_floor(s.pairs.data(), s.n, s.t_prev, s.t_cur, s.pose_prev, s.pose_cur, s.cam_in_body, s.far_ok, s.far_dy, s.far_pitch, rot_ != nullptr, out);
     out->ns_fits += now() - t;
     out->ns_total += now() - t;
   }
@@ -190,6 +198,7 @@ class CvTracker : public ImageTracker {
     int n = 0;
     bool far_ok = false;
     float far_dy = 0;
+    float far_pitch = 0;  // the far field's own pitch shift, the travel taken out (FrontEndParams::far_pitch_parallax)
     CameraModel::Pose pose_prev, pose_cur;
     Mat3 cam_in_body;  // mounted camera: the camera's forward frame to the body frame at this frame's pan
     std::vector<PxPair> pairs;
@@ -223,6 +232,7 @@ class CvTracker : public ImageTracker {
     shift_floor_.assign(cap, 0.f);
     pairs_.assign(cap, FloorPair{0, 0, 0, 0, 0});
     far_dy_.assign(cap, 0.f);
+    far_px_.assign(cap, PxPair{0, 0, 0, 0});
     fpx_.assign(cap, PxPair{0, 0, 0, 0});
     slots_.assign(16, Slot());
     for (Slot& s : slots_) s.pairs.assign(cap, PxPair{0, 0, 0, 0});
@@ -346,6 +356,7 @@ class CvTracker : public ImageTracker {
       if (band_prev == 0) shift_far_[static_cast<std::size_t>(n_shift_far++)] = shift;
       else shift_floor_[static_cast<std::size_t>(n_shift_floor++)] = shift;
       if (band_prev == 0) {
+        far_px_[static_cast<std::size_t>(n_far)] = PxPair{p.x, p.y, q.x, q.y};
         far_dy_[static_cast<std::size_t>(n_far)] = q.y - p.y;
         far_d_[static_cast<std::size_t>(n_far++)] = static_cast<float>(
             mounted ? model_.turn_from_shift(pose_cur_, p.x, p.y, q.x, q.y) : model_.turn_from_shift(p.x, q.x));
@@ -370,6 +381,11 @@ class CvTracker : public ImageTracker {
     }
     const bool far_dy_ok = n_far >= prm_.min_far_points;
     const float far_dy = far_dy_ok ? median_inplace(far_dy_.data(), n_far) : 0.0f;
+    float far_pitch = far_dy;
+    if (far_dy_ok && mounted && prm_.far_pitch_parallax) {
+      double shift = 0;
+      if (far_pitch_without_parallax(n_far, &shift)) far_pitch = static_cast<float>(shift);
+    }
     if (n_far >= prm_.min_far_points) {
       const float med = median_inplace(far_d_.data(), n_far);
       for (int i = 0; i < n_far; ++i) far_d_[static_cast<std::size_t>(i)] = std::fabs(far_d_[static_cast<std::size_t>(i)] - med);
@@ -390,6 +406,7 @@ class CvTracker : public ImageTracker {
       s.t_cur = t_cur_;
       s.far_ok = far_dy_ok;
       s.far_dy = far_dy;
+      s.far_pitch = far_pitch;
       s.pose_prev = pose_prev_;
       s.pose_cur = pose_cur_;
       s.cam_in_body = cam_in_body_;
@@ -397,9 +414,67 @@ class CvTracker : public ImageTracker {
       out->fit_ticket = s.ticket;
       out->fit_ahead_ns = static_cast<std::int64_t>((prm_.shutter_t0_ms + prm_.readout_ms + 2.0) * 1e6);
     } else {
-      fit_floor(fpx_.data(), n_fpx, t_prev_, t_cur_, pose_prev_, pose_cur_, cam_in_body_, far_dy_ok, far_dy, false, out);
+      fit_floor(fpx_.data(), n_fpx, t_prev_, t_cur_, pose_prev_, pose_cur_, cam_in_body_, far_dy_ok, far_dy, far_pitch, false, out);
     }
     out->ns_fits = now() - t;
+  }
+
+  // The far field's pitch as a vertical shift (pixels at the image's centre, content down) with the body's travel taken out (FrontEndParams::
+  // far_pitch_parallax): each far point's shift less a rotation's (pitch and turn, the small-angle image motion fit_floor takes out) must point
+  // away from (or towards) the vanishing point of the body's forward direction, whatever the point's depth: (dx - rx) Y = (dy - ry) X, X and Y
+  // the point's place from that vanishing point. Linear in the pitch and the turn; least squares with Huber weights over a few rounds, the
+  // residuals as distances across the line to the vanishing point. False (the median is kept) when the head points too far from the travel or
+  // the points do not tell a pitch from the travel (all of them in one column with the vanishing point).
+  bool far_pitch_without_parallax(int n, double* shift_px) const {
+    const double a = cam_.mount.gain * pan_last_;
+    const double d0 = std::cos(a), d1 = -std::sin(a);  // the body's forward direction in the head's frame (pose_at: the head frame is the body's turned by a)
+    double c[3];
+    for (int k = 0; k < 3; ++k) c[k] = pose_cur_.r.m[0][k] * d0 + pose_cur_.r.m[1][k] * d1;  // in the camera's axes: along the optical axis, left, up
+    if (c[0] < 0.2) return false;
+    const double f = model_.focal(), cx = model_.cx(), cy = model_.cy();
+    const double uf = cx - f * c[1] / c[0], vf = cy - f * c[2] / c[0];
+    double w[kMaxFar], r[kMaxFar], aa[kMaxFar], bb[kMaxFar], zz[kMaxFar];
+    const int m = std::min(n, kMaxFar);
+    int used = 0;
+    for (int i = 0; i < m; ++i) {
+      const PxPair& pr = far_px_[static_cast<std::size_t>(i)];
+      const double x = static_cast<double>(pr.px), y = static_cast<double>(pr.py);
+      const double dx = static_cast<double>(pr.qx) - x, dy = static_cast<double>(pr.qy) - y;
+      const double xn = (x - cx) / f, yn = (y - cy) / f;
+      const double bx = x - uf, by = y - vf;
+      const double len = std::sqrt(bx * bx + by * by);
+      if (len < 4.0) continue;  // at the vanishing point a point says nothing of the direction
+      zz[used] = (dx * by - dy * bx) / len;
+      aa[used] = f * (xn * yn * by - (1.0 + yn * yn) * bx) / len;  // the pitch's coefficient
+      bb[used] = f * ((1.0 + xn * xn) * by - xn * yn * bx) / len;  // the turn's
+      w[used] = 1.0;
+      ++used;
+    }
+    if (used < prm_.min_far_points) return false;
+    double pitch = 0, turn = 0;
+    for (int round = 0; round < 4; ++round) {
+      double saa = 0, sab = 0, sbb = 0, sza = 0, szb = 0;
+      for (int i = 0; i < used; ++i) {
+        saa += w[i] * aa[i] * aa[i];
+        sab += w[i] * aa[i] * bb[i];
+        sbb += w[i] * bb[i] * bb[i];
+        sza += w[i] * zz[i] * aa[i];
+        szb += w[i] * zz[i] * bb[i];
+      }
+      const double det = saa * sbb - sab * sab;
+      if (!(det > 1e-9 * (saa * sbb + 1e-12)) || saa < 1e-9) return false;
+      pitch = (sza * sbb - szb * sab) / det;
+      turn = (szb * saa - sza * sab) / det;
+      // Huber weights from the residuals' spread (1.4826 x their median absolute value, not under 0.05 px)
+      for (int i = 0; i < used; ++i) r[i] = std::fabs(zz[i] - aa[i] * pitch - bb[i] * turn);
+      double tmp[kMaxFar];
+      std::copy(r, r + used, tmp);
+      std::nth_element(tmp, tmp + used / 2, tmp + used);
+      const double k = 1.345 * std::max(0.05, 1.4826 * tmp[used / 2]);
+      for (int i = 0; i < used; ++i) w[i] = r[i] <= k ? 1.0 : k / r[i];
+    }
+    *shift_px = f * pitch;
+    return std::isfinite(*shift_px);
   }
 
   // The time after the frame's stamp that a row is exposed.
@@ -419,7 +494,7 @@ class CvTracker : public ImageTracker {
   // The floor pairs (pixels) to the rigid fit: through the camera model to metres, with the head's pitch and roll taken out first
   // when `use_rot` (the gyro between the two exposures of each point, or the far field's shift: see FrontEndParams).
   void fit_floor(const PxPair* v, int n, std::int64_t t_prev, std::int64_t t_cur, const CameraModel::Pose& pose_prev,
-                 const CameraModel::Pose& pose_cur, const Mat3& cam_in_body, bool far_ok, float far_dy, bool use_rot, TrackerOut* out) {
+                 const CameraModel::Pose& pose_cur, const Mat3& cam_in_body, bool far_ok, float far_dy, float far_pitch, bool use_rot, TrackerOut* out) {
     const bool mounted = model_.mounted();
     const double f = model_.focal(), cx = model_.cx(), cy = model_.cy();
     // The image's vertical shift (pixels, content down) the gyro's rotation w makes at the image's centre column: the camera's pitch.
@@ -459,7 +534,7 @@ class CvTracker : public ImageTracker {
         src = 1;
       } else if (far_ok) {
         src = 2;
-        pitch_far = static_cast<double>(far_dy) / f;
+        pitch_far = static_cast<double>(far_pitch) / f;  // the far field's own pitch: its median shift less the travel's parallax
       }
     }
     int n_pairs = 0;
@@ -604,6 +679,8 @@ class CvTracker : public ImageTracker {
   std::vector<float> far_d_, shift_far_, shift_floor_;
   std::vector<FloorPair> pairs_;
   std::vector<float> far_dy_;
+  std::vector<PxPair> far_px_;  // the far points' pairs (far_pitch_without_parallax)
+  static constexpr int kMaxFar = 128;  // the far points that fit uses, at most (the band has 48 to 60 cells at 324 x 243)
   std::vector<PxPair> fpx_;
   std::vector<Slot> slots_;
   std::uint64_t ticket_ = 0;

@@ -83,6 +83,25 @@ def test_the_axes_carry_the_studys_shares():
     assert float(np.sqrt(np.mean(stream(60.0, 100, 0.2, 0.0)[:, 2] ** 2))) < 0.11
 
 
+def test_the_shake_is_an_angle_that_comes_back():
+    # rover-bot#226: the body shakes about its mean attitude, so what the gyro reads of the shake integrates to a bounded angle. Band noise whose
+    # level changes at each drive's start walked instead: 0.7 degrees of heading a drive, 3 degrees rms after 30 drives (the twin's heading error).
+    ends, peaks = [], []
+    for seed in range(1, 11):
+        v = imu_vibration.Vibration(seed)
+        ang = np.zeros(3)
+        peak = np.zeros(3)
+        for _ in range(30):  # 30 drives of 6 s at cruise, 3 s at rest between
+            for k in range(900):
+                ang += np.array(v.step(0.01, 70 if k < 600 else 0, 0.2 if k < 600 else 0.0, 0.0, 0.0)) * 0.01
+                peak = np.maximum(peak, np.abs(ang))
+        ends.append(ang)
+        peaks.append(peak)
+    ends_deg, peaks_deg = np.degrees(np.array(ends)), np.degrees(np.array(peaks))
+    assert float(np.sqrt(np.mean(ends_deg ** 2))) < 0.05    # at rest every axis has come back to the mean attitude (the walk: 4.9 degrees rms)
+    assert float(peaks_deg[:, 2].max()) < 4.0               # and the heading's wobble while driving stays a wobble (2.7 at its largest; the walk: 22)
+
+
 def test_the_vibration_follows_the_true_speed_not_the_command():
     # wheels driven at full power against a wall (the body does not move): the witness is quiet after the strain
     w = windows(stream(12.0, 150, 0.0, 0.0))

@@ -191,6 +191,7 @@ bool set_param(rover::slam::FrontEndParams* p, const std::string& kv) {
   else if (k == "shutter_search_ms") p->shutter_search_ms = d;
   else if (k == "shutter_search_step_ms") p->shutter_search_step_ms = d;
   else if (k == "far_check_px") p->far_check_px = d;
+  else if (k == "far_pitch_parallax") p->far_pitch_parallax = i != 0;
   else if (k == "corner_min_eig") p->corner_min_eig = d;
   else if (k == "fb_px") p->fb_px = d;
   else if (k == "still_px") p->still_px = d;
