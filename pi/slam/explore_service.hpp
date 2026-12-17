@@ -589,6 +589,10 @@ class ExploreService : private ExploreSink {
     j.stations_a = static_cast<std::uint32_t>(v.stations_a);
     j.stations_b = static_cast<std::uint32_t>(v.stations_b);
     j.seconds = static_cast<float>(v.seconds);
+    j.has_solved_origin = v.has_solved_origin;
+    j.b_origin_x_m = static_cast<float>(v.b_origin_x);
+    j.b_origin_y_m = static_cast<float>(v.b_origin_y);
+    j.b_origin_heading_rad = static_cast<float>(v.b_origin_h);
     ++lists_rev_;
     std::string text = v.text;
     if (v.joined && !c.dry_run) {

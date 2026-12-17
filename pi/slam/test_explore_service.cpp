@@ -1535,6 +1535,10 @@ void test_join_maps() {
     v.stations_b = 74;
     v.seconds = 11.5;
     v.text = "would join";
+    v.has_solved_origin = true;
+    v.b_origin_x = -0.003;
+    v.b_origin_y = 0.033;
+    v.b_origin_h = -0.0089;
   };
   {  // a dry run: running on the worker, then the verdict; nothing saved, nothing loaded
     Rig r;
@@ -1571,6 +1575,8 @@ void test_join_maps() {
     check(!j.running && j.joined && j.has_transform && j.t_x_m == 0.12f && j.t_y_m == -0.04f && j.t_heading_rad == 0.05f && j.matches_used == 56 &&
               j.matches_left_out == 7 && j.home_used && j.stations_a == 132 && j.stations_b == 74 && j.seconds == 11.5f,
           "the report carries B's transform and the evidence");
+    check(j.has_solved_origin && j.b_origin_x_m == -0.003f && j.b_origin_y_m == 0.033f && j.b_origin_heading_rad == -0.0089f,
+          "... and B's origin after the solve (the console's preview)");
     check(!r.actions.join_on_main && r.actions.joins == 1, "the join ran on the worker, once");
     check(r.actions.last_ask.dry_run && !r.actions.last_ask.load && r.actions.last_ask.who == "tom@mac console", "the ask: dry, from the requester");
     check(r.actions.loads == 0 && !r.svc->restart_requested() && r.st().n_saved == 3, "a dry run saves and loads nothing");

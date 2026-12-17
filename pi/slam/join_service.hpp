@@ -167,6 +167,10 @@ inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const J
     remove_join_staging(root);
   }
   v.joined = true;
+  v.has_solved_origin = v.stations_a > 0 && v.stations_b > 0;  // (join_maps solved the graph whole, a dry run too, and placed B's first station)
+  v.b_origin_x = R.origin_b_x;
+  v.b_origin_y = R.origin_b_y;
+  v.b_origin_h = R.origin_b_h;
   if (!ask.dry_run) v.result_id = out_id;
   v.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   const std::string where = ask.dry_run ? std::string(" (dry run: nothing saved)") : " (" + out_id + ")";

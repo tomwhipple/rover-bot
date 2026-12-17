@@ -44,6 +44,7 @@ struct MapPubStats {
   std::uint64_t first_full = 0, incremental = 0, timed_full = 0;  // sets of messages sent (a set is one revision, one or more parts)
   std::uint64_t answers = 0;                                      // sets sent in answer to a request
   std::uint64_t requests = 0, refused_bad = 0, refused_map = 0, refused_layers = 0, refused_throttled = 0;
+  std::uint64_t refused_saved = 0;  // requests that name a saved map (MapRequest.saved_map): not the live map's to answer
   std::uint64_t messages = 0, bytes = 0, tiles_sent = 0;           // each part is a message
   std::uint64_t put_failures = 0, encode_failures = 0;
   std::uint64_t batches = 0, empty_batches = 0, tiles_refused = 0; // tiles_refused: a tile for a mirror that was full
@@ -53,7 +54,7 @@ struct MapPubStats {
   std::int64_t put_ns_sum = 0, put_ns_max = 0;
 };
 
-enum class MapAnswer { kAnswered, kBadRequest, kOtherMap, kNoSuchLayer, kThrottled, kFailed };
+enum class MapAnswer { kAnswered, kBadRequest, kOtherMap, kNoSuchLayer, kThrottled, kFailed, kSavedMap };
 
 class MapPublisher {
  public:
@@ -138,6 +139,10 @@ class MapPublisher {
     if (!decode_map_request(req, n, &r)) {
       ++stats_.refused_bad;
       return MapAnswer::kBadRequest;
+    }
+    if (r.names_saved_map()) {  // a saved map's grid is read from its files (saved_map_answer.hpp), never answered with the live one
+      ++stats_.refused_saved;
+      return MapAnswer::kSavedMap;
     }
     if (r.map_id_too_long || (r.map_id_len != 0 && map_id_ != r.map_id)) {
       ++stats_.refused_map;

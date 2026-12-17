@@ -739,6 +739,11 @@ Additive messages in robo-control's schema, none of them specific to this rover:
   (uint8, scale 1, no unit): 1 in each cell whose centre an off-limits rectangle covers (`OffLimits::for_each_cell` at the map's cell size),
   0 elsewhere, over the tiles the occupancy layer has (a tile the grid gains is drawn before the next batch). A change of the list is a new
   map revision whose changed tiles carry it; the full map and the `MapRequest` answer carry it like the other layers.
+  A `MapRequest` that names a saved map (`saved_map`, rover-bot#164: the console's join preview draws B's grid over A's) is answered from that
+  map's files, not from the live map: `pi/slam/saved_map_answer.hpp`, on a thread of its own (`rs-savedmap`; the bus thread only hands the query
+  over, at most 4 waiting), reads the newest saved map of that name at the revision a load takes and sends its occupancy layer as `full` parts of
+  7 tiles, each with `MapTiles.saved_map` = the name, `map_id` the saved map's id and `revision` its saved one. A name no saved map has, no maps
+  directory or layers without occupancy: no answer (a line on stderr says why). `test_map_publish` and `sim/tests/test_map_wire.py` test it.
 - `robot/<id>/map/command` (in) and `robot/<id>/map/status` (out): the console's requests to the mapper (explore with limits, stop
   exploring, new map, save under a name) and the mapper's answer: idle / exploring / ended and why, what it is doing, frontiers left,
   time, the limits in force, and what became of the newest request. *Built (2026-12-07):* the explore service
@@ -765,7 +770,9 @@ Additive messages in robo-control's schema, none of them specific to this rover:
   Pi 4) and `MapStatus.join` (a `MapJoinReport`) says `running`; meanwhile a start, a new map, a load and another join are refused
   (`REFUSAL_BUSY`, "a join of saved maps is being computed"), and a save, the off-limits list and a pose confirmation go on. When it is done the
   answer comes (`reply_to`) and `MapStatus.join` keeps the verdict: joined or not, the result's name, B's transform into A's frame (A's pose =
-  T o B's) with its sd, the matches used and left out, the home used, whether the joined map is in B's frame, the stations and the seconds. A
+  T o B's) with its sd, the matches used and left out, the home used, whether the joined map is in B's frame, the stations and the seconds, and
+  (`has_solved_origin`, `b_origin_*`) where the joined graph's solve put B's origin in A's frame (T is the claim that placed B; with the home, the
+  home's own (0, 0, 0)). A
   refusal on the evidence is `REFUSAL_JOIN_REFUSED` with slam-join's words and numbers in `reply_text` (up to 400 bytes; the other texts stay at
   120); accepted, "joined 'A' + 'B' as 'N' (id): ..." or "would join ... (dry run: nothing saved)". The mapper's end waits for a join under way
   (it may be writing the new map). `test_explore_service` (the service, a stand-in join on a real thread), `test_map_join` (`service`: the join

@@ -779,6 +779,8 @@ void service() {
   check(v.result_name == "join-lab-lab later" && v.stations_a == 12 && v.stations_b == 10 && v.matches_used > 0, "service: its name, stations and matches");
   check(std::fabs(v.t_x) < 0.05 && std::fabs(v.t_y) < 0.05 && std::fabs(v.t_heading) < rad(2), "service: B's transform is the identity (the home)", std::hypot(v.t_x, v.t_y));
   check(v.text.find("would join 'lab' + 'lab later'") == 0 && v.text.find("dry run") != std::string::npos, ("service: the words: " + v.text).c_str());
+  check(v.has_solved_origin && std::hypot(v.b_origin_x, v.b_origin_y) < 0.1 && std::fabs(v.b_origin_h) < rad(3),
+        "service: a dry run says where the solve put B's origin (near the home's, here)", std::hypot(v.b_origin_x, v.b_origin_y));
   snapshot(p.root, &after);
   check(after == before && list_maps(p.root).size() == 2, "service: a dry run writes nothing");
   ask.dry_run = false;

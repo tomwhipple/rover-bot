@@ -253,6 +253,9 @@ struct StatusOut {  // NOLINT(clang-analyzer-optin.performance.Padding): one per
     bool home_used = false, frame_is_b = false;
     std::uint32_t stations_a = 0, stations_b = 0;
     float seconds = 0;
+    // MapJoinReport 21 to 24 (the console's preview): B's origin in A's frame after the joined graph's solve; written only when there is one.
+    bool has_solved_origin = false;
+    float b_origin_x_m = 0, b_origin_y_m = 0, b_origin_heading_rad = 0;
   } join;
 };
 constexpr std::uint32_t kSensorGyro = 1, kSensorTof = 2, kSensorCamera = 3;
@@ -353,6 +356,10 @@ inline std::size_t encode_map_status(const StatusOut& s, const explore_wire::Sta
     w.varint_field(18, j.stations_a);
     w.varint_field(19, j.stations_b);
     w.float_field(20, j.seconds);
+    w.bool_field(21, j.has_solved_origin);
+    w.float_field(22, j.b_origin_x_m);
+    w.float_field(23, j.b_origin_y_m);
+    w.float_field(24, j.b_origin_heading_rad);
     w.end(jm);
   }
   return w.size();
