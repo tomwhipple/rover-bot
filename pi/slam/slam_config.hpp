@@ -48,7 +48,7 @@ inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
   c.corner_min_eig = std::stod(conf.at("slam_corner_min_eig_milli")) / 1000.0;
   c.floor_corner_min_eig = std::stod(conf.at("slam_floor_corner_min_eig_milli")) / 1000.0;
   // The factor is the real rover's (fitted to its taped drives); the twin's camera is true by construction and keeps 1.
-  // The twin's own camera (0.28 m up, level) keeps 1; a twin with the real rover's low mount (rover_twin.py --cam-height-m 0.114, the new head; --mount old:
+  // The twin's own camera (0.28 m up, level) keeps 1; a twin with the real rover's low mount (rover_twin.py --cam-height-m 0.119, the new head; --mount old:
   // 0.165 m and 4.7 degrees up, sim/slam_drive.py REAL_MOUNT_SLAM) reads its floor short and says by how much in slam_twin_floor_scale_permille
   // (docs/2026-12-10-go-home.md, docs/2026-12-14-new-head-geometry.md).
   if (conf.at("slam_odom_profile") != "twin") c.camera.floor_scale = std::stod(conf.at("slam_floor_scale_permille")) / 1000.0;

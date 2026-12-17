@@ -60,7 +60,7 @@ class TofParams:
     side: int = SIDE             # 8 (8 x 8) or 4 (4 x 4): the real bus will probably give 8 x 8 at 5 Hz or 4 x 4 at 10 Hz, not 15 Hz (the Pi-side report)
     rate_hz: float = RATE_HZ     # frames a second (the ranges of table 19 are for 8 x 8 at 15 Hz; the other modes are not in the model: not established)
     floor_rho: float = 0.30
-    height_m: float = 0.165      # above the floor: the old mast's lens height; rover_twin.py --mount new sets 0.114, the new head's (rover-bot#226)
+    height_m: float = 0.165      # above the floor: the old mast's lens height; rover_twin.py --mount new sets 0.119, the new head's (rover-bot#226)
 
 
 def zone_directions(side: int = SIDE, fov_deg: float = FOV_DEG, pitch_deg: float = 0.0, sub: int = SUB):

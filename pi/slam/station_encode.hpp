@@ -173,7 +173,7 @@ struct CameraMsg {
   const char* name = "mast";
   std::uint32_t width = 648, height = 486;
   float fx = 632, fy = 632, cx = 324, cy = 243;
-  float mount_x_m = 0, mount_height_m = 0.114f, mount_pitch_rad = 0;
+  float mount_x_m = 0, mount_height_m = 0.119f, mount_pitch_rad = 0;
 };
 
 struct KeyframeMsg {

@@ -42,7 +42,7 @@ inline Conf defaults() {
           // (rover-bot#39): the defaults are placeholders, and slam_cam_calibrated = 0 says so in every
           // output that depends on them. Set it to 1 only with numbers from a calibration.
           {"slam_cam_focal_px", "632"},      // focal length in pixels at stream_width (the board sweep, provisional)
-          {"slam_cam_height_mm", "114"},     // the lens's height above the floor: the new pan head's design (the owner: about 2 inches lower than the old mast's 165, 2026-12-14); a ruler replaces it after fitting
+          {"slam_cam_height_mm", "119"},     // the lens's height above the floor: the new pan head's design (the owner: about 2 inches lower than the old mast's 165, 2026-12-14); a ruler replaces it after fitting
           {"slam_cam_tilt_decideg", "0"},    // its pitch down from level, tenths of a degree, may be negative (about level)
           {"slam_cam_roll_decideg", "0"},    // its roll about the optical axis, tenths of a degree, positive: image's right side down
                                              // (station matching's estimate, docs/2026-12-06-station-matching.md; not used by the floor fit)
@@ -63,7 +63,7 @@ inline Conf defaults() {
           // measured). The twin's camera is level whatever this says (its profile). The numbers are the fit to the 2026-12-06 recordings
           // (about 0.4 to 0.5 degree uncertain in truth). Angles in tenths of a degree, pitch positive down.
           {"slam_cam_mount", "pan"},
-          // The defaults are the new pan head's DESIGN (docs/pan-head.md, rover-bot#226): level, the lens 27 mm ahead of the axis and 114 mm up; the
+          // The defaults are the new pan head's DESIGN (docs/pan-head.md, rover-bot#226): level, the lens 27 mm ahead of the axis and 119 mm up; the
           // calibration after fitting replaces them. The old mast's measured values (axis -20/-2, camera -27/23, lens 50 mm, 165 mm) are in
           // pi/mounts/mast-2026-12-06.conf, which the replay tools use for a recording made before the change.
           {"slam_mount_axis_pitch_decideg", "0"},     // the head's pan axis against the body, pitch down
@@ -72,7 +72,7 @@ inline Conf defaults() {
           {"slam_mount_roll_decideg", "0"},           // its roll
           {"slam_mount_gain_permille", "1016"},       // degrees the camera turns per 1000 degrees of State's pan
           {"slam_mount_lens_ahead_mm", "27"},         // the lens ahead of the pan axis, along the pan direction (the head's design: docs/pan-head.md)
-          {"slam_mount_height_mm", "114"},            // the pan axis's pivot above the floor (the lens's height: the head's design)
+          {"slam_mount_height_mm", "119"},            // the pan axis's pivot above the floor (the lens's height: the head's design)
           // The VL53L8CX beside the camera on the head (pi/slam/tof_geometry.hpp TofMount; docs/pan-head.md): ahead of the pan axis and to its left,
           // at the lens's height unless slam_tof_height_mm says otherwise (0: the lens's, slam_mount_height_mm in the pan mount, else slam_cam_height_mm).
           {"slam_tof_ahead_mm", "23"},                // the sensor's face ahead of the pan axis (design 23.2)

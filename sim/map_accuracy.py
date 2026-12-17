@@ -565,10 +565,10 @@ RESOLVABLE_TWIN = RESOLVABLE_FLOOR + ("--cam-height-m", "0.165", "--cam-tilt-up-
 RESOLVABLE_CONF = {"slam_cam_mount": "pan", "slam_mount_axis_pitch_decideg": "0", "slam_mount_axis_roll_decideg": "0", "slam_mount_pitch_decideg": "-47",
                    "slam_mount_roll_decideg": "0", "slam_mount_gain_permille": "1000", "slam_mount_lens_ahead_mm": "50", "slam_mount_height_mm": "165",
                    "slam_cam_height_mm": "165", "slam_cam_tilt_decideg": "-47", "slam_cam_ahead_mm": "130"}
-# The same for the new pan head (rover-bot#226): 114 mm up, level, the lens 27 mm ahead of the axis (the camera 107 mm ahead of the axle).
+# The same for the new pan head (rover-bot#226): 119 mm up, level, the lens 27 mm ahead of the axis (the camera 107 mm ahead of the axle).
 RESOLVABLE_CONF_NEW = {"slam_cam_mount": "pan", "slam_mount_axis_pitch_decideg": "0", "slam_mount_axis_roll_decideg": "0", "slam_mount_pitch_decideg": "0",
-                       "slam_mount_roll_decideg": "0", "slam_mount_gain_permille": "1000", "slam_mount_lens_ahead_mm": "27", "slam_mount_height_mm": "114",
-                       "slam_cam_height_mm": "114", "slam_cam_tilt_decideg": "0", "slam_cam_ahead_mm": "107"}
+                       "slam_mount_roll_decideg": "0", "slam_mount_gain_permille": "1000", "slam_mount_lens_ahead_mm": "27", "slam_mount_height_mm": "119",
+                       "slam_cam_height_mm": "119", "slam_cam_tilt_decideg": "0", "slam_cam_ahead_mm": "107"}
 
 
 def resolvable(mount):
@@ -662,7 +662,7 @@ def main():
     r.add_argument("--carpet", choices=("plain", "resolvable"), default="plain", help="plain: the rehearsal's floor looks (default, the baseline of 2026-12-12); resolvable: a floor of blobs "
                    "the camera can track, seen from the real rover's mount (rover_twin.py --floor-preset resolvable-carpet-2026-12-12)")
     r.add_argument("--mount", choices=("new", "old", "old-plain"), default="new", help="the real rover's mount the twin wears (profile twin, and the resolvable carpet): new (the pan head, "
-                   "rover-bot#226: 0.114 m up, level) or old (the mast to 2026-12-12: 0.165 m up, 4.7 degrees up)")
+                   "rover-bot#226: 0.119 m up, level) or old (the mast to 2026-12-12: 0.165 m up, 4.7 degrees up)")
     r.add_argument("--drop-twin-arg", action="append", default=[], metavar="ARG", help="one of the profile's own twin arguments to leave out (e.g. --gyro-vibration)")
     r.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="a rover.conf setting for the run")
     r.add_argument("--twin-arg", action="append", default=[], metavar="ARG", help="one more argument for rover_twin.py")

@@ -76,7 +76,7 @@ void remove_tree(const std::string& dir) {
 MountLines new_head() {
   MountLines m = old_mast_lines();
   for (auto& kv : m)
-    if (kv.first == "slam_cam_height_mm" || kv.first == "slam_mount_height_mm") kv.second = "114";
+    if (kv.first == "slam_cam_height_mm" || kv.first == "slam_mount_height_mm") kv.second = "119";
   return m;
 }
 
@@ -119,7 +119,7 @@ void round_trip() {
   r.stations[1].mount_id = id;
   r.stations[2].mount_id = id;
   const std::string text = MapDir::manifest_text(r);
-  check(text.find("other_mount 1 slam_cam_height_mm 114\n") != std::string::npos, "round trip: the other mount's lines");
+  check(text.find("other_mount 1 slam_cam_height_mm 119\n") != std::string::npos, "round trip: the other mount's lines");
   check(text.find("station_mount 11 1\n") != std::string::npos && text.find("station_mount 12 1\n") != std::string::npos &&
             text.find("station_mount 10 ") == std::string::npos,
         "round trip: a station_mount line for each station not of the map's own mount, none for the others");
@@ -300,14 +300,14 @@ void continue_on_another_mount() {
     LiveCorrectionConfig lc;
     lc.enabled = true;
     lc.corr.screen = false;
-    lc.corr.match.mount.pivot_height_m = 0.114;  // the settings' (the new head)
+    lc.corr.match.mount.pivot_height_m = 0.119;  // the settings' (the new head)
     lc.mount = new_head();
     int asked = 0;
     lc.corr_for_mount = [&asked, base = lc.corr](const MountLines& m) {
       ++asked;
       CorrectorConfig c = base;
       c.match.mounted = true;
-      c.match.mount.pivot_height_m = same_camera_mount(m, old_mast_lines()) ? 0.165 : 0.114;
+      c.match.mount.pivot_height_m = same_camera_mount(m, old_mast_lines()) ? 0.165 : 0.119;
       c.match.cam.tilt_rad = 0.01;
       return c;
     };
@@ -326,7 +326,7 @@ void continue_on_another_mount() {
           check(r.own_camera && r.camera.mounted && r.camera.mount.pivot_height_m == 0.165 && p.mount.pivot_height_m == 0.165 && p.cam.tilt_rad == 0.01,
                 "corrector: an old-mast station is matched through the old mast's camera", r.camera.mount.pivot_height_m, 0.165);
         } else {
-          check(!r.own_camera && &p == &live.config().corr.match && p.mount.pivot_height_m == 0.114, "corrector: a new-head station through the settings");
+          check(!r.own_camera && &p == &live.config().corr.match && p.mount.pivot_height_m == 0.119, "corrector: a new-head station through the settings");
         }
       }
     }
@@ -336,7 +336,7 @@ void continue_on_another_mount() {
     LiveCorrector live2(lo, MapConfig());
     check(live2.restore(l4, root + "/map-old") && live2.stats().own_camera_stations == 3, "corrector: on the old mast, the new head's three through their own");
     if (live2.size() == 6)
-      check(!live2.corrector().rec(0).own_camera && live2.corrector().rec(2).own_camera && live2.corrector().rec(2).camera.mount.pivot_height_m == 0.114,
+      check(!live2.corrector().rec(0).own_camera && live2.corrector().rec(2).own_camera && live2.corrector().rec(2).camera.mount.pivot_height_m == 0.119,
             "corrector: on the old mast, a new-head station through the new head's camera");
     // no hook: every station through the settings, as before
     LiveCorrectionConfig ln2 = lc;
@@ -367,13 +367,13 @@ LiveCorrectionConfig hook_config(const MountLines& run, int* asked) {
   LiveCorrectionConfig lc;
   lc.enabled = true;
   lc.corr.screen = false;
-  lc.corr.match.mount.pivot_height_m = same_physical_head(run, old_mast_lines()) ? 0.165 : 0.114;
+  lc.corr.match.mount.pivot_height_m = same_physical_head(run, old_mast_lines()) ? 0.165 : 0.119;
   lc.mount = run;
   lc.corr_for_mount = [asked, base = lc.corr](const MountLines& m) {
     ++*asked;
     CorrectorConfig c = base;
     c.match.mounted = true;
-    c.match.mount.pivot_height_m = same_physical_head(m, old_mast_lines()) ? 0.165 : 0.114;
+    c.match.mount.pivot_height_m = same_physical_head(m, old_mast_lines()) ? 0.165 : 0.119;
     return c;
   };
   return lc;

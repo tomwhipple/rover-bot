@@ -37,7 +37,7 @@
     "tof_fov_deg": 45,
     "tof_x_m": 0.023,
     "tof_y_m": 0.021,
-    "tof_height_m": 0.114
+    "tof_height_m": 0.119
   },
   "model": "sim/rover.xml",
   "mapper": true,

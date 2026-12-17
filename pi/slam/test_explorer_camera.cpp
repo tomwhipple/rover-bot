@@ -1149,17 +1149,17 @@ void probe_tof_rule_test() {
   check(tof_probe_halts(false, in, 1.5, 2.2), "probe tof: creeping, no fresh frame: halts");
 }
 
-// The same rule with the new head's sensor (0.114 m up, 23 mm ahead of the pan axis, 21 mm left; rover-bot#226): the lowest row meets the floor nearer
-// (0.28 to 0.32 m), so a thing is seen standing from a lower height and the sensor's floor band is passed nearer the seam. Printed for
+// The same rule with the new head's sensor (0.119 m up, 23 mm ahead of the pan axis, 21 mm left; rover-bot#226): the lowest row meets the floor nearer
+// (0.29 to 0.33 m), so a thing is seen standing from a lower height and the sensor's floor band is passed nearer the seam. Printed for
 // docs/2026-12-14-new-head-geometry.md.
 void probe_tof_new_head_test() {
   g_probe_mount = TofMount();
-  g_probe_blind_m = 0.297;
+  g_probe_blind_m = 0.3095;
   g_probe_lens_m = 0.107;
   g_probe_sensor_m = 0.103;
   const TofFloorBand band = tof_floor_band(g_probe_mount, 8);
   std::printf("  probe tof, new head: the lowest row looks at the floor from %.3f to %.3f m of the sensor\n", band.lo_m, band.hi_m);
-  check(std::fabs(band.lo_m - 0.275) < 0.004 && std::fabs(band.hi_m - 0.319) < 0.004, "probe tof, new head: the lowest row's floor band is 0.28 to 0.32 m", band.lo_m, band.hi_m);
+  check(std::fabs(band.lo_m - 0.2873) < 0.004 && std::fabs(band.hi_m - 0.3326) < 0.004, "probe tof, new head: the lowest row's floor band is 0.29 to 0.33 m", band.lo_m, band.hi_m);
   const double seam = 1.6, stop = seam - 0.146 - 0.10;
   double seen_min = -1;
   for (double h = 0.0025; h <= 0.0801; h += 0.0025) {
@@ -1168,8 +1168,8 @@ void probe_tof_new_head_test() {
   }
   std::printf("  probe tof, new head: the lowest board a frame of the approach calls standing: %.2f cm (the old mast's: 1.5)\n", seen_min * 100.0);
   // The probe's length follows the mount (rover-bot#226 PR 2): begin_probe makes it (the foot's last range less the lens's lead) + 0.40 m, and the foot's last range in
-  // the blind strip IS the strip's edge, 0.297 m here (0.55 m on the old mast). The earlier version of this test used the old mast's 0.55 - 0.13 for the new head too,
-  // which made the probe 0.82 m (0.87 m from the sensor): beyond the 0.76 m the sensor's three lowest rows (0.32, 0.45, 0.77 m) certify, "not certified" for ever.
+  // the blind strip IS the strip's edge, 0.3095 m here (0.55 m on the old mast). The earlier version of this test used the old mast's 0.55 - 0.13 for the new head too,
+  // which made the probe 0.82 m (0.87 m from the sensor): beyond the 0.76 m the sensor's three lowest rows (0.33, 0.46, 0.78 m) certify, "not certified" for ever.
   // With the new head's own strip the probe is 0.59 m and needs 0.67 m from the sensor, which is certified.
   const ProbeLook flat = probe_look({}, 0.6, stop, seam);
   std::printf("  probe tof, new head: floor change, nothing standing: %s (certified %.2f m ahead of the sensor, the probe needs %.2f m)\n",
@@ -1182,7 +1182,7 @@ void probe_tof_new_head_test() {
     const ProbeLook stale = probe_look({}, 0.6, stop, seam);
     std::printf("  probe tof, new head with the old strip's length: %s (needs %.2f m)\n", tof_probe_verdict_name(stale.v), stale.reach_g - stale.sensor_g);
     check(stale.v == TofProbeVerdict::kNotCertified, "probe tof, new head: the old strip's length is not certified (why the length follows the mount)", static_cast<double>(stale.v), 0);
-    g_probe_blind_m = 0.297;
+    g_probe_blind_m = 0.3095;
     g_probe_lens_m = 0.107;
   }
   const ProbeLook box = probe_look({tof_box_face(seam, 0.3, 0.30)}, 0.6, stop, seam);

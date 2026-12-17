@@ -418,7 +418,7 @@ void test_determinism() {
 // cancel), for a lens at `h` m, pitched `pitch_deg` down, f = 632 px at 648 x 486 (316 px here), the drive `step` m a frame, and (optionally)
 // a head that nods (the content moving down and up), which the gyro reports and the far field shows.
 struct Drive {
-  double h = 0.114, pitch_deg = 0, step = 0.01;
+  double h = 0.119, pitch_deg = 0, step = 0.01;
   double pitch_amp_px = 0;  // the head nods: the content moves down by amp x sin(2 pi k / period) pixels
   int period = 20;
   int frames = 30;
@@ -560,18 +560,18 @@ void test_distance_at_the_lens_height() {
     Drive d;
     bool gyro;
   };
-  Drive nh;  // the new head: 114 mm, level
+  Drive nh;  // the new head: 119 mm, level
   Drive nh_pitch = nh;
   nh_pitch.pitch_amp_px = 3.0;  // a nod of 0.54 degrees, up to 0.94 px between two frames
   Drive om;  // the old mast: 165 mm, 4.7 degrees up
   om.h = 0.165;
   om.pitch_deg = -4.7;
   const Row rows[] = {
-      {"new head, pan, zero angles", pan_config(0.114, 0.027, 0), nh, false},
-      {"new head, level model", level_config(0.114, 0), nh, false},
-      {"new head, pan, with the gyro, no pitch", pan_config(0.114, 0.027, 0), nh, true},
-      {"new head, pan, head pitching 0.6 px a frame, gyro", pan_config(0.114, 0.027, 0), nh_pitch, true},
-      {"new head, level model, same pitch, gyro", level_config(0.114, 0), nh_pitch, true},
+      {"new head, pan, zero angles", pan_config(0.119, 0.027, 0), nh, false},
+      {"new head, level model", level_config(0.119, 0), nh, false},
+      {"new head, pan, with the gyro, no pitch", pan_config(0.119, 0.027, 0), nh, true},
+      {"new head, pan, head pitching 0.6 px a frame, gyro", pan_config(0.119, 0.027, 0), nh_pitch, true},
+      {"new head, level model, same pitch, gyro", level_config(0.119, 0), nh_pitch, true},
       {"old mast, pan, 4.7 up, lens 50 ahead", pan_config(0.165, 0.050, -4.7), om, false},
       {"old mast, level model, 4.7 up", level_config(0.165, -4.7), om, false},
   };
@@ -579,7 +579,7 @@ void test_distance_at_the_lens_height() {
     const Reading g = read_drive(r.cc, r.d, r.gyro);
     std::printf("  %-52s fit / truth %.3f over %d of %d frames\n", r.name, g.sum_ratio(), g.valid, g.frames);
     check(g.valid >= g.frames * 8 / 10, "the floor fit is made on most frames", g.valid, g.frames);
-    // The code reads the distance a floor of known texture gives it, at the new head's 114 mm as at the old mast's 165 mm, by the pan model
+    // The code reads the distance a floor of known texture gives it, at the new head's 119 mm as at the old mast's 165 mm, by the pan model
     // as by the level one, with the head nodding (the gyro's pitch taken out): 0.94 to 0.97 here, never the 0.3 the twin's picture gave.
     check(g.sum_ratio() > 0.90 && g.sum_ratio() < 1.05, r.name, g.sum_ratio(), 1.0);
   }
@@ -595,7 +595,7 @@ void test_fixed_pattern_pulls_the_fit_down() {
       d.contrast = contrast;
       d.noise_std = 3.0;
       d.fixed_std = fixed;
-      const Reading g = read_drive(pan_config(0.114, 0.027, 0), d, false);
+      const Reading g = read_drive(pan_config(0.119, 0.027, 0), d, false);
       std::printf("  faint floor (contrast %.2f), noise 3, fixed pattern %.1f levels: fit / truth %.3f over %d of %d frames\n", contrast, fixed, g.sum_ratio(), g.valid, g.frames);
       if (fixed == 0.0) check(g.sum_ratio() > 0.8 && g.sum_ratio() < 1.05, "a faint floor without the pattern is read right", g.sum_ratio(), 1.0);
       if (fixed == 2.3) check(g.sum_ratio() < 0.3, "the twin's fixed pattern pulls the same floor's reading to a fraction of the travel", g.sum_ratio(), 0.3);
