@@ -28,6 +28,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <cstdlib>
 #include <string>
 #include <thread>
 #include <utility>
@@ -383,7 +384,10 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       keeper_->set_imu_ring(keep_imu_.get());
       if (parts.keep.live.enabled && parts.keep.describer != nullptr && parts.keep.decoder != nullptr && !parts.keep.keeper.root.empty()) {
         LiveCorrectionConfig lc = parts.keep.live;
-        if (!lc.corr_for_mount) {  // a saved map's stations of another mount through their own camera (live_correction.hpp restore, rover-bot#164)
+        // a saved map's stations of another head through their own camera (live_correction.hpp restore, rover-bot#164); ROVER_MOUNT=conf keeps
+        // the settings' for every station, as slam-join does
+        const char* mount_env = std::getenv("ROVER_MOUNT");
+        if (!lc.corr_for_mount && (mount_env == nullptr || std::string(mount_env) != "conf")) {
           lc.mount = parts.keep.mount;
           lc.corr_for_mount = parts.keep.join_corr_for_mount;
         }

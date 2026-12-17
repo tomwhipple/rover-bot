@@ -956,6 +956,38 @@ void mounts() {
     for (std::size_t k = 0; k < X.recs.size(); ++k)
       if (!X.recs[k].own_camera || X.recs[k].camera.tilt_rad != (k >= na ? 0.114 : 0.165)) ++bad;
     check(X.recs.size() == A.size() + B.size() && bad == 0 && X.mounts_seen == 2, "mounts: opened again, each station carries its own camera", static_cast<double>(bad), 0);
+    {  // A bad station_mount line (a mount the manifest has not): the map still opens at this revision, that station kept with no keyframes
+      char rev[32];
+      std::snprintf(rev, sizeof rev, "/rev-%09llu/manifest", static_cast<unsigned long long>(M.info.seq));
+      const std::string path = p.root + "/map-mixed" + rev;
+      std::vector<unsigned char> mb;
+      map_dir_detail::read_whole(path, &mb);
+      std::string text(mb.begin(), mb.end());
+      const std::size_t at = text.find("station_mount ");
+      const std::size_t eol = at == std::string::npos ? at : text.find('\n', at);
+      if (at != std::string::npos && eol != std::string::npos) {
+        const std::string line = text.substr(at, eol - at);
+        const std::string sid = line.substr(14, line.find(' ', 14) - 14);
+        std::string body = text.substr(0, text.rfind("crc32 "));
+        body.replace(at, eol - at, "station_mount " + sid + " 7");
+        char crc[32];
+        std::snprintf(crc, sizeof crc, "crc32 %08x\n", static_cast<unsigned>(rover::slam::crc32(body.data(), body.size())));
+        body += crc;
+        std::string err;
+        check(map_dir_detail::atomic_write(path, body.data(), body.size(), &err), "mounts: the manifest made bad");
+        JoinSide Y;
+        check(open_join_side(p.root, "map-mixed", cfg, &Y, &why) && Y.map.info.seq == M.info.seq && Y.unknown_mount == 1 &&
+                  Y.map.info.mount_note.find("does not have") != std::string::npos,
+              ("mounts: a bad station_mount line: the same revision opens, one station of no known mount: " + why).c_str());
+        std::size_t no_kf = 0;
+        for (const StationRec& r : Y.recs) no_kf += r.kf.empty() ? 1 : 0;
+        check(no_kf == 1, "mounts: that station is left out of matching (no keyframes)", static_cast<double>(no_kf), 1);
+        // and back as it was, for the join below
+        check(map_dir_detail::atomic_write(path, text.data(), text.size(), &err), "mounts: the manifest put back");
+      } else {
+        check(false, "mounts: the mixed map has a station_mount line");
+      }
+    }
     // Joined again with a map of the old mast (on the home): the new head's stations keep it in the next map too.
     MapSpec c = p.a;
     c.id = "map-c";

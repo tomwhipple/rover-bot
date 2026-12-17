@@ -58,6 +58,7 @@
 #include "map_dir.hpp"
 #include "off_limits.hpp"
 #include "recording_mount.hpp"
+#include "station_mount.hpp"
 
 namespace rover {
 namespace slam {
@@ -136,7 +137,9 @@ struct JoinSide {
   // Each station's mount (manifest order; map_dir.hpp StationRow mount_id): the map's (`mount`) or another it keeps. Without corr_for_mount the
   // manifest's lines as they are (empty: none said). A joined map keeps it with each station.
   std::vector<MountLines> rec_mount;
-  int mounts_seen = 0;  // the distinct mounts of its stations
+  int mounts_seen = 0;             // the distinct cameras its stations are matched through
+  std::size_t hinted = 0;          // stations the new-head hint gave the settings' head (station_mount.hpp)
+  std::size_t unknown_mount = 0;   // stations of no known mount (map_dir.hpp kMountUnknown): kept, never matched
   bool home() const { return map.info.has_home && map.info.home_marker; }
   std::size_t size() const { return map.info.stations.size(); }
   Pose2 pose(std::size_t k) const {
@@ -158,15 +161,21 @@ inline bool open_join_side(const std::string& root, const std::string& id, const
   out->mount.clear();
   out->mount_source.clear();
   if (cfg.corr_for_mount) out->mount = saved_map_mount(info.mount, info.saved_wall_ns, cfg.settings_mount, &out->mount_source);
-  // the settings for each of its mounts (the map's own: id 0; others a station names: map_dir.hpp StationRow mount_id)
-  std::map<std::uint32_t, CorrectorConfig> corr_of;
+  // Each station's mount (station_mount.hpp station_mounts: its own lines, the new-head hint for an old-mast map that says none, none for a mount
+  // the manifest cannot tell) and the matcher's settings for each (a station of the settings' physical head through the settings, calibration
+  // and all: station_mount.hpp matching_mount).
+  out->rec_mount = cfg.corr_for_mount ? station_mounts(info, out->mount, cfg.settings_mount, &out->hinted) : station_mounts(info, info.mount, MountLines(), nullptr);
+  std::map<std::map<std::string, std::string>, CorrectorConfig> corr_of;
   out->recs.clear();
-  out->rec_mount.clear();
+  out->unknown_mount = 0;
   for (std::size_t k = 0; k < info.stations.size(); ++k) {
     const StationRow& row = info.stations[k];
-    out->rec_mount.push_back(station_mount_lines(info, row, cfg.corr_for_mount ? out->mount : info.mount));
-    auto ci = corr_of.find(row.mount_id);
-    if (ci == corr_of.end()) ci = corr_of.emplace(row.mount_id, cfg.corr_for_mount ? cfg.corr_for_mount(out->rec_mount.back()) : cfg.corr).first;
+    const bool unknown = row.mount_id == kMountUnknown;  // (kept in the map, never matched: no keyframes)
+    if (unknown) ++out->unknown_mount;
+    const MountLines& ml = cfg.corr_for_mount && !unknown ? matching_mount(out->rec_mount[k], cfg.settings_mount) : MountLines();
+    const std::map<std::string, std::string> key(ml.begin(), ml.end());
+    auto ci = corr_of.find(key);
+    if (ci == corr_of.end()) ci = corr_of.emplace(key, cfg.corr_for_mount && !unknown ? cfg.corr_for_mount(ml) : cfg.corr).first;
     const CorrectorConfig& corr = ci->second;  // the sweep's head offset is the mount's
     StationRec rec;
     rec.id = row.id;
@@ -175,6 +184,7 @@ inline bool open_join_side(const std::string& root, const std::string& id, const
     rec.heading = row.heading;
     for (int c = 0; c < 9; ++c) rec.cov[c] = out->map.stations[k]->cov[c];
     for (const std::uint32_t kid : row.keyframe_ids) {
+      if (unknown) break;
       KeyframeRow kr;
       std::int64_t t_boot = 0;
       FeatureSet fs;
@@ -195,7 +205,7 @@ inline bool open_join_side(const std::string& root, const std::string& id, const
     }
     rec.sweep.build(*out->map.stations[k], corr.match.sweep);
     rec.finish(corr.match.screen_features);
-    if (cfg.corr_for_mount) {  // its keyframes' rays through this map's own camera (station_match.hpp StationRec own_camera), whatever the other map's
+    if (cfg.corr_for_mount && !unknown) {  // its keyframes' rays through its own camera (station_match.hpp StationRec own_camera), whatever the other map's
       rec.own_camera = true;
       rec.camera.mounted = corr.match.mounted;
       rec.camera.mount = corr.match.mount;
@@ -226,7 +236,7 @@ inline bool join_config_for(const JoinSide& A, const JoinSide& B, const JoinConf
   (void)B;
   (void)why;
   *out = cfg;
-  if (cfg.corr_for_mount) out->corr = cfg.corr_for_mount(A.mount);
+  if (cfg.corr_for_mount) out->corr = cfg.corr_for_mount(matching_mount(A.mount, cfg.settings_mount));
   return true;
 }
 
@@ -1557,7 +1567,8 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
       }
       StationRow out = row;
       out.id = st->id;
-      out.mount_id = k < M.rec_mount.size() ? mount_id_for(&info, M.rec_mount[k]) : 0;
+      // (a station of no known mount stays so: kMountUnknown, written back as it is)
+      out.mount_id = row.mount_id == kMountUnknown ? kMountUnknown : k < M.rec_mount.size() ? mount_id_for(&info, M.rec_mount[k]) : 0;
       out.x = out_pose[base + k].x;
       out.y = out_pose[base + k].y;
       out.heading = out_pose[base + k].h;

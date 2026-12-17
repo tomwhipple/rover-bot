@@ -576,12 +576,24 @@ mount that rule gives it.
 *Each station keeps its mount (rover-bot#164).* A map can hold stations of two mounts: an old map continued on the new head, or a join of an
 old-mast map and a new-head map. The `mount` lines stay the map's own mount (id 0); any other mount its stations were taken with is an
 `other_mount <id> <key> <value>` line per key (ids from 1), and a station not of the map's own mount has a `station_mount <station id> <mount id>`
-line (`map_dir.hpp` `StationRow` `mount_id`, `mount_id_for`). The keeper gives this run's stations the settings' mount (the map's own, or an
-other mount it adds or finds), the saved stations keep theirs, and a join keeps each station's (A's own mount is the joined map's). At a
-continue, the live corrector matches each saved station of another mount than this run's through its own camera (`live_correction.hpp`
-`restore`, `StationRec` `own_camera`) and says how many at the start. A manifest with neither line is a one-mount map, read as before. An older
-roverslam skips the two new keys (whole lines of their own; the `mount` lines are unchanged): it reads every station through the map's own mount,
-as it did before, and a revision it saves no longer has the lines, so its stations are all the map's own mount again.
+line (`map_dir.hpp` `StationRow` `mount_id`, `mount_id_for`). A mount's identity is its PHYSICAL head (`same_physical_head`: the kind of
+mount, the lens's and the pivot's height within 25 mm, the lens and the camera ahead within 10 mm), not its calibration: a calibration of the
+head, or a ruler's height, adds no mount. The keeper gives this run's stations the settings' mount at its first station (the map's own head, or
+an other mount it finds or adds; a run with no station adds none), the saved stations keep theirs, and a join keeps each station's (A's own mount
+is the joined map's). At a continue, the live corrector matches a saved station of this run's head through the settings, calibration and all, as
+before, and one of another head through its own lines (`live_correction.hpp` `restore`, `StationRec` `own_camera`), and says how many at the
+start; `ROVER_MOUNT=conf` matches every station through the settings, as slam-join does. A join does the same (`station_mount.hpp`
+`matching_mount`). A manifest with neither line is a one-mount map, read as before, but for the NEW-HEAD HINT (`station_mount.hpp`
+`station_mounts`): when the map's own mount is the old mast's head and the settings are another, a station stamped on or after 2026-12-14 (MST)
+is taken as of the settings' head; the keeper writes that into the next revision. A bad `other_mount` or `station_mount` line does not refuse
+the revision (that would fall back to an older one, and leave a joined map of one revision unloadable): it is skipped with a warning
+(`RevisionInfo` `mount_note`), and a station whose mount cannot be told (`kMountUnknown`) is kept and left out of matching.
+
+An older roverslam skips the two new keys (whole lines of their own; the `mount` lines are unchanged) and reads every station through the map's
+own mount. A revision it saves no longer has them, so a mixed map saved again by it says one mount (the map's own) for every station, and this
+build then reads the other head's stations through that mount, except where the new-head hint applies: an old-mast map's stations stamped after
+2026-12-14, with the settings on the new head, are read as the new head's. A joined map of two maps from before the head change has no such
+stamps, and after an older build's save its other mount is lost for good.
 
 *The floor model goes with the map (rover-bot#123).* Every revision carries the camera's learnt floor model as it stands
 (`FloorModel::to_bytes`: its own magic and version, six prototypes, 104 bytes) in `rev-N/floor.rvfm`, written temp + fsync + rename inside

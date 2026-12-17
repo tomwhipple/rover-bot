@@ -35,6 +35,7 @@
 #include "map_dir.hpp"
 #include "mapper.hpp"
 #include "recording_mount.hpp"
+#include "station_mount.hpp"
 #include "run_observer.hpp"
 #include "rec_publish.hpp"
 #include "shared_frame.hpp"
@@ -61,8 +62,9 @@ struct LiveCorrectionConfig {
   // applies nothing (no frame change, no redraw, no filter fix, no rows moved). The keeper reads this flag.
   bool apply = true;
   // The camera's mount of this run (recording_mount.hpp mount_lines; the settings') and the matcher's settings for another (corrector_setup.hpp
-  // corrector_for_mount). A saved map's stations taken with another mount (StationRow mount_id; the map's own, an old map's by its save time:
-  // saved_map_mount) are matched through their own camera (StationRec own_camera, rover-bot#164). Null: every station through `corr`, as before.
+  // corrector_for_mount). A saved map's stations taken with another physical head (station_mount.hpp station_mounts; map_dir.hpp
+  // same_physical_head) are matched through their own camera (StationRec own_camera, rover-bot#164); those of this run's head through `corr`.
+  // Null (or ROVER_MOUNT=conf: slam_app.hpp): every station through `corr`, as before.
   MountLines mount;
   std::function<CorrectorConfig(const MountLines&)> corr_for_mount;
 };
@@ -332,7 +334,9 @@ class LiveCorrector : public RunExtras {
     // of a station they carried the drawing by.
     std::uint64_t reanchors = 0, reanchor_failures = 0, reanchor_epochs_moved = 0, reanchor_cells = 0;
     double reanchor_max_move_m = 0;
-    std::uint64_t own_camera_stations = 0;  // restored stations matched through their own camera (another mount than this run's)
+    // The last restore's stations matched through their own camera (another physical head than this run's), and those of no known mount (left
+    // out of matching).
+    std::uint64_t own_camera_stations = 0, unknown_mount_stations = 0;
     static constexpr int kReasons = 12;
     const char* reason[kReasons] = {};
     std::uint64_t reason_n[kReasons] = {};
@@ -348,20 +352,23 @@ class LiveCorrector : public RunExtras {
   bool restore(const LoadedMap& lm, const std::string& dir) {
     const RevisionInfo& info = lm.info;
     if (lm.stations.size() != info.stations.size()) return false;
+    stats_.own_camera_stations = stats_.unknown_mount_stations = 0;  // (this restore's)
     const MountLines map_mount = cfg_.corr_for_mount ? saved_map_mount(info.mount, info.saved_wall_ns, cfg_.mount, nullptr) : MountLines();
-    std::map<std::uint32_t, CorrectorConfig> own;  // the settings for each mount id that is not this run's camera
+    const std::vector<MountLines> mounts = station_mounts(info, map_mount, cfg_.corr_for_mount ? cfg_.mount : MountLines(), nullptr);
+    std::map<std::uint32_t, CorrectorConfig> own;  // the settings for each mount id of another head than this run's
     for (std::size_t k = 0; k < info.stations.size(); ++k) {
       const StationRow& row = info.stations[k];
       const Station& st = *lm.stations[k];
       const CorrectorConfig* cc = &cfg_.corr;
-      if (cfg_.corr_for_mount) {
-        const MountLines& m = station_mount_lines(info, row, map_mount);
-        if (!m.empty() && !same_camera_mount(m, cfg_.mount)) {
-          auto it = own.find(row.mount_id);
-          if (it == own.end()) it = own.emplace(row.mount_id, cfg_.corr_for_mount(m)).first;
-          cc = &it->second;
-          ++stats_.own_camera_stations;
-        }
+      // A station whose mount the manifest cannot tell (map_dir.hpp kMountUnknown) is a node of the graph with no keyframes: never matched.
+      const bool unknown = row.mount_id == kMountUnknown;
+      if (unknown) ++stats_.unknown_mount_stations;
+      // Of this run's physical head (map_dir.hpp same_physical_head): the settings, calibration and all, as before. Of another: its own lines.
+      if (cfg_.corr_for_mount && !unknown && !mounts[k].empty() && !same_physical_head(mounts[k], cfg_.mount)) {
+        auto it = own.find(row.mount_id);
+        if (it == own.end()) it = own.emplace(row.mount_id, cfg_.corr_for_mount(mounts[k])).first;
+        cc = &it->second;
+        ++stats_.own_camera_stations;
       }
       StationRec rec;
       if (cc != &cfg_.corr) {
@@ -377,6 +384,7 @@ class LiveCorrector : public RunExtras {
       rec.heading = row.heading;
       for (int c = 0; c < 9; ++c) rec.cov[c] = st.cov[c];
       for (const std::uint32_t kid : row.keyframe_ids) {
+        if (unknown) break;
         KeyframeRow kr;
         std::int64_t t_boot = 0;
         FeatureSet fs;

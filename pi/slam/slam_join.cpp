@@ -155,7 +155,9 @@ int main(int argc, char** argv) {
                 kf, static_cast<unsigned>(s.map.info.tile_count), s.home() ? "begun on the home marker" : "no home",
                 s.map.revisions_refused > 0 ? " (newer revisions refused)" : "", s.mount_source.empty() ? "the settings' (ROVER_MOUNT=conf)" : s.mount_source.c_str());
     if (other > 0) std::printf(" (%zu stations of %zu other mounts)", other, s.map.info.other_mounts.size());
+    if (s.hinted > 0) std::printf(" (%zu stations after the head change taken as of the settings' head)", s.hinted);
     std::printf("\n");
+    if (!s.map.info.mount_note.empty()) std::printf("  warning: its camera mounts: %s\n", s.map.info.mount_note.c_str());
   };
   describe("A", A);
   describe("B", B);
