@@ -539,8 +539,8 @@ slam-info: build/slam-info ## say what a recording holds: duration, frames, IMU,
 # I2C bus (and the tracking). So a recording steps the service aside: this stops it, runs a roverslam of
 # its own with --record (which publishes the pose too, so the console sees no gap beyond the restart),
 # and starts the service again when that ends, however it ends (Ctrl-C, ARGS="--seconds 60", a failure),
-# if it was running when this began. It needs no roverd or rovercam restart; imu_dump must not run at the
-# same time (one I2C client). Without REC the recording is named by the time on the Pi. Ctrl-C ends it
+# if it was running when this began. It needs no roverd or rovercam restart; imu_dump cannot run at the
+# same time (one reader of the IMU: pi/slam/single_owner.hpp refuses the second). Without REC the recording is named by the time on the Pi. Ctrl-C ends it
 # cleanly (ssh -t passes it on: roverslam finishes the recording, then the service comes back).
 slam-record: ## record on PI_HOST into ~/rover-recordings/REC (default: the time): stops the roverslam service for the run and starts it again after; ARGS="--seconds 60" or Ctrl-C ends it; SLAM_BIN=path of roverslam there (default /usr/local/bin/roverslam)
 	ssh $(_slam_tty) $(PI_HOST) '[ -x $(SLAM_BIN) ] || { echo "slam-record: $(SLAM_BIN) is not installed on $(PI_HOST): make deploy"; exit 1; }; \

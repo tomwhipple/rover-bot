@@ -158,7 +158,7 @@ else
 # What pi-test runs, built first, GATE_JOBS compiles at a time (a sub-make: each is a separate translation unit under ASan/UBSan, and a
 # change to a header they share rebuilds nearly all of them: that was the spread in pi-test's time).
 .PHONY: _pi_test_built
-_pi_test_built: pi/rover pi/rovercam build/test/test_capture_stamps build/test/test_frame_ring build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x build/test/test_vl53l8cx build/test/test_tof_source pi/tof/tof_dump build/tools/slam-join $(SLAM_TESTS)
+_pi_test_built: pi/rover pi/rovercam pi/imu/imu_dump build/test/test_capture_stamps build/test/test_frame_ring build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x build/test/test_vl53l8cx build/test/test_tof_source pi/tof/tof_dump build/tools/slam-join $(SLAM_TESTS)
 
 # The tests pi-test runs, GATE_JOBS at a time (tools/run_tests.sh, rover-bot#183), the longest first: each in a scratch directory of its
 # own ($TMPDIR, removed after it), its output in build/pi-test-logs/<run>/<name>.log; a line per test as it ends, then each failing
@@ -181,7 +181,7 @@ PI_TESTS := build/test/test_map_store_accept build/test/test_map_join build/test
   build/test/test_map_store build/test/test_map_trail build/test/test_match_geometry build/test/test_mjpeg_reader \
   build/test/test_pan_mount_accept build/test/test_places_accept build/test/test_pose_encode build/test/test_power_cut build/test/test_floor_model_store \
   build/test/test_range_sensor build/test/test_recording build/test/test_retrace 'sh pi/test_rover_args.sh' \
-  build/test/test_single_owner build/test/test_spsc_ring build/test/test_station_match build/test/test_station_publish \
+  build/test/test_single_owner 'sh pi/test_dump_lock.sh' build/test/test_spsc_ring build/test/test_station_match build/test/test_station_publish \
   build/test/test_station build/test/test_sensor_presence build/test/test_tilt_watch build/test/test_tof build/test/test_trail build/test/test_trail_wire \
   'sh pi/tof/test_vendor.sh' build/test/test_view_keyframe build/test/test_vl53l8cx build/test/test_tof_source
 

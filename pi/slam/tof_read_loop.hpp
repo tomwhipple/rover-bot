@@ -14,7 +14,8 @@
 //   * the first start waits start_delay_ns, so that the IMU's own start (its reset and the report set-up) is done before the 84 KB of the
 //     sensor's firmware go over the bus they share (the bench of 2026-12-14, #143: the one run where the IMU lost packets was the one
 //     where the two readers started within the same second);
-//   * it logs what changes, not every failure: ranging (again), a restart, and a start that failed at the 1st, 2nd, 4th, 8th... time.
+//   * it logs what changes, not every failure: ranging (again), a restart (and whether for silence or bus errors, or for frames that came
+//     but were all bad), a start that failed at the 1st, 2nd, 4th, 8th... time, and a bad frame (corrupted or refused) at the 1st, 2nd, 4th...
 #ifndef ROVER_SLAM_TOF_READ_LOOP_HPP
 #define ROVER_SLAM_TOF_READ_LOOP_HPP
 
@@ -40,6 +41,7 @@ struct TofReaderCounts {
   std::uint64_t attempts = 0;        // starts, the first included
   std::uint64_t failed_attempts = 0; // starts that did not reach ranging
   std::uint64_t restarts = 0;        // a ranging sensor given up on and started over
+  std::uint64_t bad_frame_restarts = 0;  // ... of them, for sending only corrupted or refused frames (rover-bot#240 gap 9)
   std::uint64_t frames = 0;
   std::uint64_t frames_lost = 0;
   std::uint64_t corrupted = 0;
@@ -126,11 +128,12 @@ class TofReadLoop {
     char b[400];
     std::snprintf(b, sizeof b,
                   "frames %llu (lost by the sensor's count %llu, corrupted %llu, refused %llu, longest gap %.0f ms); starts %llu (failed %llu), "
-                  "restarts %llu; bus errors %llu, timeouts %llu, wrong device %llu",
+                  "restarts %llu (for bad frames %llu); bus errors %llu, timeouts %llu, wrong device %llu",
                   static_cast<unsigned long long>(last_.frames), static_cast<unsigned long long>(last_.frames_lost),
                   static_cast<unsigned long long>(last_.corrupted), static_cast<unsigned long long>(last_.rejected),
                   static_cast<double>(last_.max_frame_gap_ns) / 1e6, static_cast<unsigned long long>(last_.attempts),
                   static_cast<unsigned long long>(last_.failed_attempts), static_cast<unsigned long long>(last_.restarts),
+                  static_cast<unsigned long long>(last_.bad_frame_restarts),
                   static_cast<unsigned long long>(last_.bus_errors), static_cast<unsigned long long>(last_.timeouts),
                   static_cast<unsigned long long>(last_.wrong_device));
     return b;
@@ -163,9 +166,25 @@ class TofReadLoop {
   }
 
   void note(const TofReaderCounts& c) {
+    // Frames that came but could not be used (the driver's header/footer check, or headers the platform layer refused): dropped by the reader,
+    // and said here at the 1st, 2nd, 4th... (rover-bot#240 gap 9: before, a stream of nothing else was neither logged nor started over).
+    const std::uint64_t bad = c.corrupted + c.rejected, bad_before = last_.corrupted + last_.rejected;
+    if (bad > bad_before) {
+      for (std::uint64_t n = bad_before + 1; n <= bad; ++n) {
+        if (!power_of_two(n)) continue;
+        say("dropped a bad frame (corrupted " + std::to_string(c.corrupted) + ", refused " + std::to_string(c.rejected) + " so far, of " +
+            std::to_string(c.frames + bad) + " read); the next line at bad frame " + std::to_string(2 * n));
+        break;
+      }
+    }
     if (c.restarts > last_.restarts) {
-      say("the sensor stopped answering while ranging (restart " + std::to_string(c.restarts) + "; bus errors " + std::to_string(c.bus_errors) +
-          ", timeouts " + std::to_string(c.timeouts) + ", last errno " + errno_text(c.last_errno) + "): starting it over");
+      if (c.bad_frame_restarts > last_.bad_frame_restarts) {
+        say("the sensor sent only bad frames while ranging (restart " + std::to_string(c.restarts) + "; corrupted " + std::to_string(c.corrupted) +
+            ", refused " + std::to_string(c.rejected) + " so far): starting it over");
+      } else {
+        say("the sensor stopped answering while ranging (restart " + std::to_string(c.restarts) + "; bus errors " + std::to_string(c.bus_errors) +
+            ", timeouts " + std::to_string(c.timeouts) + ", last errno " + errno_text(c.last_errno) + "): starting it over");
+      }
     }
     if (c.failed_attempts > last_.failed_attempts && power_of_two(c.failed_attempts)) {
       std::string why = "last errno " + errno_text(c.last_errno);

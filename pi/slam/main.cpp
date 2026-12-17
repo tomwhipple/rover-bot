@@ -869,7 +869,7 @@ int main(int argc, char** argv) {
   // leaked on purpose (release() below), never destroyed.
   std::unique_ptr<PiImuBus> imu_bus_owner(new PiImuBus);
   PiImuBus* imu = nullptr;
-  DeviceLock imu_lock;  // held for the run: one roverslam on the IMU's bus (single_owner.hpp)
+  DeviceLock imu_lock;  // held for the run: one reader of the IMU (single_owner.hpp: roverslam, imu_dump)
   std::string imu_status = "off";
   bool imu_bus_hung = false;
   if (o.imu) {
@@ -889,7 +889,7 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "roverslam: warning: no IMU (%s)\n", imu_status.c_str());
     } else if (opened.first) {
       std::string lock_err;
-      if (!imu_lock.acquire(o.imu_dev, &lock_err)) {
+      if (!imu_lock.acquire(o.imu_dev, o.imu_addr, &lock_err)) {
         std::fprintf(stderr, "roverslam: %s\n", lock_err.c_str());
         return 1;
       }
@@ -1581,8 +1581,13 @@ int main(int argc, char** argv) {
   std::unique_ptr<rover::tof::Vl53l8cxSource> tof_source;
   std::unique_ptr<TofReadLoop> tof_loop;
   std::string tof_status = "off";
+  DeviceLock tof_lock;  // held for the run: one reader of the sensor (single_owner.hpp: roverslam, tof_dump; the IMU beside it is another device)
+  std::string tof_lock_err;
   if (o.tof_read && imu_bus_hung && o.tof_dev == o.imu_dev) {  // the same bus, and it does not answer: a reader would only hang on it as well
     tof_status = "absent: bus not answering (" + o.tof_dev + " did not answer the IMU's start)";
+    std::fprintf(stderr, "roverslam: warning: slam_tof_read = on but no time-of-flight sensor is read (%s)\n", tof_status.c_str());
+  } else if (o.tof_read && !tof_lock.acquire(o.tof_dev, kTofAddress, &tof_lock_err)) {  // a tof_dump on the bench: no reader, and say why
+    tof_status = "unavailable: " + tof_lock_err;
     std::fprintf(stderr, "roverslam: warning: slam_tof_read = on but no time-of-flight sensor is read (%s)\n", tof_status.c_str());
   } else if (o.tof_read) {
     if (tof_bus.open(o.tof_dev.c_str(), kTofAddress)) {

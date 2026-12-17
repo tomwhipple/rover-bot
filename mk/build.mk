@@ -32,7 +32,7 @@ pi/rover: pi/rover.cpp pi/rover_conf.hpp
 pi/rovercam: pi/rovercam.cpp pi/capture_stamps.hpp pi/frame_ring.hpp pi/rover_conf.hpp
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -pthread -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-pi/imu/imu_dump: pi/imu/imu_dump.cpp pi/imu/bno08x.hpp
+pi/imu/imu_dump: pi/imu/imu_dump.cpp pi/imu/bno08x.hpp pi/slam/single_owner.hpp
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
 # The time-of-flight sensor (rover-bot#143). ST's driver is C and is compiled as C (the image has only g++, so
@@ -44,7 +44,7 @@ build/tof/uld.o: pi/tof/uld.c $(TOF_VENDOR) pi/tof/uld_config.h
 	@mkdir -p $(@D)
 	$(CXX) -x c -std=gnu11 -O2 -w -fno-strict-aliasing -c -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-pi/tof/tof_dump: pi/tof/tof_dump.cpp pi/tof/vl53l8cx_port.cpp build/tof/uld.o $(TOF_HEADERS)
+pi/tof/tof_dump: pi/tof/tof_dump.cpp pi/tof/vl53l8cx_port.cpp build/tof/uld.o $(TOF_HEADERS) pi/slam/single_owner.hpp
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -I pi/tof/vendor -o $@.tmp$$$$ pi/tof/tof_dump.cpp pi/tof/vl53l8cx_port.cpp build/tof/uld.o && mv -f $@.tmp$$$$ $@
 
 # rovercam's capture-time logic on its own, under ASan/UBSan (pi-test runs it).

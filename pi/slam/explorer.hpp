@@ -1139,6 +1139,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
   static double clampd(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
   double since(std::int64_t now, std::int64_t t) const { return static_cast<double>(now - t) / 1e9; }
+  // How old the time-of-flight sensor's newest range is: from the frame's own time (TofRangeIn::t_ns, the end of its read; the twin's sensor time),
+  // not from when the mapper handed it over, which is later by the wait for the frame's pose (rover-bot#240 gap 10). A frame with no time, or one
+  // stamped after `now` (a clock that disagrees), is as old as its hand-over.
+  double tof_age_s(std::int64_t now) const { return tof_.t_ns > 0 && tof_.t_ns <= now ? since(now, tof_.t_ns) : since(now, tof_rx_); }
 
   void note(const char* fmt, double a = 0, double b = 0, double c = 0) {
     char buf[200];
@@ -2987,7 +2991,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       const double need_from = std::max(front_s, foot_g - kProbeFootErrM);
       const double reach_g = along + probe_d + cfg_.camera.body_front_m + cfg_.tof.rest_gap_m;
       const double sensor_g = along + cfg_.tof.sensor_ahead_m;
-      const bool fresh = have_tof_ && tof_usable(cfg_.tof, tof_, since(now, tof_rx_));
+      const bool fresh = have_tof_ && tof_usable(cfg_.tof, tof_, tof_age_s(now));
       const TofProbeVerdict v = tof_probe_check(tof_sight_, fresh, tof_, sensor_g, need_from, reach_g, cfg_.tof_band);
       if (v != TofProbeVerdict::kClear) {
         ++stats_.probes_tof_refused;
@@ -3462,7 +3466,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
       if (cfg_.tof_range) {
         // The sensor keeps looking (tof_probe.hpp): a standing return nearer than the reach that is left, or no fresh frame, ends the probe as its stop.
-        const bool fresh = have_tof_ && tof_usable(cfg_.tof, tof_, since(now, tof_rx_));
+        const bool fresh = have_tof_ && tof_usable(cfg_.tof, tof_, tof_age_s(now));
         if (tof_probe_halts(fresh, tof_, along + cfg_.tof.sensor_ahead_m, probe_reach_g_)) {
           probe_active_ = false;
           ++stats_.probes_tof_halted;
@@ -3575,7 +3579,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       along_hist_.push(now, along);
       if (cfg_.tof_range && cfg_.seam_probe.enabled && have_tof_ && tof_.seq != tof_sight_seq_) {  // the probe's look at the way (tof_probe.hpp): each frame once
         tof_sight_seq_ = tof_.seq;
-        if (tof_usable(cfg_.tof, tof_, since(now, tof_rx_))) {
+        if (tof_usable(cfg_.tof, tof_, tof_age_s(now))) {
           const std::int64_t tage = now - tof_.t_ns;
           const double a_t = (tof_.t_ns > 0 && tage >= 0 && tage < 1000000000) ? along_hist_.at(tof_.t_ns) : along;
           tof_sight_.add(tof_, a_t + cfg_.tof.sensor_ahead_m, cfg_.tof_band);
@@ -3738,7 +3742,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         // frame of this leg has certified anything, none: it stands still up to certify_wait_s and then ends (no grace, no creep, no wheels-alone leg).
         // The sensor certifies too (docs/2026-12-09-tof-slam-side.md): the corridor's columns that saw the floor where it should be, or the
         // obstacle's face, up to its range, from where the body's front was when the frame was made. It reaches beyond the camera's trust_m.
-        if (cfg_.tof_range && have_tof_ && !tof_.drop && tof_usable(cfg_.tof, tof_, since(now, tof_rx_))) {
+        if (cfg_.tof_range && have_tof_ && !tof_.drop && tof_usable(cfg_.tof, tof_, tof_age_s(now))) {
           const double to = tof_.obstacle ? tof_.range_m : tof_.clear_to_m;
           if (to > 0) {
             const std::int64_t tage = now - tof_.t_ns;
@@ -3811,7 +3815,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (cfg_.tof_range && have_tof_) {
       if (tof_.seq != tof_judged_seq_) {  // each frame is counted once
         tof_judged_seq_ = tof_.seq;
-        if (since(now, tof_rx_) <= cfg_.tof.fresh_s && tof_says_stop(cfg_.tof, tof_, effective_speed(cfg_.camera, pose_.v), tof_period_s_)) ++tof_count_;
+        if (tof_age_s(now) <= cfg_.tof.fresh_s && tof_says_stop(cfg_.tof, tof_, effective_speed(cfg_.camera, pose_.v), tof_period_s_)) ++tof_count_;
         else tof_count_ = 0;
       }
       if (tof_count_ >= cfg_.tof.stop_frames) {
@@ -4401,7 +4405,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   // The sensor sees the camera's foot as an obstacle of its own (tof_stop.hpp "who certifies what"): the camera's stop is then the sensor's.
   bool tof_takes_over_foot(std::int64_t now) const {
-    return cfg_.tof_range && have_tof_ && since(now, tof_rx_) <= cfg_.tof.fresh_s && tof_corroborates(cfg_.tof, tof_, cam_.range_m);
+    return cfg_.tof_range && have_tof_ && tof_age_s(now) <= cfg_.tof.fresh_s && tof_corroborates(cfg_.tof, tof_, cam_.range_m);
   }
   double vouch_along_ = 0;         // the leg's progress (m) when a frame last vouched for the way
   bool camera_config_ok_ = true;

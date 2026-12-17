@@ -17,7 +17,10 @@
 //   --keep            leave the reports on at the end (default: turn them off)
 //   --bus-khz K       the bus speed, only for the bus time computed from the bytes (default 100)
 //
-// Exit status: 0 it ran; 1 the device cannot be opened; 2 usage; 3 it never got the sensor running.
+// One reader per device: imu_dump holds the IMU's lock (pi/slam/single_owner.hpp) for its run, and is refused while another program
+// holds it (the roverslam service, another imu_dump); the time-of-flight sensor on the same bus is another device (rover-bot#240 gap 11).
+//
+// Exit status: 0 it ran; 1 the device cannot be opened, or another program reads it; 2 usage; 3 it never got the sensor running.
 #include <cerrno>
 #include <cmath>
 #include <csignal>
@@ -28,6 +31,7 @@
 #include <ctime>
 #include <string_view>
 
+#include "../slam/single_owner.hpp"
 #include "bno08x.hpp"
 
 namespace {
@@ -235,6 +239,12 @@ int main(int argc, char** argv) {
   Options o;
   if (!parse(argc, argv, &o)) return usage();
 
+  rover::slam::DeviceLock lock;  // held to the end: one reader of the IMU
+  std::string lock_err;
+  if (!lock.acquire(o.dev, o.addr, &lock_err)) {
+    std::fprintf(stderr, "imu_dump: %s\n", lock_err.c_str());
+    return 1;
+  }
   LinuxI2c bus;
   if (!bus.open(o.dev, o.addr)) {
     std::fprintf(stderr, "imu_dump: cannot open %s at 0x%02X: %s\n", o.dev, o.addr, std::strerror(errno));

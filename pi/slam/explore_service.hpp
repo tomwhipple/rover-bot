@@ -91,6 +91,8 @@ struct ExploreParts {
   // The time-of-flight sensor (rover-bot#240 gap 5): a frame within tof_window_ns makes it "there". A run configured for it (config.tof_range) that starts
   // with no fresh frame takes the camera's sweep and look from tof_fallback (the values the settings give without the sensor) and its stop, and says so.
   std::int64_t tof_window_ns = 1000000000;
+  // The camera (rover-bot#240 gap 7): a live frame within camera_window_ns makes it "there" (Slam's Parts::camera_window_ns: the same default).
+  std::int64_t camera_window_ns = 1000000000;
   struct TofFallback {
     bool have = false;
     double sweep_half_deg = 45, look_r_m = 0.4;
@@ -201,6 +203,8 @@ class ExploreService : private ExploreSink {
   void set_imu_presence(const ImuPresence* p) { imu_presence_ = p; }
   // Who says whether the time-of-flight sensor's frames arrive (Slam's TofPresence): not owned; before the thread starts. Null: the run's settings stand.
   void set_tof_presence(const TofPresence* p) { tof_presence_ = p; }
+  // Who says whether the camera's frames are live (Slam's CameraPresence): not owned; before the thread starts. Null: the camera is not judged.
+  void set_camera_presence(const CameraPresence* p) { camera_presence_ = p; }
   // The gyro's verdict now, and its words (the start-up line, the recording's meta, the run's answer). "Seen" is carried at the service: the filter's
   // own gyro frames (gyro_seen_) and the presence, over this service's lifetime, not this run's.
   // (The filter's own gyro_valid is not "seen": its first frame counts as valid, "not an absence", with no gyro at all. Only a report is.)
@@ -1180,7 +1184,7 @@ class ExploreService : private ExploreSink {
   }
 
   // The mapper's own judgment of each sensor, in every status, idle too (MapStatus 38 and 39, robo-control#205). A sensor nobody judges (no presence set:
-  // a harness without the IMU thread, or a twin without the reader) is left out: the console reads that as "unknown". The camera is not judged yet.
+  // a harness without the IMU thread, or a twin without the reader) is left out: the console reads that as "unknown".
   void fill_sensors(std::int64_t now) {
     status_.n_sensors = 0;
     const auto add = [this](std::uint32_t kind, std::uint32_t state, const char* reason) {
@@ -1223,6 +1227,18 @@ class ExploreService : private ExploreSink {
         case TofPresence::State::kLost: st = map_wire::kSensorFailed; break;
       }
       add(map_wire::kSensorTof, st, why);
+    }
+    if (camera_presence_ != nullptr) {  // (rover-bot#240 gap 7: live frames; stale and repeated ones are not used, and say so here)
+      char why[map_wire::kMaxSensorReason + 1];
+      camera_presence_->reason(now, parts_.camera_window_ns, why, sizeof why);
+      std::uint32_t st = map_wire::kSensorNotConfigured;
+      switch (camera_presence_->state(now, parts_.camera_window_ns)) {
+        case CameraPresence::State::kOff: break;
+        case CameraPresence::State::kAbsent: st = map_wire::kSensorAbsent; break;
+        case CameraPresence::State::kOn: st = map_wire::kSensorPresent; break;
+        case CameraPresence::State::kFailed: st = map_wire::kSensorFailed; break;
+      }
+      add(map_wire::kSensorCamera, st, why);
     }
     status_.no_gyro_run = running_ && ex_ != nullptr && !ex_->ended() && run_no_gyro_;
   }
@@ -1430,6 +1446,7 @@ class ExploreService : private ExploreSink {
   bool run_no_gyro_ = false;                   // the run on began without the gyro (a declared no-gyro run)
   const ImuPresence* imu_presence_ = nullptr;  // not owned (sensor_presence.hpp)
   const TofPresence* tof_presence_ = nullptr;  // not owned
+  const CameraPresence* camera_presence_ = nullptr;  // not owned
   std::int64_t cs_rx_ = 0, state_rx_ = 0, pose_rx_ = 0;
   // requests acted on
   static constexpr std::size_t kSeen = 16;

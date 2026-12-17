@@ -1067,6 +1067,32 @@ void test_the_status_carries_each_sensors_state() {
     const mw::StatusOut::SensorOut* b = find(q->st(), mw::kSensorTof);
     check(a != nullptr && a->state == mw::kSensorNotConfigured && b != nullptr && b->state == mw::kSensorNotConfigured, "no IMU and no reader configured: both not configured");
   }
+  {  // the camera (rover-bot#240 gap 7, robo-control#205 Next 2): absent before its first frame, present with live frames, failed when what comes is stale
+    std::unique_ptr<Rig> q(new Rig());
+    q->svc.reset(new ExploreService(q->parts));
+    q->svc->set_actions(&q->actions);
+    CameraPresence cam;
+    cam.set_expected(true);
+    q->svc->set_camera_presence(&cam);
+    ready(*q);
+    const mw::StatusOut::SensorOut* c = find(q->st(), mw::kSensorCamera);
+    check(c != nullptr && c->state == mw::kSensorAbsent && std::strcmp(c->reason, "no frame yet") == 0, "camera: no frame yet: absent");
+    check(find(q->st(), mw::kSensorGyro) == nullptr && find(q->st(), mw::kSensorTof) == nullptr, "camera: the sensors nobody judges are left out");
+    cam.note_live(q->now, q->now);
+    q->run(0.1);
+    c = find(q->st(), mw::kSensorCamera);
+    check(c != nullptr && c->state == mw::kSensorPresent && c->reason[0] == '\0', "camera: a live frame: present");
+    for (int k = 0; k < 30; ++k) {  // frames keep coming, each 2 s old (a status goes out on the change, the reason with the next one)
+      cam.note_stale(q->now, 2000000000LL);
+      q->run(0.1);
+    }
+    c = find(q->st(), mw::kSensorCamera);
+    check(c != nullptr && c->state == mw::kSensorFailed && std::strstr(c->reason, "frames stale: 2.0 s old") != nullptr, "camera: only stale frames: failed, and why");
+    cam.note_live(q->now, q->now);
+    q->run(0.1);
+    c = find(q->st(), mw::kSensorCamera);
+    check(c != nullptr && c->state == mw::kSensorPresent, "camera: live again: present");
+  }
 }
 
 // rover-bot#240: "present" is a report that arrived. With the IMU configured and silent, a run goes ahead in a declared no-gyro mode (the answer, the

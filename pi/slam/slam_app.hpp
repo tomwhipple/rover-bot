@@ -178,6 +178,9 @@ struct Summary {  // NOLINT(clang-analyzer-optin.performance.Padding): grouped b
   // frames
   std::uint64_t frames_received = 0;
   std::uint64_t frames_without_sensor_time = 0;
+  std::uint64_t frames_repeated = 0;          // the last frame again (CameraFrameGate): not recorded, not used (rover-bot#240 gap 7)
+  std::uint64_t frames_stale = 0;             // older than Parts::camera_stale_ns on arrival: not recorded, not used
+  char camera_words[160] = {0};               // "camera on (...)" / "camera absent: ..." / "camera FAILED: ..." (sensor_presence.hpp CameraPresence)
   std::uint64_t frames_dropped_recorder = 0;  // the recorder's queue was full
   std::uint64_t frames_dropped_core = 0;      // the core's queue was full (not decoded)
   std::uint64_t frames_decoded = 0;
@@ -292,6 +295,11 @@ struct Parts {
   std::int64_t bus_join_ns = 4000000000;
   // The time-of-flight sensor is "there" while a ranging frame came within this long (frames come every 67 to 200 ms; the stop's own freshness is 0.5 s).
   std::int64_t tof_window_ns = 1000000000;
+  // The camera (rover-bot#240 gap 7, sensor_presence.hpp CameraFrameGate): a frame whose sensor time is more than camera_stale_ns before its arrival is
+  // stale and not used (exposure to the core is about 35 ms, docs/2026-12-07-camera-range.md), nor one that repeats the last; the camera is
+  // "there" while a live frame came within camera_window_ns (frames come every 67 ms).
+  std::int64_t camera_stale_ns = 1000000000;
+  std::int64_t camera_window_ns = 1000000000;
   // The time-of-flight sensor's orientation on its mount (slam_tof_flip_cols, slam_tof_flip_rows): applied to every frame as it enters (push_tof).
   // The new head's real sensor is mirrored left to right (bench 2026-12-15, #143, #228): columns flipped. The twin's frames are already the scene's.
   bool tof_flip_cols = false, tof_flip_rows = false;
@@ -648,7 +656,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // was full (counted).
   bool push_tof(const TofFrame& raw) {
     tof_frames_.fetch_add(1, std::memory_order_relaxed);
-    tof_presence_.note_frame(boot_ns());  // (a ranging frame arrived: this is what makes the sensor "on")
+    tof_presence_.note_frame(boot_ns(), static_cast<std::int64_t>(raw.boot_ns));  // (a ranging frame arrived: this makes the sensor "on"; as fresh as its own time, gap 10)
     // The one place frames enter: the mount's orientation is applied here, once, so that the recording (and so the console), the map and the stop all
     // get the scene's left on the left (rover-bot#240 gap 3; slam_tof_flip_cols / slam_tof_flip_rows, tof_frame.hpp orient_tof).
     TofFrame turned;
@@ -690,6 +698,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // Whether the time-of-flight sensor is there and working: "on" only after the first ranging frame (sensor_presence.hpp TofPresence, rover-bot#240 gap 4).
   // Expected when a reader is set or the twin sends frames.
   const TofPresence& tof_presence() const { return tof_presence_; }
+  // Whether the camera's frames are live (rover-bot#240 gap 7): a live frame within Parts::camera_window_ns; stale and repeated ones counted, not used.
+  const CameraPresence& camera_presence() const { return camera_presence_; }
   // The explorer, or null when it is off. Its out() queue is the bus thread's to take; it is read once stop() has returned.
   ExploreService* explore() { return explore_.get(); }
   const std::atomic<bool>& stop_flag() const { return stop_; }
@@ -702,6 +712,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     started_ = true;
     tof_presence_.set_expected(!parts_.sim_tof.empty() || tof_reader_ != nullptr);
     if (explore_) explore_->set_tof_presence(&tof_presence_);
+    camera_presence_.set_expected(true);  // (the frame thread always reads the camera's stream)
+    if (explore_) explore_->set_camera_presence(&camera_presence_);
     if (writer_ != nullptr) recorder_thread_ = std::thread([this] { recorder_main(); });
     if (map_) map_thread_ = std::thread([this] { map_main(); });
     core_thread_ = std::thread([this] { core_main(); });
@@ -736,6 +748,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       const std::int64_t give_up = boot_ns() + 8000000000;
       while (!explore_->quiescent() && boot_ns() < give_up) sleep_for_ns(20000000);
     }
+    stopped_at_ns_.store(boot_ns());  // (the camera's state at the end is judged as of here: summary())
     stop_.store(true, std::memory_order_release);
     if (frame_thread_.joinable()) frame_thread_.join();
     if (sim_thread_.joinable()) sim_thread_.join();
@@ -818,6 +831,10 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     s.bus_threads_abandoned = static_cast<std::uint64_t>(abandoned_.load());
     s.tof_expected = tof_presence_.expected();
     tof_presence_.words(boot_ns(), parts_.tof_window_ns, s.tof_words, sizeof s.tof_words);
+    s.frames_repeated = camera_presence_.repeated();
+    s.frames_stale = camera_presence_.stale();
+    const std::int64_t cam_at = stopped_at_ns_.load();
+    camera_presence_.words(cam_at != 0 ? cam_at : boot_ns(), parts_.camera_window_ns, s.camera_words, sizeof s.camera_words);
     s.bus_received = ingest_.received();
     s.bus_oversize = ingest_.oversize();
     s.bus_dropped_recorder = writer_ != nullptr ? rec_bus_.dropped() : 0;
@@ -853,6 +870,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
  private:
+  static bool power_of_two(std::uint64_t n) { return n != 0 && (n & (n - 1)) == 0; }
+
   // ---- frame thread ----
   void frame_main() {
     name_thread("rs-frame");
@@ -863,6 +882,27 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
           const bool have_sensor = f.sensor_boot_ns >= 0;
           if (!have_sensor) no_sensor_time_.fetch_add(1, std::memory_order_relaxed);
           const std::int64_t t = have_sensor ? f.sensor_boot_ns : arrival_ns;
+          // Only a live frame goes on (rover-bot#240 gap 7): the last one again, or one older than camera_stale_ns on arrival, is counted, said
+          // at the 1st, 2nd, 4th... and dropped here, before the recorder (a replay is then what the run used), the core, the keyframes and the floor.
+          switch (camera_gate_.judge(f.seq, f.stream_id, f.sensor_boot_ns, arrival_ns)) {
+            case CameraFrameGate::Verdict::kLive:
+              camera_presence_.note_live(arrival_ns, t);
+              break;
+            case CameraFrameGate::Verdict::kRepeated:
+              camera_presence_.note_repeated(arrival_ns);
+              if (power_of_two(camera_presence_.repeated()))
+                std::fprintf(stderr, "roverslam: camera: frame %llu (stream %llu) is not newer than the last one (repeated): not used (%llu so far)\n",
+                             static_cast<unsigned long long>(f.seq), static_cast<unsigned long long>(f.stream_id),
+                             static_cast<unsigned long long>(camera_presence_.repeated()));
+              return;
+            case CameraFrameGate::Verdict::kStale:
+              camera_presence_.note_stale(arrival_ns, arrival_ns - f.sensor_boot_ns);
+              if (power_of_two(camera_presence_.stale()))
+                std::fprintf(stderr, "roverslam: camera: frame %llu is %.2f s old on arrival (over %.1f s): stale, not used (%llu so far)\n",
+                             static_cast<unsigned long long>(f.seq), static_cast<double>(arrival_ns - f.sensor_boot_ns) / 1e9,
+                             static_cast<double>(parts_.camera_stale_ns) / 1e9, static_cast<unsigned long long>(camera_presence_.stale()));
+              return;
+          }
           if (rec) {
             if (f.size > kMaxJpeg) {
               rec_frames_.count_drop();
@@ -1412,6 +1452,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool imu_orphaned_ = false;
   ImuPresence imu_presence_;
   TofPresence tof_presence_;
+  CameraFrameGate camera_gate_{parts_.camera_stale_ns};  // the frame thread's (rover-bot#240 gap 7)
+  CameraPresence camera_presence_;
   std::atomic<bool> imu_done_{false}, tof_done_{false};
   std::atomic<int> abandoned_{0};
   Report core_report_;
@@ -1420,6 +1462,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   bool started_ = false;
   bool stopped_ = false;
+  std::atomic<std::int64_t> stopped_at_ns_{0};
   std::thread frame_thread_, imu_thread_, core_thread_, map_thread_, recorder_thread_, sim_thread_, sim_tof_thread_, tof_read_thread_;
 };
 

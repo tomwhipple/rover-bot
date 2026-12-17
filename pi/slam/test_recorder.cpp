@@ -63,7 +63,10 @@ std::string jpeg_of(std::uint64_t k) {
 
 class FakeCamera {
  public:
-  explicit FakeCamera(int period_us) : period_us_(period_us) {
+  // `faulty` (rover-bot#240 gap 7): the frames carry rovercam's X-Frame-Seq and X-Stream-Id; the first kStaleFirst are stamped 2 s before they are
+  // sent (a pipeline that lags), and after them every kRepeatEvery-th part is the frame before it again, number, sensor time and bytes.
+  static constexpr int kStaleFirst = 10, kRepeatEvery = 7;
+  explicit FakeCamera(int period_us, bool faulty = false) : period_us_(period_us), faulty_(faulty) {
     fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
     int on = 1;
     setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
@@ -87,10 +90,23 @@ class FakeCamera {
     thread_.join();
   }
   std::string url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/mast.mjpg"; }
-  // The sensor times of the frames sent so far (frame k has bytes jpeg_of(k)).
+  // The sensor times of the frames sent so far (frame k has bytes jpeg_of(k)); with `faulty`, of the live ones only (neither stale nor repeated).
   std::vector<std::int64_t> sent() {
     std::lock_guard<std::mutex> l(mu_);
     return sent_;
+  }
+  int stale_sent() {
+    std::lock_guard<std::mutex> l(mu_);
+    return stale_sent_;
+  }
+  int repeats_sent() {
+    std::lock_guard<std::mutex> l(mu_);
+    return repeats_sent_;
+  }
+  // The live frames' indices (k of jpeg_of(k)), as sent() (with `faulty`).
+  std::vector<std::uint64_t> live_k() {
+    std::lock_guard<std::mutex> l(mu_);
+    return live_k_;
   }
 
  private:
@@ -104,14 +120,29 @@ class FakeCamera {
     }
     const char* head = "HTTP/1.0 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n\r\n";
     ::send(c, head, std::strlen(head), MSG_NOSIGNAL);
-    for (std::uint64_t k = 0; !quit_.load(); ++k) {
-      const std::int64_t t = boot_ns();
-      const std::string j = jpeg_of(k);
+    std::uint64_t frame = 0;  // the frame being sent (k of jpeg_of), which a repeat sends again
+    std::int64_t t = 0;
+    for (std::uint64_t part = 0; !quit_.load(); ++part) {
+      const bool repeat = faulty_ && part > static_cast<std::uint64_t>(kStaleFirst) && part % kRepeatEvery == 0;
+      const bool stale = faulty_ && part < static_cast<std::uint64_t>(kStaleFirst);
+      if (!repeat) {
+        frame = part;
+        t = stale ? boot_ns() - 2000000000 : boot_ns();
+      }
+      const std::string j = jpeg_of(frame);
       std::string p = "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + std::to_string(j.size()) + "\r\n";
+      if (faulty_) p += "X-Frame-Seq: " + std::to_string(frame + 1) + "\r\nX-Stream-Id: 1765600000123456\r\n";
       p += "X-Sensor-Boot-Ns: " + std::to_string(t) + "\r\n\r\n" + j + "\r\n";
       {
         std::lock_guard<std::mutex> l(mu_);
-        sent_.push_back(t);
+        if (repeat) {
+          ++repeats_sent_;
+        } else if (stale) {
+          ++stale_sent_;
+        } else {
+          sent_.push_back(t);
+          live_k_.push_back(frame);
+        }
       }
       std::size_t off = 0;
       while (off < p.size()) {
@@ -128,11 +159,14 @@ class FakeCamera {
   }
 
   int period_us_;
+  bool faulty_;
   int fd_ = -1;
   int port_ = 0;
   std::atomic<bool> quit_{false};
   std::mutex mu_;
   std::vector<std::int64_t> sent_;
+  std::vector<std::uint64_t> live_k_;
+  int stale_sent_ = 0, repeats_sent_ = 0;
   std::thread thread_;
 };
 
@@ -583,6 +617,73 @@ void end_to_end_test() {
   remove_recording(parent);
 }
 
+// rover-bot#240 gap 7: frames that are not live are not used. A camera whose first frames are 2 s old on arrival (stale) and which sends every
+// 7th frame twice (repeated): neither reaches the recorder or the core, each is counted, the recording holds exactly the live frames in order,
+// and the camera is "on" with the counts in the summary and the meta.
+void camera_gate_test() {
+  std::printf("camera: stale and repeated frames\n");
+  FakeCamera camera(15000, true);
+  FakeDecoder decoder;
+  const std::string parent = make_temp_dir();
+  const std::string dir = parent + "/rec";
+  rover::RecordingWriter writer;
+  std::string err;
+  check(writer.open(dir, err), "camera gate: the recording opens");
+  Parts parts;
+  check(parse_stream_url(camera.url(), &parts.url, &err), "camera gate: the fake camera's URL");
+  parts.decoder = &decoder;
+  Slam<rover::RecordingWriter, FakeImuBus> slam(parts, &writer, nullptr);
+  const std::int64_t t0 = boot_ns();
+  slam.start();
+  while (boot_ns() - t0 < 1200000000) usleep(5000);
+  slam.stop();
+  const Summary s = slam.summary();
+  KeyValues kv = summary_pairs(s, static_cast<double>(boot_ns() - t0) / 1e9, writer.bytes_written());
+  for (const auto& p : kv) writer.meta(p.first, p.second);
+  writer.close();
+
+  const std::vector<std::int64_t> sent = camera.sent();
+  const std::vector<std::uint64_t> live_k = camera.live_k();
+  const long long stale = camera.stale_sent(), repeats = camera.repeats_sent();
+  std::printf("  camera sent %zu live, %lld stale, %lld repeated; received %llu, stale %llu, repeated %llu, written %llu; %s\n", sent.size(), stale, repeats,
+              static_cast<unsigned long long>(s.frames_received), static_cast<unsigned long long>(s.frames_stale),
+              static_cast<unsigned long long>(s.frames_repeated), static_cast<unsigned long long>(s.rec_frames_written), s.camera_words);
+  check(sent.size() >= 40, "camera gate: live frames came", static_cast<long long>(sent.size()), 40);
+  check_eq(static_cast<long long>(s.frames_stale), FakeCamera::kStaleFirst, "camera gate: every stale frame was found stale");
+  check(static_cast<long long>(s.frames_repeated) <= repeats && static_cast<long long>(s.frames_repeated) >= repeats - 1 && repeats >= 5,
+        "camera gate: every repeat was found (but one in flight at the stop)", static_cast<long long>(s.frames_repeated), repeats);
+  check_eq(static_cast<long long>(s.rec_frames_written), static_cast<long long>(s.frames_received - s.frames_stale - s.frames_repeated),
+           "camera gate: only the live frames were recorded");
+  check_eq(static_cast<long long>(s.core_frames_taken), static_cast<long long>(s.rec_frames_written), "camera gate: and only they reached the core");
+  check_eq(static_cast<long long>(s.core.frames.backwards), 0, "camera gate: the core's frame times never went back");
+  check(slam.camera_presence().live() == s.rec_frames_written && slam.camera_presence().stale() == static_cast<std::uint64_t>(FakeCamera::kStaleFirst),
+        "camera gate: the presence counted them");
+  check(std::strstr(s.camera_words, "camera on (") != nullptr && std::strstr(s.camera_words, "10 stale") != nullptr,
+        "camera gate: the camera is on at the end, with the stale count");
+
+  rover::RecordingReader rd;
+  check(rd.open(dir, err), "camera gate: the recording reads back");
+  check(rd.meta("frames_stale") == "10" && rd.meta("frames_repeated") == std::to_string(s.frames_repeated) &&
+            rd.meta("camera_state").compare(0, 10, "camera on ") == 0,
+        "camera gate: the meta says how many were stale and repeated, and the camera's state");
+  rover::Item it;
+  std::size_t n = 0;
+  bool exact = true;
+  while (rd.next(it)) {
+    if (!it.is_frame) continue;
+    if (n < sent.size()) {
+      const std::string want = jpeg_of(live_k[n]);
+      exact = exact && it.size == want.size() && std::memcmp(it.data, want.data(), it.size) == 0 && it.boot_ns == sent[n];
+    } else {
+      exact = false;
+    }
+    ++n;
+  }
+  check_eq(static_cast<long long>(n), static_cast<long long>(s.rec_frames_written), "camera gate: frames read back");
+  check(exact, "camera gate: they are the live frames, in order, each once, with its sensor time");
+  remove_recording(parent);
+}
+
 // A disk that takes 100 ms for a frame while the camera sends one every 20 ms: the recorder's queue
 // (8 slots here) fills, frames are dropped and counted, and the frame thread never waits for the disk.
 void slow_disk_test() {
@@ -998,6 +1099,7 @@ int main() {
   imu_probe_test();
   hung_bus_stop_test();
   end_to_end_test();
+  camera_gate_test();
   slow_disk_test();
   failing_disk_test();
   tof_reader_test();

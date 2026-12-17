@@ -26,7 +26,11 @@
 // The picture: row 0 on top, as seen from behind the sensor; a number is a range in cm that the sensor vouches
 // for (status 5 or 9); "NNN?" is a range it does not vouch for; "  -" is no target.
 //
-// Exit status: 0 it ran; 1 the device cannot be opened; 2 usage; 3 ranging never started.
+// One reader per device: tof_dump holds the sensor's lock (pi/slam/single_owner.hpp) for its run, and is refused while another program
+// holds it (roverslam with slam_tof_read = on, another tof_dump). The IMU on the same bus is another device: roverslam reading it does not
+// stop tof_dump (rover-bot#240 gap 11).
+//
+// Exit status: 0 it ran; 1 the device cannot be opened, or another program reads it; 2 usage; 3 ranging never started.
 #include <cerrno>
 #include <csignal>
 #include <cstdint>
@@ -36,6 +40,7 @@
 #include <ctime>
 #include <string_view>
 
+#include "../slam/single_owner.hpp"
 #include "vl53l8cx.hpp"
 
 namespace {
@@ -200,6 +205,12 @@ int main(int argc, char** argv) {
   if (!parse(argc, argv, &o)) return usage();
   o.cfg.poll_ns = static_cast<std::int64_t>(o.poll_ms * 1e6);
 
+  rover::slam::DeviceLock lock;  // held to the end: one reader of the sensor
+  std::string lock_err;
+  if (!lock.acquire(o.dev, o.addr, &lock_err)) {
+    std::fprintf(stderr, "tof_dump: %s\n", lock_err.c_str());
+    return 1;
+  }
   LinuxI2cTransport bus(o.chunk);
   if (!bus.open(o.dev, o.addr)) {
     std::fprintf(stderr, "tof_dump: cannot open %s: %s\n", o.dev, std::strerror(errno));
@@ -247,9 +258,9 @@ int main(int argc, char** argv) {
   if (o.stats || t_first == 0) {
     const double run_s = t_first != 0 ? static_cast<double>(t_end - t_first) / 1e9 : 0;
     const BusCounters& c = bus.counters();
-    std::printf("state: %s; attempts %llu, failed starts %llu, restarts %llu; last start took %.2f s; firmware %llu bytes sent in the last start\n",
+    std::printf("state: %s; attempts %llu, failed starts %llu, restarts %llu (for bad frames %llu); last start took %.2f s; firmware %llu bytes sent in the last start\n",
                 state_name(reader.state()), static_cast<unsigned long long>(s.attempts), static_cast<unsigned long long>(s.failed_attempts),
-                static_cast<unsigned long long>(s.restarts), static_cast<double>(s.last_start_ns) / 1e9,
+                static_cast<unsigned long long>(s.restarts), static_cast<unsigned long long>(s.bad_frame_restarts), static_cast<double>(s.last_start_ns) / 1e9,
                 static_cast<unsigned long long>(s.firmware_bytes));
     std::printf("frames: %llu in %.2f s = %.2f Hz (asked %d Hz); lost %llu, corrupted %llu, refused %llu; longest gap %.0f ms\n",
                 static_cast<unsigned long long>(s.frames), run_s, run_s > 0 ? static_cast<double>(s.frames) / run_s : 0.0, o.cfg.hz,

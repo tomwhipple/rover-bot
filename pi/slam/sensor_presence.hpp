@@ -76,10 +76,14 @@ class TofPresence {
   enum class State { kOff, kAbsent, kOn, kLost };
 
   void set_expected(bool e) { expected_.store(e, std::memory_order_release); }
-  // Every ranging frame that enters, at its arrival (the boot clock).
-  void note_frame(std::int64_t now_ns) {
-    if (frames_.fetch_add(1, std::memory_order_relaxed) == 0) first_ns_.store(now_ns, std::memory_order_release);
-    last_ns_.store(now_ns, std::memory_order_release);
+  // Every ranging frame that enters: `now_ns` its arrival, `frame_ns` the frame's own time where it has one (TofFrame::boot_ns: the end of
+  // its read on the rover, the twin's sensor time in the twin; 0 = none), both on the boot clock. Freshness is measured from the frame's own
+  // time (rover-bot#240 gap 10: a frame that waited in a queue is as old as it is, not as old as its arrival); a frame with none, or one stamped
+  // after its arrival (a clock that disagrees), counts from its arrival. Never earlier than a frame before it (one producer: the reader).
+  void note_frame(std::int64_t now_ns, std::int64_t frame_ns = 0) {
+    const std::int64_t t = frame_ns > 0 && frame_ns <= now_ns ? frame_ns : now_ns;
+    if (frames_.fetch_add(1, std::memory_order_relaxed) == 0) first_ns_.store(t, std::memory_order_release);
+    if (t > last_ns_.load(std::memory_order_relaxed)) last_ns_.store(t, std::memory_order_release);
   }
   // The reader's own counts, after each of its steps (tof_read_loop.hpp).
   void set_reader(bool running, std::uint64_t attempts, std::uint64_t failed, std::uint64_t restarts, int last_errno) {
@@ -137,6 +141,137 @@ class TofPresence {
   std::atomic<std::uint64_t> frames_{0}, attempts_{0}, failed_{0}, restarts_{0};
   std::atomic<std::int64_t> first_ns_{0}, last_ns_{0};
   std::atomic<int> errno_{0};
+};
+
+// ---- the camera (rover-bot#240 gap 7) ----
+//
+// Which of rovercam's frames are LIVE. rovercam numbers its frames (X-Frame-Seq, counted within its instance, X-Stream-Id) and stamps each with
+// its sensor time (X-Sensor-Boot-Ns, the boot clock). A frame that is not newer than the last one taken, the same number again in the same
+// stream or a sensor time not after the last, is REPEATED: the same picture again (a reconnect served the newest frame it already had, a server
+// that re-serves its buffer), or an older one out of order. A NEWER frame whose sensor time is more than stale_ns before its arrival is STALE. Neither is used as live: roverslam
+// does not record it, decode it or give it to the core (so the pose, the map and the stops never take an old picture for the present, and a
+// replay of the recording is what the run used); each is counted and said (CameraPresence). A new stream (rovercam started again) starts the
+// numbering over. A frame without a number or a sensor time is judged by what it has. One thread (the frame thread). PLAIN LOGIC.
+class CameraFrameGate {
+ public:
+  enum class Verdict { kLive, kRepeated, kStale };
+
+  explicit CameraFrameGate(std::int64_t stale_ns = 1000000000) : stale_ns_(stale_ns) {}
+
+  // seq, stream: X-Frame-Seq and X-Stream-Id (0: absent); sensor_ns: X-Sensor-Boot-Ns (-1: absent); arrival_ns: when it arrived (the boot clock).
+  Verdict judge(std::uint64_t seq, std::uint64_t stream, std::int64_t sensor_ns, std::int64_t arrival_ns) {
+    if (have_ && stream == last_stream_) {
+      if (stream != 0 && seq != 0 && last_seq_ != 0 && seq <= last_seq_) return Verdict::kRepeated;
+      if (sensor_ns >= 0 && last_sensor_ns_ >= 0 && sensor_ns <= last_sensor_ns_) return Verdict::kRepeated;
+    } else {  // the first frame, or a new instance of the server: its numbering starts over
+      last_seq_ = 0;
+      last_sensor_ns_ = -1;
+    }
+    have_ = true;
+    last_stream_ = stream;
+    if (seq != 0) last_seq_ = seq;
+    if (sensor_ns >= 0) last_sensor_ns_ = sensor_ns;
+    if (sensor_ns >= 0 && arrival_ns - sensor_ns > stale_ns_) return Verdict::kStale;
+    return Verdict::kLive;
+  }
+  std::int64_t stale_ns() const { return stale_ns_; }
+
+ private:
+  std::int64_t stale_ns_;
+  bool have_ = false;
+  std::uint64_t last_seq_ = 0, last_stream_ = 0;
+  std::int64_t last_sensor_ns_ = -1;
+};
+
+// Whether the camera is there and working, for the summary and MapStatus (robo-control#205: the camera's entry). "On": a live frame within the
+// window (measured from the frame's own time). "Absent": no frame of any kind has come. "Failed": frames came once but none is live now, with the
+// reason: they stopped, or what comes is stale or repeated. Written by the frame thread, read by anyone. Lock free.
+class CameraPresence {
+ public:
+  enum class State { kOff, kAbsent, kOn, kFailed };
+
+  void set_expected(bool e) { expected_.store(e, std::memory_order_release); }
+  // A live frame: `frame_ns` its own time (the sensor's, else its arrival), `now_ns` its arrival; a time after the arrival counts as the arrival.
+  void note_live(std::int64_t now_ns, std::int64_t frame_ns) {
+    const std::int64_t t = frame_ns > 0 && frame_ns <= now_ns ? frame_ns : now_ns;
+    live_.fetch_add(1, std::memory_order_relaxed);
+    if (t > last_live_ns_.load(std::memory_order_relaxed)) last_live_ns_.store(t, std::memory_order_release);
+  }
+  void note_repeated(std::int64_t now_ns) {
+    repeated_.fetch_add(1, std::memory_order_relaxed);
+    last_bad_kind_.store(1, std::memory_order_relaxed);
+    last_bad_ns_.store(now_ns, std::memory_order_release);
+  }
+  void note_stale(std::int64_t now_ns, std::int64_t age_ns) {
+    stale_.fetch_add(1, std::memory_order_relaxed);
+    last_age_ns_.store(age_ns, std::memory_order_relaxed);
+    last_bad_kind_.store(2, std::memory_order_relaxed);
+    last_bad_ns_.store(now_ns, std::memory_order_release);
+  }
+  bool expected() const { return expected_.load(std::memory_order_acquire); }
+  std::uint64_t live() const { return live_.load(std::memory_order_relaxed); }
+  std::uint64_t repeated() const { return repeated_.load(std::memory_order_relaxed); }
+  std::uint64_t stale() const { return stale_.load(std::memory_order_relaxed); }
+  std::int64_t last_live_ns() const { return last_live_ns_.load(std::memory_order_acquire); }
+
+  State state(std::int64_t now_ns, std::int64_t window_ns) const {
+    if (!expected()) return State::kOff;
+    if (live() > 0 && now_ns - last_live_ns() <= window_ns) return State::kOn;
+    if (live() == 0 && repeated() == 0 && stale() == 0) return State::kAbsent;
+    return State::kFailed;
+  }
+  bool fresh(std::int64_t now_ns, std::int64_t window_ns) const { return state(now_ns, window_ns) == State::kOn; }
+
+  // The short reason for MapStatus.sensors ("" when there is nothing to add).
+  void reason(std::int64_t now_ns, std::int64_t window_ns, char* buf, std::size_t cap) const {
+    buf[0] = '\0';
+    switch (state(now_ns, window_ns)) {
+      case State::kAbsent:
+        std::snprintf(buf, cap, "no frame yet");
+        break;
+      case State::kFailed: {
+        const bool bad_lately = now_ns - last_bad_ns_.load(std::memory_order_acquire) <= window_ns && (repeated() > 0 || stale() > 0);
+        if (bad_lately && last_bad_kind_.load(std::memory_order_relaxed) == 2) {
+          std::snprintf(buf, cap, "frames stale: %.1f s old on arrival", static_cast<double>(last_age_ns_.load(std::memory_order_relaxed)) / 1e9);
+        } else if (bad_lately) {
+          std::snprintf(buf, cap, "frames repeated: not newer than the last");
+        } else if (live() == 0) {
+          std::snprintf(buf, cap, "no live frame");
+        } else {
+          std::snprintf(buf, cap, "no frame for %.1f s", static_cast<double>(now_ns - last_live_ns()) / 1e9);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  // The state in words, for the summary and the recording's meta.
+  void words(std::int64_t now_ns, std::int64_t window_ns, char* buf, std::size_t cap) const {
+    const unsigned long long n = live(), rep = repeated(), st = stale();
+    char why[96];
+    reason(now_ns, window_ns, why, sizeof why);
+    switch (state(now_ns, window_ns)) {
+      case State::kOff:
+        std::snprintf(buf, cap, "camera off");
+        break;
+      case State::kAbsent:
+        std::snprintf(buf, cap, "camera absent: %s", why);
+        break;
+      case State::kOn:
+        std::snprintf(buf, cap, "camera on (%llu live frames, %llu stale, %llu repeated: not used)", n, st, rep);
+        break;
+      case State::kFailed:
+        std::snprintf(buf, cap, "camera FAILED: %s (%llu live frames, %llu stale, %llu repeated: not used)", why, n, st, rep);
+        break;
+    }
+  }
+
+ private:
+  std::atomic<bool> expected_{false};
+  std::atomic<std::uint64_t> live_{0}, repeated_{0}, stale_{0};
+  std::atomic<std::int64_t> last_live_ns_{0}, last_bad_ns_{0}, last_age_ns_{0};
+  std::atomic<int> last_bad_kind_{0};  // 1 repeated, 2 stale
 };
 
 // A null presence means nobody is judging (a harness without the IMU thread): the gyro is taken as on, and the explorer's own per-frame rules stand.

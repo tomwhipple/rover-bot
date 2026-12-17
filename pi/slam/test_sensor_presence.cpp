@@ -76,6 +76,83 @@ void test_the_time_of_flight_sensor() {
   check(std::strstr(b, "ToF FAILED: no frame for 3.0 s") != nullptr && std::strstr(b, "restarts 1") != nullptr, "failed: how long, and the restarts");
 }
 
+// rover-bot#240 gap 10: a frame is as fresh as its own time, not its arrival. One read 1.5 s before it arrived (a queue, a stuck thread) does not
+// make the sensor "on" with a 1 s window; one with no time, or a time after its arrival, counts from its arrival; an older frame after a newer one
+// does not turn the clock back.
+void test_the_time_of_flight_freshness() {
+  TofPresence t;
+  t.set_expected(true);
+  t.note_frame(10 * kS, 10 * kS - 3 * kS / 2);
+  check(t.state(10 * kS, kS) == TofPresence::State::kLost && !t.fresh(10 * kS, kS), "a frame 1.5 s old on arrival: not fresh in a 1 s window (lost)");
+  char b[300];
+  t.words(10 * kS, kS, b, sizeof b);
+  check(std::strstr(b, "no frame for 1.5 s") != nullptr, "and the words count from the frame's own time");
+  t.note_frame(11 * kS, 11 * kS - kS / 5);
+  check(t.fresh(11 * kS, kS) && t.last_ns() == 11 * kS - kS / 5, "a frame 0.2 s old: fresh, and its own time is the one kept");
+  check(!t.fresh(12 * kS - kS / 10, kS), "and it goes stale a window after its own time, not after its arrival");
+  t.note_frame(12 * kS, 0);
+  check(t.last_ns() == 12 * kS, "a frame with no time counts from its arrival");
+  t.note_frame(13 * kS, 20 * kS);
+  check(t.last_ns() == 13 * kS && !t.fresh(14 * kS + 1, kS), "a frame stamped after its arrival counts from its arrival (not fresh for ever)");
+  t.note_frame(14 * kS, 12 * kS);
+  check(t.last_ns() == 13 * kS, "an older frame after a newer one does not turn the clock back");
+}
+
+// rover-bot#240 gap 7: which frames are live (a repeated or stale one is not), and the camera's state from them.
+void test_the_camera() {
+  using V = CameraFrameGate::Verdict;
+  CameraFrameGate g(kS);
+  const std::uint64_t s1 = 1765600000123456ULL, s2 = s1 + 99;
+  check(g.judge(10, s1, 100 * kS, 100 * kS + kS / 20) == V::kLive, "the first frame is live");
+  check(g.judge(11, s1, 100 * kS + kS / 15, 100 * kS + kS / 10) == V::kLive, "the next one is live");
+  check(g.judge(11, s1, 100 * kS + kS / 15, 100 * kS + kS / 5) == V::kRepeated, "the same number again: repeated");
+  check(g.judge(9, s1, 100 * kS + kS / 5, 100 * kS + kS / 5) == V::kRepeated, "an older number in the same stream: repeated");
+  check(g.judge(12, s1, 100 * kS + kS / 15, 100 * kS + kS / 4) == V::kRepeated, "a new number with a sensor time not after the last: repeated");
+  check(g.judge(13, s1, 101 * kS, 101 * kS + kS / 20) == V::kLive, "a newer frame after the repeats: live");
+  check(g.judge(14, s1, 102 * kS, 103 * kS + kS / 2) == V::kStale, "a frame 1.5 s old on arrival: stale");
+  check(g.judge(14, s1, 102 * kS, 103 * kS + kS / 2) == V::kRepeated, "and the same stale frame again: repeated");
+  check(g.judge(15, s1, 104 * kS - kS / 100, 104 * kS) == V::kLive, "a prompt one after it: live");
+  check(g.judge(1, s2, 104 * kS + kS / 10, 104 * kS + kS / 8) == V::kLive, "rovercam started again (a new stream): its numbering starts over, live");
+  check(g.judge(2, s2, 104 * kS + kS / 5, 104 * kS + kS / 4) == V::kLive, "and goes on");
+  CameraFrameGate bare(kS);  // no number, no stream, no sensor time: nothing to judge by
+  check(bare.judge(0, 0, -1, 5 * kS) == V::kLive && bare.judge(0, 0, -1, 6 * kS) == V::kLive, "a frame with no number or sensor time: live");
+  CameraFrameGate times(kS);  // sensor times only
+  check(times.judge(0, 0, 5 * kS, 5 * kS) == V::kLive && times.judge(0, 0, 5 * kS, 5 * kS + 1) == V::kRepeated, "sensor times only: the same time is a repeat");
+
+  CameraPresence p;
+  char b[300];
+  check(p.state(5 * kS, kS) == CameraPresence::State::kOff, "not expected: off");
+  p.set_expected(true);
+  check(p.state(5 * kS, kS) == CameraPresence::State::kAbsent, "expected, no frame yet: absent");
+  p.reason(5 * kS, kS, b, sizeof b);
+  check(std::strcmp(b, "no frame yet") == 0, "absent: 'no frame yet'");
+  p.note_live(6 * kS, 6 * kS - kS / 10);
+  check(p.state(6 * kS, kS) == CameraPresence::State::kOn, "a live frame: on");
+  p.words(6 * kS, kS, b, sizeof b);
+  check(std::strstr(b, "camera on (1 live frames") != nullptr, "on: the words");
+  check(p.state(7 * kS, kS) == CameraPresence::State::kFailed, "no live frame for over the window (from its own time): failed");
+  p.reason(7 * kS, kS, b, sizeof b);
+  check(std::strstr(b, "no frame for 1.1 s") != nullptr, "failed: no frame for how long");
+  p.note_stale(7 * kS, 3 * kS / 2);
+  p.reason(7 * kS, kS, b, sizeof b);
+  check(std::strstr(b, "frames stale: 1.5 s old on arrival") != nullptr, "stale frames coming: failed, and says they are stale");
+  p.note_repeated(7 * kS + kS / 10);
+  p.words(7 * kS + kS / 10, kS, b, sizeof b);
+  check(std::strstr(b, "camera FAILED: frames repeated: not newer than the last") != nullptr && std::strstr(b, "1 stale, 1 repeated") != nullptr,
+        "repeated frames coming: failed, and the counts");
+  p.reason(9 * kS, kS, b, sizeof b);
+  check(std::strstr(b, "no frame for 3.1 s") != nullptr, "once nothing at all comes: no frame for how long");
+  p.note_live(9 * kS, 9 * kS);
+  check(p.state(9 * kS, kS) == CameraPresence::State::kOn, "live again: on");
+  CameraPresence only_stale;
+  only_stale.set_expected(true);
+  only_stale.note_stale(3 * kS, 2 * kS);
+  check(only_stale.state(3 * kS, kS) == CameraPresence::State::kFailed, "only stale frames from the start: failed, not absent");
+  char m[65];
+  only_stale.reason(3 * kS, kS, m, sizeof m);
+  check(std::strlen(m) <= 64, "the reason fits MapStatus's 64 characters");
+}
+
 void test_the_words() {
   GyroPolicy pol;
   pol.expected = true;
@@ -170,6 +247,8 @@ int main() {
   test_presence_and_verdicts();
   test_the_words();
   test_the_time_of_flight_sensor();
+  test_the_time_of_flight_freshness();
+  test_the_camera();
   test_bounded_call();
   if (failures != 0) {
     std::fprintf(stderr, "test_sensor_presence: %d failures\n", failures);
