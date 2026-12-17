@@ -103,30 +103,30 @@ void test_old_mast_gives_the_old_literals() {
 void test_new_head_follows_the_picture() {
   const rover_conf::Conf d = rover_conf::defaults();
   const MountGeometry g = geo(d);
-  near(g.lens_height_m, 0.114, 1e-12, "the shipped lens height is the new head's 114 mm");
+  near(g.lens_height_m, 0.119, 1e-12, "the shipped lens height is the new head's 119 mm");
   near(g.pitch_down_deg, 0.0, 1e-9, "level");
   near(g.half_field_deg, 21.0, 0.05, "half the vertical field is 21 degrees");
   const double formula = g.lens_height_m / std::tan(deg_to_rad(g.half_field_deg + g.pitch_down_deg));
   near(g.blind_far_m, formula, 1e-6, "the new head's strip edge is h / tan(half field)");
-  near(g.blind_far_m, 0.2965, 0.002, "about 0.30 m");
+  near(g.blind_far_m, 0.3095, 0.002, "about 0.31 m");
   near(g.horizon_row, kH / 2.0, 1e-9, "the horizon is the picture's middle row");
   check(g.strip_scale() > 0.50 && g.strip_scale() < 0.56, "the strip is a little over half what it was", g.strip_scale(), 0.53);
-  near(g.error_scale(), 0.165 / 0.114, 1e-9, "a tilt error moves a floor point 1.45 times more at the same distance");
+  near(g.error_scale(), 0.165 / 0.119, 1e-9, "a tilt error moves a floor point 1.39 times more at the same distance");
   near(g.stop_m(), 0.62 * g.strip_scale(), 1e-9, "the far stop moves with the strip");
-  check(g.stop_m() < 0.35 && g.stop_m() > 0.30, "to about 0.33 m", g.stop_m(), 0.33);
-  check(g.home_max_range_m() < 1.3 && g.home_max_range_m() > 1.0, "the detector looks less far: a tape line is as thick in rows at 1.08 m as it was at 1.3", g.home_max_range_m(), 1.08);
-  // Go home's distances on the new head: inside its detector's window (0.26 to 1.08 m from the pivot), the whole triangle (0.09 m nearer to 0.17 m farther
+  check(g.stop_m() < 0.35 && g.stop_m() > 0.30, "to about 0.34 m", g.stop_m(), 0.34);
+  check(g.home_max_range_m() < 1.3 && g.home_max_range_m() > 1.0, "the detector looks less far: a tape line is as thick in rows at 1.10 m as it was at 1.3", g.home_max_range_m(), 1.10);
+  // Go home's distances on the new head: inside its detector's window (0.27 to 1.10 m from the pivot), the whole triangle (0.09 m nearer to 0.17 m farther
   // than its centroid) in view from the staging pose, the first-stop distance short of the window's far end
-  near(g.home_stage_m(), 0.62, 0.01, "the staging distance is about 0.62 m");
-  check(g.home_stage_m() - 0.0866 > g.home_min_range_m() + 0.1 && g.home_stage_m() + 0.1732 < g.home_max_range_m(), "the whole triangle is in the detector's window from the staging pose", g.home_stage_m(), 0.62);
+  near(g.home_stage_m(), 0.638, 0.01, "the staging distance is about 0.64 m");
+  check(g.home_stage_m() - 0.0866 > g.home_min_range_m() + 0.1 && g.home_stage_m() + 0.1732 < g.home_max_range_m(), "the whole triangle is in the detector's window from the staging pose", g.home_stage_m(), 0.64);
   check(g.home_stage_min_m() < g.home_stage_m() && g.home_stage_m() < g.home_stage_max_m(), "the bounds enclose it");
-  near(g.home_final_max_m(), 1.05 * 1.081 / 1.3, 0.01, "a sighting is driven to first beyond about 0.87 m");
+  near(g.home_final_max_m(), 1.05 * 1.104 / 1.3, 0.01, "a sighting is driven to first beyond about 0.89 m");
   check(g.home_final_max_m() < g.home_max_range_m(), "... short of the window's far end", g.home_final_max_m(), g.home_max_range_m());
   near(g.home_glimpse_near_m(), g.home_stage_m() + 0.25, 1e-12, "a glimpse beyond a quarter metre past the staging distance is driven nearer to");
   check(g.home_retrace_min_m() < g.home_stage_m() && g.home_retrace_max_m() > g.home_stage_m() && g.home_retrace_max_m() < 1.3, "the driven path's staging window is the detector's", g.home_retrace_max_m(), 1.08);
   near(g.home_nofloor_near_m(), g.home_max_range_m(), 1e-12, "the tape is in the picture within the detector's far end");
   check(g.home_near_cert_m() < 0.80 && g.home_nofloor_exempt_m() < 1.10, "and the other two are shorter too");
-  check(g.drive_along_m() < 0.55 && g.drive_along_m() > 0.1, "the learning patch is nearer the lens: driven over after about 0.19 m", g.drive_along_m(), 0.19);
+  check(g.drive_along_m() < 0.55 && g.drive_along_m() > 0.1, "the learning patch is nearer the lens: driven over after about 0.21 m", g.drive_along_m(), 0.21);
   // the picture's row at 1 m stands for a larger distance: the same row of pixels at 1 m is 1.45 times coarser
   const MountGeometry o = geo(defaults_old_mast());
   near(g.m_per_px_1m / o.m_per_px_1m, 1.45, 0.08, "a row at 1 m stands for 1.45 times the distance it did");
@@ -134,17 +134,17 @@ void test_new_head_follows_the_picture() {
   const TofMount tm = tof_mount_from(d, core_config_from(d).camera);
   near(tm.ahead_m, 0.023, 1e-12, "the sensor is 23 mm ahead of the pan axis");
   near(tm.left_m, 0.021, 1e-12, "21 mm to the left");
-  near(tm.height_m, 0.114, 1e-12, "at the lens's height (slam_tof_height_mm = 0)");
+  near(tm.height_m, 0.119, 1e-12, "at the lens's height (slam_tof_height_mm = 0)");
   near(tm.pitch_deg, 0, 0, "no pitch");
   const TofDerived td = TofDerived::from(tm);
-  near(td.band.hi_m, 0.319, 0.003, "its lowest row's centre ray meets the floor at about 0.32 m");
-  check(td.band.lo_m < td.band.hi_m && td.band.lo_m > 0.26 && td.band.lo_m < 0.30, "and the cone's lower edge at about 0.28 m", td.band.lo_m, 0.28);
+  near(td.band.hi_m, 0.3326, 0.003, "its lowest row's centre ray meets the floor at about 0.33 m");
+  check(td.band.lo_m < td.band.hi_m && td.band.lo_m > 0.26 && td.band.lo_m < 0.30, "and the cone's lower edge at about 0.29 m", td.band.lo_m, 0.29);
   near(td.drop_stop_m, 0.45 + (td.band.hi_m - 0.4616), 0.002, "the drop stop moves with the row");
   // a mount set in settings is followed: a lens 10 mm higher moves the edge in proportion
   rover_conf::Conf e = d;
-  e["slam_mount_height_mm"] = "124";
-  e["slam_cam_height_mm"] = "124";
-  near(geo(e).blind_far_m / g.blind_far_m, 124.0 / 114.0, 0.01, "the strip's edge is in proportion to the height");
+  e["slam_mount_height_mm"] = "129";
+  e["slam_cam_height_mm"] = "129";
+  near(geo(e).blind_far_m / g.blind_far_m, 129.0 / 119.0, 0.01, "the strip's edge is in proportion to the height");
   e["slam_tof_height_mm"] = "130";
   near(tof_mount_from(e, core_config_from(e).camera).height_m, 0.130, 1e-12, "slam_tof_height_mm sets the sensor's own height");
   // the camera's place along the body: the pan axis (80 mm) plus the lens (27 mm)
@@ -169,7 +169,7 @@ void test_recording_mount() {
   // what roverslam writes: every mount key, "mount_" and the key
   std::string meta = "format=1\nroverslam=test\n";
   for (const auto& kv : mount_meta_lines(d)) meta += kv.first + "=" + kv.second + "\n";
-  check(meta.find("mount_slam_cam_height_mm=114\n") != std::string::npos, "meta.txt says the lens's height");
+  check(meta.find("mount_slam_cam_height_mm=119\n") != std::string::npos, "meta.txt says the lens's height");
   check(meta.find("mount_slam_tof_left_mm=21\n") != std::string::npos, "... the sensor's place");
   check(meta.find("mount_slam_mount_lens_ahead_mm=27\n") != std::string::npos, "... the lens's reach");
   std::size_t nkeys = 0;
@@ -179,9 +179,9 @@ void test_recording_mount() {
   {
     rover_conf::Conf c = defaults_old_mast();
     check(apply_mount_text(&c, meta) == "recording", "a recording with mount lines is read with them");
-    near(std::stod(c.at("slam_cam_height_mm")), 114, 0, "its height");
+    near(std::stod(c.at("slam_cam_height_mm")), 119, 0, "its height");
     near(std::stod(c.at("slam_mount_axis_pitch_decideg")), 0, 0, "its angles");
-    near(geo(c).blind_far_m, 0.2965, 0.002, "and the geometry is the new head's");
+    near(geo(c).blind_far_m, 0.3095, 0.002, "and the geometry is the new head's");
   }
   // a recording with a different mount (the calibration's answer) is read as it is
   {
@@ -208,7 +208,7 @@ void test_recording_mount() {
     const std::string dir = tmp_dir();
     write_file(dir + "/meta.txt", meta);
     rover_conf::Conf c = defaults_old_mast();
-    check(apply_recording_mount(&c, dir) == "recording" && c.at("slam_cam_height_mm") == "114", "a directory with mount lines in meta.txt");
+    check(apply_recording_mount(&c, dir) == "recording" && c.at("slam_cam_height_mm") == "119", "a directory with mount lines in meta.txt");
     write_file(dir + "/meta.txt", "format=1\nroverslam=0.9\n");
     rover_conf::Conf c2 = d;
     check(apply_recording_mount(&c2, dir) == "old-mast" && c2.at("slam_cam_height_mm") == "165", "a directory whose meta.txt has none: the old mast's");

@@ -173,7 +173,7 @@ inline bool same_mount_lines(const std::vector<std::pair<std::string, std::strin
 }
 
 // Whether two mounts are the same PHYSICAL head (rover-bot#164): the same kind of mount, the lens and the pan pivot at about one height (within
-// 25 mm: the old mast's 165 against the new head's 114, and a ruler's correction of a design height stays the same head) and at about one place
+// 25 mm: the old mast's 165 against the new head's 119, and a ruler's correction of a design height stays the same head) and at about one place
 // ahead (within 10 mm: the lens 50 / 27 mm ahead of the pan axis, the camera 130 / 107 mm ahead of the axle). The calibration (tilt, roll, the
 // axis's and the camera's pitch and roll, the gain) and the time-of-flight sensor's place are not the head's identity: a calibration of the head a
 // map was made with is a better description of its keyframes than the design values saved with them. A key neither mount says is the same.

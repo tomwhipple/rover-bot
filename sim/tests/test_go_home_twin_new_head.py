@@ -1,6 +1,6 @@
 """Go home on the simulated twin, on the NEW PAN HEAD, camera alone (rover-bot#226, #149; docs/2026-12-14-new-head-benchmarks.md "Go home on the new head").
 
-The same run as test_go_home_twin.py (the old mast, which stays as it is: it bounds the old-recording path), made with what the rover has now: the lens 114 mm
+The same run as test_go_home_twin.py (the old mast, which stays as it is: it bounds the old-recording path), made with what the rover has now: the lens 119 mm
 up and level (slam_drive.NEW_MOUNT_TWIN / NEW_MOUNT_SLAM, the pattern-free floor of slam_drive.mount_floor), no range sensor but the camera
 (`slam_range_sensor = none`: the sonar is gone, the time-of-flight sensor's own stops are not in this test), and Go home's distances as the mount gives them
 (pi/slam/mount_geometry.hpp: the staging pose 0.62 m from the triangle, not 0.85). The lab world with the triangle at the start

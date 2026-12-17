@@ -285,7 +285,7 @@ void fusion() {
   old_fc.lens_height_m = 0.165;  // the old mast
   FloorLayer old_layer(old_fc);
   check(old_layer.sigma(1.0) > 0.10 && old_layer.sigma(1.0) < 0.12, "1 degree of tilt is about 11 cm at 1 m (the old mast's 0.165 m)", old_layer.sigma(1.0), 0.11);
-  check(layer.sigma(1.0) > 0.15 && layer.sigma(1.0) < 0.16, "... and 15.6 cm at the new head's 0.114 m", layer.sigma(1.0), 0.156);
+  check(layer.sigma(1.0) > 0.145 && layer.sigma(1.0) < 0.155, "... and 14.9 cm at the new head's 0.119 m", layer.sigma(1.0), 0.149);
 }
 
 // The follower's geometry for a camera on a tilted pan axis: a level mount gives the level model's distances at every pan, the real mount's change

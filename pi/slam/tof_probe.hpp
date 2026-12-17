@@ -6,7 +6,7 @@
 // corridor show NOTHING STANDING in the probe's reach. Without the sensor nothing here is asked and the probe is what it was.
 //
 // WHAT "STANDING" IS, from the sensor's geometry (tof_geometry.hpp; 8 x 8, 45 degrees: 5.625 a zone). The numbers in this comment are for the OLD MAST's place
-// (0.165 m above the floor, level); the new head's (0.114 m up, 23 mm ahead of the pan axis and 21 mm to its left; rover-bot#226) put the lowest row on the floor
+// (0.165 m above the floor, level); the new head's (0.119 m up, 23 mm ahead of the pan axis and 21 mm to its left; rover-bot#226) put the lowest row on the floor
 // at 0.275 to 0.319 m and call a board standing from 1.0 cm: docs/2026-12-14-new-head-geometry.md, test_explorer_camera.cpp probe_tof_new_head_test.
 //   A zone says "obstacle" when its range is shorter than the floor's by more than the floor's tolerance (3 sigma of the range and of 1 degree of
 //   pitch), and the return is below 0.30 m (higher is overhead: a desk's top). The lowest row (centre 19.7 degrees down) meets the floor 0.46 m out

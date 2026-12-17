@@ -1,6 +1,6 @@
 """The home marker on the map and the path history for a late console, on the simulated twin, with the NEW PAN HEAD, camera alone (rover-bot#226, #149).
 
-The same run and checks as test_home_trail_twin.py (the old mast, which stays as it is), made with the mount the rover has now: the lens 114 mm up and level,
+The same run and checks as test_home_trail_twin.py (the old mast, which stays as it is), made with the mount the rover has now: the lens 119 mm up and level,
 the pattern-free floor of slam_drive.mount_floor, no range sensor but the camera (`slam_range_sensor = none`; the sonar is gone). The three checks of
 the trail and of the status are the old test's own functions; the staging pose is checked against the NEW head's detector window (the staging distance is
 0.62 m, the driven path's staging point 0.38 to 1.08 m from the marker: pi/slam/mount_geometry.hpp), not the old mast's 0.62 to 1.3 m. About five minutes

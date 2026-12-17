@@ -890,7 +890,7 @@ void mounts() {
   const MountLines settings = []() {
     MountLines m = old_mast_lines();
     for (auto& kv : m)
-      if (kv.first == "slam_cam_height_mm" || kv.first == "slam_mount_height_mm") kv.second = "114";
+      if (kv.first == "slam_cam_height_mm" || kv.first == "slam_mount_height_mm") kv.second = "119";
     return m;
   }();
   std::string src;
@@ -916,8 +916,8 @@ void mounts() {
   cfg.corr_for_mount = [&asked, base = cfg.corr](const MountLines& m) {
     asked.push_back(m);
     CorrectorConfig c = base;
-    c.match.cam.f = same_camera_mount(m, old_mast_lines()) ? 165.0 : 114.0;  // a mark of which mount
-    c.match.cam.tilt_rad = same_camera_mount(m, old_mast_lines()) ? 0.165 : 0.114;  // ... and the one a station's own camera carries
+    c.match.cam.f = same_camera_mount(m, old_mast_lines()) ? 165.0 : 119.0;  // a mark of which mount
+    c.match.cam.tilt_rad = same_camera_mount(m, old_mast_lines()) ? 0.165 : 0.119;  // ... and the one a station's own camera carries
     return c;
   };
   JoinSide A, B;
@@ -954,7 +954,7 @@ void mounts() {
     check(open_join_side(p.root, "map-mixed", cfg, &X, &why), ("mounts: the mixed map opens: " + why).c_str());
     std::size_t bad = 0;
     for (std::size_t k = 0; k < X.recs.size(); ++k)
-      if (!X.recs[k].own_camera || X.recs[k].camera.tilt_rad != (k >= na ? 0.114 : 0.165)) ++bad;
+      if (!X.recs[k].own_camera || X.recs[k].camera.tilt_rad != (k >= na ? 0.119 : 0.165)) ++bad;
     check(X.recs.size() == A.size() + B.size() && bad == 0 && X.mounts_seen == 2, "mounts: opened again, each station carries its own camera", static_cast<double>(bad), 0);
     {  // A bad station_mount line (a mount the manifest has not): the map still opens at this revision, that station kept with no keyframes
       char rev[32];

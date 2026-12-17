@@ -246,7 +246,7 @@ void test_head_pan_model() {
 void test_station_camera() {
   StationMatchParams p;
   p.mounted = true;
-  p.mount.pivot_height_m = 0.114;
+  p.mount.pivot_height_m = 0.119;
   p.mount.mount_pitch = 0.0;
   StationRec own, plain;
   own.own_camera = true;

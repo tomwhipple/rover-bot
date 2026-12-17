@@ -90,7 +90,7 @@ RESOLVABLE_FIXED = 0.0
 FLOOR_PRESETS: dict[str, dict[str, Any]] = {
     "plain-carpet-2026-12-07": dict(carpet_grain=7.0, carpet_repeat=6.0, image_noise=3.0, image_blur=1.0, image_fixed=2.3),
     # The same carpet, grain, blur and noise without the fixed pattern, for the new pan head (rover-bot#226, docs/2026-12-14-new-head-benchmarks.md "Why the new
-    # head's floor fit read a third of the travel"): the lens 114 mm up sees the floor band at a grazing angle, where the grain is unresolved and the fixed
+    # head's floor fit read a third of the travel"): the lens 119 mm up sees the floor band at a grazing angle, where the grain is unresolved and the fixed
     # pattern is nearly all the picture holds there; the front end tracks it as a floor that does not move and the fit reads 0.18 of the travel (with the
     # pattern taken out of the same pictures: 0.98 before the real rover's factor; the old mast's too: 0.99). Floor scale 1000.
     "plain-carpet-2026-12-14": dict(carpet_grain=7.0, carpet_repeat=6.0, image_noise=3.0, image_blur=1.0, image_fixed=0.0),
@@ -472,11 +472,11 @@ MODEL_CAM_HEIGHT_M = 0.280  # the model's mast camera above the floor, level: th
 
 
 # The two mounts of the real rover the twin can wear (rover-bot#226, docs/2026-12-14-new-head-geometry.md): the old mast (lens 165 mm up, 4.7 degrees up,
-# 50 mm ahead of the pan axis: the model's own place; no sensor) and the new pan head (114 mm up, level, 27 mm ahead of the axis; the simulated VL53L8CX
+# 50 mm ahead of the pan axis: the model's own place; no sensor) and the new pan head (119 mm up, level, 27 mm ahead of the axis; the simulated VL53L8CX
 # 23 mm ahead of the axis, 21 mm to its left, at the lens's height). `--mount old|new` fills in what the individual flags leave unset.
 MOUNTS: dict[str, dict[str, Any]] = {
     "old": dict(cam_height_m=0.165, cam_tilt_up_deg=4.7, cam_ahead_m=None, tof_ahead_m=None, tof_left_m=None, tof_height_m=0.165),
-    "new": dict(cam_height_m=0.114, cam_tilt_up_deg=0.0, cam_ahead_m=0.027, tof_ahead_m=0.023, tof_left_m=0.021, tof_height_m=0.114),
+    "new": dict(cam_height_m=0.119, cam_tilt_up_deg=0.0, cam_ahead_m=0.027, tof_ahead_m=0.023, tof_left_m=0.021, tof_height_m=0.119),
 }
 
 
@@ -633,7 +633,7 @@ def main():
                     help="the time-of-flight sensor's resolution and rate: 8x8@15 (the datasheet's), 8x8@5 and 4x4@10 (what the shared IMU bus will probably give)")
     ap.add_argument("--tof-pitch", type=float, default=0.0, metavar="DEG", help="the time-of-flight sensor's mount pitch (up positive): a mount error to study")
     ap.add_argument("--mount", choices=sorted(MOUNTS), default=None,
-                    help="the real rover's mount: old (the mast to 2026-12-12: lens 0.165 m up, 4.7 degrees up) or new (the pan head: 0.114 m up, level, lens 27 mm "
+                    help="the real rover's mount: old (the mast to 2026-12-12: lens 0.165 m up, 4.7 degrees up) or new (the pan head: 0.119 m up, level, lens 27 mm "
                          "and the time-of-flight sensor 23 mm ahead of the pan axis, 21 mm left of it); fills in the flags below that are not given")
     ap.add_argument("--cam-ahead-m", type=float, default=None, metavar="M", help="the mast camera's lens ahead of the pan axis (the model's: 0.05)")
     ap.add_argument("--tof-ahead-m", type=float, default=None, metavar="M", help="the range sensor's face ahead of the pan axis (the model's: 0.055)")

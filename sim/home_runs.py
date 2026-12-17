@@ -47,7 +47,7 @@ def one_seed(seed, out, args):
     lib = os.environ.get("ROVER_CORE_LIB", str(REPO / "build/librover_core.so"))
     conf = dict(console_run.HOME_TWIN_CONF, slam_explore_return_home="1" if args.return_home else "0")
     twin_extra = ["--seed", str(seed)]
-    if args.camera == "real":  # the real rover's mount: --mount new (the pan head: 0.114 m up, level) or old (0.165 m up, 4.7 degrees up): slam_drive.mount_profile
+    if args.camera == "real":  # the real rover's mount: --mount new (the pan head: 0.119 m up, level) or old (0.165 m up, 4.7 degrees up): slam_drive.mount_profile
         mount_twin, mount_slam = slam_drive.mount_profile(args.mount)
         twin_extra += list(mount_twin)
         conf.update(mount_slam)
@@ -133,7 +133,7 @@ def main():
     ap.add_argument("--camera", choices=("real", "model"), default="real",
                     help="the twin's camera: the real rover's mount (see --mount) or the model's own (0.267 m, level)")
     ap.add_argument("--mount", choices=("new", "old", "old-plain"), default="new",
-                    help="the real rover's mount for --camera real: new (the pan head, rover-bot#226: 0.114 m up, level) or old (the mast to 2026-12-12: 0.165 m up, 4.7 degrees up)")
+                    help="the real rover's mount for --camera real: new (the pan head, rover-bot#226: 0.119 m up, level) or old (the mast to 2026-12-12: 0.165 m up, 4.7 degrees up)")
     ap.add_argument("--floor-preset", default="", help="rover_twin.py --floor-preset (plain-carpet-2026-12-07: a floor the camera can track, about as badly as the lab's)")
     ap.add_argument("--twin-floor-scale", type=int, default=0, help="slam_twin_floor_scale_permille (the twin's floor fit factor; 0: the default, 1000)")
     ap.add_argument("--stage-mm", type=int, default=0, help="slam_home_stage_mm (0: the shipped default)")

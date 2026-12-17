@@ -12,7 +12,7 @@ The twin has both mounts (`--mount old|new`; the real-rover profile is the new h
 
 | | old mast (2026-12-06) | new head (design) |
 |---|---|---|
-| lens above the floor | 0.165 m | 0.114 m |
+| lens above the floor | 0.165 m | 0.119 m (design 0.114 m until 2026-12-17; the ruler's 118.5 mm) |
 | camera pitch at pan 0 | 4.7 deg up (tilted axis + angled mount) | level (0) |
 | lens ahead of the pan axis, sideways | 50 mm, on it | 27 mm, on it |
 | sensor | 0.165 m up, 55 mm ahead of the axis, on it | at the lens's height, 23 mm ahead of the axis, 21 mm left |
@@ -24,20 +24,50 @@ Half-size picture 324 x 243, focal 316 px, half vertical field 21.03 degrees. Th
 
 | derived | old | new | derivation |
 |---|---|---|---|
-| blind strip far edge | 0.570 m | 0.297 m | h / tan(21.03 + pitch down) |
-| floor one row stands for at 1 m | 0.0187 m | 0.0286 m | follows h and pitch |
-| tilt-error scale (sigma x^2 eps / h) | 1.00 | 1.447 | h_old / h at equal x |
-| far camera stop (`stop_m`) | 0.62 | 0.323 | 0.62 x strip scale (the strip's edge and the old margin, kept in proportion) |
-| see-again distance | 0.60 | 0.312 | likewise |
-| "no floor" mark | 0.30 | 0.156 | likewise |
-| go-home blind stretch | 0.60 | 0.312 | likewise |
-| home detector nearest range | 0.50 | 0.260 | likewise |
-| home detector farthest range | 1.30 | 1.081 | 1.3 x sqrt(h / h_old): the triangle's rows thin with the height |
-| learning patch driven over after (`drive_along_m`) | 0.55 | 0.190 | 0.55 + the patch's middle's move (0.710 to 0.350 m) |
-| sensor lowest row, floor from / centre | 0.398 / 0.461 m | 0.275 / 0.319 m | h / tan of the row's edge and centre angles |
-| sensor drop stop | 0.45 | 0.308 | 0.45 + the lowest row's move |
+| blind strip far edge | 0.570 m | 0.309 m | h / tan(21.03 + pitch down) |
+| floor one row stands for at 1 m | 0.0187 m | 0.0273 m | follows h and pitch |
+| tilt-error scale (sigma x^2 eps / h) | 1.00 | 1.387 | h_old / h at equal x |
+| far camera stop (`stop_m`) | 0.62 | 0.337 | 0.62 x strip scale (the strip's edge and the old margin, kept in proportion) |
+| see-again distance | 0.60 | 0.326 | likewise |
+| "no floor" mark | 0.30 | 0.163 | likewise |
+| go-home blind stretch | 0.60 | 0.326 | likewise |
+| home detector nearest range | 0.50 | 0.272 | likewise |
+| home detector farthest range | 1.30 | 1.104 | 1.3 x sqrt(h / h_old): the triangle's rows thin with the height |
+| learning patch driven over after (`drive_along_m`) | 0.55 | 0.205 | 0.55 + the patch's middle's move (0.710 to 0.365 m) |
+| sensor lowest row, floor from / centre | 0.398 / 0.461 m | 0.287 / 0.333 m | h / tan of the row's edge and centre angles |
+| sensor drop stop | 0.45 | 0.321 | 0.45 + the lowest row's move |
 
 The rows of the sensor on the floor, new head: 0.32, 0.45, 0.77 and 2.3 m (rows 7 to 4); old 0.46, 0.66, 1.12 and 3.4 m.
+
+## 2026-12-17: the defaults move to the ruler's 119 mm
+
+The owner measured the lens 118.5 mm above the floor with the head fitted (2026-12-14, rover-bot#226); the rover already ran 119 in `/etc/rover.conf`.
+The new head's defaults (`slam_cam_height_mm`, `slam_mount_height_mm`, the sensor at the lens's height, the camera model's, the floor layer's and the
+station encoding's literals, the twin's new mount and the twin and replay confs) are now 119 mm, not the design's 114. The old mast's 165 mm and every
+derived number with its settings are exactly as they were (`test_mount_geometry`). Derived distances, 114 mm design to 119 mm (the table above is the 119 one;
+this is `test_mount_geometry`'s output at each default):
+
+| derived | 114 mm | 119 mm |
+|---|---|---|
+| blind strip far edge | 0.2965 m | 0.3095 m |
+| floor one row stands for at 1 m | 0.0286 m | 0.0273 m |
+| tilt-error scale | 1.447 | 1.387 |
+| far camera stop (`stop_m`) | 0.3228 | 0.3369 |
+| see-again distance, go-home blind stretch | 0.3124 | 0.3261 |
+| "no floor" mark | 0.1562 | 0.1630 |
+| home detector nearest / farthest range | 0.2603 / 1.0806 | 0.2717 / 1.1040 |
+| go-home staging distance (`home_stage_m`) | 0.6204 | 0.6379 |
+| go-home first-stop distance | 0.8728 | 0.8917 |
+| tape-in-picture distance (`nofloor_near`) | 1.0806 | 1.1040 |
+| final leg no-floor exemption | 0.9143 | 0.9342 |
+| leg near the tape taken as clear | 0.6650 | 0.6794 |
+| learning patch middle / driven over after | 0.3495 / 0.1899 | 0.3648 / 0.2052 |
+| sensor lowest row, cone edge / centre ray on the floor | 0.2752 / 0.3186 | 0.2873 / 0.3326 |
+| sensor drop stop | 0.3075 | 0.3214 |
+
+The twin's calibrated constants (the floor scales of `sim/slam_drive.py` (870, 950 and the rest), `slam_twin_floor_scale_permille` 1650, the carpet's 910) were fitted at 114 mm. A 4 %
+height change is within their spread (3 to 5 %, below), so they are not refitted now. The prose and the home-marker table below, and the dated records,
+still quote the 114 mm figures they were computed or measured at; they are history, not the defaults.
 
 ## Inventory
 
@@ -46,7 +76,7 @@ GEOMETRIC = now computed from the mount (setting: `follow_mount`, `MountGeometry
 | number | where | old | class |
 |---|---|---|---|
 | lens height, pitch, mount angles, gain, lens ahead | `rover_conf.hpp`, `rover.conf`, `camera_model.hpp`, `pan_mount.hpp` | 165 mm, 4.7 up | GEOMETRIC: settings (defaults the new head) |
-| `station_encode.hpp` mount_height_m | station/keyframe encoding | 0.165 | GEOMETRIC: default now 0.114 (the encoding says the height it was made at) |
+| `station_encode.hpp` mount_height_m | station/keyframe encoding | 0.165 | GEOMETRIC: default now 0.119 (the encoding says the height it was made at) |
 | `TofMount` height / ahead / left | `tof_geometry.hpp`, `main.cpp` (from `slam_tof_*`) | 0.165 / 0.055 / 0 | GEOMETRIC: settings; the sensor is at the lens's height when `slam_tof_height_mm` is 0 |
 | stop (far camera stop) | `CameraStopConfig.stop_m` | 0.62 | GEOMETRIC |
 | see-again, no-floor mark ("marked 30 cm from the lens") | `see_near_m`, `nofloor_mark_m` | 0.60, 0.30 | GEOMETRIC |

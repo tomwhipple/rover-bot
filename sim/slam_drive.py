@@ -159,7 +159,7 @@ OLD_MOUNT_SLAM = dict(OLD_PLACE, slam_cam_mount="pan", slam_cam_height_mm="165",
                       slam_mount_axis_pitch_decideg="0", slam_mount_axis_roll_decideg="0", slam_mount_roll_decideg="0",
                       slam_twin_floor_scale_permille="1650", slam_range_sensor="none", **TWIN_FLOOR_CORNER)
 
-# THE NEW PAN HEAD (rover-bot#226, docs/pan-head.md, docs/2026-12-14-new-head-geometry.md): the lens 114 mm up, LEVEL, 27 mm ahead of the pan axis and on it sideways
+# THE NEW PAN HEAD (rover-bot#226, docs/pan-head.md, docs/2026-12-14-new-head-geometry.md): the lens 119 mm up, LEVEL, 27 mm ahead of the pan axis and on it sideways
 # (rover_twin.py --mount new); the simulated VL53L8CX at the lens's height, 21 mm to its left, 23 mm ahead of the axis. The camera is 80 + 27 = 107 mm ahead of the
 # axle (the shipped slam_cam_ahead_mm). The floor scale is the twin's calibration at this mount (docs/2026-12-14-new-head-geometry.md, "The twin's floor scale").
 NEW_MOUNT_TWIN = ("--mount", "new")
@@ -193,8 +193,8 @@ def mount_floor(mount, twin_extra, slam):
         slam.update(slam_floor_corner_min_eig_milli="0", slam_twin_floor_scale_permille=TWIN_PROFILE_PLAIN_FLOOR_SCALE_PERMILLE,
                     slam_floor_scale_permille=NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE)
     return tuple(NEW_HEAD_FLOOR_PRESET if a == OLD_FLOOR_PRESET else a for a in twin_extra), slam
-NEW_MOUNT_SLAM = {"slam_cam_ahead_mm": "107", "slam_floor_scale_permille": NEW_REHEARSAL_FLOOR_SCALE_PERMILLE, "slam_tof_ahead_mm": "23", "slam_tof_left_mm": "21", "slam_tof_height_mm": "114", "slam_cam_height_mm": "114",
-                  "slam_cam_tilt_decideg": "0", "slam_cam_mount": "pan", "slam_mount_height_mm": "114", "slam_mount_lens_ahead_mm": "27", "slam_mount_pitch_decideg": "0",
+NEW_MOUNT_SLAM = {"slam_cam_ahead_mm": "107", "slam_floor_scale_permille": NEW_REHEARSAL_FLOOR_SCALE_PERMILLE, "slam_tof_ahead_mm": "23", "slam_tof_left_mm": "21", "slam_tof_height_mm": "119", "slam_cam_height_mm": "119",
+                  "slam_cam_tilt_decideg": "0", "slam_cam_mount": "pan", "slam_mount_height_mm": "119", "slam_mount_lens_ahead_mm": "27", "slam_mount_pitch_decideg": "0",
                   "slam_mount_axis_pitch_decideg": "0", "slam_mount_axis_roll_decideg": "0", "slam_mount_roll_decideg": "0",
                   "slam_twin_floor_scale_permille": NEW_FLOOR_SCALE_PERMILLE, "slam_range_sensor": "none", **TWIN_FLOOR_CORNER}
 # The real rover's profile on the twin is the new head; the old mast stays as a named profile for runs that compare the two (--mount old).

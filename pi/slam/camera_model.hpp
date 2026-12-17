@@ -34,9 +34,9 @@ struct CameraConfig {
   // Measured, provisionally (the board sweep of 2026-12-04): 632 px at the stream's 648 x 486.
   double focal_px_full = 632.0;
   int full_width = 648;  // the width focal_px_full belongs to (the decoded image is half of it)
-  // The new pan head's design (rover-bot#226; the old mast's ruler figure was 0.165 m): the lens is 0.114 m above the floor and
+  // The new pan head's design (rover-bot#226; the old mast's ruler figure was 0.165 m): the lens is 0.119 m above the floor and
   // faces straight out; not calibrated (rover-bot#39). The twin sets its own true geometry.
-  double height_m = 0.114;
+  double height_m = 0.119;
   double tilt_deg = 0.0;
   double roll_deg = 0.0;    // about the optical axis (positive: the image's right side down); station matching only (the floor fit assumes 0)
   bool calibrated = false;  // true only when height and tilt come from a calibration

@@ -1,7 +1,7 @@
 // pi/slam/mount_geometry.hpp: the numbers that follow from where the camera and the time-of-flight sensor are on the rover, worked out ONCE at
 // configuration from the settings (rover-bot#226, docs/2026-12-14-new-head-geometry.md). The stop rules, the floor layer, the home marker's
 // detector and the sensor's stop used to carry them as literals measured on the old mast (lens 165 mm up, 4.7 degrees up at pan 0); on the new pan head
-// (lens about 114 mm up and level) every one of them is different. Plain arithmetic, no allocation, no clock.
+// (lens about 119 mm up and level) every one of them is different. Plain arithmetic, no allocation, no clock.
 //
 // HOW THEY FOLLOW. Two kinds:
 //   * A distance that is a place on the floor in the picture (the blind strip's far edge, the middle of the floor model's learning patch, the lowest row
