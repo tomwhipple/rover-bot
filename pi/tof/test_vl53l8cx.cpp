@@ -289,6 +289,18 @@ void test_only_corrupt_frames_restart() {
     run_for(rd, sim, 0.2);
   }
   check(rd.stats().corrupted > 0 && rd.stats().restarts == restarts0, "every other frame corrupted: no restart", rd.stats().restarts, restarts0);
+  // One bad frame, then nothing at all: a silence, not a sensor sending bad frames.
+  run_for(rd, sim, 2.0);
+  const std::uint64_t bad_restarts0 = rd.stats().bad_frame_restarts, timeouts1 = rd.stats().timeouts, corrupted1 = rd.stats().corrupted;
+  sim.corrupt_frames(1);
+  for (int k = 0; k < 40 && rd.stats().corrupted == corrupted1; ++k) run_for(rd, sim, 0.01);
+  check(rd.stats().corrupted == corrupted1 + 1, "one bad frame then silence: the bad frame came");
+  sim.stall(true);
+  run_for(rd, sim, 1.5);
+  check(rd.stats().restarts > restarts0, "one bad frame then silence: started over", rd.stats().restarts, restarts0 + 1);
+  check(rd.stats().bad_frame_restarts == bad_restarts0, "one bad frame then silence: not counted as a bad-frame restart", rd.stats().bad_frame_restarts, bad_restarts0);
+  check(rd.stats().timeouts > timeouts1, "one bad frame then silence: counted as a silence (a timeout)", rd.stats().timeouts, timeouts1 + 1);
+  sim.stall(false);
 }
 
 void test_mangled_frame_refused() {

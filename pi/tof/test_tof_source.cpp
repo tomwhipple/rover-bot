@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <string>
 #include <utility>
@@ -82,6 +83,8 @@ struct Rig {
   std::vector<std::pair<std::int64_t, std::string>> timed_log;
   std::vector<rover::slam::TofFrame> frames;
   std::function<void(std::int64_t)> at;
+  TofReadLoop::Gate gate;               // the device lock, when a test has one (set_gate)
+  rover::slam::TofPresence presence;    // what the loop publishes
 
   void run(std::uint32_t yield_ms, std::int64_t start_delay_ns, int hz = 5) {
     Config cfg;
@@ -99,7 +102,13 @@ struct Rig {
       log.push_back(l);
       timed_log.emplace_back(sim.now_ns(), l);
     });
-    loop.run(stop, [this](const rover::slam::TofFrame& f) { frames.push_back(f); });
+    presence.set_expected(true);
+    loop.set_presence(&presence);
+    if (gate) loop.set_gate(gate, 5 * kS);
+    loop.run(stop, [this](const rover::slam::TofFrame& f) {
+      frames.push_back(f);
+      presence.note_frame(sim.now_ns(), static_cast<std::int64_t>(f.boot_ns));  // what Slam::push_tof does
+    });
     counts = loop.counts();
     delivered = loop.delivered();
     refused = src.bus().refused();
@@ -256,6 +265,52 @@ void test_only_bad_frames() {
   check(r.lines_with("for bad frames ") == 1, "bad frames: the summary counts the restarts for bad frames");
 }
 
+// The review of PR #263: a sensor whose device lock another program holds when roverslam starts (a tof_dump) is not touched, shows as absent "in
+// use by another program", and the lock is tried again every 5 s: once it is free, the sensor is started and read. Stopped while it is held: no
+// bus traffic at all.
+void test_device_held_elsewhere() {
+  Rig r;
+  bool free = false;
+  char reason_held[80] = {0}, words_held[200] = {0};
+  bool bus_while_held = false;
+  r.gate = [&](std::string* why) {
+    if (free) return true;
+    *why = "/dev/i2c-3 at 0x29 is in use by another program: roverslam (...), imu_dump or tof_dump";
+    return false;
+  };
+  r.at = [&](std::int64_t t) {
+    if (t >= 12 * kS && reason_held[0] == '\0') {
+      r.presence.reason(t, kS, reason_held, sizeof reason_held);
+      r.presence.words(t, kS, words_held, sizeof words_held);
+      bus_while_held = !r.tap.log.empty();
+    }
+    if (t >= 31 * kS) free = true;
+    if (t >= 70 * kS) r.stop = true;
+  };
+  r.run(1, 2 * kS);
+  check(!bus_while_held, "held elsewhere: nothing on the bus while the lock is held");
+  check(std::strcmp(reason_held, "the device is in use by another program (tof_dump?)") == 0, "held elsewhere: MapStatus's reason says so");
+  check(std::strstr(words_held, "ToF absent: the device is in use by another program") != nullptr, "held elsewhere: absent, in words");
+  check(r.lines_with("not read: /dev/i2c-3 at 0x29 is in use by another program") >= 2 && r.lines_with("not read: ") <= 4,
+        "held elsewhere: logged at the 1st, 2nd, 4th... try", static_cast<long long>(r.lines_with("not read: ")), 3);
+  // Tried at 2 s (after the start delay), 7, 12, 17, 22 and 27 s while held; free at the try at 32 s.
+  check(r.lines_with("the sensor's device is free now (after 6 tries)") == 1, "held elsewhere: free after 6 tries (2 s, then every 5 s), logged");
+  check(!r.frames.empty() && static_cast<std::int64_t>(r.frames.front().boot_ns) > 32 * kS, "held elsewhere: frames once it is free, not before");
+  check(!r.presence.held_elsewhere() && r.presence.state(r.sim.now_ns(), kS) == rover::slam::TofPresence::State::kOn, "held elsewhere: on once read");
+
+  Rig s;  // stopped while still held
+  s.gate = [](std::string* why) {
+    *why = "held";
+    return false;
+  };
+  s.at = [&s](std::int64_t t) {
+    if (t >= 12 * kS) s.stop = true;
+  };
+  s.run(1, 2 * kS);
+  check(s.tap.log.empty() && s.frames.empty() && s.lines_with("stopped before the sensor's device was free") == 1,
+        "held to the stop: nothing on the bus, and said");
+}
+
 void test_stop_inside_the_upload() {
   Rig r;
   std::int64_t stopped_at = 0;
@@ -282,6 +337,7 @@ int main() {
   test_missing_sensor();
   test_bus_errors_while_ranging();
   test_only_bad_frames();
+  test_device_held_elsewhere();
   test_stop_inside_the_upload();
   if (failures != 0) {
     std::fprintf(stderr, "pi/tof/tof_source: %d failed\n", failures);

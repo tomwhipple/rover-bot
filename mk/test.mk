@@ -146,7 +146,7 @@ build/test/test_vl53l8cx: pi/tof/test_vl53l8cx.cpp pi/tof/vl53l8cx_port.cpp buil
 	  mv -f $@.tmp$$$$ $@
 
 # roverslam's reader of the sensor (pi/slam/tof_read_loop.hpp over pi/tof/tof_source.hpp, rover-bot#228) on the simulated sensor.
-build/test/test_tof_source: pi/tof/test_tof_source.cpp pi/tof/vl53l8cx_port.cpp build/tof/uld-san.o $(TOF_HEADERS) pi/slam/tof_read_loop.hpp
+build/test/test_tof_source: pi/tof/test_tof_source.cpp pi/tof/vl53l8cx_port.cpp build/tof/uld-san.o $(TOF_HEADERS) pi/slam/tof_read_loop.hpp pi/slam/sensor_presence.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -I pi/tof/vendor -o $@.tmp$$$$ pi/tof/test_tof_source.cpp pi/tof/vl53l8cx_port.cpp build/tof/uld-san.o && \
 	  mv -f $@.tmp$$$$ $@

@@ -372,7 +372,10 @@ has, which roverslam may already have had) was recorded, decoded and given to th
 **The fix.** `CameraFrameGate` (sensor_presence.hpp), on the frame thread, before anything else: a frame that is not newer than the last one taken (the same `X-Frame-Seq` or an older one in the
 same `X-Stream-Id`, or a sensor time not after the last) is **repeated**; a newer one whose sensor time is more than `Parts::camera_stale_ns` (1 s) before its arrival is **stale**. Neither is recorded,
 decoded, given to the core, the keyframes or the floor: so a replay of the recording is what the run used. Each is counted (`frames_repeated`, `frames_stale` in the summary and `meta.txt`) and logged at the
-1st, 2nd, 4th... A new stream id (rovercam started again) starts the numbering over. The 1 s bound is far above the pipeline's own delay (exposure to the core 35 ms, docs/2026-12-07-camera-range.md) and the
+1st, 2nd, 4th... A new stream id (rovercam started again) starts the numbering over. When a frame has a number and a stream id, its number alone decides whether it is new (the sensor time
+only decides when there is no number), and the last sensor time kept is never later than the frame's arrival: so one frame stamped in the future cannot make every later frame look repeated.
+**Not caught:** a frame with no sensor time (rovercam leaves `X-Sensor-Boot-Ns` out of a frame over 2 s old, `capture_stamps.hpp` `kMaxAgeNs`) cannot be judged stale and passes as live; the summary's
+`camera_state` adds `N frames without a sensor time passed unjudged` when there were any. The 1 s bound is far above the pipeline's own delay (exposure to the core 35 ms, docs/2026-12-07-camera-range.md) and the
 twin's (rendered, encoded, served on the same machine).
 
 `CameraPresence` says whether the camera is there: `camera on (N live frames, M stale, K repeated: not used)`, `camera absent: no frame yet`, `camera FAILED: ...` with the reason (no live frame for
@@ -392,6 +395,7 @@ check) reset that clock like a good one, so a stream of nothing but corrupted fr
 **The fix.** The stall clock runs from the last *good* frame (or the start): corrupted and refused frames no longer hold it off. A restart because frames came but none was good is counted apart
 (`Stats::bad_frame_restarts`, in `TofReaderCounts`, the loop's summary and `tof_dump --stats`) and not as a timeout. The loop logs a bad frame at the 1st, 2nd, 4th... (`dropped a bad frame (corrupted N,
 refused M so far ...)`) and the restart with its reason (`the sensor sent only bad frames while ranging (restart N; ...): starting it over`). One good frame between bad ones keeps the session.
+A restart counts as one for bad frames only if a bad frame came within two periods of it; one bad frame followed by silence is a silence (a timeout).
 
 **The tests.** `test_vl53l8cx` `test_only_corrupt_frames_restart` (a sensor that corrupts every frame is restarted within the stall time, counted as a bad-frame restart and not a timeout, again
 after each start while it lasts, ranging again once the frames are good; every other frame corrupted: no restart); `test_tof_source` `test_only_bad_frames` (the same through the loop: the log lines
@@ -403,23 +407,31 @@ and the summary).
 arrival in `push_tof`, and the explorer measured the age of the sensor's range from when the mapper handed it over (`tof_rx_`), which is later by the mapper's wait for the frame's pose.
 
 **The fix.** `TofPresence::note_frame(now, frame_ns)` keeps the frame's own time (its arrival when it has none or is stamped after it; never turned back by an older frame), and the explorer's
-`tof_age_s` measures every freshness test of the sensor (the stop, the probe, the corroboration of the camera's foot) from `TofRangeIn::t_ns` (the hand-over, as before, when it has no time). The VL53L8CX
-gives no time of its own, so on the rover the frame's time is the end of its read by roverslam's reader, the earliest time there is.
+`tof_age_s` measures the sensor's freshness from `TofRangeIn::t_ns` (the hand-over, as before, when it has no time) for the outcomes that trust it: certifying a leg's floor, clearing the
+camera's foot, the probe. The VL53L8CX gives no time of its own, so on the rover the frame's time is the end of its read by roverslam's reader, the earliest time there is.
+
+**The leg stop is the exception** (from the review of PR 3). The mapper holds a frame 100-250 ms for its pose, so with the core running over about 0.5 s behind every frame would be older than `fresh_s`
+by its read and the rover would no longer stop for what the sensor sees. A stop is the cautious outcome, so it still judges by the hand-over (`tof_rx_`); a frame older than `fresh_s` by its own read
+at the time it is judged is counted (`ExploreStats::tof_frames_old_at_judge`, in the explore ToF summary line: `N frames judged older than fresh_s by their read`), so a run whose core lags says so.
 
 **The tests.** `test_sensor_presence` `test_the_time_of_flight_freshness` (a frame 1.5 s old on arrival is not fresh in a 1 s window; one with no time or a future one counts from its arrival; no turning
-back); `test_explorer_tof`: frames handed over 0.6 s after their own time (over `fresh_s` 0.5) stop nothing, the camera's rules alone; 0.2 s late, the sensor stops the rover as before.
+back); `test_explorer_tof`: frames 0.6 s old by their read (over `fresh_s` 0.5) certify nothing and clear no camera foot, and are counted as old; one handed over at once but 0.6 s old by its read,
+with an obstacle at 0.10 m during a leg, still stops the leg (and is counted); 0.2 s late, the sensor stops the rover as before and nothing is counted.
 
 ### Gap 11: one reader per device, the bench tools included
 
 **What was wrong (the audit was right).** Only roverslam took the IMU's lock (a `flock` on the bus's node); `imu_dump` and `tof_dump` took none, so either could read a device roverslam was reading.
 
 **The fix.** `DeviceLock` (single_owner.hpp) is now the device's, not the bus's: an open-file-description record lock (`F_OFD_SETLK`) on the byte of the bus's device node at the device's 7-bit address.
-roverslam takes it for the IMU (0x4B) and, with `slam_tof_read = on`, for the sensor (0x29; held by another program: no reader, `tof_read = unavailable: ... in use ...`, a warning); `imu_dump` and
+roverslam takes it for the IMU (0x4B) and, with `slam_tof_read = on`, for the sensor (0x29). If another program holds the sensor's lock at the start, the read loop does not touch the bus and
+tries the lock again every 5 s (logged at the 1st, 2nd, 4th... try, and `the sensor's device is free now (after N tries): reading it`); meanwhile the sensor is absent on `MapStatus` with the
+reason `the device is in use by another program (tof_dump?)` and `tof_read = waiting for the device (...)`, a warning. `imu_dump` and
 `tof_dump` take it for theirs and exit 1, saying who may be in the way, while another program holds it. Two devices on one bus are read side by side as before (roverslam on the IMU and `tof_dump`
 on the sensor: the bench's step 5 in docs/2026-12-09-tof-pi-side.md).
 
 **The tests.** `test_single_owner` (per device: a second lock on the device refused, one on the bus's other device taken; the words; a dead holder's lock dropped); `pi/test_dump_lock.sh`
-(`test_single_owner --dumps`): each tool is refused with exit 1 while its device is held and passes the lock while only the other device is held.
+(`test_single_owner --dumps`): each tool is refused with exit 1 while its device is held and passes the lock while only the other device is held. `test_tof_source` `test_device_held_elsewhere`:
+nothing on the bus while held, absent with the reason, tried again and read once free; stopped while held, nothing on the bus and said.
 
 ## What was left (PR 3)
 

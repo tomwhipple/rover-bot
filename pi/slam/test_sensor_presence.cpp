@@ -107,7 +107,7 @@ void test_the_camera() {
   check(g.judge(11, s1, 100 * kS + kS / 15, 100 * kS + kS / 10) == V::kLive, "the next one is live");
   check(g.judge(11, s1, 100 * kS + kS / 15, 100 * kS + kS / 5) == V::kRepeated, "the same number again: repeated");
   check(g.judge(9, s1, 100 * kS + kS / 5, 100 * kS + kS / 5) == V::kRepeated, "an older number in the same stream: repeated");
-  check(g.judge(12, s1, 100 * kS + kS / 15, 100 * kS + kS / 4) == V::kRepeated, "a new number with a sensor time not after the last: repeated");
+  check(g.judge(12, s1, 100 * kS + kS / 15, 100 * kS + kS / 4) == V::kLive, "a new number decides, whatever its sensor time: live");
   check(g.judge(13, s1, 101 * kS, 101 * kS + kS / 20) == V::kLive, "a newer frame after the repeats: live");
   check(g.judge(14, s1, 102 * kS, 103 * kS + kS / 2) == V::kStale, "a frame 1.5 s old on arrival: stale");
   check(g.judge(14, s1, 102 * kS, 103 * kS + kS / 2) == V::kRepeated, "and the same stale frame again: repeated");
@@ -118,6 +118,28 @@ void test_the_camera() {
   check(bare.judge(0, 0, -1, 5 * kS) == V::kLive && bare.judge(0, 0, -1, 6 * kS) == V::kLive, "a frame with no number or sensor time: live");
   CameraFrameGate times(kS);  // sensor times only
   check(times.judge(0, 0, 5 * kS, 5 * kS) == V::kLive && times.judge(0, 0, 5 * kS, 5 * kS + 1) == V::kRepeated, "sensor times only: the same time is a repeat");
+  // One frame stamped in the future (a clock that disagrees, a corrupt header) must not make every frame after it a repeat (the review of PR #263:
+  // 197 of 197 dropped). Numbered: the number decides. Not numbered: the last time kept is never later than that frame's arrival.
+  {
+    CameraFrameGate num(kS);
+    int live = 0;
+    check(num.judge(1, s1, 10 * kS, 10 * kS) == V::kLive, "future stamp, numbered: the first frame");
+    check(num.judge(2, s1, 1000 * kS, 10 * kS + kS / 15) == V::kLive, "future stamp, numbered: the frame stamped 990 s ahead is live by its number");
+    for (int k = 3; k < 200; ++k) {
+      const std::int64_t t = 10 * kS + k * (kS / 15);
+      if (num.judge(static_cast<std::uint64_t>(k), s1, t - kS / 50, t) == V::kLive) ++live;
+    }
+    check(live == 197, "future stamp, numbered: every frame after it is live");
+    CameraFrameGate unnum(kS);
+    live = 0;
+    check(unnum.judge(0, 0, 10 * kS, 10 * kS) == V::kLive && unnum.judge(0, 0, 1000 * kS, 10 * kS + kS / 15) == V::kLive,
+          "future stamp, not numbered: the frame itself passes");
+    for (int k = 3; k < 200; ++k) {
+      const std::int64_t t = 10 * kS + k * (kS / 15);
+      if (unnum.judge(0, 0, t - kS / 50, t) == V::kLive) ++live;
+    }
+    check(live == 197, "future stamp, not numbered: every frame after it is live (the kept time is its arrival, not its stamp)");
+  }
 
   CameraPresence p;
   char b[300];

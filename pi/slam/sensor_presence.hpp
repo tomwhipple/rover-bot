@@ -93,6 +93,10 @@ class TofPresence {
     restarts_.store(restarts, std::memory_order_relaxed);
     errno_.store(last_errno, std::memory_order_relaxed);
   }
+  // The reader is waiting for the sensor's device lock (single_owner.hpp: another program, a tof_dump on the bench, reads the sensor): it is not
+  // read, and the reader tries the lock again (tof_read_loop.hpp set_gate). Shown as absent, with that reason, until the lock is taken.
+  void set_held_elsewhere(bool h) { held_elsewhere_.store(h, std::memory_order_release); }
+  bool held_elsewhere() const { return held_elsewhere_.load(std::memory_order_acquire); }
   bool expected() const { return expected_.load(std::memory_order_acquire); }
   std::uint64_t frames() const { return frames_.load(std::memory_order_relaxed); }
   std::int64_t last_ns() const { return last_ns_.load(std::memory_order_acquire); }
@@ -107,7 +111,8 @@ class TofPresence {
     buf[0] = '\0';
     switch (state(now_ns, window_ns)) {
       case State::kAbsent:
-        std::snprintf(buf, cap, "no ranging frame yet (failed starts %llu)", static_cast<unsigned long long>(failed_.load(std::memory_order_relaxed)));
+        if (held_elsewhere()) std::snprintf(buf, cap, "the device is in use by another program (tof_dump?)");
+        else std::snprintf(buf, cap, "no ranging frame yet (failed starts %llu)", static_cast<unsigned long long>(failed_.load(std::memory_order_relaxed)));
         break;
       case State::kLost:
         std::snprintf(buf, cap, "no frame for %.1f s", static_cast<double>(now_ns - last_ns()) / 1e9);
@@ -125,7 +130,8 @@ class TofPresence {
         std::snprintf(buf, cap, "ToF off");
         break;
       case State::kAbsent:
-        std::snprintf(buf, cap, "ToF absent: no ranging frame yet (starts %llu, failed %llu, last errno %d)", att, fail, errno_.load(std::memory_order_relaxed));
+        if (held_elsewhere()) std::snprintf(buf, cap, "ToF absent: the device is in use by another program (tof_dump?): not read, its lock is tried again");
+        else std::snprintf(buf, cap, "ToF absent: no ranging frame yet (starts %llu, failed %llu, last errno %d)", att, fail, errno_.load(std::memory_order_relaxed));
         break;
       case State::kOn:
         std::snprintf(buf, cap, "ToF on (%llu frames, restarts %llu)", static_cast<unsigned long long>(frames()), rst);
@@ -137,7 +143,7 @@ class TofPresence {
   }
 
  private:
-  std::atomic<bool> expected_{false}, running_{false};
+  std::atomic<bool> expected_{false}, running_{false}, held_elsewhere_{false};
   std::atomic<std::uint64_t> frames_{0}, attempts_{0}, failed_{0}, restarts_{0};
   std::atomic<std::int64_t> first_ns_{0}, last_ns_{0};
   std::atomic<int> errno_{0};
@@ -146,12 +152,17 @@ class TofPresence {
 // ---- the camera (rover-bot#240 gap 7) ----
 //
 // Which of rovercam's frames are LIVE. rovercam numbers its frames (X-Frame-Seq, counted within its instance, X-Stream-Id) and stamps each with
-// its sensor time (X-Sensor-Boot-Ns, the boot clock). A frame that is not newer than the last one taken, the same number again in the same
-// stream or a sensor time not after the last, is REPEATED: the same picture again (a reconnect served the newest frame it already had, a server
-// that re-serves its buffer), or an older one out of order. A NEWER frame whose sensor time is more than stale_ns before its arrival is STALE. Neither is used as live: roverslam
+// its sensor time (X-Sensor-Boot-Ns, the boot clock). A frame that is not newer than the last one taken is REPEATED: the same picture again (a
+// reconnect served the newest frame it already had, a server that re-serves its buffer), or an older one out of order. "Newer" is decided by the
+// number alone when the frame has a number and a stream id (rovercam's and the twin's do); by the sensor time only when it has none, and then
+// against the last sensor time taken, which is never later than that frame's arrival (one frame stamped in the future must not make every frame
+// after it a "repeat"). A NEWER frame whose sensor time is more than stale_ns before its arrival is STALE. Neither is used as live: roverslam
 // does not record it, decode it or give it to the core (so the pose, the map and the stops never take an old picture for the present, and a
 // replay of the recording is what the run used); each is counted and said (CameraPresence). A new stream (rovercam started again) starts the
-// numbering over. A frame without a number or a sensor time is judged by what it has. One thread (the frame thread). PLAIN LOGIC.
+// numbering over. A frame with no sensor time cannot be judged stale and passes as live (its time is its arrival). rovercam leaves
+// X-Sensor-Boot-Ns out when the stamp is not believable, among others when it is over 2 s before the frame's arrival (pi/capture_stamps.hpp
+// kMaxAgeNs): such a frame, possibly an old one, is NOT caught here; frames_without_sensor_time counts them, and the summary's camera_state says how
+// many. One thread (the frame thread). PLAIN LOGIC.
 class CameraFrameGate {
  public:
   enum class Verdict { kLive, kRepeated, kStale };
@@ -160,9 +171,13 @@ class CameraFrameGate {
 
   // seq, stream: X-Frame-Seq and X-Stream-Id (0: absent); sensor_ns: X-Sensor-Boot-Ns (-1: absent); arrival_ns: when it arrived (the boot clock).
   Verdict judge(std::uint64_t seq, std::uint64_t stream, std::int64_t sensor_ns, std::int64_t arrival_ns) {
+    const bool numbered = stream != 0 && seq != 0;
     if (have_ && stream == last_stream_) {
-      if (stream != 0 && seq != 0 && last_seq_ != 0 && seq <= last_seq_) return Verdict::kRepeated;
-      if (sensor_ns >= 0 && last_sensor_ns_ >= 0 && sensor_ns <= last_sensor_ns_) return Verdict::kRepeated;
+      if (numbered && last_seq_ != 0) {
+        if (seq <= last_seq_) return Verdict::kRepeated;  // (the number alone decides)
+      } else if (sensor_ns >= 0 && last_sensor_ns_ >= 0 && sensor_ns <= last_sensor_ns_) {
+        return Verdict::kRepeated;
+      }
     } else {  // the first frame, or a new instance of the server: its numbering starts over
       last_seq_ = 0;
       last_sensor_ns_ = -1;
@@ -170,7 +185,7 @@ class CameraFrameGate {
     have_ = true;
     last_stream_ = stream;
     if (seq != 0) last_seq_ = seq;
-    if (sensor_ns >= 0) last_sensor_ns_ = sensor_ns;
+    if (sensor_ns >= 0) last_sensor_ns_ = sensor_ns < arrival_ns ? sensor_ns : arrival_ns;  // (never later than its arrival)
     if (sensor_ns >= 0 && arrival_ns - sensor_ns > stale_ns_) return Verdict::kStale;
     return Verdict::kLive;
   }
@@ -194,8 +209,8 @@ class CameraPresence {
   // A live frame: `frame_ns` its own time (the sensor's, else its arrival), `now_ns` its arrival; a time after the arrival counts as the arrival.
   void note_live(std::int64_t now_ns, std::int64_t frame_ns) {
     const std::int64_t t = frame_ns > 0 && frame_ns <= now_ns ? frame_ns : now_ns;
-    live_.fetch_add(1, std::memory_order_relaxed);
-    if (t > last_live_ns_.load(std::memory_order_relaxed)) last_live_ns_.store(t, std::memory_order_release);
+    if (t > last_live_ns_.load(std::memory_order_relaxed)) last_live_ns_.store(t, std::memory_order_release);  // (the time first: a reader that sees the count sees it)
+    live_.fetch_add(1, std::memory_order_release);
   }
   void note_repeated(std::int64_t now_ns) {
     repeated_.fetch_add(1, std::memory_order_relaxed);
@@ -209,7 +224,7 @@ class CameraPresence {
     last_bad_ns_.store(now_ns, std::memory_order_release);
   }
   bool expected() const { return expected_.load(std::memory_order_acquire); }
-  std::uint64_t live() const { return live_.load(std::memory_order_relaxed); }
+  std::uint64_t live() const { return live_.load(std::memory_order_acquire); }
   std::uint64_t repeated() const { return repeated_.load(std::memory_order_relaxed); }
   std::uint64_t stale() const { return stale_.load(std::memory_order_relaxed); }
   std::int64_t last_live_ns() const { return last_live_ns_.load(std::memory_order_acquire); }

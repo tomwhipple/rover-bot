@@ -89,10 +89,24 @@ class TofReadLoop {
   // The reader's counts are published here after each step (not owned; before run()).
   void set_presence(TofPresence* p) { presence_ = p; }
 
+  // What must hold before the sensor is touched: its device lock (single_owner.hpp), which another program (a tof_dump on the bench) may hold when
+  // roverslam starts. gate(&why) true: go on; false: the sensor is not touched, the presence says "in use by another program", the loop logs it at
+  // the 1st, 2nd, 4th... try and asks again every retry_ns until it is free or the loop is stopped (rover-bot#240, the review of PR #263). Before run().
+  using Gate = std::function<bool(std::string* why)>;
+  void set_gate(Gate g, std::int64_t retry_ns = 5000000000) {
+    gate_ = std::move(g);
+    gate_retry_ns_ = retry_ns;
+  }
+
   // Runs until `stop` is set: every frame to sink(const TofFrame&). On the loop's own thread.
   template <class Sink>
   void run(const std::atomic<bool>& stop, Sink&& sink) {
     src_->set_cancel(&stop);
+    if (gate_ && !wait_for_gate(stop)) {
+      src_->set_cancel(nullptr);
+      say("stopped before the sensor's device was free: it was not read");
+      return;
+    }
     say("reading " + src_->describe() + (cfg_.start_delay_ns > 0 ? ", first start in " + secs(cfg_.start_delay_ns) + " s" : std::string()));
     wait_until(stop, src_->now_ns() + cfg_.start_delay_ns);
     while (!stop.load(std::memory_order_acquire)) {
@@ -156,6 +170,27 @@ class TofReadLoop {
     if (log_) log_("time-of-flight: " + line);
   }
 
+  // True once the gate lets the loop go on; false when stopped first.
+  bool wait_for_gate(const std::atomic<bool>& stop) {
+    std::uint64_t tries = 0;
+    std::string why;
+    while (!stop.load(std::memory_order_acquire)) {
+      if (gate_(&why)) {
+        if (presence_ != nullptr) presence_->set_held_elsewhere(false);
+        if (tries > 0) say("the sensor's device is free now (after " + std::to_string(tries) + " tries): reading it");
+        return true;
+      }
+      ++tries;
+      if (presence_ != nullptr) presence_->set_held_elsewhere(true);
+      if (power_of_two(tries)) {
+        say("not read: " + why + " (try " + std::to_string(tries) + "; trying again every " + secs(gate_retry_ns_) + " s, the next line at try " +
+            std::to_string(2 * tries) + ")");
+      }
+      wait_until(stop, src_->now_ns() + gate_retry_ns_);
+    }
+    return false;
+  }
+
   void wait_until(const std::atomic<bool>& stop, std::int64_t until) {
     for (;;) {
       if (stop.load(std::memory_order_acquire)) return;
@@ -203,6 +238,8 @@ class TofReadLoop {
 
   TofSource* src_;
   TofPresence* presence_ = nullptr;
+  Gate gate_;
+  std::int64_t gate_retry_ns_ = 5000000000;
   TofLoopConfig cfg_;
   Log log_;
   TofReaderCounts last_;
