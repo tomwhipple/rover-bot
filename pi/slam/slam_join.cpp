@@ -2,7 +2,7 @@
 // rover's maps (make pull-maps); it reads the two maps and writes only the new one. The matcher is roverslam's (the settings of the profile,
 // or of --conf FILE, with each map's own camera mount: recording_mount.hpp saved_map_mount; ROVER_MOUNT=conf keeps the settings'), the keyframes'
 // features are read from the maps' .rvkf files: no picture is decoded. Two maps of different mounts are matched each through its own, and
-// not written as one (a manifest says one mount).
+// written as one with each station's mount kept (map_dir.hpp StationRow mount_id).
 //
 //   slam-join [--conf FILE] [--handover] [--handover-unchecked] [--no-home] [--no-matches] [--matches-csv FILE] [--rigid [--max-contradicting N]]
 //             [--drift-deg-leg D] [--drift-m-leg M] [--drift-frac F] [--place-sd M] [--b-from N] [--directions] (--dry-run | --out ROOT [--id ID] [--name NAME]) MAP_A_DIR MAP_B_DIR
@@ -149,9 +149,13 @@ int main(int argc, char** argv) {
   const auto describe = [](const char* tag, const JoinSide& s) {
     std::size_t kf = 0;
     for (const StationRec& r : s.recs) kf += r.kf.size();
-    std::printf("%s %s: revision %llu, %zu stations, %zu keyframes, %u tiles, %s%s; mount: %s\n", tag, s.id.c_str(), static_cast<unsigned long long>(s.map.info.seq), s.size(),
+    std::size_t other = 0;  // stations taken with another mount than the map's own (map_dir.hpp StationRow mount_id)
+    for (const StationRow& r : s.map.info.stations) other += r.mount_id != 0 ? 1 : 0;
+    std::printf("%s %s: revision %llu, %zu stations, %zu keyframes, %u tiles, %s%s; mount: %s", tag, s.id.c_str(), static_cast<unsigned long long>(s.map.info.seq), s.size(),
                 kf, static_cast<unsigned>(s.map.info.tile_count), s.home() ? "begun on the home marker" : "no home",
                 s.map.revisions_refused > 0 ? " (newer revisions refused)" : "", s.mount_source.empty() ? "the settings' (ROVER_MOUNT=conf)" : s.mount_source.c_str());
+    if (other > 0) std::printf(" (%zu stations of %zu other mounts)", other, s.map.info.other_mounts.size());
+    std::printf("\n");
   };
   describe("A", A);
   describe("B", B);

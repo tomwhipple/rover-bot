@@ -44,6 +44,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -88,6 +89,9 @@ struct StationRow {
   bool has_odom = false;
   double odom_x = 0, odom_y = 0, odom_h = 0;
   double leg_cov[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  // The camera mount its keyframes were taken with (rover-bot#164): 0, the map's own (RevisionInfo mount), else one of RevisionInfo other_mounts.
+  // In the manifest as a "station_mount <station id> <mount id>" line for a station whose mount is not 0; a manifest from before has none.
+  std::uint32_t mount_id = 0;
 };
 
 // A match edge of the station graph, by position in the manifest's station list (corrector.hpp: sd already inflated).
@@ -150,7 +154,38 @@ struct RevisionInfo {
   // <value>" line each, set when the map is made and kept by every revision. A manifest from before has none (recording_mount.hpp
   // saved_map_mount: by the save's time, the old mast or the settings'). The matcher makes rays of the keyframes' pixels through it (rover-bot#164).
   std::vector<std::pair<std::string, std::string>> mount;
+  // The other mounts some of its stations were taken with (StationRow mount_id; rover-bot#164): an old map continued on another head, a join of
+  // two maps of different mounts. Id 1 and up, an "other_mount <id> <key> <value>" line each key. A reader from before ignores these lines and
+  // the station_mount ones, and reads every station through `mount`, as it did. A manifest from before has none: every station is the map's.
+  std::map<std::uint32_t, std::vector<std::pair<std::string, std::string>>> other_mounts;
 };
+
+// Whether two mounts' lines say the same (every key and value, in any order).
+inline bool same_mount_lines(const std::vector<std::pair<std::string, std::string>>& a, const std::vector<std::pair<std::string, std::string>>& b) {
+  return std::map<std::string, std::string>(a.begin(), a.end()) == std::map<std::string, std::string>(b.begin(), b.end());
+}
+
+// A station row's mount's lines: the map's (`map_mount`: info.mount, or what it stands for when the manifest says none: recording_mount.hpp
+// saved_map_mount) for mount 0, else the other mount it names.
+inline const std::vector<std::pair<std::string, std::string>>& station_mount_lines(const RevisionInfo& info, const StationRow& row,
+                                                                                    const std::vector<std::pair<std::string, std::string>>& map_mount) {
+  if (row.mount_id == 0) return map_mount;
+  const auto it = info.other_mounts.find(row.mount_id);
+  return it != info.other_mounts.end() ? it->second : map_mount;  // (parse_manifest refuses a station naming a mount it does not have)
+}
+
+// The id in *info of a mount: 0 when it is the map's own (or `lines` is empty: a mount not known), an other mount saying the same, or a new
+// other mount added for it.
+inline std::uint32_t mount_id_for(RevisionInfo* info, const std::vector<std::pair<std::string, std::string>>& lines) {
+  if (lines.empty() || same_mount_lines(lines, info->mount)) return 0;
+  std::uint32_t next = 1;
+  for (const auto& kv : info->other_mounts) {
+    if (same_mount_lines(lines, kv.second)) return kv.first;
+    next = std::max(next, kv.first + 1);
+  }
+  info->other_mounts[next] = lines;
+  return next;
+}
 
 // The floor model's file in a revision.
 constexpr const char* kFloorModelFile = "floor.rvfm";
@@ -547,6 +582,8 @@ class MapDir {
     if (r.has_home) add("home %d\n", r.home_marker ? 1 : 0);
     if (r.has_floor_model) add("floor_model %u %08x\n", static_cast<unsigned>(r.floor_model_bytes), static_cast<unsigned>(r.floor_model_crc));
     for (const auto& kv : r.mount) add("mount %.63s %.63s\n", kv.first.c_str(), kv.second.c_str());
+    for (const auto& om : r.other_mounts)
+      for (const auto& kv : om.second) add("other_mount %u %.63s %.63s\n", static_cast<unsigned>(om.first), kv.first.c_str(), kv.second.c_str());
     if (r.has_off_limits) {  // OffLimits::to_text: its first line as it is, each rectangle's behind "offrect "
       std::size_t p = 0;
       for (bool first = true; p < r.off_limits_text.size(); first = false) {
@@ -565,6 +602,8 @@ class MapDir {
       for (const std::uint32_t k : s.keyframe_ids) add(" %u", static_cast<unsigned>(k));
       t += "\n";
     }
+    for (const StationRow& s : r.stations)
+      if (s.mount_id != 0) add("station_mount %u %u\n", static_cast<unsigned>(s.id), static_cast<unsigned>(s.mount_id));
     for (const StationRow& s : r.stations) {
       if (!s.has_odom) continue;
       add("odom %u %.17g %.17g %.17g", static_cast<unsigned>(s.id), s.odom_x, s.odom_y, s.odom_h);
@@ -686,6 +725,30 @@ inline bool parse_manifest(const std::vector<unsigned char>& bytes, RevisionInfo
         return false;
       }
       r.mount.emplace_back(mk, mv);
+    } else if (k == "other_mount") {
+      unsigned id = 0;
+      char mk[64], mv[64];
+      if (std::sscanf(s, "%u %63s %63s", &id, mk, mv) != 3 || id == 0) {
+        *why = "an other_mount line is wrong";
+        return false;
+      }
+      r.other_mounts[id].emplace_back(mk, mv);
+    } else if (k == "station_mount") {
+      unsigned id = 0, mid = 0;
+      if (std::sscanf(s, "%u %u", &id, &mid) != 2) {
+        *why = "a station_mount line is wrong";
+        return false;
+      }
+      bool found = false;
+      for (StationRow& st : r.stations)
+        if (st.id == id) {
+          st.mount_id = mid;
+          found = true;
+        }
+      if (!found) {
+        *why = "a station_mount line names a station the manifest does not list";
+        return false;
+      }
     } else if (k == "offlimits") {
       if (std::atoi(s) != 1) {
         *why = "an offlimits line is wrong";
@@ -805,6 +868,11 @@ inline bool parse_manifest(const std::vector<unsigned char>& bytes, RevisionInfo
     *why = "manifest is incomplete";
     return false;
   }
+  for (const StationRow& st : r.stations)
+    if (st.mount_id != 0 && r.other_mounts.count(st.mount_id) == 0) {
+      *why = "a station_mount line names a mount the manifest does not have";
+      return false;
+    }
   *out = std::move(r);
   return true;
 }

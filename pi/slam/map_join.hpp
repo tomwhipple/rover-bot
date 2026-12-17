@@ -133,6 +133,10 @@ struct JoinSide {
   MountLines mount;          // the mount its keyframes were taken with (JoinConfig corr_for_mount; empty when that is null)
   std::string mount_source;  // recording_mount.hpp saved_map_mount: own, old mast, or the settings'
   std::vector<StationRec> recs;  // manifest order; pose the map frame's (as saved)
+  // Each station's mount (manifest order; map_dir.hpp StationRow mount_id): the map's (`mount`) or another it keeps. Without corr_for_mount the
+  // manifest's lines as they are (empty: none said). A joined map keeps it with each station.
+  std::vector<MountLines> rec_mount;
+  int mounts_seen = 0;  // the distinct mounts of its stations
   bool home() const { return map.info.has_home && map.info.home_marker; }
   std::size_t size() const { return map.info.stations.size(); }
   Pose2 pose(std::size_t k) const {
@@ -154,10 +158,16 @@ inline bool open_join_side(const std::string& root, const std::string& id, const
   out->mount.clear();
   out->mount_source.clear();
   if (cfg.corr_for_mount) out->mount = saved_map_mount(info.mount, info.saved_wall_ns, cfg.settings_mount, &out->mount_source);
-  const CorrectorConfig corr = cfg.corr_for_mount ? cfg.corr_for_mount(out->mount) : cfg.corr;  // the sweep's head offset is the mount's
+  // the settings for each of its mounts (the map's own: id 0; others a station names: map_dir.hpp StationRow mount_id)
+  std::map<std::uint32_t, CorrectorConfig> corr_of;
   out->recs.clear();
+  out->rec_mount.clear();
   for (std::size_t k = 0; k < info.stations.size(); ++k) {
     const StationRow& row = info.stations[k];
+    out->rec_mount.push_back(station_mount_lines(info, row, cfg.corr_for_mount ? out->mount : info.mount));
+    auto ci = corr_of.find(row.mount_id);
+    if (ci == corr_of.end()) ci = corr_of.emplace(row.mount_id, cfg.corr_for_mount ? cfg.corr_for_mount(out->rec_mount.back()) : cfg.corr).first;
+    const CorrectorConfig& corr = ci->second;  // the sweep's head offset is the mount's
     StationRec rec;
     rec.id = row.id;
     rec.x = row.x;
@@ -194,6 +204,7 @@ inline bool open_join_side(const std::string& root, const std::string& id, const
     }
     out->recs.push_back(std::move(rec));
   }
+  out->mounts_seen = static_cast<int>(corr_of.size());
   return true;
 }
 
@@ -1124,13 +1135,7 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
     return res;
   }
   const bool dry = out_root.empty();  // everything but the writing: the solve, the gate, the home's check, the grid re-drawn and measured
-  // A manifest says one mount for all its keyframes (map_dir.hpp RevisionInfo mount), so two maps of different mounts are matched and solved
-  // (a dry run says B's transform and the evidence) but not written as one map.
-  if (!dry && cfg.corr_for_mount && !same_camera_mount(A.mount, B.mount)) {
-    res.why = "the maps were made with different camera mounts (" + A.id + ": " + A.mount_source + "; " + B.id + ": " + B.mount_source +
-              "): a saved map says one mount for all its keyframes, so they are not written as one (a dry run gives B's transform)";
-    return res;
-  }
+  // (Two maps of different mounts are written as one: each station keeps its own mount, map_dir.hpp StationRow mount_id.)
   if (!dry && !valid_map_id(out_id)) {
     res.why = "not a usable map id: " + out_id;
     return res;
@@ -1513,7 +1518,9 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
   info.cell_m = A.map.info.cell_m;
   info.has_home = true;
   info.home_marker = res.home;
-  info.mount = A.mount;  // the same camera as B's (refused above otherwise); empty when the join was not told the mounts
+  // The joined map's own mount is A's (without corr_for_mount: A's manifest's lines as they are); every station keeps the one it was taken with
+  // (B's of another mount, and either map's other mounts, are the joined map's other mounts: map_dir.hpp mount_id_for).
+  info.mount = cfg.corr_for_mount ? A.mount : A.map.info.mount;
   std::uint32_t st_off = 0, kf_off = 0;
   for (const StationRow& r : A.map.info.stations) st_off = std::max(st_off, r.id + 1);
   for (const KeyframeRow& r : A.map.info.keyframes) kf_off = std::max(kf_off, r.id + 1);
@@ -1550,6 +1557,7 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
       }
       StationRow out = row;
       out.id = st->id;
+      out.mount_id = k < M.rec_mount.size() ? mount_id_for(&info, M.rec_mount[k]) : 0;
       out.x = out_pose[base + k].x;
       out.y = out_pose[base + k].y;
       out.heading = out_pose[base + k].h;

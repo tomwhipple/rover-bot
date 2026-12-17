@@ -14,8 +14,9 @@
 //   handover B begun where A ended (A's saved last pose), checked by A's last station against B's first; and a wrong hand-over refused;
 //   b-home   only B has home: the joined map is in B's frame, its home is B's;
 //   mounts   each map is matched through the mount it was made with (its manifest's, else the old mast's before 2026-12-14, else the settings'):
-//            every station carries its map's camera; two maps of different mounts are placed but not written as one; the joined map says
-//            the mount; the join's placement gate keeps its own heading test.
+//            every station carries its map's camera; two maps of different mounts are written as one, each station with its own map's mount
+//            (A's the map's, B's an other mount), opened again each through its own camera, and joined again with a third map keeping them;
+//            the joined map says the mount; the join's placement gate keeps its own heading test.
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -916,6 +917,7 @@ void mounts() {
     asked.push_back(m);
     CorrectorConfig c = base;
     c.match.cam.f = same_camera_mount(m, old_mast_lines()) ? 165.0 : 114.0;  // a mark of which mount
+    c.match.cam.tilt_rad = same_camera_mount(m, old_mast_lines()) ? 0.165 : 0.114;  // ... and the one a station's own camera carries
     return c;
   };
   JoinSide A, B;
@@ -927,13 +929,64 @@ void mounts() {
   // (the hook's matcher settings differ only in their mark; the cameras the stations carry are each map's)
   check(join_config_for(A, B, cfg, &jc, &why) && jc.corr.match.cam.f == 165.0, "mounts: different mounts: the settings are A's", jc.corr.match.cam.f, 165.0);
   {
-    // Matched and solved, not written: a manifest says one mount.
+    // Matched, solved and written as one map: the joined map's own mount is A's (the old mast), B's stations keep the new head (an other mount).
     const JoinTransform T0 = estimate_join(A, B, jc, matcher(&p.truth));
     check(T0.ok, ("mounts: different mounts are matched and placed: " + T0.why).c_str());
     const JoinResult D = join_maps(A, B, T0, jc, "", "map-ab", "", 3000);
     check(D.ok, ("mounts: different mounts: a dry run joins: " + D.why).c_str());
-    const JoinResult W = join_maps(A, B, T0, jc, p.root, "map-ab", "", 3000);
-    check(!W.ok && W.why.find("different camera mounts") != std::string::npos, ("mounts: different mounts not written as one: " + W.why).c_str());
+    const JoinResult W = join_maps(A, B, T0, jc, p.root, "map-mixed", "", 3000);
+    check(W.ok, ("mounts: different mounts written as one: " + W.why).c_str());
+    LoadedMap M;
+    check(load_map(p.root, "map-mixed", 1024, &M, &why), ("mounts: the mixed map loads: " + why).c_str());
+    std::size_t old_n = 0, new_n = 0, wrong = 0;
+    const std::size_t na = A.size();
+    for (std::size_t k = 0; k < M.info.stations.size(); ++k) {
+      const MountLines& m = station_mount_lines(M.info, M.info.stations[k], M.info.mount);
+      const bool from_b = k >= na;  // (A's stations first, B's after: join_maps)
+      if (same_mount_lines(m, old_mast_lines())) ++old_n;
+      if (same_mount_lines(m, settings)) ++new_n;
+      if (!same_mount_lines(m, from_b ? settings : old_mast_lines())) ++wrong;
+    }
+    check(M.info.mount == old_mast_lines() && M.info.other_mounts.size() == 1, "mounts: the mixed map's own mount is A's, with one other");
+    check(old_n == A.size() && new_n == B.size() && wrong == 0, "mounts: every station of the mixed map says its own map's mount", static_cast<double>(wrong), 0);
+    // Opened again (as the next join, or slam-join, does): every station through its own camera.
+    JoinSide X;
+    check(open_join_side(p.root, "map-mixed", cfg, &X, &why), ("mounts: the mixed map opens: " + why).c_str());
+    std::size_t bad = 0;
+    for (std::size_t k = 0; k < X.recs.size(); ++k)
+      if (!X.recs[k].own_camera || X.recs[k].camera.tilt_rad != (k >= na ? 0.114 : 0.165)) ++bad;
+    check(X.recs.size() == A.size() + B.size() && bad == 0 && X.mounts_seen == 2, "mounts: opened again, each station carries its own camera", static_cast<double>(bad), 0);
+    // Joined again with a map of the old mast (on the home): the new head's stations keep it in the next map too.
+    MapSpec c = p.a;
+    c.id = "map-c";
+    c.first_id = 500;
+    c.saved_ns = 3000;
+    check(write_map(p.root, c), "mounts: a third map, of the old mast");
+    JoinSide C;
+    check(open_join_side(p.root, "map-c", cfg, &C, &why), ("mounts: the third map opens: " + why).c_str());
+    JoinConfig jc2;
+    check(join_config_for(X, C, cfg, &jc2, &why), "mounts: the settings for the second join");
+    const Corrector::MatchFn none = [](const StationRec&, const StationRec&, bool, double, double, double) {
+      PairMatch pm;
+      pm.why = "no match";
+      return pm;
+    };
+    const JoinTransform T2 = estimate_join(X, C, jc2, none);
+    check(T2.ok, ("mounts: the mixed map and the third joined on the home: " + T2.why).c_str());
+    const JoinResult R2 = join_maps(X, C, T2, jc2, p.root, "map-mixed-c", "", 4000);
+    check(R2.ok, ("mounts: the second join is written: " + R2.why).c_str());
+    LoadedMap N;
+    check(load_map(p.root, "map-mixed-c", 1024, &N, &why), ("mounts: the second join loads: " + why).c_str());
+    std::size_t kept = 0;
+    bad = 0;
+    for (std::size_t k = 0; k < N.info.stations.size(); ++k) {
+      const MountLines& m = station_mount_lines(N.info, N.info.stations[k], N.info.mount);
+      const bool head = k >= na && k < na + B.size();  // (X's stations first: A's, then B's; C's after)
+      if (head && same_mount_lines(m, settings)) ++kept;
+      if (!same_mount_lines(m, head ? settings : old_mast_lines())) ++bad;
+    }
+    check(N.info.stations.size() == X.size() + C.size() && kept == B.size() && bad == 0, "mounts: across a second join every station keeps its mount",
+          static_cast<double>(bad), 0);
   }
   // Both of the old mast: joined through it, and the joined map says it.
   p.b.mount = old_mast_lines();

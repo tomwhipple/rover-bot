@@ -381,8 +381,14 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       keeper_.reset(new Keeper(parts.keep.keeper, parts.keep.decoder, parts.keep.describer, keep_frames_.get(), keep_msgs_.get()));
       keep_imu_.reset(new SpscRing<ImuMsg>(1024));  // the accelerometer's samples, for the keyframes' attitude (100 Hz: 10 s of room)
       keeper_->set_imu_ring(keep_imu_.get());
-      if (parts.keep.live.enabled && parts.keep.describer != nullptr && parts.keep.decoder != nullptr && !parts.keep.keeper.root.empty())
-        keeper_->set_live(std::unique_ptr<LiveCorrector>(new LiveCorrector(parts.keep.live, parts.map.config)));
+      if (parts.keep.live.enabled && parts.keep.describer != nullptr && parts.keep.decoder != nullptr && !parts.keep.keeper.root.empty()) {
+        LiveCorrectionConfig lc = parts.keep.live;
+        if (!lc.corr_for_mount) {  // a saved map's stations of another mount through their own camera (live_correction.hpp restore, rover-bot#164)
+          lc.mount = parts.keep.mount;
+          lc.corr_for_mount = parts.keep.join_corr_for_mount;
+        }
+        keeper_->set_live(std::unique_ptr<LiveCorrector>(new LiveCorrector(lc, parts.map.config)));
+      }
       keeper_->set_fix_slot(&fix_slot_);
       keeper_->set_frame_shift(map_->frame_shift());
       if (parts.keep.view.enabled) {  // views while a person drives: no run, no sweep (view_keyframe.hpp, hand_drive.hpp)
@@ -565,8 +571,13 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         jc.clamp_hi = parts_.map.config.clamp_hi;
         actions_->set_join_config(jc);
         // a join cut short by a kill (no stop to cancel it) left its half-built map under the maps' .join-staging: gone at the start
-        if (!parts_.keep.keeper.root.empty() && !remove_join_staging(parts_.keep.keeper.root))
-          std::fprintf(stderr, "roverslam: could not remove %s/%s (a join's leftovers)\n", parts_.keep.keeper.root.c_str(), kJoinStaging);
+        if (!parts_.keep.keeper.root.empty()) {
+          const bool left = map_dir_detail::is_dir(parts_.keep.keeper.root + "/" + kJoinStaging);
+          if (!remove_join_staging(parts_.keep.keeper.root))
+            std::fprintf(stderr, "roverslam: could not remove %s/%s (a join's leftovers)\n", parts_.keep.keeper.root.c_str(), kJoinStaging);
+          else if (left)
+            std::fprintf(stderr, "roverslam: removed %s/%s (what a join cut short left)\n", parts_.keep.keeper.root.c_str(), kJoinStaging);
+        }
       }
       explore_->set_actions(actions_.get());
     }

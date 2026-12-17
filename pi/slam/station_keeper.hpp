@@ -133,6 +133,9 @@ class Keeper : public StationHandler {
     // The mount: a new map's is the settings'; a saved map keeps its own, and one saved before the manifests said it gets the one it was made with
     // (recording_mount.hpp saved_map_mount), so the next revision says it.
     if (have_mount_ && info_.mount.empty()) info_.mount = loaded != nullptr ? saved_map_mount(MountLines(), loaded->info.saved_wall_ns, mount_, nullptr) : mount_;
+    // This run's stations say this run's mount: the map's own (0), or another mount the map keeps beside it (an old map continued on another
+    // head: map_dir.hpp StationRow mount_id, rover-bot#164). The saved stations keep theirs.
+    run_mount_id_ = have_mount_ ? mount_id_for(&info_, mount_) : 0;
     info_.map_id = cfg_.map_id;
     info_.cell_m = cfg_.cell_m;
     info_.boot_id = cfg_.boot_id;
@@ -152,6 +155,9 @@ class Keeper : public StationHandler {
       live_.reset();
       std::fputs("roverslam: warning: the saved map's stations cannot be read back for matching: this run makes no corrections\n", stderr);
     }
+    if (live_ && live_->stats().own_camera_stations > 0)
+      std::fprintf(stderr, "roverslam: %llu of the saved map's %zu stations were taken with another camera mount: matched through their own\n",
+                   static_cast<unsigned long long>(live_->stats().own_camera_stations), info_.stations.size());
     return true;
   }
 
@@ -366,6 +372,7 @@ class Keeper : public StationHandler {
     const std::int64_t wall = wall_ns(), boot = boot_ns();
     StationRow row;
     row.id = st.id;
+    row.mount_id = run_mount_id_;
     row.x = st.x;
     row.y = st.y;
     row.heading = st.heading;
@@ -1077,6 +1084,7 @@ class Keeper : public StationHandler {
   float floors_[4] = {0, 0, 0, 0};
   MountLines mount_;  // set_mount
   bool have_mount_ = false;
+  std::uint32_t run_mount_id_ = 0;  // this run's mount's id in info_ (start)
   std::vector<unsigned char> carried_floor_;  // the continued map's floor model's bytes (saved again by a run with no camera floor)
   std::uint64_t next_seq_ = 1, saved_revision_ = 0, saved_map_revision_ = 0;  // the last: the layers' changes count too
   std::uint32_t next_station_ = 0, next_kf_ = 0;

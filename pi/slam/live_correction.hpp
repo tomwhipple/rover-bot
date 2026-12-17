@@ -23,6 +23,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -32,6 +34,7 @@
 #include "frame_origin.hpp"
 #include "map_dir.hpp"
 #include "mapper.hpp"
+#include "recording_mount.hpp"
 #include "run_observer.hpp"
 #include "rec_publish.hpp"
 #include "shared_frame.hpp"
@@ -57,6 +60,11 @@ struct LiveCorrectionConfig {
   // false (SHADOW, rover-bot#45): the corrector runs on every station, finds its matches and says in its record what the correction WOULD be; the caller
   // applies nothing (no frame change, no redraw, no filter fix, no rows moved). The keeper reads this flag.
   bool apply = true;
+  // The camera's mount of this run (recording_mount.hpp mount_lines; the settings') and the matcher's settings for another (corrector_setup.hpp
+  // corrector_for_mount). A saved map's stations taken with another mount (StationRow mount_id; the map's own, an old map's by its save time:
+  // saved_map_mount) are matched through their own camera (StationRec own_camera, rover-bot#164). Null: every station through `corr`, as before.
+  MountLines mount;
+  std::function<CorrectorConfig(const MountLines&)> corr_for_mount;
 };
 
 constexpr const char* kTraceHeader =
@@ -324,6 +332,7 @@ class LiveCorrector : public RunExtras {
     // of a station they carried the drawing by.
     std::uint64_t reanchors = 0, reanchor_failures = 0, reanchor_epochs_moved = 0, reanchor_cells = 0;
     double reanchor_max_move_m = 0;
+    std::uint64_t own_camera_stations = 0;  // restored stations matched through their own camera (another mount than this run's)
     static constexpr int kReasons = 12;
     const char* reason[kReasons] = {};
     std::uint64_t reason_n[kReasons] = {};
@@ -334,13 +343,34 @@ class LiveCorrector : public RunExtras {
   // frame (the filter of this run starts at the saved map's last pose, so the saved stations are where the map has them: the
   // correction starts at the identity), the legs' covariances and the match edges. False when a station object or a keyframe is
   // missing: the run then has no corrections for this map. `dir` is the map's directory.
+  // A station taken with another camera mount than this run's (StationRow mount_id; an old map's, by its save time: recording_mount.hpp
+  // saved_map_mount) is matched through its own (cfg_.corr_for_mount; rover-bot#164).
   bool restore(const LoadedMap& lm, const std::string& dir) {
     const RevisionInfo& info = lm.info;
     if (lm.stations.size() != info.stations.size()) return false;
+    const MountLines map_mount = cfg_.corr_for_mount ? saved_map_mount(info.mount, info.saved_wall_ns, cfg_.mount, nullptr) : MountLines();
+    std::map<std::uint32_t, CorrectorConfig> own;  // the settings for each mount id that is not this run's camera
     for (std::size_t k = 0; k < info.stations.size(); ++k) {
       const StationRow& row = info.stations[k];
       const Station& st = *lm.stations[k];
+      const CorrectorConfig* cc = &cfg_.corr;
+      if (cfg_.corr_for_mount) {
+        const MountLines& m = station_mount_lines(info, row, map_mount);
+        if (!m.empty() && !same_camera_mount(m, cfg_.mount)) {
+          auto it = own.find(row.mount_id);
+          if (it == own.end()) it = own.emplace(row.mount_id, cfg_.corr_for_mount(m)).first;
+          cc = &it->second;
+          ++stats_.own_camera_stations;
+        }
+      }
       StationRec rec;
+      if (cc != &cfg_.corr) {
+        rec.own_camera = true;
+        rec.camera.mounted = cc->match.mounted;
+        rec.camera.mount = cc->match.mount;
+        rec.camera.tilt_rad = cc->match.cam.tilt_rad;
+        rec.camera.roll_rad = cc->match.cam.roll_rad;
+      }
       rec.id = row.id;
       rec.x = row.x;
       rec.y = row.y;
@@ -362,7 +392,7 @@ class LiveCorrector : public RunExtras {
         kf.desc = fs.descriptors;
         rec.kf.push_back(std::move(kf));
       }
-      rec.sweep.build(st, cfg_.corr.match.sweep);
+      rec.sweep.build(st, cfg_.corr.match.sweep);  // (the pan axis's offset is 80 mm on both mounts: only the camera differs)
       rec.finish(cfg_.corr.match.screen_features);
       const Pose2 at{row.x, row.y, row.heading};
       corr_.restore_station(std::move(rec), at, at, k > 0 && row.has_odom ? row.leg_cov : nullptr);

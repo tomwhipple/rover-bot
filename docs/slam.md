@@ -573,6 +573,16 @@ map is matched through its own (`pi/slam/recording_mount.hpp` `saved_map_mount`)
 2026-12-14 (MST) it is the old mast's (`pi/mounts/mast-2026-12-06.conf`), after it the settings'. A map continued from one with none takes the
 mount that rule gives it.
 
+*Each station keeps its mount (rover-bot#164).* A map can hold stations of two mounts: an old map continued on the new head, or a join of an
+old-mast map and a new-head map. The `mount` lines stay the map's own mount (id 0); any other mount its stations were taken with is an
+`other_mount <id> <key> <value>` line per key (ids from 1), and a station not of the map's own mount has a `station_mount <station id> <mount id>`
+line (`map_dir.hpp` `StationRow` `mount_id`, `mount_id_for`). The keeper gives this run's stations the settings' mount (the map's own, or an
+other mount it adds or finds), the saved stations keep theirs, and a join keeps each station's (A's own mount is the joined map's). At a
+continue, the live corrector matches each saved station of another mount than this run's through its own camera (`live_correction.hpp`
+`restore`, `StationRec` `own_camera`) and says how many at the start. A manifest with neither line is a one-mount map, read as before. An older
+roverslam skips the two new keys (whole lines of their own; the `mount` lines are unchanged): it reads every station through the map's own mount,
+as it did before, and a revision it saves no longer has the lines, so its stations are all the map's own mount again.
+
 *The floor model goes with the map (rover-bot#123).* Every revision carries the camera's learnt floor model as it stands
 (`FloorModel::to_bytes`: its own magic and version, six prototypes, 104 bytes) in `rev-N/floor.rvfm`, written temp + fsync + rename inside
 the revision before its manifest, which names it by a `floor_model <bytes> <crc32>` line; an empty model (nothing learnt yet) is not
@@ -677,8 +687,7 @@ saved last pose, used only when matching A's last station with B's first agrees)
 stations that look alike. An accepted match says the transform's heading, and a heading-only one that the cameras stood at one place (0.15 m); a
 match's direction is not trusted on real pictures and is used only with `--directions`. Each map is matched through the camera mount it was
 made with (its manifest's, above; `ROVER_MOUNT=conf` keeps the settings'): each station's keyframes become rays through its own map's camera,
-so an old-mast map and a new-head map are matched each through its own. Two maps of different mounts are matched and solved (a dry run gives B's
-transform and the evidence) but not written as one map, since a manifest says one mount for all its keyframes. The matches are judged against each other, not against one rigid transform (a map's saved poses drift): two agree when their headings of the transform, and for two one-place matches their places, agree within
+so an old-mast map and a new-head map are matched each through its own, and written as one map with each station's mount kept (above). The matches are judged against each other, not against one rigid transform (a map's saved poses drift): two agree when their headings of the transform, and for two one-place matches their places, agree within
 the drift each map's own legs allow between their stations (2 cm plus 3 % a leg, 0.6 degrees a leg: the real maps' own figure), the home being one
 more such claim; the largest set that agrees is the evidence, the rest are outliers. A join is REFUSED when the home is outside that set, when a
 rival set holds at least half as many claims of its own (ambiguous), when over half the accepted matches are outside it, when fewer than 3 matches
