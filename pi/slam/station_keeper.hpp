@@ -45,6 +45,7 @@
 #include "map_dir.hpp"
 #include "map_service.hpp"
 #include "recording_mount.hpp"
+#include "station_mount.hpp"
 #include "rest_check.hpp"
 #include "spsc_ring.hpp"
 #include "station_publisher.hpp"
@@ -133,9 +134,23 @@ class Keeper : public StationHandler {
     // The mount: a new map's is the settings'; a saved map keeps its own, and one saved before the manifests said it gets the one it was made with
     // (recording_mount.hpp saved_map_mount), so the next revision says it.
     if (have_mount_ && info_.mount.empty()) info_.mount = loaded != nullptr ? saved_map_mount(MountLines(), loaded->info.saved_wall_ns, mount_, nullptr) : mount_;
-    // This run's stations say this run's mount: the map's own (0), or another mount the map keeps beside it (an old map continued on another
-    // head: map_dir.hpp StationRow mount_id, rover-bot#164). The saved stations keep theirs.
-    run_mount_id_ = have_mount_ ? mount_id_for(&info_, mount_) : 0;
+    // This run's stations say this run's mount (on_station, at the first: a run that makes none adds no mount): the map's own (0), or another
+    // mount the map keeps beside it (an old map continued on another head: map_dir.hpp StationRow mount_id, rover-bot#164). The saved stations
+    // keep theirs; a map with no per-station lines gets the new-head hint's (station_mount.hpp station_mounts), written from the next revision on.
+    run_mount_known_ = false;
+    run_mount_id_ = 0;
+    if (have_mount_ && loaded != nullptr) {
+      std::size_t hinted = 0;
+      const std::vector<MountLines> m = station_mounts(info_, info_.mount, mount_, &hinted);
+      if (hinted > 0) {
+        for (std::size_t k = 0; k < info_.stations.size(); ++k)
+          if (info_.stations[k].stamp_wall_ns >= kNewHeadFromWallNs && same_mount_lines(m[k], mount_)) info_.stations[k].mount_id = mount_id_for(&info_, mount_);
+        std::fprintf(stderr, "roverslam: %zu of the saved map's %zu stations were taken after the head change (2026-12-14) on an old-mast map that says no "
+                             "station's mount: taken as of this head\n", hinted, info_.stations.size());
+      }
+    }
+    if (loaded != nullptr && !loaded->info.mount_note.empty())
+      std::fprintf(stderr, "roverslam: warning: the saved map's camera mounts: %s\n", loaded->info.mount_note.c_str());
     info_.map_id = cfg_.map_id;
     info_.cell_m = cfg_.cell_m;
     info_.boot_id = cfg_.boot_id;
@@ -372,6 +387,10 @@ class Keeper : public StationHandler {
     const std::int64_t wall = wall_ns(), boot = boot_ns();
     StationRow row;
     row.id = st.id;
+    if (have_mount_ && !run_mount_known_) {  // (the first station of the run: start says why here)
+      run_mount_id_ = mount_id_for(&info_, mount_);
+      run_mount_known_ = true;
+    }
     row.mount_id = run_mount_id_;
     row.x = st.x;
     row.y = st.y;
@@ -1084,7 +1103,8 @@ class Keeper : public StationHandler {
   float floors_[4] = {0, 0, 0, 0};
   MountLines mount_;  // set_mount
   bool have_mount_ = false;
-  std::uint32_t run_mount_id_ = 0;  // this run's mount's id in info_ (start)
+  std::uint32_t run_mount_id_ = 0;  // this run's mount's id in info_ (at its first station)
+  bool run_mount_known_ = false;
   std::vector<unsigned char> carried_floor_;  // the continued map's floor model's bytes (saved again by a run with no camera floor)
   std::uint64_t next_seq_ = 1, saved_revision_ = 0, saved_map_revision_ = 0;  // the last: the layers' changes count too
   std::uint32_t next_station_ = 0, next_kf_ = 0;

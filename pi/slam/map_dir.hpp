@@ -158,30 +158,65 @@ struct RevisionInfo {
   // two maps of different mounts. Id 1 and up, an "other_mount <id> <key> <value>" line each key. A reader from before ignores these lines and
   // the station_mount ones, and reads every station through `mount`, as it did. A manifest from before has none: every station is the map's.
   std::map<std::uint32_t, std::vector<std::pair<std::string, std::string>>> other_mounts;
+  // What was wrong with those lines (not written): parse_manifest does not refuse a manifest for a bad other_mount or station_mount line (the map
+  // would fall back to an older revision, and a joined map of one revision would not load at all). It skips the line, says so here, and a station
+  // whose mount cannot be told is kMountUnknown: kept in the map, left out of matching.
+  std::string mount_note;
 };
+
+// StationRow mount_id of a station whose mount the manifest does not tell (a bad line: RevisionInfo mount_note). Written back as it is.
+constexpr std::uint32_t kMountUnknown = 0xFFFFFFFFu;
 
 // Whether two mounts' lines say the same (every key and value, in any order).
 inline bool same_mount_lines(const std::vector<std::pair<std::string, std::string>>& a, const std::vector<std::pair<std::string, std::string>>& b) {
   return std::map<std::string, std::string>(a.begin(), a.end()) == std::map<std::string, std::string>(b.begin(), b.end());
 }
 
-// A station row's mount's lines: the map's (`map_mount`: info.mount, or what it stands for when the manifest says none: recording_mount.hpp
-// saved_map_mount) for mount 0, else the other mount it names.
-inline const std::vector<std::pair<std::string, std::string>>& station_mount_lines(const RevisionInfo& info, const StationRow& row,
-                                                                                    const std::vector<std::pair<std::string, std::string>>& map_mount) {
-  if (row.mount_id == 0) return map_mount;
-  const auto it = info.other_mounts.find(row.mount_id);
-  return it != info.other_mounts.end() ? it->second : map_mount;  // (parse_manifest refuses a station naming a mount it does not have)
+// Whether two mounts are the same PHYSICAL head (rover-bot#164): the same kind of mount, the lens and the pan pivot at about one height (within
+// 25 mm: the old mast's 165 against the new head's 114, and a ruler's correction of a design height stays the same head) and at about one place
+// ahead (within 10 mm: the lens 50 / 27 mm ahead of the pan axis, the camera 130 / 107 mm ahead of the axle). The calibration (tilt, roll, the
+// axis's and the camera's pitch and roll, the gain) and the time-of-flight sensor's place are not the head's identity: a calibration of the head a
+// map was made with is a better description of its keyframes than the design values saved with them. A key neither mount says is the same.
+inline bool same_physical_head(const std::vector<std::pair<std::string, std::string>>& a, const std::vector<std::pair<std::string, std::string>>& b) {
+  const std::map<std::string, std::string> ma(a.begin(), a.end()), mb(b.begin(), b.end());
+  const auto val = [](const std::map<std::string, std::string>& m, const char* k) {
+    const auto it = m.find(k);
+    return it == m.end() ? std::string() : it->second;
+  };
+  if (val(ma, "slam_cam_mount") != val(mb, "slam_cam_mount")) return false;
+  const struct {
+    const char* key;
+    long tol;
+  } near[] = {{"slam_cam_height_mm", 25}, {"slam_mount_height_mm", 25}, {"slam_mount_lens_ahead_mm", 10}, {"slam_cam_ahead_mm", 10}};
+  for (const auto& n : near) {
+    const std::string va = val(ma, n.key), vb = val(mb, n.key);
+    if (va.empty() || vb.empty()) {
+      if (va != vb) return false;
+      continue;
+    }
+    if (std::labs(std::strtol(va.c_str(), nullptr, 10) - std::strtol(vb.c_str(), nullptr, 10)) > n.tol) return false;
+  }
+  return true;
 }
 
-// The id in *info of a mount: 0 when it is the map's own (or `lines` is empty: a mount not known), an other mount saying the same, or a new
-// other mount added for it.
+// A station row's mount's lines: the map's (`map_mount`: info.mount, or what it stands for when the manifest says none: recording_mount.hpp
+// saved_map_mount) for mount 0, else the other mount it names; none (empty) for kMountUnknown.
+inline const std::vector<std::pair<std::string, std::string>>& station_mount_lines(const RevisionInfo& info, const StationRow& row,
+                                                                                    const std::vector<std::pair<std::string, std::string>>& map_mount) {
+  static const std::vector<std::pair<std::string, std::string>> kNone;
+  if (row.mount_id == 0) return map_mount;
+  const auto it = info.other_mounts.find(row.mount_id);
+  return it != info.other_mounts.end() ? it->second : kNone;  // (parse_manifest makes a station naming a mount it does not have kMountUnknown)
+}
+
+// The id in *info of a mount: 0 when it is the map's own head (or `lines` is empty: a mount not known), an other mount of the same physical head
+// (same_physical_head: a calibration change is not a new mount), or a new other mount added for it.
 inline std::uint32_t mount_id_for(RevisionInfo* info, const std::vector<std::pair<std::string, std::string>>& lines) {
-  if (lines.empty() || same_mount_lines(lines, info->mount)) return 0;
+  if (lines.empty() || same_physical_head(lines, info->mount)) return 0;
   std::uint32_t next = 1;
   for (const auto& kv : info->other_mounts) {
-    if (same_mount_lines(lines, kv.second)) return kv.first;
-    next = std::max(next, kv.first + 1);
+    if (same_physical_head(lines, kv.second)) return kv.first;
+    if (kv.first != kMountUnknown) next = std::max(next, kv.first + 1);
   }
   info->other_mounts[next] = lines;
   return next;
@@ -653,6 +688,10 @@ inline bool parse_manifest(const std::vector<unsigned char>& bytes, RevisionInfo
   }
   RevisionInfo r;
   bool saw_header = false, saw_end = false;
+  const auto bad_mount_line = [&r](const char* what) {  // (each kind said once)
+    if (r.mount_note.find(what) != std::string::npos) return;
+    r.mount_note += (r.mount_note.empty() ? "" : "; ") + std::string(what);
+  };
   std::size_t pos = 0;
   while (pos < body) {
     std::size_t e = pos;
@@ -725,30 +764,29 @@ inline bool parse_manifest(const std::vector<unsigned char>& bytes, RevisionInfo
         return false;
       }
       r.mount.emplace_back(mk, mv);
-    } else if (k == "other_mount") {
+    } else if (k == "other_mount") {  // (a bad one is skipped with a note: RevisionInfo mount_note)
       unsigned id = 0;
       char mk[64], mv[64];
-      if (std::sscanf(s, "%u %63s %63s", &id, mk, mv) != 3 || id == 0) {
-        *why = "an other_mount line is wrong";
-        return false;
+      if (std::sscanf(s, "%u %63s %63s", &id, mk, mv) != 3 || id == 0 || id == kMountUnknown) {
+        bad_mount_line("an other_mount line is wrong");
+        continue;
       }
       r.other_mounts[id].emplace_back(mk, mv);
-    } else if (k == "station_mount") {
+    } else if (k == "station_mount") {  // (likewise; a station the line names but whose mount it does not tell is kMountUnknown)
       unsigned id = 0, mid = 0;
-      if (std::sscanf(s, "%u %u", &id, &mid) != 2) {
-        *why = "a station_mount line is wrong";
-        return false;
+      const int got = std::sscanf(s, "%u %u", &id, &mid);
+      if (got < 1) {
+        bad_mount_line("a station_mount line is wrong");
+        continue;
       }
       bool found = false;
       for (StationRow& st : r.stations)
         if (st.id == id) {
-          st.mount_id = mid;
+          st.mount_id = got == 2 ? mid : kMountUnknown;
           found = true;
         }
-      if (!found) {
-        *why = "a station_mount line names a station the manifest does not list";
-        return false;
-      }
+      if (!found) bad_mount_line("a station_mount line names a station the manifest does not list");
+      else if (got != 2) bad_mount_line("a station_mount line is wrong");
     } else if (k == "offlimits") {
       if (std::atoi(s) != 1) {
         *why = "an offlimits line is wrong";
@@ -868,11 +906,14 @@ inline bool parse_manifest(const std::vector<unsigned char>& bytes, RevisionInfo
     *why = "manifest is incomplete";
     return false;
   }
-  for (const StationRow& st : r.stations)
+  std::size_t unknown = 0;
+  for (StationRow& st : r.stations)
     if (st.mount_id != 0 && r.other_mounts.count(st.mount_id) == 0) {
-      *why = "a station_mount line names a mount the manifest does not have";
-      return false;
+      if (st.mount_id != kMountUnknown) bad_mount_line("a station_mount line names a mount the manifest does not have");
+      st.mount_id = kMountUnknown;
+      ++unknown;
     }
+  if (unknown > 0) r.mount_note += " (" + std::to_string(unknown) + " stations of no known mount: left out of matching)";
   *out = std::move(r);
   return true;
 }
