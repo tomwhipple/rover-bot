@@ -82,7 +82,8 @@ struct Config {
   std::int64_t call_timeout_ns = 2000000000;     // any one driver call while running
   std::int64_t poll_ns = 2000000;                // between polls of the data-ready word
   double early_fraction = 0.7;                   // after a frame, no poll until this part of the period
-  std::int64_t stall_ns = 0;                     // no frame for this long: start over; 0: 5 periods, at least 1 s
+  std::int64_t stall_ns = 0;                     // no GOOD frame for this long (none at all, or only corrupted or refused ones): start
+                                                 // over; 0: 5 periods, at least 1 s
   int max_poll_errors = 3;                       // failed driver calls in a row: start over
   int count_modulus = 255;                       // see FRAMES LOST above
   std::int64_t backoff_min_ns = 200000000;
@@ -91,7 +92,9 @@ struct Config {
 
 struct Stats {
   std::uint64_t attempts = 0;        // starts, the first included
-  std::uint64_t restarts = 0;        // running sensors given up on (bus errors, silence)
+  std::uint64_t restarts = 0;        // running sensors given up on (bus errors, silence, only bad frames)
+  std::uint64_t bad_frame_restarts = 0;  // ... of them, because frames came but none was good (corrupted or refused) for stall_ns, or
+                                         // max_poll_errors refused ones came in a row (rover-bot#240 gap 9)
   std::uint64_t failed_attempts = 0; // starts that did not reach ranging
   std::uint64_t frames = 0;          // delivered
   std::uint64_t frames_lost = 0;     // by the stream count: the sensor made them, the reader did not get them
@@ -245,6 +248,7 @@ class Vl53l8cx {
     state_ = State::kBackoff;
     poll_errors_ = 0;
     rejected_run_ = 0;
+    bad_since_good_ = 0;
   }
 
   // Records a driver status that is not OK: a bus error or a timeout is in the port's counters already.
@@ -311,8 +315,14 @@ class Vl53l8cx {
   template <class F>
   std::int64_t run(std::int64_t now, F&& on_frame) {
     if (now < next_poll_) return next_poll_;
+    // The stall clock runs from the last GOOD frame (or the start): a sensor that sends only corrupted or refused frames is as useless as a
+    // silent one, and is started over the same way (rover-bot#240 gap 9); which of the two it was is counted apart.
     if (now - last_frame_seen_ns_ > cfg_.stall_ns) {
-      ++stall_timeouts_;
+      if (bad_since_good_ > 0) {
+        ++stats_.bad_frame_restarts;
+      } else {
+        ++stall_timeouts_;
+      }
       sync_port_counts();
       fail_attempt(now, true);
       return backoff_until_;
@@ -338,12 +348,13 @@ class Vl53l8cx {
       // Not a bus fault: the frame came whole but its headers were not ones the driver may parse. Dropped,
       // and not read again (the driver's stream count was zeroed with the buffer: it is set to the frame's
       // own, so the sensor's next frame is the next one found ready); it shows as a gap in the counts, a
-      // lost frame. A sensor that gives nothing else is started over.
+      // lost frame. A sensor that gives nothing else is started over. (It does not hold off the stall clock: a good frame does.)
       ++stats_.rejected;
       stats_.last_status = st;
       port_.dev.streamcount = ready_count;
-      last_frame_seen_ns_ = after;
+      ++bad_since_good_;
       if (++rejected_run_ >= cfg_.max_poll_errors) {
+        ++stats_.bad_frame_restarts;
         fail_attempt(after, true);
         return backoff_until_;
       }
@@ -366,15 +377,17 @@ class Vl53l8cx {
     }
     // A frame was read (whole): the stream count says whether the one before it was missed.
     note_count(port_.dev.streamcount);
-    last_frame_seen_ns_ = after;
     // The next poll counts from when this frame was found ready (not from the end of its read, which on
     // the software bus takes a third of the period): the next frame is found within a poll of being made.
     next_poll_ = now + static_cast<std::int64_t>(cfg_.early_fraction * static_cast<double>(period_ns()));
-    if (st == VL53L8CX_STATUS_CORRUPTED_FRAME) {
+    if (st == VL53L8CX_STATUS_CORRUPTED_FRAME) {  // dropped; it does not hold off the stall clock (above)
       ++stats_.corrupted;
       stats_.last_status = st;
+      ++bad_since_good_;
       return next_poll_;
     }
+    last_frame_seen_ns_ = after;
+    bad_since_good_ = 0;
     rejected_run_ = 0;
     decode_results(results_, cfg_.side, cfg_.flip_rows, cfg_.flip_cols, after, &frame_);
     stats_.silicon_temp_degc = results_.silicon_temp_degc;
@@ -411,6 +424,7 @@ class Vl53l8cx {
   std::uint64_t stall_timeouts_ = 0;
   int poll_errors_ = 0;
   int rejected_run_ = 0;
+  std::uint64_t bad_since_good_ = 0;   // corrupted and refused frames since the last good one (or the start)
   int last_count_ = 0;
   bool have_count_ = false;
 };

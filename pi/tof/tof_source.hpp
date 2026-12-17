@@ -116,6 +116,7 @@ class Vl53l8cxSource final : public rover::slam::TofSource {
     c.attempts = s.attempts;
     c.failed_attempts = s.failed_attempts;
     c.restarts = s.restarts;
+    c.bad_frame_restarts = s.bad_frame_restarts;
     c.frames = s.frames;
     c.frames_lost = s.frames_lost;
     c.corrupted = s.corrupted;

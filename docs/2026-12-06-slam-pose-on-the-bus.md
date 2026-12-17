@@ -143,8 +143,9 @@ the service aside: `make slam-record` stops the service (`sudo systemctl stop ro
 `EXIT` trap; SIGINT, SIGTERM and SIGHUP end it through `exit 130`, so Ctrl-C finishes the recording and then
 restarts the service), but only if it was running when the recording began. The recording run publishes the pose
 as well, so the console loses it only while the service stops and the recorder starts. `single_owner.hpp`
-guards the case where it is forgotten: the process that opens the IMU takes a `flock` on the device node and a
-second is refused with "`/dev/i2c-1` is in use by another roverslam (the service: systemctl stop roverslam)", exit 1.
+guards the case where it is forgotten: the process that opens the IMU takes a lock on the device (a record lock on
+the bus's device node at the IMU's address, rover-bot#240) and a second is refused with "`/dev/i2c-3` at 0x4B is in
+use by another program: roverslam (the service: systemctl stop roverslam), imu_dump or tof_dump", exit 1.
 The kernel drops the lock when the holder dies. (`test_single_owner.cpp`: a second lock in the process, a second
 process, and a holder killed without releasing it.) The alternative, asking the running service to start
 recording, would need the recorder to open files while running and a control message to ask it; it was not

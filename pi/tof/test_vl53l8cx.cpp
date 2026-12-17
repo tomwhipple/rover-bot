@@ -260,6 +260,37 @@ void test_corrupt_frame() {
   check(r.frames.size() >= 25, "corrupt: the rest arrive", r.frames.size(), 28);
 }
 
+// rover-bot#240 gap 9: a sensor that goes on sending frames, every one corrupted, is as useless as a silent one: before, each corrupted
+// frame held off the stall clock and the reader never started it over. Now the stall clock runs from the last good frame.
+void test_only_corrupt_frames_restart() {
+  SimSensor sim;
+  Config cfg;
+  Vl53l8cx rd(sim, cfg);
+  run_for(rd, sim, 7.0);
+  check(rd.state() == State::kRunning, "only corrupt: running first");
+  const std::uint64_t timeouts0 = rd.stats().timeouts;
+  sim.corrupt_frames(1000000);
+  run_for(rd, sim, 1.5);
+  check(rd.stats().corrupted >= 8, "only corrupt: the frames came and were dropped", rd.stats().corrupted, 10);
+  check_eq(rd.stats().restarts, 1, "only corrupt: started over within the stall time (1 s at 10 Hz)");
+  check_eq(rd.stats().bad_frame_restarts, 1, "only corrupt: counted as a restart for bad frames");
+  check_eq(rd.stats().timeouts, timeouts0, "only corrupt: not counted as a silence");
+  run_for(rd, sim, 20.0);
+  check(rd.stats().bad_frame_restarts >= 2, "only corrupt: and again after each start while every frame is bad", rd.stats().bad_frame_restarts, 2);
+  sim.corrupt_frames(0);
+  const std::uint64_t frames0 = rd.stats().frames;
+  run_for(rd, sim, 20.0);
+  check(rd.state() == State::kRunning, "only corrupt: running again once the frames are good");
+  check(rd.stats().frames > frames0 + 50, "only corrupt: good frames resumed", rd.stats().frames - frames0, 50);
+  // One good frame between bad ones holds the sensor: a corrupted frame now and then is no reason to start over.
+  const std::uint64_t restarts0 = rd.stats().restarts;
+  for (int k = 0; k < 20; ++k) {
+    sim.corrupt_frames(1);
+    run_for(rd, sim, 0.2);
+  }
+  check(rd.stats().corrupted > 0 && rd.stats().restarts == restarts0, "every other frame corrupted: no restart", rd.stats().restarts, restarts0);
+}
+
 void test_mangled_frame_refused() {
   SimSensor sim;
   Config cfg;
@@ -478,6 +509,7 @@ int main() {
   test_bus_error_mid_frame();
   test_bus_errors_in_a_row_restart();
   test_corrupt_frame();
+  test_only_corrupt_frames_restart();
   test_mangled_frame_refused();
   test_skipped_frames();
   test_unplugged_then_plugged();

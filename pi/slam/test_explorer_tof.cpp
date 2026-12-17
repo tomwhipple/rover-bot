@@ -232,6 +232,7 @@ struct Run {
   std::string holder;
   bool feed_tof = true;       // the owner calls on_tof_range
   bool tof_sees_cables = false;
+  std::int64_t tof_delay_ns = 0;  // each frame is handed over this long after its own time (a queue: rover-bot#240 gap 10)
   std::uint64_t cam_seq = 0, tof_seq = 0;
   std::int64_t cam_next = 0, tof_next = 0;
   std::uint32_t rng = 12345;
@@ -285,7 +286,7 @@ struct Run {
     tof_next = tof_next == 0 ? now + 66666667 : tof_next + 66666667;
     TofRangeIn in;
     in.seq = ++tof_seq;
-    in.t_ns = now;
+    in.t_ns = now - tof_delay_ns;
     in.answered = true;
     in.status = "used";
     const double d = plant.corridor(0.135, true, tof_sees_cables);
@@ -358,9 +359,10 @@ struct Result {
 
 // near: the close approach (the rover's default since rover-bot#123: the rest gap from what the camera remembered); the sensor's stop is then
 // made from the same rest gap and run-on, as main.cpp ties them. Far: the camera's stop at 0.62 m plus the run-on.
-Result drive_wall(bool tof, bool cable, bool tof_on_feed = true, bool near = false) {
+Result drive_wall(bool tof, bool cable, bool tof_on_feed = true, bool near = false, std::int64_t tof_delay_ns = 0) {
   Run r(tof);
   r.feed_tof = tof_on_feed;
+  r.tof_delay_ns = tof_delay_ns;
   r.cfg.camera.near_approach = near;
   if (near) {
     r.cfg.tof.rest_gap_m = r.cfg.camera.rest_gap_m;
@@ -419,6 +421,14 @@ int main() {
   const Result silent = drive_wall(true, false, false);
   check(silent.cam_stops >= 1 && silent.tof_stops == 0 && !silent.touched && silent.min_lens_gap >= 0.45, "no frames: the camera's rules alone", silent.min_lens_gap,
         0.45);
+
+  // rover-bot#240 gap 10: a frame is as old as its own time says, not as its hand-over. Frames handed over 0.6 s after they were read (over the
+  // 0.5 s fresh_s) say nothing, however newly they arrived: the run is the camera's. 0.2 s late they are fresh and the sensor stops it as before.
+  const Result late = drive_wall(true, false, true, false, 600000000);
+  check(late.cam_stops >= 1 && late.tof_stops == 0 && !late.touched && late.min_lens_gap >= 0.45, "frames 0.6 s old on arrival: not fresh, the camera's rules alone",
+        static_cast<double>(late.tof_stops), 0);
+  const Result prompt = drive_wall(true, false, true, false, 200000000);
+  check(prompt.tof_stops >= 1 && !prompt.touched, "frames 0.2 s old on arrival: fresh, a stop is the sensor's", static_cast<double>(prompt.tof_stops), 1);
 
   // the close approach: the camera alone already comes to the rest gap from a foot it certified; the sensor's stop is at the same rest gap
   // (measured from the sensor: the rest gap + 0.035 m lead), the foot it sees is its own, and a cable is still the camera's.

@@ -224,6 +224,38 @@ void test_bus_errors_while_ranging() {
   check(after > 30, "bus errors: frames again", static_cast<long long>(after), 50);
 }
 
+// rover-bot#240 gap 9: a sensor that sends only corrupted frames is started over and the loop says so: the bad frames at the 1st, 2nd,
+// 4th..., and each restart with its reason. Once the frames are good again, it ranges.
+void test_only_bad_frames() {
+  Rig r;
+  bool bad = false, good = false;
+  r.at = [&](std::int64_t t) {
+    if (t >= 20 * kS && !bad) {
+      bad = true;
+      r.sim.corrupt_frames(1000000);
+    }
+    if (t >= 40 * kS && !good) {
+      good = true;
+      r.sim.corrupt_frames(0);
+    }
+    if (t >= 70 * kS) r.stop = true;
+  };
+  r.run(1, 0);
+  check(r.counts.bad_frame_restarts >= 1 && r.counts.restarts == r.counts.bad_frame_restarts, "bad frames: started over, for bad frames",
+        static_cast<long long>(r.counts.bad_frame_restarts), 1);
+  check(r.counts.corrupted > 3, "bad frames: they came", static_cast<long long>(r.counts.corrupted), 10);
+  check(r.lines_with("sent only bad frames while ranging (restart 1;") == 1, "bad frames: the first restart is logged with its reason");
+  check(r.lines_with("stopped answering") == 0, "bad frames: not called a silence");
+  const std::size_t bad_lines = r.lines_with("dropped a bad frame");
+  check(bad_lines >= 2 && bad_lines <= 8, "bad frames: logged at the 1st, 2nd, 4th... not each", static_cast<long long>(bad_lines), 5);
+  check(r.lines_with("dropped a bad frame (corrupted 1, refused 0 so far") == 1, "bad frames: the first one is logged");
+  std::size_t after = 0;
+  for (const auto& f : r.frames)
+    if (static_cast<std::int64_t>(f.boot_ns) > 55 * kS) ++after;
+  check(after > 30, "bad frames: good frames again", static_cast<long long>(after), 50);
+  check(r.lines_with("for bad frames ") == 1, "bad frames: the summary counts the restarts for bad frames");
+}
+
 void test_stop_inside_the_upload() {
   Rig r;
   std::int64_t stopped_at = 0;
@@ -249,6 +281,7 @@ int main() {
   test_without_the_pause();
   test_missing_sensor();
   test_bus_errors_while_ranging();
+  test_only_bad_frames();
   test_stop_inside_the_upload();
   if (failures != 0) {
     std::fprintf(stderr, "pi/tof/tof_source: %d failed\n", failures);
