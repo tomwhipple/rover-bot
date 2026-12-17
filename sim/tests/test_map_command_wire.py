@@ -409,6 +409,28 @@ def test_the_status_carries_the_join_report():
     assert pb.MapStatus.FromString(bytes.fromhex(rows[1])).join.t_x_m == pytest.approx(0.125)
 
 
+HAS_SOLVED_ORIGIN = HAS_JOIN and "has_solved_origin" in pb.MapJoinReport.DESCRIPTOR.fields_by_name
+
+
+@pytest.mark.skipif(not HAS_SOLVED_ORIGIN, reason="robo-control without MapJoinReport.has_solved_origin (rover-bot#164, the join preview): "
+                    "ROBO_CONTROL_DIR must have that schema")
+def test_the_join_report_carries_bs_origin_after_the_solve():
+    """MapJoinReport 21 to 24: B's origin in A's frame after the joined graph's solve, for the console's preview; the C++ bytes are the library's."""
+    out = subprocess.run([str(BIN), "--emit-join"], check=True, capture_output=True, text=True, timeout=60).stdout
+    rows = [line.split()[1] for line in out.splitlines() if line.startswith("so ")]
+    assert len(rows) == 1
+    got = pb.MapStatus.FromString(bytes.fromhex(rows[0]))
+    report = pb.MapJoinReport(request_id=903, dry_run=True, joined=True, has_transform=True, matches_used=8, matches_left_out=1, home_used=True,
+                              map_a="lab", map_b="lab later", result_name="join-lab-lab later", has_solved_origin=True, b_origin_x_m=-0.003,
+                              b_origin_y_m=0.033, b_origin_heading_rad=-0.0089)
+    want = pb.MapStatus(header=got.header, map_id="map-20261216-010000", explore_state=pb.EXPLORE_IDLE, activity=pb.ACTIVITY_NONE,
+                        end_reason=pb.END_NONE, reply_to=903, reply_kind=pb.MAP_COMMAND_JOIN_MAPS, reply_accepted=True, join=report)
+    want.limits.SetInParent()
+    assert got.header.seq == 43
+    assert bytes.fromhex(rows[0]) == want.SerializeToString(deterministic=True)
+    assert got.join.b_origin_y_m == pytest.approx(0.033) and got.join.has_solved_origin
+
+
 @needs_join
 def test_cpp_reads_a_join_command():
     """MapCommand JOIN_MAPS with join_a (9), join_b (10), dry_run (11), load_joined (12) and the name (6): read as the library wrote them."""

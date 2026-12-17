@@ -33,6 +33,10 @@ struct JoinVerdict {
   bool home_used = false, frame_is_b = false;
   std::size_t stations_a = 0, stations_b = 0;
   double seconds = 0;            // how long it took (wall clock)
+  // B's origin in A's frame after the joined graph's solve (map_join.hpp JoinResult origin_b_*), also with a dry run: the transform above is the
+  // claim that placed B (with the home, the home's own); this is where the solve put B (MapJoinReport 21 to 24, the console's preview).
+  bool has_solved_origin = false;
+  double b_origin_x = 0, b_origin_y = 0, b_origin_h = 0;
 };
 
 // The joined map's name when none is asked for: "join-<A>-<B>", cut to a map name's 64 characters (UTF-8 characters, not bytes; robo-control's

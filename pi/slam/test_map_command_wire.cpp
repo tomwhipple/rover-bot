@@ -699,6 +699,29 @@ void emit_join() {
     const std::size_t n = mw::encode_map_status(s, st, buf, sizeof buf);
     std::printf("sj %s\n", hex(buf, n).c_str());
   }
+  {  // a dry run with B's origin after the solve (MapJoinReport 21 to 24, the console's preview): a line of its own, "so"
+    mw::StatusOut s;
+    mw::set_text(s.map_id, mw::kMaxMapId, "map-20261216-010000");
+    s.reply_to = 903;
+    s.reply_kind = mw::kCmdJoinMaps;
+    s.reply_accepted = true;
+    mw::StatusOut::JoinOut& j = s.join;
+    j.request_id = 903;
+    mw::set_text(j.map_a, mw::kMaxName, "lab");
+    mw::set_text(j.map_b, mw::kMaxName, "lab later");
+    mw::set_text(j.result_name, mw::kMaxName, "join-lab-lab later");
+    j.dry_run = j.joined = j.has_transform = j.home_used = true;
+    j.matches_used = 8;
+    j.matches_left_out = 1;
+    j.has_solved_origin = true;
+    j.b_origin_x_m = -0.003f;
+    j.b_origin_y_m = 0.033f;
+    j.b_origin_heading_rad = -0.0089f;
+    ew::Stamp st;
+    st.seq = 43;
+    const std::size_t n = mw::encode_map_status(s, st, buf, sizeof buf);
+    std::printf("so %s\n", hex(buf, n).c_str());
+  }
   // the widest status, with a full join report and a reply of 400, still fits
   mw::StatusOut s;
   const std::string text(mw::kMaxText + 20, 't');
@@ -724,6 +747,8 @@ void emit_join() {
   mw::set_text(s.join.result_name, mw::kMaxName, nm.c_str());
   s.join.running = s.join.dry_run = s.join.joined = s.join.has_transform = s.join.home_used = s.join.frame_is_b = true;
   s.join.t_x_m = s.join.t_y_m = s.join.t_heading_rad = s.join.t_sd_m = s.join.t_sd_heading_rad = s.join.seconds = 1.5f;
+  s.join.has_solved_origin = true;
+  s.join.b_origin_x_m = s.join.b_origin_y_m = s.join.b_origin_heading_rad = -999.5f;
   s.join.matches_used = s.join.matches_left_out = s.join.stations_a = s.join.stations_b = 0xffffffffu;
   ew::Stamp st;
   st.seq = ~std::uint64_t{0};

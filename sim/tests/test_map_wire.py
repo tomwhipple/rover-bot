@@ -20,6 +20,7 @@ import os
 import pathlib
 import subprocess
 import sys
+from typing import Any
 
 import pytest
 
@@ -170,6 +171,50 @@ def test_requests_are_read_as_the_client_means_them():
         assert fields[4] == str(int(len(r.map_id) > 64))
         bits = {"occupancy": 1, "surface_gain": 2, "stuck": 4, "off_limits": 8}
         assert fields[5] == str(sum(bits.get(n, 0) for n in set(r.layers)) if r.layers else 15)
+        assert fields[6:] == ["-", "0"]                         # no saved map named
+
+
+HAS_SAVED_MAP = "saved_map" in pb.MapRequest.DESCRIPTOR.fields_by_name
+
+
+@pytest.mark.skipif(not HAS_SAVED_MAP, reason="robo-control without MapRequest.saved_map (rover-bot#164): ROBO_CONTROL_DIR must have that schema")
+def test_a_request_for_a_saved_map_is_read_with_its_name():
+    """MapRequest.saved_map (4): the name as the console sends it (any characters, up to a name's 256 bytes); a longer one is flagged, not cut."""
+    reqs = [pb.MapRequest(saved_map="lab", layers=["occupancy"]), pb.MapRequest(saved_map="kök 2 ł" * 3),
+            pb.MapRequest(saved_map="n" * 256), pb.MapRequest(saved_map="n" * 257, map_id="x")]
+    out = run("--decode-requests", stdin="\n".join(r.SerializeToString().hex() for r in reqs) + "\n").splitlines()
+    assert len(out) == len(reqs)
+    for r, line in zip(reqs, out):
+        fields = line.split()
+        assert fields[0] == "ok", (r, line)
+        name = r.saved_map.encode()
+        if len(name) > 256:
+            assert fields[6:] == ["-", "1"]
+        else:
+            assert fields[6:] == [name.hex(), "0"]
+    assert out[0].split()[3] == "1"                             # occupancy asked for
+
+
+@pytest.mark.skipif(not HAS_SAVED_MAP, reason="robo-control without MapTiles.saved_map (rover-bot#164): ROBO_CONTROL_DIR must have that schema")
+def test_a_saved_maps_answer_is_the_librarys_and_carries_its_name():
+    """The answer to a request for a saved map (saved_map_answer.hpp): MapTiles.saved_map (15) is the name asked for, the parts are `full`, and
+    the bytes are what the library serialises for the message they parse to; robo-control's MapMirror puts the parts together."""
+    rows = [line.split() for line in run("--emit-saved").splitlines() if line.startswith("sm ")]
+    by_name: dict[str, list[Any]] = {}
+    for _, name_hex, hexb in rows:
+        raw = bytes.fromhex(hexb)
+        m = pb.MapTiles.FromString(raw)
+        assert raw == m.SerializeToString(deterministic=True)
+        assert m.saved_map == bytes.fromhex(name_hex).decode() and m.full and m.base_revision == 0
+        assert [s.name for s in m.layers] == ["occupancy"] and m.layers[0] == spec_of("occupancy")
+        by_name.setdefault(m.saved_map, []).append(m)
+    assert sorted(by_name) == ["empty", "kök lab"]
+    lab = by_name["kök lab"]
+    assert [(m.part, m.parts) for m in lab] == [(1, 2), (2, 2)] and sum(len(m.tiles) for m in lab) == 9
+    mirror = slam.MapMirror()
+    assert all(mirror.apply(m) for m in lab)
+    assert mirror.map_id == "map-20261217-010000" and len(mirror.tiles) == 9
+    assert len(by_name["empty"]) == 1 and not by_name["empty"][0].tiles
 
 
 def test_junk_is_not_a_request():

@@ -47,6 +47,7 @@
 #include "pose_publisher.hpp"
 #include "rec_publish.hpp"
 #include "rec_ring.hpp"
+#include "saved_map_answer.hpp"
 #include "mount_geometry.hpp"
 #include "recording_mount.hpp"
 #include "run_recording.hpp"
@@ -1808,6 +1809,44 @@ int main(int argc, char** argv) {
         // the surface and stuck layers go out beside occupancy (docs/2026-12-07-layers-on-the-bus.md)
         if (parts.map.config.surface_layers) map_pub->set_layers(kAllLayers, parts.map.config.gain_lo, parts.map.config.gain_hi);
       }
+      // A saved map's grid on request (MapRequest.saved_map, rover-bot#164: the console's join preview), read from its files on a thread of
+      // its own (saved_map_answer.hpp): this thread only hands the query over, so the pose never waits on the card. At most 4 wait.
+      std::mutex saved_mu;
+      std::deque<zenoh::Query> saved_queries;
+      std::atomic<bool> saved_stop{false};
+      std::thread saved_thread;
+      const std::string saved_root = keep_on ? o.maps_dir : std::string();
+      if (map_on) {
+        saved_thread = std::thread([&] {
+          name_thread("rs-savedmap");
+          std::uint64_t saved_seq = 0;
+          while (!saved_stop.load()) {
+            std::optional<zenoh::Query> q;
+            {
+              std::lock_guard<std::mutex> lock(saved_mu);
+              if (!saved_queries.empty()) {
+                q.emplace(std::move(saved_queries.front()));
+                saved_queries.pop_front();
+              }
+            }
+            if (!q) {
+              sleep_for_ns(20000000);
+              continue;
+            }
+            const std::string payload = ZenohBus::query_payload(*q);
+            MapRequest req;
+            if (!decode_map_request(reinterpret_cast<const unsigned char*>(payload.data()), payload.size(), &req)) continue;
+            const SavedMapAnswer a = answer_saved_map(
+                saved_root, req, [&](const unsigned char* d, std::size_t n) { return ZenohBus::reply_map(*q, d, n); }, robo::bus::clock_synced(), wall_ns(),
+                &saved_seq);
+            if (a.answered)
+              std::fprintf(stderr, "roverslam: saved map '%.64s' (%s, revision %llu) sent on request: %zu tiles in %zu messages, %zu bytes, %.2f s\n",
+                           req.saved_map, a.map_id.c_str(), static_cast<unsigned long long>(a.revision), a.tiles, a.messages, a.bytes, a.seconds);
+            else
+              std::fprintf(stderr, "roverslam: a request for the saved map '%.64s' is not answered: %s\n", req.saved_map, a.why.c_str());
+          }
+        });
+      }
       // The driven path (MapTrail, rover-bot#163): off the mapper's thread, which only offers poses and copies a snapshot now and then.
       std::unique_ptr<trail_wire::TrailPublisher> trail_pub;
       if (map_on && slam.trail() != nullptr) trail_pub.reset(new trail_wire::TrailPublisher(o.map_id));
@@ -1871,6 +1910,12 @@ int main(int argc, char** argv) {
                         wall_ns());
           while (std::optional<zenoh::Query> q = bus.take_map_query()) {
             const std::string req = ZenohBus::query_payload(*q);
+            MapRequest asked;
+            if (decode_map_request(reinterpret_cast<const unsigned char*>(req.data()), req.size(), &asked) && asked.names_saved_map()) {
+              std::lock_guard<std::mutex> lock(saved_mu);  // (rs-savedmap answers it; one more than 4 waiting is not answered, the asker asks again)
+              if (saved_queries.size() < 4) saved_queries.push_back(std::move(*q));
+              continue;
+            }
             map_pub->answer(reinterpret_cast<const unsigned char*>(req.data()), req.size(),
                             [&](const unsigned char* d, std::size_t n) { return ZenohBus::reply_map(*q, d, n); }, synced, now,
                             wall_ns());
@@ -1919,6 +1964,12 @@ int main(int argc, char** argv) {
       if (map_pub) {
         map_pub_stats = map_pub->stats();
         map_pub_ran = true;
+      }
+      saved_stop.store(true);
+      if (saved_thread.joinable()) saved_thread.join();  // (an answer under way ends first: a few hundred ms of reading at most)
+      {
+        std::lock_guard<std::mutex> lock(saved_mu);
+        saved_queries.clear();
       }
       rec_stop.store(true);
       if (rec_thread.joinable()) rec_thread.join();

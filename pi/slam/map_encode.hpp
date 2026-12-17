@@ -36,13 +36,14 @@ namespace map_wire {
 constexpr std::uint32_t kHdrSourceTime = 1, kHdrSynced = 2, kHdrSeq = 3;
 // MapTiles
 constexpr std::uint32_t kHeader = 1, kMapId = 2, kRevision = 3, kBaseRevision = 4, kFull = 5, kCellM = 6, kTileCells = 7,
-                        kCompression = 8, kLayers = 9, kTiles = 10, kPart = 11, kParts = 12, kStamp = 13, kStampClock = 14;
+                        kCompression = 8, kLayers = 9, kTiles = 10, kPart = 11, kParts = 12, kStamp = 13, kStampClock = 14,
+                        kSavedMap = 15;  // the name of the saved map an answer carries (rover-bot#164; saved_map_answer.hpp)
 // LayerSpec
 constexpr std::uint32_t kSpecName = 1, kSpecType = 2, kSpecScale = 3, kSpecOffset = 4, kSpecUnit = 5, kSpecUnknown = 6;
 // MapTile
 constexpr std::uint32_t kTileX = 1, kTileY = 2, kTileLayer = 3, kTileData = 4;
 // MapRequest
-constexpr std::uint32_t kReqHeader = 1, kReqMapId = 2, kReqLayers = 3;
+constexpr std::uint32_t kReqHeader = 1, kReqMapId = 2, kReqLayers = 3, kReqSavedMap = 4;
 constexpr std::uint32_t kCellInt8 = 1;      // CellType
 constexpr std::uint32_t kTileNone = 1;      // TileCompression
 constexpr std::uint32_t kTimeBaseUtc = 1;   // TimeBase
@@ -87,7 +88,13 @@ struct MapStamp {
   std::uint32_t tile_cells = 64;
   std::uint32_t part = 1, parts = 1;
   std::uint32_t layer_mask = kLayerOccupancy;  // the layers there are: a full message describes each of them, an incremental one those its tiles use
+  // An answer to a request for a saved map (MapRequest.saved_map, rover-bot#164): its name, written as MapTiles.saved_map; "" (the live map) writes
+  // nothing. At most kMaxSavedMapBytes.
+  const char* saved_map = "";
 };
+
+// A saved map's name in a MapRequest and in its answer: a name is 1 to 64 characters, so at most 256 bytes (map_command_wire.hpp kMaxName).
+constexpr std::size_t kMaxSavedMapBytes = 256;
 
 struct TileView {
   int tx = 0, ty = 0;
@@ -156,6 +163,11 @@ inline std::size_t encode_map_tiles(const MapStamp& st, const TileView* tiles, s
   w.varint_field(kParts, st.parts);
   w.varint_field(kStamp, st.stamp_ns);
   w.varint_field(kStampClock, kTimeBaseUtc);
+  if (st.saved_map != nullptr && st.saved_map[0] != '\0') {
+    std::size_t name_len = std::strlen(st.saved_map);
+    if (name_len > kMaxSavedMapBytes) name_len = kMaxSavedMapBytes;  // (the caller passes a name it was asked for, never longer)
+    w.string_field(kSavedMap, st.saved_map, name_len);
+  }
   return w.size();
 }
 
@@ -167,6 +179,11 @@ struct MapRequest {
   bool layers_listed = false;            // the request names layers
   bool wants_occupancy = false;          // and one of them is "occupancy" (true when none is named)
   std::uint32_t layer_mask = 0;          // the layers named that this robot has (kLayer* bits); every layer when none is named
+  // MapRequest.saved_map (rover-bot#164): a saved map by its name, answered from its files (saved_map_answer.hpp), never from the live map.
+  char saved_map[kMaxSavedMapBytes + 1] = {};
+  std::size_t saved_map_len = 0;
+  bool saved_map_too_long = false;       // longer than any name a map can have: no saved map has it (not answered)
+  bool names_saved_map() const { return saved_map_len != 0 || saved_map_too_long; }
 };
 
 // False when the bytes are not a MapRequest (the query is then not answered, as robo-control's `serve` does).
@@ -198,6 +215,18 @@ inline bool decode_map_request(const unsigned char* data, std::size_t len, MapRe
       for (std::size_t k = 0; k < kMapLayers; ++k)
         if (name_is(d, n, kLayerInfo[k].name)) r.layer_mask |= std::uint32_t{1} << k;
       if (name_is(d, n, kOccupancyLayer)) r.wants_occupancy = true;
+    } else if (f == kReqSavedMap && w == 2) {
+      const unsigned char* d = nullptr;
+      std::size_t n = 0;
+      if (!top.bytes(&d, &n)) return false;
+      if (n > kMaxSavedMapBytes) {
+        r.saved_map_too_long = true;
+        r.saved_map_len = 0;
+      } else {
+        std::memcpy(r.saved_map, d, n);
+        r.saved_map[n] = '\0';
+        r.saved_map_len = n;
+      }
     } else if (f == kReqHeader && w == 2) {
       const unsigned char* d = nullptr;
       std::size_t n = 0;

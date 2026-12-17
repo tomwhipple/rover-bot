@@ -25,6 +25,7 @@ struct DecodedMap {
   std::uint64_t source_time_ns = 0, seq = 0, revision = 0, base_revision = 0, stamp_ns = 0;
   bool synced = false, full = false;
   std::string map_id;
+  std::string saved_map;  // MapTiles.saved_map: set in an answer for a saved map
   float cell_m = 0;
   std::uint32_t tile_cells = 0, compression = 0, part = 0, parts = 0, stamp_clock = 0;
   struct Layer {
@@ -63,6 +64,8 @@ inline bool decode_map_tiles(const unsigned char* data, std::size_t len, Decoded
         }
       } else if (f == 2) {
         m.map_id = str(d, n);
+      } else if (f == 15) {  // saved_map: an answer for a saved map (rover-bot#164)
+        m.saved_map = str(d, n);
       } else if (f == 9) {  // layer spec
         DecodedMap::Layer l;
         while (r.p < r.end) {

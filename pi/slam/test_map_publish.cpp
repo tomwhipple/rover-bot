@@ -9,6 +9,9 @@
 //                                     generated Python MapTiles
 //   test_map_publish --decode-requests   reads one hex-encoded MapRequest per line on stdin, prints how the reader
 //                                     took each (the same test checks them against the library's serialisation)
+//   test_map_publish --emit-saved     the answer to a request for a saved map (saved_map_answer.hpp, rover-bot#164), from maps
+//                                     written to a scratch directory: "sm <name hex> <message hex>" per message, which
+//                                     test_map_wire.py parses with the library and serialises again
 //
 // Held to:
 //   * the encoder and the publisher's poll and answer, and the worker's step and publish, allocate nothing;
@@ -22,7 +25,10 @@
 //     answered with the map before it), and a batch that changes no tile sends nothing;
 //   * what a consumer rebuilds from the messages is the mapper's grid, cell for cell;
 //   * the worker publishes at most one batch a period, defers (and counts) a batch when the ring has no room, and
-//     takes the mapper's events in the order they were pushed.
+//     takes the mapper's events in the order they were pushed;
+//   * a request for a saved map is never answered with the live map; from the saved files it is answered with that map's
+//     grid cell for cell, as `full` parts of at most 7 tiles that carry its name, its id and its saved revision (the newest map
+//     of the name), and not answered for a name no map has, one too long, no maps' directory, or layers without occupancy.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -33,15 +39,21 @@
 #include <cstring>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <new>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include <dirent.h>
+#include <unistd.h>
+
+#include "map_dir.hpp"
 #include "map_encode.hpp"
 #include "map_publisher.hpp"
 #include "map_service.hpp"
+#include "saved_map_answer.hpp"
 #include "test_map_decode.hpp"
 
 namespace {
@@ -250,7 +262,15 @@ int decode_requests() {
       std::puts("bad");
       continue;
     }
-    std::printf("ok %s %d %d %d %u\n", r.map_id_len == 0 ? "-" : r.map_id, r.layers_listed ? 1 : 0, r.wants_occupancy ? 1 : 0, r.map_id_too_long ? 1 : 0, r.layer_mask);
+    // (then the saved map's name as hex, "-" for none, and whether it was too long: MapRequest.saved_map, rover-bot#164)
+    std::string saved = r.saved_map_len == 0 ? "-" : "";
+    for (std::size_t i = 0; i < r.saved_map_len; ++i) {
+      char h[3];
+      std::snprintf(h, sizeof h, "%02x", static_cast<unsigned char>(r.saved_map[i]));
+      saved += h;
+    }
+    std::printf("ok %s %d %d %d %u %s %d\n", r.map_id_len == 0 ? "-" : r.map_id, r.layers_listed ? 1 : 0, r.wants_occupancy ? 1 : 0, r.map_id_too_long ? 1 : 0,
+                r.layer_mask, saved.c_str(), r.saved_map_too_long ? 1 : 0);
   }
   return 0;
 }
@@ -357,6 +377,16 @@ void test_request_reader() {
   check(decode_map_request(req, sizeof req, &r) && std::string(r.map_id) == "abc" && r.layers_listed && r.wants_occupancy, "id and layers");
   const unsigned char other[] = {0x1a, 4, 's', 'e', 'e', 'n'};
   check(decode_map_request(other, sizeof other, &r) && r.layers_listed && !r.wants_occupancy, "layers without occupancy");
+  // saved_map = "lab" (field 4, rover-bot#164), with layers = ["occupancy"]
+  const unsigned char saved[] = {0x22, 3, 'l', 'a', 'b', 0x1a, 9, 'o', 'c', 'c', 'u', 'p', 'a', 'n', 'c', 'y'};
+  check(decode_map_request(saved, sizeof saved, &r) && r.names_saved_map() && std::string(r.saved_map) == "lab" && r.saved_map_len == 3 &&
+            r.map_id_len == 0 && r.wants_occupancy,
+        "a saved map's name");
+  check(decode_map_request(req, sizeof req, &r) && !r.names_saved_map(), "a request without one names none");
+  std::vector<unsigned char> long_name = {0x22, 0x81, 0x02};  // 257 bytes
+  long_name.resize(3 + 257, 'n');
+  check(decode_map_request(long_name.data(), long_name.size(), &r) && r.saved_map_too_long && r.names_saved_map() && r.saved_map_len == 0,
+        "a name longer than any is flagged, not cut");
   const unsigned char cut[] = {0x12, 9, 'a'};
   check(!decode_map_request(cut, sizeof cut, &r), "a cut field is refused");
   const unsigned char junk[] = {0xff, 0xff, 0xff};
@@ -445,6 +475,11 @@ void test_publisher() {
     check(rig.ask({0xff, 0xff}, &late) == MapAnswer::kBadRequest, "a request that is not one is not answered");
     check(rig.ask({0x12, 5, 'o', 't', 'h', 'e', 'r'}, &late) == MapAnswer::kOtherMap, "another map's id is not answered");
     check(rig.ask({0x1a, 4, 's', 'e', 'e', 'n'}, &late) == MapAnswer::kNoSuchLayer, "layers that are not there are not answered");
+    {
+      Consumer saved_asker;
+      check(rig.ask({0x22, 3, 'l', 'a', 'b'}, &saved_asker) == MapAnswer::kSavedMap && saved_asker.got.empty() && rig.pub.stats().refused_saved == 1,
+            "a request for a saved map is never answered with the live map (rs-savedmap reads it from its files)");
+    }
     Consumer asker;
     check(rig.ask({0x12, 8, 'm', 'a', 'p', '-', 't', 'e', 's', 't'}, &asker) == MapAnswer::kAnswered, "the map's own id is answered");
     check(asker.revision == 9 && asker.tiles == rig.sink.tiles && !asker.needs_full, "the answer is the whole map as the consumer holds it");
@@ -935,19 +970,186 @@ void test_off_limits_layer() {
   check(a == MapAnswer::kAnswered && late_ones == want && late.tiles.empty(), "a request for the off_limits layer: its cells", static_cast<double>(late_ones), static_cast<double>(want));
 }
 
+// ---- a saved map on request (saved_map_answer.hpp, rover-bot#164) ----
+
+std::string temp_root() {
+  const char* base = std::getenv("TMPDIR");
+  if (base == nullptr || *base == '\0') base = "/tmp";
+  std::string t = std::string(base) + "/rover-savedmap-XXXXXX";
+  std::vector<char> buf(t.begin(), t.end());
+  buf.push_back('\0');
+  if (mkdtemp(buf.data()) == nullptr) std::exit(1);
+  return buf.data();
+}
+
+// Removes what this test wrote under root (flat directories of files, two levels: <id>/rev-N, <id>/objects), then root.
+void remove_tree(const std::string& dir, int depth = 0) {
+  if (DIR* d = ::opendir(dir.c_str())) {
+    std::vector<std::string> names;
+    while (const dirent* e = ::readdir(d)) {
+      const std::string n = e->d_name;
+      if (n != "." && n != "..") names.push_back(n);
+    }
+    ::closedir(d);
+    for (const std::string& n : names) {
+      const std::string p = dir + "/" + n;
+      if (depth < 3 && map_dir_detail::is_dir(p)) remove_tree(p, depth + 1);
+      else ::unlink(p.c_str());
+    }
+  }
+  ::rmdir(dir.c_str());
+}
+
+// A saved map of w x h tiles (tile k's cell i is (i * (k + 1) + seed) mod 200 - 100), named `name` (nullptr: unnamed), saved at `wall`.
+TileGrid* save_map(const std::string& root, const char* id, const char* name, int w, int h, unsigned seed, std::int64_t wall) {
+  MapDir md(root, id);
+  std::uint64_t next = 0;
+  check(md.open(&next), md.error().c_str());
+  auto* g = new TileGrid(0.05f, 64);
+  int k = 0;
+  for (int ty = 0; ty < h; ++ty)
+    for (int tx = 0; tx < w; ++tx, ++k) {
+      g->begin_revision();
+      std::int8_t* c = g->tile_cells(tx - w / 2, ty - 1);
+      for (std::size_t i = 0; i < TileGrid::kTileCells; ++i)
+        c[i] = static_cast<std::int8_t>(static_cast<int>((i * static_cast<std::size_t>(k + 1) + seed) % 200) - 100);
+      g->mark_changed(tx - w / 2, ty - 1);
+    }
+  RevisionInfo info;
+  info.seq = next;
+  info.map_revision = g->revision();
+  info.saved_wall_ns = wall;
+  info.cell_m = 0.05f;
+  std::vector<MapStore::TileRef> refs;
+  g->for_each_tile([&](int tx, int ty, const std::int8_t* c) { refs.push_back(MapStore::TileRef{tx, ty, g->tile_revision(tx, ty), c}); });
+  check(md.commit(&info, refs.data(), refs.size()), md.error().c_str());
+  if (name != nullptr) {
+    std::string err;
+    check(map_dir_detail::atomic_write(md.path() + "/name", name, std::strlen(name), &err), err.c_str());
+  }
+  return g;
+}
+
+MapRequest request_for(const std::string& name, const std::vector<std::string>& layers = {}) {
+  std::vector<unsigned char> b;
+  for (const std::string& l : layers) {
+    b.push_back(0x1a);
+    b.push_back(static_cast<unsigned char>(l.size()));
+    b.insert(b.end(), l.begin(), l.end());
+  }
+  b.push_back(0x22);
+  if (name.size() < 128) {
+    b.push_back(static_cast<unsigned char>(name.size()));
+  } else {
+    b.push_back(static_cast<unsigned char>(0x80 | (name.size() & 0x7f)));
+    b.push_back(static_cast<unsigned char>(name.size() >> 7));
+  }
+  b.insert(b.end(), name.begin(), name.end());
+  MapRequest r;
+  check(decode_map_request(b.data(), b.size(), &r), "the test's request decodes");
+  return r;
+}
+
+void test_saved_map_answer() {
+  const std::string root = temp_root();
+  std::unique_ptr<TileGrid> older(save_map(root, "map-old", "lab", 2, 1, 3, 1000));
+  std::unique_ptr<TileGrid> lab(save_map(root, "map-lab", "lab", 4, 3, 7, 3000));  // the newer of the name: the one a load takes
+  std::unique_ptr<TileGrid> empty(save_map(root, "map-empty", "nothing yet", 0, 0, 0, 2000));
+  std::unique_ptr<TileGrid> unnamed(save_map(root, "map-anon", nullptr, 1, 1, 1, 4000));
+  std::uint64_t seq = 0;
+  {
+    Consumer c;
+    const SavedMapAnswer a = answer_saved_map(root, request_for("lab"), [&](const unsigned char* d, std::size_t n) {
+      c.on_message(d, n);
+      return true;
+    }, true, 1796000000000000000LL, &seq);
+    check(a.answered && a.why.empty() && a.map_id == "map-lab" && a.tiles == 12 && a.messages == 2, ("a saved map is answered: " + a.why).c_str(),
+          static_cast<double>(a.messages), 2);
+    check(c.map_id == "map-lab" && c.revision == lab->revision() && !c.needs_full, "... with its id and its saved revision, the newer of the name");
+    bool parts_ok = c.got.size() == 2;
+    for (std::size_t i = 0; i < c.got.size(); ++i) {
+      const DecodedMap& m = c.got[i];
+      parts_ok = parts_ok && m.full && m.base_revision == 0 && m.part == i + 1 && m.parts == 2 && m.tiles.size() <= kTilesPerPart && m.saved_map == "lab" &&
+                 m.stamp_ns == 3000 && m.layers.size() == 1 && m.layers[0].name == "occupancy" && m.cell_m == 0.05f && m.seq == i + 1;
+    }
+    check(parts_ok, "... as full parts of at most 7 tiles, each carrying the name, the save's time and the occupancy layer alone");
+    std::size_t same = 0;
+    lab->for_each_tile([&](int tx, int ty, const std::int8_t* cells) {
+      const auto it = c.tiles.find({tx, ty});
+      if (it != c.tiles.end() && it->second.size() == TileGrid::kTileCells && std::memcmp(it->second.data(), cells, TileGrid::kTileCells) == 0) ++same;
+    });
+    check(same == 12 && c.tiles.size() == 12, "... cell for cell the saved grid", static_cast<double>(same), 12);
+  }
+  {
+    Consumer c;
+    const SavedMapAnswer a = answer_saved_map(root, request_for("nothing yet", {"occupancy", "stuck"}), [&](const unsigned char* d, std::size_t n) {
+      c.on_message(d, n);
+      return true;
+    }, false, 5, &seq);
+    check(a.answered && a.tiles == 0 && c.got.size() == 1 && c.got[0].tiles.empty() && c.got[0].full && c.got[0].saved_map == "nothing yet",
+          "a saved map with no tile: one full message with none");
+  }
+  const auto refused = [&](const MapRequest& r, const std::string& r_root, const char* what) {
+    int sent = 0;
+    const SavedMapAnswer a = answer_saved_map(r_root, r, [&](const unsigned char*, std::size_t) {
+      ++sent;
+      return true;
+    }, true, 5, &seq);
+    check(!a.answered && sent == 0 && !a.why.empty(), (std::string(what) + ": " + a.why).c_str());
+  };
+  refused(request_for("hall"), root, "a name no saved map has is not answered");
+  refused(request_for("map-anon"), root, "a map's id is not its name");
+  refused(request_for(std::string(257, 'n')), root, "a name longer than any is not answered");
+  refused(request_for("lab", {"stuck"}), root, "layers without occupancy are not answered");
+  refused(request_for("lab"), "", "no maps' directory: not answered");
+  refused(request_for("lab"), root + "/nowhere", "a maps' directory that is not there: not answered");
+  {
+    int calls = 0;
+    const SavedMapAnswer a = answer_saved_map(root, request_for("lab"), [&](const unsigned char*, std::size_t) { return ++calls != 1; }, true, 5, &seq);
+    check(!a.answered && calls == 2 && a.why.find("could not be sent") != std::string::npos, "a part that could not be sent: said so, the rest still sent");
+  }
+  remove_tree(root);
+}
+
+// "sm <name hex> <message hex>" per message of the answers for two saved maps, a name with characters beyond ASCII among them.
+int emit_saved() {
+  const std::string root = temp_root();
+  std::unique_ptr<TileGrid> a(save_map(root, "map-20261217-010000", "kök lab", 3, 3, 11, 1796000000123456789LL));
+  std::unique_ptr<TileGrid> b(save_map(root, "map-20261217-020000", "empty", 0, 0, 0, 1796000000223456789LL));
+  std::uint64_t seq = 100;
+  for (const char* name : {"kök lab", "empty"}) {
+    std::string nh;
+    for (const char* p = name; *p != '\0'; ++p) {
+      char h[3];
+      std::snprintf(h, sizeof h, "%02x", static_cast<unsigned char>(*p));
+      nh += h;
+    }
+    answer_saved_map(root, request_for(name), [&](const unsigned char* d, std::size_t n) {
+      std::printf("sm %s ", nh.c_str());
+      for (std::size_t i = 0; i < n; ++i) std::printf("%02x", d[i]);
+      std::printf("\n");
+      return true;
+    }, true, 1796000000999999999LL, &seq);
+  }
+  remove_tree(root);
+  return 0;
+}
+
 int main(int argc, char** argv) {
+  if (argc == 2 && std::strcmp(argv[1], "--emit-saved") == 0) return emit_saved();
   if (argc == 2 && std::strcmp(argv[1], "--emit") == 0) {
     for (const EmitCase& c : emit_cases()) emit(c);
     return 0;
   }
   if (argc == 2 && std::strcmp(argv[1], "--decode-requests") == 0) return decode_requests();
   if (argc != 1) {
-    std::fputs("usage: test_map_publish [--emit | --decode-requests]\n", stderr);
+    std::fputs("usage: test_map_publish [--emit | --decode-requests | --emit-saved]\n", stderr);
     return 2;
   }
   test_encoder();
   test_request_reader();
   test_publisher();
+  test_saved_map_answer();
   test_worker();
   test_layers();
   test_off_limits_layer();
