@@ -20,12 +20,15 @@
 #include <atomic>
 #include <cerrno>
 #include <cmath>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -1812,26 +1815,23 @@ int main(int argc, char** argv) {
       // A saved map's grid on request (MapRequest.saved_map, rover-bot#164: the console's join preview), read from its files on a thread of
       // its own (saved_map_answer.hpp): this thread only hands the query over, so the pose never waits on the card. At most 4 wait.
       std::mutex saved_mu;
+      std::condition_variable saved_cv;   // a query queued, or the end: the thread sleeps on it, no polling
       std::deque<zenoh::Query> saved_queries;
-      std::atomic<bool> saved_stop{false};
+      bool saved_stop = false;            // (under saved_mu, so the end's notify is never missed)
       std::thread saved_thread;
       const std::string saved_root = keep_on ? o.maps_dir : std::string();
       if (map_on) {
         saved_thread = std::thread([&] {
           name_thread("rs-savedmap");
           std::uint64_t saved_seq = 0;
-          while (!saved_stop.load()) {
+          for (;;) {
             std::optional<zenoh::Query> q;
             {
-              std::lock_guard<std::mutex> lock(saved_mu);
-              if (!saved_queries.empty()) {
-                q.emplace(std::move(saved_queries.front()));
-                saved_queries.pop_front();
-              }
-            }
-            if (!q) {
-              sleep_for_ns(20000000);
-              continue;
+              std::unique_lock<std::mutex> lock(saved_mu);
+              saved_cv.wait(lock, [&] { return saved_stop || !saved_queries.empty(); });
+              if (saved_stop) break;
+              q.emplace(std::move(saved_queries.front()));
+              saved_queries.pop_front();
             }
             const std::string payload = ZenohBus::query_payload(*q);
             MapRequest req;
@@ -1839,11 +1839,13 @@ int main(int argc, char** argv) {
             const SavedMapAnswer a = answer_saved_map(
                 saved_root, req, [&](const unsigned char* d, std::size_t n) { return ZenohBus::reply_map(*q, d, n); }, robo::bus::clock_synced(), wall_ns(),
                 &saved_seq);
+            // (the name is any bus client's: cut on a character and its control characters escaped, so it stays one line of the log)
+            const std::string logged = saved_map_log_name(req.saved_map, req.saved_map_len);
             if (a.answered)
-              std::fprintf(stderr, "roverslam: saved map '%.64s' (%s, revision %llu) sent on request: %zu tiles in %zu messages, %zu bytes, %.2f s\n",
-                           req.saved_map, a.map_id.c_str(), static_cast<unsigned long long>(a.revision), a.tiles, a.messages, a.bytes, a.seconds);
+              std::fprintf(stderr, "roverslam: saved map '%s' (%s, revision %llu) sent on request: %zu tiles in %zu messages, %zu bytes, %.2f s\n",
+                           logged.c_str(), a.map_id.c_str(), static_cast<unsigned long long>(a.revision), a.tiles, a.messages, a.bytes, a.seconds);
             else
-              std::fprintf(stderr, "roverslam: a request for the saved map '%.64s' is not answered: %s\n", req.saved_map, a.why.c_str());
+              std::fprintf(stderr, "roverslam: a request for the saved map '%s' is not answered: %s\n", logged.c_str(), a.why.c_str());
           }
         });
       }
@@ -1912,8 +1914,11 @@ int main(int argc, char** argv) {
             const std::string req = ZenohBus::query_payload(*q);
             MapRequest asked;
             if (decode_map_request(reinterpret_cast<const unsigned char*>(req.data()), req.size(), &asked) && asked.names_saved_map()) {
-              std::lock_guard<std::mutex> lock(saved_mu);  // (rs-savedmap answers it; one more than 4 waiting is not answered, the asker asks again)
-              if (saved_queries.size() < 4) saved_queries.push_back(std::move(*q));
+              {
+                std::lock_guard<std::mutex> lock(saved_mu);  // (rs-savedmap answers it; one more than 4 waiting is not answered, the asker asks again)
+                if (saved_queries.size() < 4) saved_queries.push_back(std::move(*q));
+              }
+              saved_cv.notify_one();
               continue;
             }
             map_pub->answer(reinterpret_cast<const unsigned char*>(req.data()), req.size(),
@@ -1965,12 +1970,13 @@ int main(int argc, char** argv) {
         map_pub_stats = map_pub->stats();
         map_pub_ran = true;
       }
-      saved_stop.store(true);
-      if (saved_thread.joinable()) saved_thread.join();  // (an answer under way ends first: a few hundred ms of reading at most)
       {
         std::lock_guard<std::mutex> lock(saved_mu);
-        saved_queries.clear();
+        saved_stop = true;
       }
+      saved_cv.notify_all();
+      if (saved_thread.joinable()) saved_thread.join();  // (an answer under way ends first: a few hundred ms of reading at most)
+      saved_queries.clear();
       rec_stop.store(true);
       if (rec_thread.joinable()) rec_thread.join();
       if (replay_thread.joinable()) replay_thread.join();
