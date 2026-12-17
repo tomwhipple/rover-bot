@@ -802,3 +802,114 @@ Heading error 0.1 to 3.0 degrees in every run that was seen. New head, final cod
 * The staging distance's margin (the point at 0.17 m beyond the centroid is 0.29 m inside the far end) and the quarter metre of the glimpse rule are one choice each, tried once.
 * Ten new-head runs and three old-mast batches; the old mast's spread (1 to 5 of 5) is as wide as the difference the new head's change made.
 
+# 2026-12-17: where the new head's position error comes from
+
+Part of #226 ("Next 1"), branch `analysis/226-new-head-error` from main 7a1bc7e. Twin only, real time, the camera at main's 114 mm. The benchmark is (e) of 2026-12-15 above (`make map-accuracy MA_WORLD=lab_home MA_SEEDS=... MA_ARGS="--profile twin --range none --mount M"`, M = `new` or `old-plain`). New tool: `sim/pose_error_split.py` (per run: the estimate's path rebuilt with the true heading and with the true distance, and the heading error split by what carried the heading on each odometry row and by what the wheels did). The recordings are on mira in `~/rover-data/analysis/2026-12-17-new-head-error/` (`runs/` the map-accuracy batches, `legs/` and `replay/` the replays; `bin/` the scripts that ran them).
+
+## 1. The answer
+
+1. **The 1.6 times was the twin's gyro, not the head.** In the twin profile the heading is the gyro's (`OdomConfig::twin()`: gyro first, the bias learned only at rest; `tracker_factory.cpp` turns the derotation off), and the camera carries it only through a gyro gap or while the body is held still. The twin's gyro vibration (`--gyro-vibration`, `sim/imu_vibration.py`) was band noise whose level changes at every drive's start (the strain), with the speed and with a slow wander. Its integral is not bounded: offline it walks 0.7 degrees of heading in one drive, 3.1 degrees rms after 30 drives and 2.8 degrees after 180 s of steady cruise. A real body shakes about its mean attitude and comes back. The gyro-first heading took the walk for turns: in the rerun of (e) the gyro rows of the drives added +5.6, +5.0 and -0.9 degrees (new head) and +2.6, -1.5 and -2.4 degrees (old mast).
+2. **Fixed in the twin** (`sim/imu_vibration.py`, "THE SHAKE IS AN ANGLE"): the rates are now the change of a leaky integral of the same noise (time constant 0.5 s, a corner at 0.3 Hz, below the 1.7 to 5.2 Hz band the witness reads). After 30 drives the integral is 0.001 degrees rms (it was 3.1), and the heading's largest wobble while driving is 2.7 degrees (it was 22). With the fix, (e) reads **new head 20 mm per m, old mast 39** (5 seeds). The new head is not worse, and the cross-track error is gone: -2 against 10 mm per m (table 3).
+3. **What is left of the heading, on both mounts:** the gyro gaps of `--gyro-gaps new-bus` that the motor model carries (`gap_src` 3, the filter's turning rate). After the fix they add 0.5 to 4.4 degrees in a run, with either sign: new head 4.3, 0.5, 2.2, 1.1 and 1.0 degrees, old mast 2.2, 0.7, 4.4, 3.0 and 0.4 degrees (size, seeds 1 to 5). In the worst cases the gap starts at a pivot's end, and the filter's rate still holds the pivot. The far field carries its gaps within 0.4 degrees. This is the odometry's, not the mount's, and it is not changed here (section 5).
+4. **What is left of the position is the distance, on both mounts.** With the fix, the distance-only path's end error is 84 to 213 mm (new) and 125 to 272 mm (old). The heading-only path's is 10 to 76 mm and 9 to 39 mm. At the twin profile's scale 950 both mounts read 1.03 of the truth in the drives (table 3).
+5. **Why the low level camera does not make it worse.** In this profile the camera does not carry the heading while the gyro delivers. It does carry it in the far-field gaps, the held-still rows and the floor fit's distance. None of those is worse on the new head: the far-field gaps added -0.4 to +0.4 degrees on both mounts, the held-still rows -0.4 to +1.5 degrees on both, and the new head's drive scale is as close to 1 as the old mast's. Verdict 5 of 2026-12-15 ("the geometry's 1.45 expected from the lens's height") was an expectation, not a measurement, and this record withdraws it.
+6. **Not explained:** the walk was larger in the new head's runs than in the old mast's on the same seeds, with the old model. The rms of the heading error added per drive was 0.64, 0.60 and 0.39 degrees against 0.39, 0.31 and 0.32, and in the first 1.5 s of the drives (the strain) 0.50, 0.42 and 0.32 against 0.27, 0.20 and 0.34. The drives do not differ: PWM 58 to 63 against 61 to 65, true speed 0.06 to 0.07 m/s for both, 24 to 29 drive starts against 21 to 28, held-still rows in drives 0.1 to 0.3 % for both. The vibration model reads only the PWM, the true speed, the yaw rate and the pan rate, so if this is a mount effect it must come through the twin body's true motion. I did not find it. With the fix both mounts read 0.15 to 0.27 degrees per drive.
+
+## 2. The split before the fix (main's vibration model, 3 seeds)
+
+The rerun of (e) on main did not reproduce the 1.6 times. The mean end error was 195 mm (new) against 296 (old). The per-seed spread (71 to 378 mm) is wider than the difference between the mounts. Heading only = the true steps laid along the estimate's heading; distance only = the estimate's steps laid along the true heading; their ends add up to the estimate's to first order.
+
+| mount | seed | path m | end mm | end heading deg | heading only mm | distance only mm | heading added by the gyro in drives deg | by model-carried gaps deg |
+|---|---|---|---|---|---|---|---|---|
+| new | 1 | 6.5 | 135 | +8.1 | 109 | 64 | +5.6 | 0.0 |
+| new | 2 | 6.7 | 71 | +6.3 | 93 | 30 | +5.0 | +0.9 |
+| new | 3 | 8.4 | 378 | +3.4 | 285 | 88 | -0.9 | +5.5 |
+| old-plain | 1 | 8.2 | 318 | +3.6 | 37 | 288 | +2.6 | - |
+| old-plain | 2 | 5.1 | 423 | -4.4 | 59 | 368 | -1.5 | +0.6 |
+| old-plain | 3 | 5.9 | 147 | +0.2 | 31 | 156 | -2.4 | +0.5 |
+
+The new head's error was heading (cross-track 77 mm per m in all three seeds: 76, 76, 79); the old mast's was distance (along-track 42 mm per m, drive scale 1.042). The heading came from the gyro rows of the drives (seeds 1, 2) and from one model-carried gap (seed 3, +5.4 degrees at one pivot's end).
+
+## 3. Before and after the vibration fix, the same seeds
+
+`make map-accuracy` as (e), means over the seeds (`sim/map_accuracy.py summary`). "Before" is main's vibration model, seeds 1 to 3. "After" is the fixed model, seeds 1 to 3 and then 1 to 5. Seed 2 of the "after" batch was rerun alone (`runs/fix-*-s2`): a rebuild of roverslam had stopped the first seed-2 runs.
+
+| | (e) 2026-12-15 old-plain | (e) new | before old-plain | before new | after 1-3 old-plain | after 1-3 new | after 1-5 old-plain | after 1-5 new |
+|---|---|---|---|---|---|---|---|---|
+| path m | 6.7 | 8.4 | 6.4 | 7.2 | 5.8 | 8.5 | 6.0 | 8.4 |
+| end position error mm | 80 | 224 | 296 | 195 | 168 | 117 | 179 | 138 |
+| end heading error deg (size) | 2.9 | 6.7 | 2.8 | 5.9 | 0.9 | 3.4 | 0.9 | 2.3 |
+| max position error per m driven mm | 19 | 31 | 50 | 31 | 36 | 19 | 39 | 20 |
+| drive scale (estimate / truth) | 1.027 | 1.029 | 1.042 | 1.022 | 1.034 | 1.024 | 1.032 | 1.032 |
+| along-track / cross-track error per m mm | 27 / 15 | 29 / 70 | 42 / 7 | 22 / 77 | 34 / 14 | 24 / 6 | 32 / 10 | 32 / -2 |
+| heading added by drives deg | 1.7 | 3.4 | -0.6 | 3.7 | 1.5 | 0.6 | 1.3 | 0.3 |
+| station pose error, mean mm | 45 | 60 | 70 | 87 | 73 | 64 | 76 | 63 |
+| loop: late pairs median / max mm | 67 / 148 | 78 / 155 | 93 / 241 | 77 / 206 | 101 / 242 | 76 / 176 | 108 / 247 | 86 / 200 |
+
+After the fix, per run (`pose_error_split.py --brief`):
+
+| mount | seed | end mm | end heading deg | heading only mm | distance only mm | gyro in drives deg | model-carried gaps deg | rms per drive deg |
+|---|---|---|---|---|---|---|---|---|
+| new | 1 | 58 | +5.8 | 76 | 135 | -0.3 | +4.3 | 0.22 |
+| new | 2 | 145 | -2.7 | 62 | 84 | -0.3 | -0.5 | 0.26 |
+| new | 3 | 147 | -1.8 | 58 | 123 | +0.2 | -2.2 | 0.22 |
+| new | 4 | 223 | +0.1 | 10 | 213 | -0.8 | +1.1 | 0.21 |
+| new | 5 | 115 | -1.0 | 46 | 95 | -0.5 | -1.0 | 0.27 |
+| old-plain | 1 | 104 | +1.4 | 32 | 131 | +0.4 | +2.2 | 0.21 |
+| old-plain | 2 | 239 | +0.5 | 13 | 243 | +0.3 | +0.7 | 0.15 |
+| old-plain | 3 | 160 | +0.8 | 39 | 166 | +2.3 | -4.4 | 0.23 |
+| old-plain | 4 | 261 | +1.9 | 18 | 272 | +0.1 | +3.0 | 0.21 |
+| old-plain | 5 | 133 | +0.0 | 9 | 125 | +2.4 | +0.4 | 0.25 |
+
+(Before the fix the rms per drive was 0.64, 0.60, 0.39 (new) and 0.39, 0.31, 0.32 (old).) The old mast's drives still add a little heading of one sign: +0.1 to +2.4 degrees in all 5 seeds, against -0.8 to +0.2 on the new head. My lead is the bias learned at rest; not followed up.
+
+## 4. The derotation's over-read on the pattern-free floor (the 1.15 and 1.31 at scale 1000)
+
+**The twin leg has no gyro.** `tools/twin_leg_stats.sh` drives `slam_drive.py lab_line` without `--sensors`, so the replay's derotation falls back to the far field: it takes the median vertical shift of the far points as the pitch. Every far point lies above the horizon (the far band ends 12 rows above it), so driving ahead moves each one up, away from the travel's vanishing point. In no-gyro replays of the map-accuracy recordings the "pitch" read -0.0072 to -0.0095 degrees per mm driven on straight frames and 0 at rest: the travel's parallax read as a nod. Taking that nod out of the floor fit lengthens the travel. **This is the code, not the twin**, and the real rover hits it now that it runs with no IMU (#240): with the gyro gone, every frame's derotation is the far field's.
+
+**The fix** (`pi/slam/front_end.hpp`, `FrontEndParams::far_pitch_parallax`, on by default; `slam-replay --param far_pitch_parallax=0` for the old behaviour): where the far field gives the pitch, the far points' shifts are fitted to a rotation (pitch and turn) plus a motion away from the vanishing point of the body's forward direction, which needs no depths (least squares across the line to the vanishing point, Huber weights, 4 rounds). The gyro check and its window search keep the median: the real rover's taped legs and its floor scale were fitted with it. A first version that also changed those moved test_odometry_real's taped leg 6 from 809 to 721 mm against the tape's 800, so it was narrowed.
+
+The twin legs, two per mount (`make twin-leg LEG_MOUNT=M LEG_ARGS="--floor-preset plain-carpet-2026-12-14"`, 2.0 m, scale 1000), each recording replayed three ways (fit / truth, the sum over the driven straight frames, `sim/floor_truth.py`):
+
+| mount | leg | the far field's median (before) | the fix | derotation off |
+|---|---|---|---|---|
+| new | 1 | 1.15 | 1.05 | 1.06 |
+| new | 2 | 1.15 | 1.05 | 1.06 |
+| old | 1 | 1.30 | 1.04 | 1.04 |
+| old | 2 | 1.32 | 1.03 | 1.04 |
+
+The "before" column reproduces 2026-12-15's 1.15 and 1.31. With the fix the legs read what they read with no derotation at all. So the whole of the derotation's part (0.09 new, 0.27 old) was the travel's parallax, not the twin's still picture.
+
+The map-accuracy recordings (with the twin's gyro), replayed with the real profile (`sim/twin_mounted*.conf`, `--set slam_floor_corner_min_eig_milli=0`), fit / truth:
+
+| recordings | variant | new, seeds | old-plain, seeds |
+|---|---|---|---|
+| main's vibration, seeds 1 2 3 | gyro, main's front end | 1.17, 1.09, 1.07 | 1.27, 1.25, 1.17 |
+| | gyro, the fix | 1.13, 1.06, 1.05 | 1.18, 1.12, 1.10 |
+| | no gyro (`--no-imu`), main's front end | 1.26, 1.20, 1.19 | 1.46, 1.46, 1.38 |
+| | no gyro, the fix | 1.03, 1.04, 1.02 | 1.00, 1.00, 1.01 |
+| | derotation off | 1.05, 1.05, 1.03 | 1.02, 1.04, 1.03 |
+| the fixed vibration, seeds 1 3 | gyro, the fix | 1.07, 1.08 | 1.14, 1.17 |
+| | no gyro, main's front end | 1.14, 1.19 | 1.44, 1.51 |
+| | no gyro, the fix | 1.03, 1.04 | 1.01, 1.01 |
+| | derotation off | 1.04, 1.05 | 1.01, 1.03 |
+
+* **With the gyro**, the over-read that is left (1.05 to 1.17) is the twin's: its gyro reports the shake, but its picture does not shake (`--camera-shake` is off in the map-accuracy runs and the rehearsal), so the derotation takes out a nod the picture never made. The fix still helps there (1.17 to 1.13, 1.27 to 1.18), because the frames whose gyro is not believed fall back to the far field.
+* **The 0.03 to 0.06 left with derotation off:** about half is the twin body's own sit. `sim/twin_pitch.py` on the legs reads 0.17 degrees nose down at rest and 0.16 while moving, against a level camera in the replay settings. Setting the replay's mount 0.2 degrees down (`--set slam_mount_pitch_decideg=2`, old mast -45) reads 1.03 (new) and 1.01 (old) on leg 1; setting it 0.2 degrees up reads 1.08 and 1.06. Neither the camera's height (MuJoCo settles it 0.5 mm low: 0.1135 and 0.1644 m) nor the focal length (632 px in the lab worlds) is the rest.
+* **Test** (`pi/slam/test_front_end.cpp`, `test_far_pitch_without_the_travel`, in `make slam-cv-test`): a rendered drive with no gyro towards a wall 1.6 m ahead (so the far band has corners at known depth), fit / truth. New head: no derotation 0.967, the far field's median 1.207, the fix 0.968. Old mast: 0.970, 1.602, 0.975. With the head nodding 3 px a frame: new 0.968 / 1.185 / 0.955 (with derotation off the nod is left in); old 0.985 / 1.588 / 0.959. The test checks that the fit is made on 80 % of frames, that the median over-reads by more than 0.08, that the fix is within 0.03 of the plain drive, and that with the nod the fix reads 0.90 to 1.05 and the median over-reads it.
+* test_odometry_real (the real taped legs, with the gyro) is unchanged within a few mm (leg 6 809 to 810 mm, leg 7 386, leg 3 329). Its no-gyro fast pivots read 49.7 degrees with the fix, against 46.8 before and 56.2 with the gyro.
+
+## 5. What was changed, and what was not
+
+Changed:
+* `sim/imu_vibration.py`: the shake is an angle. Test: `sim/tests/test_imu_vibration.py::test_the_shake_is_an_angle_that_comes_back` (10 seeds, 30 drives each). At rest every axis must come back within 0.05 degrees rms, and the heading's largest wobble must stay under 4 degrees. The old model fails with 4.9 degrees rms.
+* `pi/slam/front_end.hpp`: the far field's pitch without the travel (`far_pitch_parallax`); `pi/slam/slam_replay.cpp` takes it as `--param`; the test above.
+* `sim/pose_error_split.py`: the split of this record.
+
+Not changed, each with its reason:
+* **The model-carried gyro gaps** (section 1 item 3) are the largest heading error left on both mounts. One cure is to carry a gap that follows a pivot with the far field or the floor's turn instead of the filter's rate. That changes the odometry's meaning (docs/2026-12-09-false-stuck.md is the same filter), so it is a choice for #226 or the odometry's own issue, not a constant changed here.
+* **The rehearsal's floor scales** (870 new, 760 old, `slam_drive.mount_floor`) were set from twin legs that carried the parallax (1.15, 1.31). With the fix the legs read 1.05 and 1.04, which would mean about 950 and 960. The rehearsal, however, runs the twin's vibrating gyro with a still picture, and that over-reads 1.05 to 1.17 with the gyro. Changing the scale now would trade one twin artifact for another, so the scales stay until the rehearsal adds `--camera-shake`.
+* **The real rover's 1150** was fitted on the old mast with its gyro, so it does not include the parallax. The new head without its IMU (#240) now gets the fix. Its scale is to be measured on the new head, as step 5 of #226 already says.
+* **The old mast's one-signed drive heading** after the fix (section 3) and the rest of the 0.03 to 0.06 (section 4) are not explained.
+* **Five seeds, real time.** The twin in real time does not repeat run to run, and three seeds did not rank the mounts the same way twice (section 2). Five seeds after the fix put the new head ahead on per-metre error (20 against 39 mm per m). That is a direction, not a margin.
+

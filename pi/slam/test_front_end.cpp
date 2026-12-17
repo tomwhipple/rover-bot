@@ -449,6 +449,7 @@ class Nod : public RotationSource {
 struct Reading {
   double fit_m = 0, truth_m = 0;  // over the frames whose floor fit was valid
   int valid = 0, frames = 0;
+  int far_pitch = 0;  // frames whose pairs were turned back by the far field's pitch (rot_source 2)
   double sum_ratio() const { return truth_m > 0 ? fit_m / truth_m : 0; }
 };
 
@@ -603,10 +604,106 @@ void test_fixed_pattern_pulls_the_fit_down() {
   }
 }
 
+// rover-bot#226 (docs/2026-12-14-new-head-benchmarks.md, "2026-12-17"): with no gyro (or one the picture contradicts) the far field's vertical shift
+// is the head's pitch, and the floor pairs are turned back by it. The far points are all above the horizon, so driving ahead moves them up, away
+// from the travel's vanishing point, as much more as they are nearer: on the twin's walls the median read 0.008 degrees of "pitch" per mm driven
+// and the fit over-read the travel by 0.19 to 0.26 (new head) and 0.38 to 0.46 (old mast). A gyro that says nothing, a textured wall ahead of
+// the rover instead of a far field at infinity, and the head nodding or not.
+class NoGyro : public RotationSource {
+ public:
+  bool rotation_between(std::int64_t, std::int64_t, double*) const override { return false; }
+  bool covers(std::int64_t) const override { return true; }
+  bool alive(std::int64_t) const override { return false; }
+};
+
+// The floor of render_ray up to a wall across the travel wall_m ahead of the lens at the start, textured on its face (y across, z up).
+cv::Mat render_wall(const Drive& d, int k, double wall_m) {
+  const double f = 316.0, cx = 0.5 * kW, cy = 0.5 * kH;
+  const double pitch = deg_to_rad(d.pitch_deg) - d.nod_px(k) / f;
+  const double cp = std::cos(pitch), sp = std::sin(pitch);
+  const double wall = wall_m - k * d.step;
+  cv::Mat img(kH, kW, CV_8UC1);
+  for (int v = 0; v < kH; ++v) {
+    for (int u = 0; u < kW; ++u) {
+      const double xn = (u - cx) / f, yn = (v - cy) / f;
+      const double wx = cp - sp * yn, wz = -sp - cp * yn;
+      double c = 110.0;
+      if (wz < -0.004 && d.h / -wz * wx < wall) {
+        const double s = d.h / -wz;
+        c = carpet(s * wx + k * d.step, s * -xn);
+      } else if (wx > 1e-3) {
+        const double s = wall / wx;
+        c = carpet(s * -xn + 7.0, d.h + s * wz + 3.0);  // the wall's own texture (the carpet's recipe elsewhere on it)
+      }
+      img.at<std::uint8_t>(v, u) = static_cast<std::uint8_t>(std::min(255.0, std::max(0.0, c)));
+    }
+  }
+  return img;
+}
+
+Reading read_wall_drive(const CameraConfig& cc, const Drive& d, double wall_m, bool derotate, bool parallax) {
+  FrontEndParams prm;
+  prm.derotate = derotate;
+  prm.far_pitch_parallax = parallax;
+  const NoGyro none;
+  CvTracker tr(cc, prm);
+  tr.set_rotation(&none);
+  Reading r;
+  for (int k = 0; k < d.frames; ++k) {
+    const cv::Mat img = render_wall(d, k, wall_m);
+    TrackerOut o;
+    tr.track(frame_of(img, static_cast<std::int64_t>(k) * 66666667, static_cast<std::uint64_t>(k)), &o);
+    tr.finish_fit(&o);
+    if (k == 0) continue;
+    ++r.frames;
+    if (o.rot_source == 2) ++r.far_pitch;
+    if (o.floor_valid) {
+      ++r.valid;
+      r.fit_m += o.floor_fwd_m;
+      r.truth_m += d.step;
+    }
+  }
+  return r;
+}
+
+void test_far_pitch_without_the_travel() {
+  Drive nh;
+  Drive om;
+  om.h = 0.165;
+  om.pitch_deg = -4.7;
+  struct Cam {
+    const char* name;
+    CameraConfig cc;
+    Drive d;
+  };
+  const Cam cams[] = {{"new head", pan_config(0.114, 0.027, 0), nh}, {"old mast", pan_config(0.165, 0.050, -4.7), om}};
+  for (const Cam& c : cams) {
+    const double wall = 1.6;  // 1.6 m ahead at the start, 1.3 m at the end: beyond both floor bands
+    const Reading plain = read_wall_drive(c.cc, c.d, wall, false, false);
+    const Reading median = read_wall_drive(c.cc, c.d, wall, true, false);
+    const Reading fitted = read_wall_drive(c.cc, c.d, wall, true, true);
+    Drive nod = c.d;
+    nod.pitch_amp_px = 3.0;
+    const Reading nod_plain = read_wall_drive(c.cc, nod, wall, false, true);
+    const Reading nod_median = read_wall_drive(c.cc, nod, wall, true, false);
+    const Reading nod_fitted = read_wall_drive(c.cc, nod, wall, true, true);
+    std::printf("  %s, no gyro, a wall %.1f m ahead: fit / truth: not turned back %.3f, by the far field's median %.3f, by its pitch without the travel %.3f;"
+                " nodding 3 px: %.3f, %.3f, %.3f\n", c.name, wall, plain.sum_ratio(), median.sum_ratio(), fitted.sum_ratio(), nod_plain.sum_ratio(),
+                nod_median.sum_ratio(), nod_fitted.sum_ratio());
+    check(fitted.valid >= fitted.frames * 8 / 10 && nod_fitted.valid >= nod_fitted.frames * 8 / 10, "the floor fit is made on most frames", fitted.valid, fitted.frames);
+    check(fitted.far_pitch >= fitted.frames * 8 / 10 && median.far_pitch >= median.frames * 8 / 10, "the far field gives the pitch on most frames", fitted.far_pitch, fitted.frames);
+    check(median.sum_ratio() > plain.sum_ratio() + 0.08, "the travel's parallax taken for a pitch over-reads the travel", median.sum_ratio(), plain.sum_ratio() + 0.08);
+    near(fitted.sum_ratio(), plain.sum_ratio(), 0.03, "the far field's pitch without the travel reads as the fit not turned back (3 points)");
+    check(nod_fitted.sum_ratio() > 0.90 && nod_fitted.sum_ratio() < 1.05, "and with the head nodding it takes the nod out and reads the travel", nod_fitted.sum_ratio(), 1.0);
+    check(nod_median.sum_ratio() > nod_fitted.sum_ratio() + 0.08, "where the median over-reads it", nod_median.sum_ratio(), nod_fitted.sum_ratio() + 0.08);
+  }
+}
+
 }  // namespace
 
 int main() {
   cv::setNumThreads(2);
+  test_far_pitch_without_the_travel();
   test_distance_at_the_lens_height();
   test_fixed_pattern_pulls_the_fit_down();
   test_far_turn();
