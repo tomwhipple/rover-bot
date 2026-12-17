@@ -145,6 +145,9 @@ struct RestRecord {
   }
 };
 
+// How far roverd's State count may be from the one the clock expects, `states` States after the save (judge_continuity).
+inline double continuity_tolerance(double states) { return std::max(0.04 * states, 60.0); }
+
 // roverd's evidence: did it run on since the save and relay no intent? `now` is the witness at the start; false (kNone) whenever any part is
 // missing: no State yet, the clocks not synchronised, another boot, an intent relayed, or a sequence that does not fit the time that passed
 // (a restarted roverd counts from 1, so it is behind where a roverd that ran on would be by its uptime at the restart).
@@ -164,9 +167,34 @@ inline Continuity judge_continuity(const RestRecord& saved, const std::string& b
   if (hz <= 0) return no("State's rate is not known");
   const double expect = static_cast<double>(saved.roverd_seq) + hz * dt;
   const double got = static_cast<double>(now.seq);
-  if (std::fabs(got - expect) > std::max(0.04 * (expect - static_cast<double>(saved.roverd_seq)), 60.0))
+  if (std::fabs(got - expect) > continuity_tolerance(expect - static_cast<double>(saved.roverd_seq)))
     return no("roverd's State count does not fit the time since the save (roverd restarted)");
   return Continuity::kContinuous;
+}
+
+// Whether the count test above can tell a roverd restarted since the save at all (the no-motion rule's guard, rover-bot#164). A roverd that
+// restarted counts from 1 again, so its count falls short of the expected one by the saved count (roverd's uptime at the save, in States) plus
+// what it missed while down; a restart soon after a save of a roverd that had run only briefly, checked hours later, can fall inside the
+// tolerance (4 % of the States since the save), and a restart resets last_intent_seq to 0 as well, so a drive before it leaves no trace. So the
+// rule asks for a saved count beyond twice the tolerance: once for the tolerance, once for the restarted roverd's own rate error over that time.
+// Then a restarted roverd's count is always outside it. E.g. at 10 Hz a check 8 h after the save needs roverd up about 39 min at the save.
+// The view check does not need this (its frame decides); the robust fix is a roverd instance id and its own relay count in State (later).
+inline bool continuity_excludes_restart(const RestRecord& saved, const RoverdWitness& now, std::string* why) {
+  const double hz = saved.roverd_hz > 0 ? saved.roverd_hz : now.hz;
+  const double dt = static_cast<double>(now.source_ns - saved.roverd_source_ns) / 1e9;
+  if (hz <= 0 || dt < 0) {
+    if (why != nullptr) *why = "State's rate or the time since the save is not known";
+    return false;
+  }
+  const double tol = continuity_tolerance(hz * dt);
+  if (static_cast<double>(saved.roverd_seq) > 2.0 * tol) return true;
+  if (why != nullptr) {
+    char b[240];
+    std::snprintf(b, sizeof b, "roverd had sent only %llu States at the save, not over %.0f (twice the count's tolerance %.0f s after it): a roverd restart since cannot be told from its count",
+                  static_cast<unsigned long long>(saved.roverd_seq), 2.0 * tol, dt);
+    *why = b;
+  }
+  return false;
 }
 
 // The rest record in a map's directory (rest.txt and rest.jpg, station_keeper.hpp write_rest), when it belongs to `revision`: the revision that
@@ -367,7 +395,8 @@ inline RestVerdict judge_rest(const FeatureSet& saved, double saved_pan_deg, con
 // whole time since the save (the same Pi boot, roverd's State count unbroken, no command relayed). That is a roverslam-only restart (a load,
 // a new map's exit 75, a deploy of roverslam alone). A power cut, a Pi reboot or a roverd restart breaks it, and then no motion is not trusted.
 // What it cannot rule out is a hand that carried the rover while everything ran (there is no tilt or lift sensor: the IMU is off, rover-bot#240).
-// The caller (station_keeper.hpp rest_step) applies it only when every attempt of the check was such a view, and only with continuity.
+// The caller (station_keeper.hpp rest_step) applies it only when every attempt of the check was such a view, and only with continuity whose count
+// test can tell a roverd restart (continuity_excludes_restart: roverd ran long enough before the save).
 inline bool view_has_nothing_to_check(const RestMeasure& m, const RestCheckParams& p) {
   if (std::fabs(m.pan_diff_deg) > p.max_pan_diff_deg) return false;  // (not the saved view's direction: nothing is said about it)
   if (m.n_a >= p.min_matches || m.n_b >= p.min_matches) return false;

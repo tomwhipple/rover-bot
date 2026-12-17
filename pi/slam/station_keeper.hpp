@@ -362,9 +362,11 @@ class Keeper : public StationHandler {
     const bool blank = view_has_nothing_to_check(v.m, rest_.params);
     if (blank) ++rest_blank_;
     if (++rest_differ_ >= kRestDifferAttempts) {
-      if (rest_blank_ == rest_differ_ && c == Continuity::kContinuous)
+      std::string guard;  // (a restart of roverd must show in its count: continuity_excludes_restart)
+      if (rest_blank_ == rest_differ_ && c == Continuity::kContinuous && continuity_excludes_restart(rest_.rec, *roverd_, &guard))
         return finish_rest(RestOutcome::kStill, "the no-motion rule: roverd ran on since the save and relayed no command, and the view has nothing to check (" + text + ")");
-      if (blank) text += "; the view has nothing to check, and roverd's evidence does not cover the time since the save: no motion is not trusted";
+      if (blank && !guard.empty()) text += "; the view has nothing to check, and " + guard + ": no motion is not trusted";
+      else if (blank) text += "; the view has nothing to check, and roverd's evidence does not cover the time since the save: no motion is not trusted";
       return finish_or_hold(RestOutcome::kDiffer, text, now);
     }
   }

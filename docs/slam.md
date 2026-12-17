@@ -674,7 +674,11 @@ frame does not move them.
    both have fewer features than the check needs matches (25), the few matches there are show no turn (fewer than 8 agreeing on a shift
    past 1.5 degrees), every one of the three tries was such a view, and roverd's evidence above holds over the whole time since the save
    (the same Pi boot, State's count unbroken, no command relayed), the saved pose is taken: that is a restart of roverslam alone (a load,
-   a new map's exit 75, a deploy of roverslam). After a power cut, a Pi reboot or a roverd restart the evidence is gone and the blank view
+   a new map's exit 75, a deploy of roverslam). A roverd restart resets its count and `last_intent_seq`, and is seen only as a count that
+   falls short of the clock's; so the rule also needs roverd's count at the save beyond twice the count's tolerance (4 % of the States since
+   the save, at least 60): at 10 Hz, a start 8 h after the save needs roverd to have been up about 39 min at the save
+   (`continuity_excludes_restart`). The no-command test compares the sender's own sequence number; a roverd instance id and roverd's own
+   relay count in State would make both tests exact (a schema change, later). After a power cut, a Pi reboot or a roverd restart the evidence is gone and the blank view
    still means a new map; so does a saved view with corners that the camera no longer sees (covered, the lights off, or carried to a wall),
    and a view with corners decides as before. What the rule cannot rule out is a hand carrying the rover while everything ran: there is no
    lift or tilt sensor (the IMU is off, rover-bot#240). `rest_check.hpp view_has_nothing_to_check`, `station_keeper.hpp rest_step`.

@@ -367,6 +367,7 @@ void save_standing(const std::string& root, const char* id, unsigned char scene,
 
 void the_no_motion_rule(const std::string& root) {
   FakeRoverd rd;
+  rd.run_for(60 * kS);  // roverd up a minute before this roverslam's run: its count at the save is past twice the tolerance (120 States)
   save_standing(root, "map-blank", 2, &rd);  // facing a blank wall
   RestRecord rec;
   std::vector<unsigned char> jpeg;
@@ -407,6 +408,14 @@ void the_no_motion_rule(const std::string& root) {
   o = second_boot(root, 2, 0, nullptr, nullptr, "map-blank", "boot-1", &driven);
   check(o.kind == RestOutcome::kDiffer && has(o.text, "relayed commands"), "a command relayed since the save: a new map", o.kind, RestOutcome::kDiffer);
 
+  // the same roverslam-only restart 8 h later: roverd's count at the save (about 680) is under twice the tolerance by then (0.04 x 288 000
+  // States, doubled): a restart of roverd could not be told, so the rule is refused
+  FakeRoverd late = rd;
+  late.run_for(8 * 3600 * kS);
+  o = second_boot(root, 2, 0, nullptr, nullptr, "map-blank", "boot-1", &late);
+  check(o.kind == RestOutcome::kDiffer && has(o.text, "cannot be told from its count") && has(o.text, "no motion is not trusted"),
+        "roverd ran on, but a short uptime at the save checked 8 h later: the rule is refused", o.kind, RestOutcome::kDiffer);
+
   // no State at all (roverd is down): nothing vouches
   o = second_boot(root, 2, 0, nullptr, nullptr, "map-blank", "boot-1", nullptr);
   check(o.kind == RestOutcome::kDiffer, "no State from roverd: a new map", o.kind, RestOutcome::kDiffer);
@@ -415,6 +424,29 @@ void the_no_motion_rule(const std::string& root) {
   FakeRoverd seen = rd;
   o = second_boot(root, 0, 0, nullptr, nullptr, "map-blank", "boot-1", &seen);
   check(o.kind == RestOutcome::kDiffer && !has(o.text, "no-motion"), "a blank saved view and a view with corners now: the views differ", o.kind, RestOutcome::kDiffer);
+
+  // the review's case: roverd up a short while at the save, a console drive and a roverd restart soon after (its count and last_intent_seq back
+  // to 0, so the drive leaves no trace), and roverslam started 8 h later facing a blank wall. The count alone fits (about 80 short of the
+  // expected 288 000, inside the 4 % tolerance: judge_continuity says continuous), so only the guard refuses it.
+  {
+    FakeRoverd fresh;  // roverd just started
+    fresh.intents = 0;
+    save_standing(root, "map-short", 2, &fresh);
+    check(load_map(root, "map-short", 64, &lm, &why) && load_rest_record(root + "/map-short", lm.info.seq, &rec, &jpeg, &why) && rec.roverd_seq < 120,
+          "the save holds roverd's short count", static_cast<double>(rec.roverd_seq), 120);
+    fresh.run_for(120 * kS);  // the console drives (intents relayed) ...
+    fresh.intents = 0;        // ... and roverd restarts: its count and last_intent_seq from 0
+    fresh.seq = 0;
+    fresh.run_for(8 * 3600 * kS);
+    FakeRoverd w = fresh;
+    w.w = RoverdWitness();
+    for (int k = 0; k < 30; ++k) w.state();
+    std::string cwhy;
+    check(judge_continuity(rec, "boot-1", w.w, &cwhy) == Continuity::kContinuous, "(the count test alone does not see that restart)");
+    o = second_boot(root, 2, 0, nullptr, nullptr, "map-short", "boot-1", &fresh);
+    check(o.kind == RestOutcome::kDiffer && has(o.text, "cannot be told from its count"),
+          "roverd restarted soon after a short-uptime save, checked hours later: a new map", o.kind, RestOutcome::kDiffer);
+  }
 
   // features present: the check as it was
   FakeRoverd rd2;
