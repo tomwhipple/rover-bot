@@ -676,7 +676,7 @@ void test_far_pitch_without_the_travel() {
     CameraConfig cc;
     Drive d;
   };
-  const Cam cams[] = {{"new head", pan_config(0.114, 0.027, 0), nh}, {"old mast", pan_config(0.165, 0.050, -4.7), om}};
+  const Cam cams[] = {{"new head", pan_config(0.119, 0.027, 0), nh}, {"old mast", pan_config(0.165, 0.050, -4.7), om}};
   for (const Cam& c : cams) {
     const double wall = 1.6;  // 1.6 m ahead at the start, 1.3 m at the end: beyond both floor bands
     const Reading plain = read_wall_drive(c.cc, c.d, wall, false, false);

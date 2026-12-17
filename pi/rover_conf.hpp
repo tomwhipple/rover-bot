@@ -42,7 +42,7 @@ inline Conf defaults() {
           // (rover-bot#39): the defaults are placeholders, and slam_cam_calibrated = 0 says so in every
           // output that depends on them. Set it to 1 only with numbers from a calibration.
           {"slam_cam_focal_px", "632"},      // focal length in pixels at stream_width (the board sweep, provisional)
-          {"slam_cam_height_mm", "119"},     // the lens's height above the floor: the new pan head's design (the owner: about 2 inches lower than the old mast's 165, 2026-12-14); a ruler replaces it after fitting
+          {"slam_cam_height_mm", "119"},     // the lens's height above the floor: the new pan head, by the owner's ruler with the head fitted (118.5 mm, 2026-12-14; the design said 114)
           {"slam_cam_tilt_decideg", "0"},    // its pitch down from level, tenths of a degree, may be negative (about level)
           {"slam_cam_roll_decideg", "0"},    // its roll about the optical axis, tenths of a degree, positive: image's right side down
                                              // (station matching's estimate, docs/2026-12-06-station-matching.md; not used by the floor fit)
