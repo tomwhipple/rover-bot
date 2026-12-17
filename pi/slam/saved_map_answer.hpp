@@ -23,6 +23,7 @@
 
 #include "map_dir.hpp"
 #include "map_encode.hpp"
+#include "utf8_cut.hpp"
 
 namespace rover {
 namespace slam {
@@ -38,6 +39,27 @@ struct SavedMapAnswer {
   std::size_t tiles = 0, messages = 0, bytes = 0;
   double seconds = 0;      // reading and sending
 };
+
+// A name from the bus as a log line may hold it: at most `max` bytes, cut where a UTF-8 character begins, each control character (a newline, an
+// escape sequence's ESC, DEL) and the backslash written as \xNN, so any client's name stays one line of plain text on stderr.
+inline std::string saved_map_log_name(const char* s, std::size_t len, std::size_t max = 64) {
+  const std::size_t n = utf8_fit(s, len, max);
+  std::string out;
+  out.reserve(n + 3);
+  for (std::size_t i = 0; i < n; ++i) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c < 0x20 || c == 0x7f || c == '\\') {
+      static const char hex[] = "0123456789abcdef";
+      out += "\\x";
+      out += hex[c >> 4];
+      out += hex[c & 0xf];
+    } else {
+      out += static_cast<char>(c);
+    }
+  }
+  if (n < len) out += "...";
+  return out;
+}
 
 // The id of the saved map called `name` (the newest of that name, as a load takes it), or "".
 inline std::string saved_map_id_of(const std::string& root, const std::string& name) {
@@ -64,7 +86,7 @@ SavedMapAnswer answer_saved_map(const std::string& root, const MapRequest& r, Re
   if (!r.wants_occupancy) return done("the layers asked for do not include occupancy, the one layer a saved map is answered with");
   const std::string name(r.saved_map, r.saved_map_len);
   const std::string id = saved_map_id_of(root, name);
-  if (id.empty()) return done("no saved map is called '" + name + "'");
+  if (id.empty()) return done("no saved map is called that");   // (the caller logs the name, escaped: saved_map_log_name)
   LoadedMap lm;
   std::string why;
   if (!load_map(root, id, max_tiles, &lm, &why)) return done("map " + id + " does not load: " + why);

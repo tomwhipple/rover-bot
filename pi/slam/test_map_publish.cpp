@@ -1108,6 +1108,17 @@ void test_saved_map_answer() {
     const SavedMapAnswer a = answer_saved_map(root, request_for("lab"), [&](const unsigned char*, std::size_t) { return ++calls != 1; }, true, 5, &seq);
     check(!a.answered && calls == 2 && a.why.find("could not be sent") != std::string::npos, "a part that could not be sent: said so, the rest still sent");
   }
+  {
+    const std::string evil = "lab\nroverslam: fake line\x1b[2J\\";
+    const SavedMapAnswer a = answer_saved_map(root, request_for(evil), [](const unsigned char*, std::size_t) { return true; }, true, 5, &seq);
+    check(a.why.find('\n') == std::string::npos && a.why.find("fake") == std::string::npos, "a refusal's words never repeat the name asked for");
+    const std::string logged = saved_map_log_name(evil.data(), evil.size());
+    check(logged == "lab\\x0aroverslam: fake line\\x1b[2J\\x5c", ("control characters and the backslash escaped: " + logged).c_str());
+    const std::string kok = "k\xc3\xb6k";   // "kök": 4 bytes, the ö two
+    check(saved_map_log_name(kok.data(), kok.size(), 2) == "k..." && saved_map_log_name(kok.data(), kok.size(), 3) == "k\xc3\xb6..." &&
+              saved_map_log_name(kok.data(), kok.size(), 4) == kok,
+          "the log's name is cut where a UTF-8 character begins, never inside one");
+  }
   remove_tree(root);
 }
 
