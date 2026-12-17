@@ -756,12 +756,14 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (!started_ || stopped_) return;
     stopped_ = true;
     // An explorer that holds control ends its run the way a limit does (zero, HOME, RELEASE) while everything
-    // still runs: up to 8 s.
+    // still runs: up to 8 s. A join of saved maps under way is cancelled meanwhile, and answered "cancelled" by the service's pass (the map thread
+    // runs on until then; the bus thread puts the answer before the bus closes). One that has not ended within the 8 s is waited for by
+    // stop_join below, unanswered.
     if (explore_) {
-      explore_->cancel_join();  // a join of saved maps under way winds down meanwhile (stop_join below waits for it)
+      explore_->cancel_join();
       explore_->request_end();
       const std::int64_t give_up = boot_ns() + 8000000000;
-      while (!explore_->quiescent() && boot_ns() < give_up) sleep_for_ns(20000000);
+      while ((!explore_->quiescent() || explore_->join_under_way()) && boot_ns() < give_up) sleep_for_ns(20000000);
     }
     stopped_at_ns_.store(boot_ns());  // (the camera's state at the end is judged as of here: summary())
     stop_.store(true, std::memory_order_release);
@@ -1358,10 +1360,17 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const std::string& id = parts_.keep.keeper.map_id;
     const std::string cont = "continuing map " + id + (ro.after_cut ? " after a power cut (it was not closed cleanly)" : "");
     if (ro.kind == RestOutcome::kAgree) {
-      const std::string line = cont + ", pose verified (" + ro.text + ")";
+      const std::string line = cont + ", pose verified by the view check (" + ro.text + ")";
       std::fprintf(stderr, "roverslam: %s\n", line.c_str());
       say_start(line);
       if (explore_) explore_->on_pose_measured("the first frame at rest agrees with the saved one");
+      return;
+    }
+    if (ro.kind == RestOutcome::kStill) {  // a blank view, and roverd's word that nothing drove the rover since the save (rest_check.hpp)
+      const std::string line = cont + ", pose verified by " + ro.text;
+      std::fprintf(stderr, "roverslam: %s\n", line.c_str());
+      say_start(line);
+      if (explore_) explore_->on_pose_measured("the no-motion rule: roverd ran on since the save and relayed no command, and the view has nothing to check");
       return;
     }
     const char* what = ro.kind == RestOutcome::kDiffer ? "the views differ" : ro.kind == RestOutcome::kMeasured ? "not finished" : "no view to compare";

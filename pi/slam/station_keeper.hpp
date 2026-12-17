@@ -89,8 +89,9 @@ struct RestArm {
 };
 
 // What the check came to, for rs-map's loop to act on (once). kMeasured: the pose was measured (a home fix) or vouched for while the check ran.
+// kStill: the view had nothing to check and roverd's evidence says nothing moved the rover since the save (rest_check.hpp, the no-motion rule).
 struct RestOutcome {
-  enum Kind { kNone, kAgree, kDiffer, kNoView, kMeasured } kind = kNone;
+  enum Kind { kNone, kAgree, kDiffer, kNoView, kMeasured, kStill } kind = kNone;
   std::string text;  // the numbers and the rule applied, in words
   bool new_on_differ = false;
   std::string how;
@@ -199,7 +200,7 @@ class Keeper : public StationHandler {
     rest_ = a;
     rest_done_ = !a.armed;
     rest_t0_ = 0;
-    rest_attempts_ = rest_differ_ = 0;
+    rest_attempts_ = rest_differ_ = rest_blank_ = 0;
   }
   void set_roverd(const RoverdWitness* w) { roverd_ = w; }
   // After the outcome was handed over, or never: false. Once true, the check is over.
@@ -356,7 +357,16 @@ class Keeper : public StationHandler {
     std::snprintf(b, sizeof b, "; the check took %.0f ms", ms);
     text += b;
     if (v.agree) return finish_rest(RestOutcome::kAgree, text);
-    if (++rest_differ_ >= kRestDifferAttempts) return finish_or_hold(RestOutcome::kDiffer, text, now);
+    // The no-motion rule (rest_check.hpp view_has_nothing_to_check): every attempt had nothing to check, and roverd's evidence, as of this
+    // last one, covers the whole time since the save.
+    const bool blank = view_has_nothing_to_check(v.m, rest_.params);
+    if (blank) ++rest_blank_;
+    if (++rest_differ_ >= kRestDifferAttempts) {
+      if (rest_blank_ == rest_differ_ && c == Continuity::kContinuous)
+        return finish_rest(RestOutcome::kStill, "the no-motion rule: roverd ran on since the save and relayed no command, and the view has nothing to check (" + text + ")");
+      if (blank) text += "; the view has nothing to check, and roverd's evidence does not cover the time since the save: no motion is not trusted";
+      return finish_or_hold(RestOutcome::kDiffer, text, now);
+    }
   }
 
   // The frame ring's frames into the history (rs-map, every pass).
@@ -1118,7 +1128,7 @@ class Keeper : public StationHandler {
   FeatureSet rest_saved_;
   bool rest_saved_ok_ = false, rest_done_ = true, outcome_pending_ = false, abandoned_ = false;
   std::int64_t rest_t0_ = 0, rest_try_ns_ = 0, rest_frame_ns_ = -1;
-  int rest_attempts_ = 0, rest_differ_ = 0;
+  int rest_attempts_ = 0, rest_differ_ = 0, rest_blank_ = 0;  // (rest_blank_: the differing attempts with nothing to check)
   RestOutcome outcome_;
   std::string rest_block_ = "nothing tried";  // what kept the check from a frame, for the log
   const RoverdWitness* roverd_ = nullptr;

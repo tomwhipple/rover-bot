@@ -123,6 +123,7 @@ struct FakeDescriber : KeyframeDescriber {
     out->descriptors.clear();
     out->width = w;
     out->height = h;
+    if (grey[0] == 2) return true;  // a blank wall: no corner at all (the ORB describer's answer for such a frame)
     const float dx = grey[0] == 1 ? 40.0f : 0.0f;
     for (int i = 0; i < 80; ++i) {
       KeyPointRec k;
@@ -135,9 +136,29 @@ struct FakeDescriber : KeyframeDescriber {
   }
 };
 
+// roverd as the bus shows it (rover-bot#164, the no-motion rule): its State count and clock run on whether roverslam runs or not; `w` is a
+// roverslam's witness of it, a new one for each start of roverslam (explore_service.hpp keeps it).
+struct FakeRoverd {
+  RoverdWitness w;
+  std::uint64_t seq = 0, intents = 7;
+  std::int64_t utc = 1800000000LL * 1000000000LL;
+  void state() {  // one State, 100 ms after the last
+    utc += 100000000LL;
+    ++seq;
+    w.on_state(true, true, seq, utc, intents);
+  }
+  void run_for(std::int64_t ns) {  // roverd runs on while roverslam is down: no witness sees it
+    for (std::int64_t k = 0; k < ns; k += 100000000LL) {
+      utc += 100000000LL;
+      ++seq;
+    }
+  }
+};
+
 struct Rig {
   FakeDecoder dec;
   FakeDescriber desc;
+  FakeRoverd* roverd = nullptr;  // set: a State of it every 100 ms, and the keeper reads its witness
   SpscRing<KeyFrameSlot> frames{8};
   SpscRing<KeepMsg> out{256};
   Mapper mapper{MapConfig()};
@@ -155,12 +176,18 @@ struct Rig {
     keeper.reset(new Keeper(kc, &dec, &desc, &frames, &out));
     pose.valid = true;
   }
+  void attach(FakeRoverd* rd) {  // a new roverslam's witness of roverd
+    roverd = rd;
+    rd->w = RoverdWitness();
+    keeper->set_roverd(&rd->w);
+  }
   // The clock runs on to `to`: a State (pan 0) every 100 ms, a frame every 200 ms, and the keeper's pass every 100 ms (`idle`).
   void run_to(std::int64_t to, bool moving, bool idle = true) {
     while (t < to) {
       t += 100 * kMs;
       if (t - last_state >= 100 * kMs) {
         mapper.on_state(t, true, 0.0, false, 0.0);
+        if (roverd != nullptr) roverd->state();
         last_state = t;
       }
       if (t - last_frame >= 200 * kMs) {
@@ -263,21 +290,24 @@ void the_saves(const std::string& root) {
 }
 
 // The second boot: the start rule's check on the keeper, armed as main.cpp arms it.
-RestOutcome second_boot(const std::string& root, unsigned char scene, std::int64_t home_window_ns, bool* measured_flag = nullptr, int* attempts_out = nullptr) {
+// `id`, `boot_id`, `rd`: the map, the Pi's boot this start runs in, and roverd (null: no State is seen); by default the Pi rebooted after the cut.
+RestOutcome second_boot(const std::string& root, unsigned char scene, std::int64_t home_window_ns, bool* measured_flag = nullptr, int* attempts_out = nullptr,
+                        const char* id = "map-cut", const char* boot_id = "boot-2", FakeRoverd* rd = nullptr) {
   LoadedMap lm;
   std::string why;
   RestOutcome o;
-  if (!load_map(root, "map-cut", 64, &lm, &why)) return o;
+  if (!load_map(root, id, 64, &lm, &why)) return o;
   RestRecord rec;
   std::vector<unsigned char> jpeg;
-  if (!load_rest_record(root + "/map-cut", lm.info.seq, &rec, &jpeg, &why)) return o;
+  if (!load_rest_record(root + "/" + id, lm.info.seq, &rec, &jpeg, &why)) return o;
   StartFacts f;
-  f.map_id = "map-cut";
+  f.map_id = id;
   f.clean = lm.info.clean;
   f.have_rest = true;
   const StartPlan p = plan_verified_start(f);
-  Rig r(root, "map-cut", "boot-2");  // (the Pi rebooted: no roverd evidence carries over)
+  Rig r(root, id, boot_id);
   r.scene = scene;
+  if (rd != nullptr) r.attach(rd);
   std::string err;
   r.keeper->start(&lm, &err);
   RestArm a;
@@ -317,6 +347,110 @@ void the_second_boot(const std::string& root) {
   bool measured = true;
   o = second_boot(root, 1, 8 * kS, &measured, &passes);
   check(o.kind == RestOutcome::kMeasured && passes < 80, "a fix of the home window ends the check as measured", o.kind, RestOutcome::kMeasured);
+}
+
+// ---- the no-motion rule (rover-bot#164; rest_check.hpp view_has_nothing_to_check) ----
+// A map saved with the rover standing (a settle save and its rest record, roverd's evidence in it), then roverslam ends without a clean
+// shutdown (a kill, exit 75): roverd and the Pi run on.
+void save_standing(const std::string& root, const char* id, unsigned char scene, FakeRoverd* rd) {
+  Rig r(root, id, "boot-1");
+  r.scene = scene;
+  r.attach(rd);
+  std::string err;
+  check(r.keeper->start(nullptr, &err), "the keeper opens its directory");
+  r.run_to(2 * kS, true);
+  r.view();
+  r.run_to(8 * kS, false);
+  check(r.keeper->stats().rest_records == 1, "the rover settles: a revision and its rest record", static_cast<double>(r.keeper->stats().rest_records), 1);
+  r.keeper.reset();
+}
+
+void the_no_motion_rule(const std::string& root) {
+  FakeRoverd rd;
+  save_standing(root, "map-blank", 2, &rd);  // facing a blank wall
+  RestRecord rec;
+  std::vector<unsigned char> jpeg;
+  std::string why;
+  LoadedMap lm;
+  check(load_map(root, "map-blank", 64, &lm, &why) && load_rest_record(root + "/map-blank", lm.info.seq, &rec, &jpeg, &why), "the blank wall's map and rest record load");
+  check(rec.have_roverd && rec.roverd_synced && rec.boot_id == "boot-1", "the record holds roverd's evidence and the boot");
+  rd.run_for(5 * kS);  // roverslam is down 5 s (a deploy of roverslam alone)
+
+  // a roverslam-only restart, still facing the wall: the view has nothing to check, roverd ran on and relayed nothing
+  FakeRoverd same = rd;
+  RestOutcome o = second_boot(root, 2, 0, nullptr, nullptr, "map-blank", "boot-1", &same);
+  check(o.kind == RestOutcome::kStill, "roverslam restarted facing the blank wall, roverd ran on: the map goes on by the no-motion rule", o.kind, RestOutcome::kStill);
+  check(has(o.text, "the no-motion rule") && has(o.text, "roverd ran on since the save") && has(o.text, "0 matches of 0/0 features"), "and the words say which rule, and why the view could not decide");
+  check(o.new_on_differ, "(armed as a start that drops the map when the views differ)");
+
+  // the Pi rebooted (a power cut): roverd's evidence is gone, no motion is not trusted
+  FakeRoverd reboot = rd;
+  o = second_boot(root, 2, 0, nullptr, nullptr, "map-blank", "boot-2", &reboot);
+  check(o.kind == RestOutcome::kDiffer && o.new_on_differ, "after a reboot, the same blank wall is a new map, as before", o.kind, RestOutcome::kDiffer);
+  check(has(o.text, "the Pi was rebooted") && has(o.text, "no motion is not trusted"), "and says why the rule was not used");
+
+  // roverd restarted (same Pi boot): its State count began again
+  FakeRoverd restarted = rd;
+  restarted.seq = 0;
+  o = second_boot(root, 2, 0, nullptr, nullptr, "map-blank", "boot-1", &restarted);
+  check(o.kind == RestOutcome::kDiffer && has(o.text, "roverd restarted"), "after a roverd restart: a new map", o.kind, RestOutcome::kDiffer);
+
+  // roverd's count does not fit the clock since the save (5000 States more than 5 s allow): not continuous either
+  FakeRoverd skipped = rd;
+  skipped.seq += 5000;
+  o = second_boot(root, 2, 0, nullptr, nullptr, "map-blank", "boot-1", &skipped);
+  check(o.kind == RestOutcome::kDiffer, "a State count that does not fit the time since the save: a new map", o.kind, RestOutcome::kDiffer);
+
+  // motion since the save: roverd relayed a command (the wheels may have been driven)
+  FakeRoverd driven = rd;
+  driven.intents += 3;
+  o = second_boot(root, 2, 0, nullptr, nullptr, "map-blank", "boot-1", &driven);
+  check(o.kind == RestOutcome::kDiffer && has(o.text, "relayed commands"), "a command relayed since the save: a new map", o.kind, RestOutcome::kDiffer);
+
+  // no State at all (roverd is down): nothing vouches
+  o = second_boot(root, 2, 0, nullptr, nullptr, "map-blank", "boot-1", nullptr);
+  check(o.kind == RestOutcome::kDiffer, "no State from roverd: a new map", o.kind, RestOutcome::kDiffer);
+
+  // the saved view was blank but now the camera sees corners: the view changed, the rule is not for it
+  FakeRoverd seen = rd;
+  o = second_boot(root, 0, 0, nullptr, nullptr, "map-blank", "boot-1", &seen);
+  check(o.kind == RestOutcome::kDiffer && !has(o.text, "no-motion"), "a blank saved view and a view with corners now: the views differ", o.kind, RestOutcome::kDiffer);
+
+  // features present: the check as it was
+  FakeRoverd rd2;
+  save_standing(root, "map-lab", 0, &rd2);
+  rd2.run_for(5 * kS);
+  FakeRoverd lab = rd2;
+  o = second_boot(root, 0, 0, nullptr, nullptr, "map-lab", "boot-1", &lab);
+  check(o.kind == RestOutcome::kAgree && has(o.text, "normal bound") && !has(o.text, "no-motion"), "corners, roverd ran on: the view check agrees on the normal bound, as before",
+        o.kind, RestOutcome::kAgree);
+  lab = rd2;
+  o = second_boot(root, 1, 0, nullptr, nullptr, "map-lab", "boot-1", &lab);
+  check(o.kind == RestOutcome::kDiffer && has(o.text, "moved more than") && !has(o.text, "no-motion"), "corners, the rover turned, roverd ran on: the views differ, as before",
+        o.kind, RestOutcome::kDiffer);
+  lab = rd2;
+  o = second_boot(root, 2, 0, nullptr, nullptr, "map-lab", "boot-1", &lab);
+  check(o.kind == RestOutcome::kDiffer, "corners saved, a blank view now (covered, the lights off, or carried to a wall), roverd ran on: a new map, as before", o.kind,
+        RestOutcome::kDiffer);
+
+  // the pure rule
+  RestCheckParams p;
+  RestMeasure m;
+  check(view_has_nothing_to_check(m, p), "0 and 0 features: nothing to check");
+  m.n_a = 24;
+  m.n_b = 10;
+  check(view_has_nothing_to_check(m, p), "both under the matches the check needs: nothing to check");
+  m.n_a = 25;
+  check(!view_has_nothing_to_check(m, p), "a saved view with enough corners: the check decides");
+  m.n_a = 20;
+  m.matches = 10;
+  m.inliers = 8;
+  m.shift_deg = 3.0;
+  check(!view_has_nothing_to_check(m, p), "few corners, but 8 of them agree on a 3 degree turn: that is evidence, not nothing");
+  m.shift_deg = 0.5;
+  check(view_has_nothing_to_check(m, p), "few corners agreeing on no turn: nothing to check");
+  m.pan_diff_deg = 25;
+  check(!view_has_nothing_to_check(m, p), "the head away from the saved pan: not the saved view");
 }
 
 // The torn writes.
@@ -519,6 +653,7 @@ int main() {
   the_saves(root);
   the_second_boot(root);
   the_torn_writes(root);
+  the_no_motion_rule(root);
   rm_tree(root);
   the_home_window();
   if (failures != 0) {

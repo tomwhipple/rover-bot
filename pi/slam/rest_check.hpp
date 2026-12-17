@@ -218,6 +218,8 @@ struct RestCheckParams {
   double tight_share = 0.50;
   int tight_inliers = 30;
   double max_pan_diff_deg = 20.0;  // the views must overlap: the pan now against the saved one
+  // The no-motion rule (view_has_nothing_to_check): this many matches agreeing on a shift past max_shift_deg are a turn, blank view or not.
+  int still_turn_inliers = 8;
 };
 
 struct RestMeasure {
@@ -356,6 +358,20 @@ inline RestVerdict judge_rest(const FeatureSet& saved, double saved_pan_deg, con
   }
   v.agree = true;
   return v;
+}
+
+// THE NO-MOTION RULE (rover-bot#164): a view with nothing to check. A rover that stands facing a blank wall gives the check no corners, and a
+// start there could only begin a new map, although nothing moved it. When BOTH frames have fewer features than the check needs matches (the
+// saved one as blank as the new one: a saved view with corners that are gone now is a change, not a blank wall) and the few matches there are
+// show no turn, the check cannot be made, and the start may take the saved pose on roverd's evidence alone: Continuity::kContinuous over the
+// whole time since the save (the same Pi boot, roverd's State count unbroken, no command relayed). That is a roverslam-only restart (a load,
+// a new map's exit 75, a deploy of roverslam alone). A power cut, a Pi reboot or a roverd restart breaks it, and then no motion is not trusted.
+// What it cannot rule out is a hand that carried the rover while everything ran (there is no tilt or lift sensor: the IMU is off, rover-bot#240).
+// The caller (station_keeper.hpp rest_step) applies it only when every attempt of the check was such a view, and only with continuity.
+inline bool view_has_nothing_to_check(const RestMeasure& m, const RestCheckParams& p) {
+  if (std::fabs(m.pan_diff_deg) > p.max_pan_diff_deg) return false;  // (not the saved view's direction: nothing is said about it)
+  if (m.n_a >= p.min_matches || m.n_b >= p.min_matches) return false;
+  return m.inliers < p.still_turn_inliers || m.shift_deg <= p.max_shift_deg;
 }
 
 }  // namespace slam

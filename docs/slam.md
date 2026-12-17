@@ -669,7 +669,18 @@ frame does not move them.
    consensus, 40 % of the matches, the consensus within 1.5 degrees of the saved view. *Tight bound*, when that evidence is missing (roverd
    restarted, the Pi was power-cycled, the clock was not synchronised): 30 agreeing within 0.7 degree, 50 %, a shift of at most 0.8
    degree. The frame alone then decides, so it must agree more closely.
-4. Agreed: one log line and `start-status.txt` say `continuing map X, pose verified (<the numbers>)` (`continuing map X after a power cut
+   *The no-motion rule (rover-bot#164, 2026-12-17).* A rover standing before a blank wall gives the check no corners, and before this its
+   start began a new map although nothing had moved it (seen on the twin 2026-12-16: 0 features). When the saved frame and the new one
+   both have fewer features than the check needs matches (25), the few matches there are show no turn (fewer than 8 agreeing on a shift
+   past 1.5 degrees), every one of the three tries was such a view, and roverd's evidence above holds over the whole time since the save
+   (the same Pi boot, State's count unbroken, no command relayed), the saved pose is taken: that is a restart of roverslam alone (a load,
+   a new map's exit 75, a deploy of roverslam). After a power cut, a Pi reboot or a roverd restart the evidence is gone and the blank view
+   still means a new map; so does a saved view with corners that the camera no longer sees (covered, the lights off, or carried to a wall),
+   and a view with corners decides as before. What the rule cannot rule out is a hand carrying the rover while everything ran: there is no
+   lift or tilt sensor (the IMU is off, rover-bot#240). `rest_check.hpp view_has_nothing_to_check`, `station_keeper.hpp rest_step`.
+4. Agreed: one log line and `start-status.txt` say `continuing map X, pose verified by the view check (<the numbers>)`, or, by the
+   no-motion rule, `continuing map X, pose verified by the no-motion rule: roverd ran on since the save and relayed no command, and the view
+   has nothing to check (<the numbers>)` (`continuing map X after a power cut
    (it was not closed cleanly), pose verified (...)` after a cut; `continuing map X at home, pose verified: the home marker was found at the
    start ...` when the marker placed it); the poses lose `MAP_UNVERIFIED`, Explore and Go home are allowed. Differed (three tries on different
    frames), or no frame at rest within 30 s: a start under `verified` ends roverslam (exit 75, as a new map does), saving nothing more into
@@ -723,7 +734,8 @@ computation and writes nothing. It takes 3 to 15 s a pair of the real lab maps o
 service at nice 10, and the answer comes when it is done. A name a saved map has already is refused (`REFUSAL_BAD_NAME`: a load by it would take
 the newer and hide the other). The new map is built under `<maps>/.join-staging/` and renamed into place when whole; a stop of roverslam cancels
 a join under way (the matching, the grid's re-drawing and the copying look at the flag: it ends within about a station's matching, well inside
-systemd's 30 s), and what a kill left in `.join-staging` is removed at the next start and before the next join. A join's output is stamped with
+systemd's 30 s) and answers it `cancelled` before the bus closes (the stop keeps the mapper's passes going, within its 8 s, until the
+answer is published: `ExploreService::join_under_way`), and what a kill left in `.join-staging` is removed at the next start and before the next join. A join's output is stamped with
 the time of the join, so it is the newest saved map; it carries a `joined` file (the revision the join wrote), and while that is still its newest
 revision the start rule passes it by (`map_dir.hpp continuable_maps`): the next boot goes on with the map the rover was on, not the join. A load
 of it goes on with it, and its first saving after that makes it a map like any other.
