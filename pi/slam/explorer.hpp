@@ -594,6 +594,7 @@ struct ExploreStats {
   std::uint64_t range_stops_tof = 0;     // the share of range_stops that came from the time-of-flight sensor (an obstacle or a drop)
   std::uint64_t tof_drop_stops = 0;      // ... of them, for a drop (the floor ends)
   std::uint64_t tof_frames_used = 0;     // sensor frames the explorer was given that the mapper placed
+  std::uint64_t tof_frames_old_at_judge = 0;  // frames the leg's stop judged that were older than tof.fresh_s by their own time (judged by their hand-over: rover-bot#240)
   std::uint64_t tof_corroborated = 0;    // camera frames whose foot stop or slow-down the sensor's return took over
   std::uint64_t tof_slow_ticks = 0;      // drive ticks at the creep because the sensor saw an obstacle inside the slow-down distance
   std::uint64_t blocked_legs = 0;    // drive legs given up because the controller said blocked, or STUCK at the cap (a share of `stucks`)
@@ -1141,7 +1142,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double since(std::int64_t now, std::int64_t t) const { return static_cast<double>(now - t) / 1e9; }
   // How old the time-of-flight sensor's newest range is: from the frame's own time (TofRangeIn::t_ns, the end of its read; the twin's sensor time),
   // not from when the mapper handed it over, which is later by the wait for the frame's pose (rover-bot#240 gap 10). A frame with no time, or one
-  // stamped after `now` (a clock that disagrees), is as old as its hand-over.
+  // stamped after `now` (a clock that disagrees), is as old as its hand-over. Used where a frame vouches for the way (certify, clear, probe, taking over the
+  // camera's foot); the leg's stop goes by the hand-over, so that a late frame can still stop the rover.
   double tof_age_s(std::int64_t now) const { return tof_.t_ns > 0 && tof_.t_ns <= now ? since(now, tof_.t_ns) : since(now, tof_rx_); }
 
   void note(const char* fmt, double a = 0, double b = 0, double c = 0) {
@@ -3815,7 +3817,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (cfg_.tof_range && have_tof_) {
       if (tof_.seq != tof_judged_seq_) {  // each frame is counted once
         tof_judged_seq_ = tof_.seq;
-        if (tof_age_s(now) <= cfg_.tof.fresh_s && tof_says_stop(cfg_.tof, tof_, effective_speed(cfg_.camera, pose_.v), tof_period_s_)) ++tof_count_;
+        // The STOP ages a frame from its hand-over, not its read (rover-bot#240 review of gap 10): the mapper holds each frame 100 to 250 ms for its pose, and a
+        // core running behind would make every frame older than fresh_s by its own time, so the rover would no longer stop for what the sensor sees. An old frame
+        // may still stop it (the cautious outcome); what an old frame may not do is certify or clear the way (tof_age_s, above). Counted when it happens.
+        if (tof_age_s(now) > cfg_.tof.fresh_s) ++stats_.tof_frames_old_at_judge;
+        if (since(now, tof_rx_) <= cfg_.tof.fresh_s && tof_says_stop(cfg_.tof, tof_, effective_speed(cfg_.camera, pose_.v), tof_period_s_)) ++tof_count_;
         else tof_count_ = 0;
       }
       if (tof_count_ >= cfg_.tof.stop_frames) {

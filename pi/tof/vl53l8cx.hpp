@@ -318,7 +318,7 @@ class Vl53l8cx {
     // The stall clock runs from the last GOOD frame (or the start): a sensor that sends only corrupted or refused frames is as useless as a
     // silent one, and is started over the same way (rover-bot#240 gap 9); which of the two it was is counted apart.
     if (now - last_frame_seen_ns_ > cfg_.stall_ns) {
-      if (bad_since_good_ > 0) {
+      if (bad_since_good_ > 0 && now - last_bad_ns_ <= 2 * period_ns()) {  // bad frames were still coming: not a silence
         ++stats_.bad_frame_restarts;
       } else {
         ++stall_timeouts_;
@@ -353,6 +353,7 @@ class Vl53l8cx {
       stats_.last_status = st;
       port_.dev.streamcount = ready_count;
       ++bad_since_good_;
+      last_bad_ns_ = after;
       if (++rejected_run_ >= cfg_.max_poll_errors) {
         ++stats_.bad_frame_restarts;
         fail_attempt(after, true);
@@ -384,6 +385,7 @@ class Vl53l8cx {
       ++stats_.corrupted;
       stats_.last_status = st;
       ++bad_since_good_;
+      last_bad_ns_ = after;
       return next_poll_;
     }
     last_frame_seen_ns_ = after;
@@ -425,6 +427,7 @@ class Vl53l8cx {
   int poll_errors_ = 0;
   int rejected_run_ = 0;
   std::uint64_t bad_since_good_ = 0;   // corrupted and refused frames since the last good one (or the start)
+  std::int64_t last_bad_ns_ = 0;       // when the last of them was read
   int last_count_ = 0;
   bool have_count_ = false;
 };

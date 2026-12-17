@@ -353,7 +353,7 @@ struct Run {
 struct Result {
   double min_sensor_gap = 1e9;  // the nearest the sensor came to the wall (m) while driving
   double min_lens_gap = 1e9;
-  std::uint64_t tof_stops = 0, cam_stops = 0, stops = 0, corroborated = 0;
+  std::uint64_t tof_stops = 0, cam_stops = 0, stops = 0, corroborated = 0, old_at_judge = 0;
   bool touched = false;
 };
 
@@ -388,6 +388,7 @@ Result drive_wall(bool tof, bool cable, bool tof_on_feed = true, bool near = fal
   res.cam_stops = st.range_stops_camera;
   res.stops = st.range_stops;
   res.corroborated = st.tof_corroborated;
+  res.old_at_judge = st.tof_frames_old_at_judge;
   res.touched = r.plant.touched_wall || r.plant.contact_speed >= 0;
   return res;
 }
@@ -422,13 +423,40 @@ int main() {
   check(silent.cam_stops >= 1 && silent.tof_stops == 0 && !silent.touched && silent.min_lens_gap >= 0.45, "no frames: the camera's rules alone", silent.min_lens_gap,
         0.45);
 
-  // rover-bot#240 gap 10: a frame is as old as its own time says, not as its hand-over. Frames handed over 0.6 s after they were read (over the
-  // 0.5 s fresh_s) say nothing, however newly they arrived: the run is the camera's. 0.2 s late they are fresh and the sensor stops it as before.
+  // rover-bot#240 gap 10: a frame is as old as its own time says, not as its hand-over, where it vouches for the way (it does not take the camera's
+  // foot over: the camera stops the rover at its own distance, nothing touched); the leg's STOP goes by the hand-over, so that a mapper or core running
+  // behind (every frame over fresh_s by its read) does not take the sensor's stop away (old_frame_still_stops below). 0.2 s late frames are fresh.
   const Result late = drive_wall(true, false, true, false, 600000000);
-  check(late.cam_stops >= 1 && late.tof_stops == 0 && !late.touched && late.min_lens_gap >= 0.45, "frames 0.6 s old on arrival: not fresh, the camera's rules alone",
-        static_cast<double>(late.tof_stops), 0);
+  check(late.cam_stops >= 1 && late.corroborated == 0 && !late.touched && late.min_lens_gap >= 0.45,
+        "frames 0.6 s old on arrival: they take no camera foot over, the camera stops at its own distance", late.min_lens_gap, 0.45);
+  check(late.old_at_judge > 0, "and the frames judged over fresh_s by their read are counted", static_cast<double>(late.old_at_judge), 1);
+  {  // driving a leg the camera certified, two frames that see a pole 0.10 m ahead, read 0.6 s before they are handed over: they stop the rover
+    Run r(true);
+    r.cfg.first_leg_m = 1.0;
+    r.cfg.first_leg_heading_rad = 0;
+    r.start();
+    for (int i = 0; i < 20000 && !(r.ex->phase() == Explorer::Phase::kDrive && r.plant.last_v > 0.05); ++i) r.tick();
+    check(r.ex->phase() == Explorer::Phase::kDrive && r.plant.last_v > 0.05, "old frame: the rover is driving its first leg");
+    r.feed_tof = false;
+    const std::uint64_t stops0 = r.ex->stats().range_stops_tof, old0 = r.ex->stats().tof_frames_old_at_judge;
+    for (int k = 0; k < 2 * r.cfg.tof.stop_frames; ++k) {
+      TofRangeIn in;
+      in.seq = ++r.tof_seq;
+      in.t_ns = r.now - 600000000;
+      in.answered = true;
+      in.status = "used";
+      in.obstacle = true;
+      in.range_m = 0.10;
+      r.ex->on_tof_range(r.now, in);
+      r.tick();
+      if (r.ex->stats().range_stops_tof > stops0) break;
+    }
+    check(r.ex->stats().range_stops_tof > stops0, "old frame: an obstacle the sensor saw 0.6 s ago still stops the leg");
+    check(r.ex->stats().tof_frames_old_at_judge > old0, "old frame: and it is counted as judged over fresh_s by its read");
+  }
   const Result prompt = drive_wall(true, false, true, false, 200000000);
   check(prompt.tof_stops >= 1 && !prompt.touched, "frames 0.2 s old on arrival: fresh, a stop is the sensor's", static_cast<double>(prompt.tof_stops), 1);
+  check(prompt.old_at_judge == 0, "and none is counted as old", static_cast<double>(prompt.old_at_judge), 0);
 
   // the close approach: the camera alone already comes to the rest gap from a foot it certified; the sensor's stop is at the same rest gap
   // (measured from the sensor: the rest gap + 0.035 m lead), the foot it sees is its own, and a cable is still the camera's.
@@ -447,9 +475,10 @@ int main() {
   // Never onto floor nothing certified (the close approach's rule): with the camera giving no frames, the sensor's clear ranges certify the leg;
   // with neither, the leg is abandoned as blind.
   {
-    auto blind_run = [](bool tof) {
+    auto blind_run = [](bool tof, std::int64_t tof_delay_ns = 0) {
       Run r(tof);
       r.feed_camera = false;
+      r.tof_delay_ns = tof_delay_ns;
       r.cfg.first_leg_m = 1.0;
       r.cfg.first_leg_heading_rad = 0;
       r.cfg.camera.near_approach = true;
@@ -469,6 +498,11 @@ int main() {
                 static_cast<unsigned long long>(with_tof.second), without.first, static_cast<unsigned long long>(without.second));
     check(without.first < 0.6 && without.second >= 1, "no camera frames, no sensor: nothing certified, the rover does not leave its start (0.5 m)", without.first, 0.6);
     check(with_tof.first > 0.5, "no camera frames, the sensor certifies the leg", with_tof.first, 0.5);
+    // gap 10, the cautious side: frames 0.6 s old by their read certify nothing, however newly they were handed over
+    const auto late_tof = blind_run(true, 600000000);
+    std::printf("  no camera frames, the sensor's frames 0.6 s late: the rover went %.2f m (%llu blind legs)\n", late_tof.first,
+                static_cast<unsigned long long>(late_tof.second));
+    check(late_tof.first < 0.6 && late_tof.second >= 1, "no camera frames, the sensor's frames over fresh_s by their read: nothing certified", late_tof.first, 0.6);
   }
 
   // The explore director in a time-of-flight run (rover-bot#148): it offers and takes choices exactly as a camera-only run does. A scripted director

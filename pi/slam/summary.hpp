@@ -40,7 +40,10 @@ inline KeyValues summary_pairs(const Summary& s, double duration_s, std::uint64_
   add("frames_without_sensor_time", num(s.frames_without_sensor_time));
   add("frames_repeated", num(s.frames_repeated));  // the last frame again: not recorded, not used (rover-bot#240 gap 7)
   add("frames_stale", num(s.frames_stale));        // too old on arrival: not recorded, not used
-  add("camera_state", s.camera_words[0] != '\0' ? std::string(s.camera_words) : std::string("camera off"));
+  // A frame without a sensor time cannot be judged stale (rovercam leaves the stamp out when it is not believable, e.g. over 2 s old): it passed as live.
+  add("camera_state", (s.camera_words[0] != '\0' ? std::string(s.camera_words) : std::string("camera off")) +
+                          (s.frames_without_sensor_time > 0 ? "; " + num(s.frames_without_sensor_time) + " frames without a sensor time passed unjudged"
+                                                             : std::string()));
   add("frames_written", num(s.rec_frames_written));
   add("frames_dropped_recorder_queue", num(s.frames_dropped_recorder));
   add("frames_dropped_core_queue", num(s.frames_dropped_core));

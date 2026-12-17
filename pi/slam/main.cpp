@@ -1586,10 +1586,10 @@ int main(int argc, char** argv) {
   if (o.tof_read && imu_bus_hung && o.tof_dev == o.imu_dev) {  // the same bus, and it does not answer: a reader would only hang on it as well
     tof_status = "absent: bus not answering (" + o.tof_dev + " did not answer the IMU's start)";
     std::fprintf(stderr, "roverslam: warning: slam_tof_read = on but no time-of-flight sensor is read (%s)\n", tof_status.c_str());
-  } else if (o.tof_read && !tof_lock.acquire(o.tof_dev, kTofAddress, &tof_lock_err)) {  // a tof_dump on the bench: no reader, and say why
-    tof_status = "unavailable: " + tof_lock_err;
-    std::fprintf(stderr, "roverslam: warning: slam_tof_read = on but no time-of-flight sensor is read (%s)\n", tof_status.c_str());
   } else if (o.tof_read) {
+    // Held by another program (a tof_dump on the bench): the reader is made all the same, and waits for the lock before it touches the sensor, trying it
+    // again every 5 s; meanwhile the sensor shows as absent, "in use by another program" (TofPresence, MapStatus). The lock outlives the reader's thread.
+    const bool locked = tof_lock.acquire(o.tof_dev, kTofAddress, &tof_lock_err);
     if (tof_bus.open(o.tof_dev.c_str(), kTofAddress)) {
       rover::tof::Config tc;
       tc.side = 8;
@@ -1600,6 +1600,11 @@ int main(int argc, char** argv) {
       tof_loop.reset(new TofReadLoop(tof_source.get(), TofLoopConfig(), [](const std::string& line) { std::fprintf(stderr, "roverslam: %s\n", line.c_str()); }));
       // (not "on": the device node opened. "On" is the first ranging frame; the state at each run's start and at the end is in the recording, rover-bot#240)
       tof_status = std::string("reader started, not yet ranging: ") + tof_source->describe();
+      if (!locked) {
+        tof_loop->set_gate([lock = &tof_lock, dev = o.tof_dev](std::string* why) { return lock->acquire(dev, kTofAddress, why); });
+        tof_status = "waiting for the device (" + tof_lock_err + "): " + tof_source->describe();
+        std::fprintf(stderr, "roverslam: warning: the time-of-flight sensor is not read until it is free (%s)\n", tof_lock_err.c_str());
+      }
     } else {
       tof_status = std::string("unavailable: cannot open ") + o.tof_dev + ": " + std::strerror(errno);
       std::fprintf(stderr, "roverslam: warning: slam_tof_read = on but no time-of-flight sensor is read (%s)\n", tof_status.c_str());
@@ -2128,12 +2133,14 @@ int main(int argc, char** argv) {
       const double n = ts.timed > 0 ? static_cast<double>(ts.timed) : 1.0;
       std::fprintf(stderr,
                    "roverslam: explore: time-of-flight: %llu frames given, %llu on the map (%llu blinded, no pose %llu, turning %llu, uncertain %llu, "
-                   "dropped %llu), %llu range stops by the sensor (%llu drops), %llu camera feet it took over; columns: %llu hit, %llu drop, %llu free only; "
+                   "dropped %llu), %llu range stops by the sensor (%llu drops; %llu frames judged older than fresh_s by their read), %llu camera feet it took over; "
+                   "columns: %llu hit, %llu drop, %llu free only; "
                    "zones: %llu floor, %llu obstacle, %llu overhead, %llu drop, %llu none, %llu bad; %.1f us a frame (max %.1f us)\n",
                    static_cast<unsigned long long>(slam.tof_frames()), static_cast<unsigned long long>(ts.used), static_cast<unsigned long long>(ts.blind),
                    static_cast<unsigned long long>(ts.skip_no_pose), static_cast<unsigned long long>(ts.skip_turn),
                    static_cast<unsigned long long>(ts.skip_uncertain), static_cast<unsigned long long>(slam.tof_frames_dropped()),
                    static_cast<unsigned long long>(es.range_stops_tof), static_cast<unsigned long long>(es.tof_drop_stops),
+                   static_cast<unsigned long long>(es.tof_frames_old_at_judge),
                    static_cast<unsigned long long>(es.tof_corroborated), static_cast<unsigned long long>(ts.columns_hit),
                    static_cast<unsigned long long>(ts.columns_drop), static_cast<unsigned long long>(ts.columns_free_only),
                    static_cast<unsigned long long>(ts.zones_floor), static_cast<unsigned long long>(ts.zones_obstacle),
