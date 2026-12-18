@@ -633,8 +633,9 @@ frame does not move them.
    not one, rover-bot#164: below, *Joining two maps on the rover*). Every clean shutdown, every save made while
    the rover stood still, and every **settle save** writes a **rest record** beside the revision: `rest.jpg` (the newest frame taken with the
    head steady) and `rest.txt` (the head's pan, the pose and its variances, the time, the Pi's `boot_id`, what roverd said: its State count
-   `header.seq`, its clock's `synced`, its `last_intent_seq`, State's rate; and the frame's size and CRC-32, so that a cut between the two
-   files leaves no record rather than a wrong one). The record checks the map only when it is for the newest revision.
+   `header.seq`, its clock's `synced`, its `last_intent_seq`, State's rate, its `adapter_instance` and `motion_commands`; and the frame's size
+   and CRC-32, so that a cut between the two files leaves no record rather than a wrong one). The record checks the map only when it is for
+   the newest revision.
    *Power cuts (rover-bot#198).* The rover is switched off at the switch, so a clean shutdown is the exception. The map is saved at each
    station of a run, at most every 10 s by a hand drive's view keyframes, **at most every 30 s while the rover moves** when the map has
    changed (`kDriveCommitNs`; before this a run's legs between stations were not saved at all), and in the **settle save**: when the rover
@@ -664,22 +665,26 @@ frame does not move them.
    the **consensus shift**: the rotation (azimuth and elevation) that most matches agree on, the share of matches within `tol` of it,
    and its size. A person walking through the view or a change of light spoils some matches, not the consensus; a move of the rover
    makes the matches disagree (parallax), and a turn shifts the consensus beyond the bound.
-3. *Normal bound*, when roverd's evidence says the motors were not driven (same `boot_id`, State's count `seq` consistent with the time
-   since the save at its rate, `last_intent_seq` unchanged, clock synchronised): at least 25 matches, 20 agreeing within 1.0 degree of the
+3. *Normal bound*, when roverd's evidence says the motors were not driven: at least 25 matches, 20 agreeing within 1.0 degree of the
    consensus, 40 % of the matches, the consensus within 1.5 degrees of the saved view. *Tight bound*, when that evidence is missing (roverd
-   restarted, the Pi was power-cycled, the clock was not synchronised): 30 agreeing within 0.7 degree, 50 %, a shift of at most 0.8
+   restarted, the Pi was power-cycled, a command was relayed): 30 agreeing within 0.7 degree, 50 %, a shift of at most 0.8
    degree. The frame alone then decides, so it must agree more closely.
+   *roverd's evidence* (`rest_check.hpp judge_continuity`) is two numbers in State, the same now as in the rest record, on the same Pi
+   `boot_id`: `adapter_instance`, a new random number at each start of roverd, and `motion_commands`, roverd's own count of the `V`, `P` and
+   `S` lines it gave the board, whoever asked for them (an Intent of any sender, HOME, a Stop, a release, the deadman's stop;
+   robo-control's `docs/interfaces.md`, section 1). Equal, they say that nothing that could have moved the rover got through, however short
+   roverd's uptime and however long ago the save; they need no clock. A rest record without them (an older roverd or roverslam wrote it) is
+   judged by State's count `seq` consistent with the time since the save at its rate, `last_intent_seq` unchanged and the clock synchronised;
+   a record with them and a roverd that sends none means that roverd was replaced, so restarted: no evidence.
    *The no-motion rule (rover-bot#164, 2026-12-17).* A rover standing before a blank wall gives the check no corners, and before this its
    start began a new map although nothing had moved it (seen on the twin 2026-12-16: 0 features). When the saved frame and the new one
    both have fewer features than the check needs matches (25), the few matches there are show no turn (fewer than 8 agreeing on a shift
-   past 1.5 degrees), every one of the three tries was such a view, and roverd's evidence above holds over the whole time since the save
-   (the same Pi boot, State's count unbroken, no command relayed), the saved pose is taken: that is a restart of roverslam alone (a load,
-   a new map's exit 75, a deploy of roverslam). A roverd restart resets its count and `last_intent_seq`, and is seen only as a count that
-   falls short of the clock's; so the rule also needs roverd's count at the save beyond twice the count's tolerance (4 % of the States since
-   the save, at least 60): at 10 Hz, a start 8 h after the save needs roverd to have been up about 39 min at the save
-   (`continuity_excludes_restart`). The no-command test compares the sender's own sequence number; a roverd instance id and roverd's own
-   relay count in State would make both tests exact (a schema change, later). After a power cut, a Pi reboot or a roverd restart the evidence is gone and the blank view
-   still means a new map; so does a saved view with corners that the camera no longer sees (covered, the lights off, or carried to a wall),
+   past 1.5 degrees), every one of the three tries was such a view, and roverd's evidence above holds over the whole time since the save,
+   the saved pose is taken: that is a restart of roverslam alone (a load, a new map's exit 75, a deploy of roverslam). On a rest record
+   without roverd's two numbers a roverd restart is seen only as a State count that falls short of the clock's; so there the rule also needs
+   roverd's count at the save beyond twice the count's tolerance (4 % of the States since the save, at least 60): at 10 Hz, a start 8 h
+   after the save needs roverd to have been up about 39 min at the save (`continuity_excludes_restart`). After a power cut, a Pi reboot or a
+   roverd restart the evidence is gone and the blank view still means a new map; so does a saved view with corners that the camera no longer sees (covered, the lights off, or carried to a wall),
    and a view with corners decides as before. What the rule cannot rule out is a hand carrying the rover while everything ran: there is no
    lift or tilt sensor (the IMU is off, rover-bot#240). `rest_check.hpp view_has_nothing_to_check`, `station_keeper.hpp rest_step`.
 4. Agreed: one log line and `start-status.txt` say `continuing map X, pose verified by the view check (<the numbers>)`, or, by the

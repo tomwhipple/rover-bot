@@ -229,12 +229,40 @@ void test_record() {
   r2.have_roverd = false;
   check(judge_continuity(r2, "3f2a-boot", w, &why) == Continuity::kNone, "no evidence saved: not continuous", why);
 
+  // roverd's instance and its count of commands (rover-bot#164): a line of their own, and the two decide alone
+  check(!q.names_roverd() && r.to_text().find("roverd_run") == std::string::npos, "a roverd that does not say leaves no line");
+  RestRecord one = r;
+  one.roverd_instance = 5;  // (half of it is none of it)
+  check(!one.names_roverd(), "an instance without a count is not roverd's word");
+  RestRecord named = r;
+  named.roverd_instance = 0xffffffffffffffffULL;
+  named.roverd_motion_commands = 3;
+  named.have_jpeg = true;
+  named.jpeg_size = 9;
+  check(RestRecord::from_text(named.to_text(), &q) && q.names_roverd() && q.roverd_instance == 0xffffffffffffffffULL && q.roverd_motion_commands == 3 && q.have_jpeg && q.how == "shutdown",
+        "they read back, and what follows them too");
+  check(!RestRecord::from_text("rest 1\nrevision 1\npan 0\nroverd_run 5\n", &bad), "a half-written line is refused");
+  RoverdWitness n = none;
+  n.have = true;
+  n.instance = named.roverd_instance;
+  n.motion_commands = 3;
+  check(judge_continuity(named, "3f2a-boot", n, &why) == Continuity::kContinuous && continuity_excludes_restart(named, n, &why), "the same instance and count: continuous, with no clock or rate", why);
+  n.motion_commands = 4;
+  check(judge_continuity(named, "3f2a-boot", n, &why) == Continuity::kNone && why.find("relayed") != std::string::npos, "one command more: not continuous", why);
+  n.motion_commands = 3;
+  n.instance = 5;
+  check(judge_continuity(named, "3f2a-boot", n, &why) == Continuity::kNone && why.find("restarted") != std::string::npos, "another instance: not continuous", why);
+  check(judge_continuity(named, "3f2a-boot", none, &why) == Continuity::kNone, "no State yet: not continuous", why);
+
   // the witness's rate and a restart within one run of roverslam
   RoverdWitness x;
-  for (int i = 0; i < 300; ++i) x.on_state(true, true, 100 + i, 1000000000LL + i * 20000000LL, 7);
-  check(x.have && std::fabs(x.hz - 50.0) < 0.5 && x.intent_seq == 7, "the witness measures State's rate");
-  x.on_state(true, true, 3, 9000000000LL, 7);
+  for (int i = 0; i < 300; ++i) x.on_state(true, true, 100 + i, 1000000000LL + i * 20000000LL, 7, 11, 2);
+  check(x.have && std::fabs(x.hz - 50.0) < 0.5 && x.intent_seq == 7 && x.instance == 11 && x.motion_commands == 2, "the witness measures State's rate");
+  x.on_state(true, true, 3, 9000000000LL, 7, 11, 2);
   check(x.seq == 3 && x.hz == 0, "a sequence that goes back starts the rate again");
+  for (int i = 0; i < 300; ++i) x.on_state(true, true, 4 + i, 9020000000LL + i * 20000000LL, 7, 11, 2);
+  x.on_state(true, true, 400, 16000000000LL, 7, 12, 1);
+  check(x.hz == 0 && x.instance == 12 && x.motion_commands == 1, "so does another instance");
 }
 
 void test_record_files() {

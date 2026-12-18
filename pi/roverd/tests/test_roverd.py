@@ -946,6 +946,88 @@ def test_shutdown_sends_stop(rig_factory):
     rig.fake.wait_received("S", since=t)
 
 
+# ---- did anything that could have moved the rover get through? (State.adapter_instance, motion_commands) ----
+
+def commands(bus) -> int:
+    """State.motion_commands from a State sent after everything already sent was handled."""
+    time.sleep(0.2)
+    return bus.wait("state", since=time.monotonic()).motion_commands
+
+
+def test_a_restart_is_a_new_instance(tmp_path):
+    seen = []
+    for name in ("first", "second"):  # roverd stopped and started again
+        rig = start_roverd(tmp_path, name=name)
+        try:
+            seen.append(rig.bus.wait("state"))
+        finally:
+            stop_roverd(rig)
+    first, second = seen
+    assert first.adapter_instance and second.adapter_instance
+    assert first.adapter_instance != second.adapter_instance
+    assert first.motion_commands == second.motion_commands == 1, "nothing relayed yet, and 0 would mean: does not say"
+
+
+def test_every_command_to_the_board_counts_and_no_refused_one(rig_factory):
+    rig = rig_factory(fake={"version": "2.3.0-fake", "reset": "PWR", "millis_start": 600_000})
+    bus, fake = rig.bus, rig.fake
+    bus.wait("info", lambda m: m.firmware_version == "2.3.0-fake")
+    instance = bus.wait("state").adapter_instance
+    assert fake.received("?") and commands(bus) == 1, "the question for the hello is no command"
+
+    def step(n: int, what: str, do) -> None:
+        before = commands(bus)
+        do()
+        assert commands(bus) == before + n, what
+
+    # Control is free: nothing gets through.
+    step(0, "an Intent without control", lambda: bus.intent("stranger", linear=1.0))
+    step(0, "a Home without control", lambda: bus.home("stranger"))
+    step(0, "a take", lambda: bus.take_and_wait("agent", AGENT))
+    # Each kind that gets through, and whoever sends it.
+    step(1, "a drive", lambda: bus.intent("agent", linear=0.2))
+    step(1, "a drive of zeros", lambda: bus.intent("agent", linear=0.0))
+    step(2, "a pan is a V and a P", lambda: bus.intent("agent", pan=30))
+    step(1, "the pan it has already", lambda: bus.intent("agent", pan=30))
+    step(0, "another's Intent", lambda: bus.intent("stranger", linear=1.0))
+    step(1, "a take-over stops the rover", lambda: bus.take_and_wait("console"))
+    step(0, "a denied take", lambda: bus.take("agent", AGENT))
+    step(1, "a second sender, with a number of its own", lambda: bus.intent("console", seq=2, linear=0.0))
+    step(2, "HOME is an S and a P", lambda: bus.home("console"))
+    bus.wait_event("HOMED")
+    step(1, "a Stop", lambda: bus.stop("bystander"))
+    step(0, "an Intent under a latched stop", lambda: bus.intent("console", linear=0.5))
+    step(0, "a Home under a latched stop", lambda: bus.home("console"))
+    bus.take_and_wait("console")
+    step(1, "a release", lambda: bus.release("console"))
+    bus.take_and_wait("console")
+    bus.intent("console", pan=20)
+    t = time.monotonic()
+    before = commands(bus)
+    bus.wait_event("CONTROL_EXPIRED", since=t, timeout=5)
+    assert commands(bus) == before + 1, "the deadman's stop"
+    # ... and what roverd sends of itself: the pan again, after the controller restarted.
+    bus.take_and_wait("console")
+    bus.intent("console", pan=20)
+    step(1, "the pan sent again", lambda: (fake.reboot(reset="EXT", mcusr="02"), bus.wait_event("FIRMWARE_RESTART")))
+
+    assert commands(bus) == 1 + len([p for p in fake.received() if p[0] in "VPS"])
+    assert {s.adapter_instance for s in bus.msgs("state")} == {instance}
+
+
+def test_a_dropped_intent_while_homing_does_not_count(rig):
+    bus, fake = rig.bus, rig.fake
+    bus.take_and_wait("console")
+    bus.intent("console", pan=50)
+    bus.wait("state", lambda m: actuator(m, "pan").applied == 50)
+    fake.hold_pan = True  # the pan never gets home
+    bus.home("console")
+    before = commands(bus)
+    bus.intent("console", linear=0.5)
+    assert commands(bus) == before
+    fake.hold_pan = False
+
+
 # ---- where the adapter is ----
 
 def test_info_says_which_host_and_endpoints(rig):

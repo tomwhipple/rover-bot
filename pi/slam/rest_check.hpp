@@ -16,10 +16,10 @@
 //   of a scene that is mostly 2 to 4 m away does not form past a few centimetres, so the bound on t is "a few cm at 3 m", not a number
 //   given to the check: it follows from tol_deg and the scene. docs/2026-12-10-continue-map.md has the measured cases.
 //
-// WHICH BOUND. Evidence from roverd that it kept running since the save and relayed no intent (same boot, State's sequence advanced as the clock
-// says it must, last_intent_seq unchanged) means the motors were not driven, only a hand could have moved the rover: the normal bound. When that
-// evidence is missing (roverd or the Pi restarted, or intents were relayed, or the clock was not synchronised) the frame alone decides, with the
-// TIGHT bound: a smaller shift, a tighter agreement and a larger share of the matches.
+// WHICH BOUND. Evidence from roverd that it kept running since the save and gave the board no command (same boot, State's adapter_instance and
+// motion_commands unchanged; from an older roverd: State's sequence advanced as the clock says it must, last_intent_seq unchanged) means the motors
+// were not driven, only a hand could have moved the rover: the normal bound. When that evidence is missing (roverd or the Pi restarted, or a command
+// was relayed) the frame alone decides, with the TIGHT bound: a smaller shift, a tighter agreement and a larger share of the matches.
 //
 // No OpenCV in here (the features come from a KeyframeDescriber), no I/O but the record's text, no allocation in the decision.
 #ifndef ROVER_SLAM_REST_CHECK_HPP
@@ -61,6 +61,7 @@ struct RestRecord {
   std::uint64_t roverd_seq = 0, roverd_intent_seq = 0;
   std::int64_t roverd_source_ns = 0;
   double roverd_hz = 0;
+  std::uint64_t roverd_instance = 0, roverd_motion_commands = 0;  // State's adapter_instance and motion_commands; 0: not said (an older roverd or record)
   std::string how;              // "shutdown", "save" or "settle" (the rover came to rest after it moved: station_keeper.hpp)
   // The frame's size and CRC-32 (rover-bot#198): rest.jpg and rest.txt are two files, each replaced whole (atomic_write), so a cut between the
   // two leaves one new and one old; the record names the frame it was written with and a load refuses a frame that is not that one. A record
@@ -69,6 +70,9 @@ struct RestRecord {
   std::uint64_t jpeg_size = 0;
   std::uint32_t jpeg_crc = 0;
 
+  // Whether it holds roverd's own word on restarts and commands (both numbers): then those two decide, not the State count and the clock.
+  bool names_roverd() const { return have_roverd && roverd_instance != 0 && roverd_motion_commands != 0; }
+
   std::string to_text() const {
     char b[1024];
     int n = std::snprintf(b, sizeof b,
@@ -76,6 +80,9 @@ struct RestRecord {
                           static_cast<unsigned long long>(revision), pan_left_deg, x, y, heading, var_x, var_y, var_h, static_cast<long long>(saved_wall_ns),
                           boot_id.empty() ? "-" : boot_id.c_str(), have_roverd ? 1 : 0, roverd_synced ? 1 : 0, static_cast<unsigned long long>(roverd_seq),
                           static_cast<unsigned long long>(roverd_intent_seq), static_cast<long long>(roverd_source_ns), roverd_hz, how.empty() ? "-" : how.c_str());
+    if (names_roverd() && n > 0 && static_cast<std::size_t>(n) < sizeof b)  // (a line of its own: an older roverslam skips it)
+      n += std::snprintf(b + n, sizeof b - static_cast<std::size_t>(n), "roverd_run %llu %llu\n", static_cast<unsigned long long>(roverd_instance),
+                         static_cast<unsigned long long>(roverd_motion_commands));
     if (have_jpeg && n > 0 && static_cast<std::size_t>(n) < sizeof b)
       std::snprintf(b + n, sizeof b - static_cast<std::size_t>(n), "jpeg %llu %08x\n", static_cast<unsigned long long>(jpeg_size), static_cast<unsigned>(jpeg_crc));
     return b;
@@ -120,6 +127,11 @@ struct RestRecord {
         r.roverd_seq = a;
         r.roverd_intent_seq = b;
         r.roverd_source_ns = t;
+      } else if (key == "roverd_run") {
+        unsigned long long a = 0, b = 0;
+        if (!(in >> a >> b)) return false;
+        r.roverd_instance = a;
+        r.roverd_motion_commands = b;
       } else if (key == "how") {
         if (!(in >> r.how)) return false;
         if (r.how == "-") r.how.clear();
@@ -148,14 +160,25 @@ struct RestRecord {
 // How far roverd's State count may be from the one the clock expects, `states` States after the save (judge_continuity).
 inline double continuity_tolerance(double states) { return std::max(0.04 * states, 60.0); }
 
-// roverd's evidence: did it run on since the save and relay no intent? `now` is the witness at the start; false (kNone) whenever any part is
-// missing: no State yet, the clocks not synchronised, another boot, an intent relayed, or a sequence that does not fit the time that passed
-// (a restarted roverd counts from 1, so it is behind where a roverd that ran on would be by its uptime at the restart).
+// roverd's evidence: did it run on since the save and give the board no command? `now` is the witness at the start; kNone whenever any part is
+// missing. When the save has roverd's instance and its count of commands, the two decide: the same instance is the same run of roverd, so nothing
+// that could have moved the wheels got through exactly when its count is the same, whoever sent it and however long ago the save was. No clock
+// and no rate is needed. A State now without them is another roverd (an older one), so a restart. A save without them (an older roverd or an older
+// record) is judged by what an older roverd says: no State yet, the clocks not synchronised, another boot, another last_intent_seq, or a sequence
+// that does not fit the time that passed (a restarted roverd counts from 1, so it is behind where a roverd that ran on would be by its uptime at
+// the restart) are each no evidence.
 inline Continuity judge_continuity(const RestRecord& saved, const std::string& boot_id_now, const RoverdWitness& now, std::string* why) {
   const auto no = [&](const char* w) {
     if (why != nullptr) *why = w;
     return Continuity::kNone;
   };
+  if (saved.names_roverd()) {
+    if (!now.have) return no("no State has come yet");
+    if (saved.boot_id.empty() || boot_id_now.empty() || saved.boot_id != boot_id_now) return no("the Pi was rebooted since the save");
+    if (now.instance != saved.roverd_instance) return no("roverd restarted since the save (it is another instance)");
+    if (now.motion_commands != saved.roverd_motion_commands) return no("roverd relayed commands since the save");
+    return Continuity::kContinuous;
+  }
   if (!saved.have_roverd || !saved.roverd_synced) return no("the save has no roverd evidence");
   if (!now.have || !now.synced) return no("roverd's clock is not synchronised, or no State has come yet");
   if (saved.boot_id.empty() || boot_id_now.empty() || saved.boot_id != boot_id_now) return no("the Pi was rebooted since the save");
@@ -172,14 +195,15 @@ inline Continuity judge_continuity(const RestRecord& saved, const std::string& b
   return Continuity::kContinuous;
 }
 
-// Whether the count test above can tell a roverd restarted since the save at all (the no-motion rule's guard, rover-bot#164). A roverd that
-// restarted counts from 1 again, so its count falls short of the expected one by the saved count (roverd's uptime at the save, in States) plus
-// what it missed while down; a restart soon after a save of a roverd that had run only briefly, checked hours later, can fall inside the
+// Whether the evidence above can tell a roverd restarted since the save at all (the no-motion rule's guard, rover-bot#164). With roverd's instance
+// in the save it always can. Without it only the State count can: a roverd that restarted counts from 1 again, so its count falls short of the
+// expected one by the saved count (roverd's uptime at the save, in States) plus what it missed while down; a restart soon after a save of a roverd that had run only briefly, checked hours later, can fall inside the
 // tolerance (4 % of the States since the save), and a restart resets last_intent_seq to 0 as well, so a drive before it leaves no trace. So the
 // rule asks for a saved count beyond twice the tolerance: once for the tolerance, once for the restarted roverd's own rate error over that time.
 // Then a restarted roverd's count is always outside it. E.g. at 10 Hz a check 8 h after the save needs roverd up about 39 min at the save.
-// The view check does not need this (its frame decides); the robust fix is a roverd instance id and its own relay count in State (later).
+// The view check does not need this (its frame decides).
 inline bool continuity_excludes_restart(const RestRecord& saved, const RoverdWitness& now, std::string* why) {
+  if (saved.names_roverd()) return true;
   const double hz = saved.roverd_hz > 0 ? saved.roverd_hz : now.hz;
   const double dt = static_cast<double>(now.source_ns - saved.roverd_source_ns) / 1e9;
   if (hz <= 0 || dt < 0) {
@@ -392,11 +416,11 @@ inline RestVerdict judge_rest(const FeatureSet& saved, double saved_pan_deg, con
 // start there could only begin a new map, although nothing moved it. When BOTH frames have fewer features than the check needs matches (the
 // saved one as blank as the new one: a saved view with corners that are gone now is a change, not a blank wall) and the few matches there are
 // show no turn, the check cannot be made, and the start may take the saved pose on roverd's evidence alone: Continuity::kContinuous over the
-// whole time since the save (the same Pi boot, roverd's State count unbroken, no command relayed). That is a roverslam-only restart (a load,
+// whole time since the save (the same Pi boot, the same run of roverd, no command relayed). That is a roverslam-only restart (a load,
 // a new map's exit 75, a deploy of roverslam alone). A power cut, a Pi reboot or a roverd restart breaks it, and then no motion is not trusted.
 // What it cannot rule out is a hand that carried the rover while everything ran (there is no tilt or lift sensor: the IMU is off, rover-bot#240).
-// The caller (station_keeper.hpp rest_step) applies it only when every attempt of the check was such a view, and only with continuity whose count
-// test can tell a roverd restart (continuity_excludes_restart: roverd ran long enough before the save).
+// The caller (station_keeper.hpp rest_step) applies it only when every attempt of the check was such a view, and only with evidence
+// that can tell a roverd restart (continuity_excludes_restart).
 inline bool view_has_nothing_to_check(const RestMeasure& m, const RestCheckParams& p) {
   if (std::fabs(m.pan_diff_deg) > p.max_pan_diff_deg) return false;  // (not the saved view's direction: nothing is said about it)
   if (m.n_a >= p.min_matches || m.n_b >= p.min_matches) return false;

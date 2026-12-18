@@ -126,6 +126,13 @@ void test_decode() {
     BusState e;
     check(decode_state(u8(s), s.size(), &e) && e.have_header && e.synced && e.seq == 987654 && e.source_time_ns == 1765400000123456789LL && e.last_intent_seq == 4242,
           "State's header (time, synced, seq) and last_intent_seq decode");
+    check(e.adapter_instance == 0 && e.motion_commands == 0, "an older roverd's State: no instance, no count of commands");
+    tag(&s, 12, 0);  // State.adapter_instance, any 64 bits (rover-bot#164)
+    varint(&s, 0xfedcba9876543210ULL);
+    tag(&s, 13, 0);  // State.motion_commands
+    varint(&s, 300);
+    check(decode_state(u8(s), s.size(), &e) && e.adapter_instance == 0xfedcba9876543210ULL && e.motion_commands == 300 && e.last_intent_seq == 4242,
+          "State's adapter_instance and motion_commands decode");
     const std::string none;
     BusState f;
     check(decode_state(u8(none), none.size(), &f) && !f.have_header && !f.synced && f.seq == 0 && f.last_intent_seq == 0, "no header: nothing claimed");

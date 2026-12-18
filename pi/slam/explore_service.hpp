@@ -347,7 +347,7 @@ class ExploreService : private ExploreSink {
             state_ = s;
             state_status_ = st;
             state_rx_ = m->t_ns;
-            witness_.on_state(s.have_header, s.synced, s.seq, s.source_time_ns, s.last_intent_seq);
+            witness_.on_state(s.have_header, s.synced, s.seq, s.source_time_ns, s.last_intent_seq, s.adapter_instance, s.motion_commands);
             if (running_) ex_->on_state(m->t_ns, s, st);
           }
           break;
