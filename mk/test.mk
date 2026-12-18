@@ -158,13 +158,13 @@ else
 # What pi-test runs, built first, GATE_JOBS compiles at a time (a sub-make: each is a separate translation unit under ASan/UBSan, and a
 # change to a header they share rebuilds nearly all of them: that was the spread in pi-test's time).
 .PHONY: _pi_test_built
-_pi_test_built: pi/rover pi/rovercam pi/imu/imu_dump build/test/test_capture_stamps build/test/test_frame_ring build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x build/test/test_vl53l8cx build/test/test_tof_source pi/tof/tof_dump build/tools/slam-join $(SLAM_TESTS)
+_pi_test_built: pi/rover pi/rovercam pi/imu/imu_dump build/test/test_capture_stamps build/test/test_frame_ring build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x build/test/test_vl53l8cx build/test/test_tof_source pi/tof/tof_dump build/tools/slam-join build/tools/slam-find $(SLAM_TESTS)
 
 # The tests pi-test runs, GATE_JOBS at a time (tools/run_tests.sh, rover-bot#183), the longest first: each in a scratch directory of its
 # own ($TMPDIR, removed after it), its output in build/pi-test-logs/<run>/<name>.log; a line per test as it ends, then each failing
 # test's name and whole log. A command with arguments is quoted (one test). The audit of what they share (files, ports) is in
 # docs/gate-cost.md. Logs older than two days are removed.
-PI_TESTS := build/test/test_map_store_accept build/test/test_map_join build/test/test_recorder build/test/test_rec_publish build/test/test_rec_ring 'sh pi/test_remove_build_tools.sh' \
+PI_TESTS := build/test/test_map_store_accept build/test/test_map_join build/test/test_map_find build/test/test_recorder build/test/test_rec_publish build/test/test_rec_ring 'sh pi/test_remove_build_tools.sh' \
   build/test/test_surface_layer_accept build/test/test_explorer 'sh pi/test_board_clock.sh' 'sh pi/test_board_imu.sh' \
   'sh pi/test_deploy.sh' build/test/test_off_limits_accept build/test/test_explorer_camera build/test/test_map_dir \
   build/test/test_pan_mount_fit_accept build/test/test_planner_accept 'sh pi/test_rovercam.sh' build/test/test_surface_layer \
