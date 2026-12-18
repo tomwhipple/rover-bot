@@ -245,7 +245,8 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   floor tag in a recording's frames and gives the camera's pose against them (ground truth for the odometry, the camera's tilt
   and the station matcher; docs/2026-12-06-board-ground-truth.md). `slam_cam_mount = pan` (the default; `level` for a level camera) with the
   `slam_mount_*` keys puts the camera on its head's tilted pan axis in the floor fit, the far-field turn and the floor
-  follower (docs/2026-12-07-measured-camera.md; docs/2026-12-07-pan-mount.md).
+  follower (docs/2026-12-07-measured-camera.md; docs/2026-12-07-pan-mount.md). `make head-calibration REC=...` measures those keys from a
+  recording of the board during a pan sweep ([docs/head-calibration.md](docs/head-calibration.md)).
 - `make pi-remove-build-tools` is a dry run that prints what removing the build dependencies this
   project put on the Pi would do: `cmake`, `protobuf-compiler`, `libprotobuf-dev`, the zenoh `-dev`
   packages, `libeigen3-dev`, `libtbb-dev`, `libturbojpeg0-dev` and Debian's OpenCV 4.10 (`libopencv-*`);

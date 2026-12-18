@@ -1,5 +1,5 @@
 ##@ roverslam (docs/slam.md): the recorder runs on the Pi, slam-info on recordings here; slam-record, slam-fetch and slam-list act on PI_HOST over ssh
-.PHONY: roverslam roverslam-test slam-cv-test slam-twin-data slam-rehearse map-accuracy slam-match map-accuracy-test slam-replay slam-home-marker slam-home-fix slam-landmarks-truth slam-landmarks-triangle slam-live range-study slam-info slam-record slam-fetch slam-run slam-runs-lab slam-list _roverslam_force
+.PHONY: roverslam roverslam-test slam-cv-test slam-twin-data slam-rehearse map-accuracy slam-match map-accuracy-test slam-replay slam-home-marker slam-home-fix slam-landmarks-truth slam-landmarks-triangle slam-live range-study head-calibration slam-info slam-record slam-fetch slam-run slam-runs-lab slam-list _roverslam_force
 
 # roverslam is built like roverd: CMake, against robo-control's core/ (the bus session) and zenoh-cpp.
 # Here, where there is no turbojpeg.h, it builds without the JPEG decode; the cross-build (make
@@ -535,6 +535,18 @@ range-study: $(ROVERSLAM_BIN) ## the camera-as-range-sensor study (rover-bot#123
 	@cmake --build $(ROVERSLAM_BUILD) --parallel --target slam-replay >/dev/null
 	@$(call _slam_dirs,$(RANGE_RECS)); SLAM_REPLAY=$(ROVERSLAM_BUILD)/slam-replay tools/range_study_run.sh $(RANGE_OUT) $$dirs >/dev/null
 	@for c in legs sonar reach ends points; do RECORDINGS=$(SLAM_LOCAL) python3 -I tools/range_study.py $$c $(RANGE_OUT) exp; echo; done
+
+# The head's mount from a recording of the calibration board during a pan sweep (tools/head_calibration.py; the steps on the rover are in
+# docs/head-calibration.md). It writes HEAD_CAL_OUT/<recording>.conf here and nothing on the rover.
+HEAD_CAL_OUT ?= build/head-calibration
+head-calibration: ## the head's mount (slam_mount_* with sds, or why not) from a recording of the calibration board during a pan sweep: REC=<name>|last (or DIR=path) BOTTOM=mm[,mm] (the lowest squares' lower edge over the floor, left,right) HEIGHT=mm (the lens, by ruler), or FLOOR_TAG=id; LENS_AHEAD=mm; writes build/head-calibration/<name>.conf (docs/head-calibration.md)
+	@d='$(DIR)'; \
+	  if [ -z "$$d" ]; then \
+	    [ -n "$(REC)" ] || { echo "head-calibration: REC=<name>|last or DIR=recording-directory, and BOTTOM=mm (docs/head-calibration.md)"; exit 2; }; \
+	    $(call _slam_dirs,"$(REC)"); d=$$dirs; \
+	  fi; \
+	  $(PY) tools/head_calibration.py "$$d" $(if $(BOTTOM),--bottom $(BOTTOM)) $(if $(HEIGHT),--height $(HEIGHT)) $(if $(FLOOR_TAG),--floor-tag $(FLOOR_TAG)) \
+	    $(if $(LENS_AHEAD),--lens-ahead $(LENS_AHEAD)) --out "$(HEAD_CAL_OUT)/$$(basename "$$d").conf"
 
 slam-info: build/slam-info ## say what a recording holds: duration, frames, IMU, State, size (REC=<id>|last|name as slam-replay, or DIR=path)
 	@d='$(DIR)'; \
