@@ -839,6 +839,9 @@ class Keeper : public StationHandler {
   // trusted and the rover stands. Best effort: a failure is a line in the log and the next start begins a new map. True when written.
   // `quiet`: a skip for a reason that may pass (the head not steady yet) is not logged: the caller tries again.
   // `steady_ns`: how long the head's pan must have been steady before the frame.
+  // What roverd said goes in only when it was already so at the pose's and the frame's time (RoverdWitness::unchanged_since). The camera can stop
+  // while States come on: a drive then is in roverd's count and not in the pose, and the newest count beside the old pose would vouch for a place
+  // the rover has left. The pose and the frame are kept either way: they belong together, and the next start compares the view on the tight bound.
   bool write_rest(const Mapper& m, const PoseIn& last, bool have_last, const char* how, bool quiet = false, std::int64_t steady_ns = 300000000LL) {
     const auto skip = [&](const char* why) {
       if (!quiet) std::fprintf(stderr, "roverslam: no rest record with this save (%s): the next start will not be able to check the view\n", why);
@@ -868,7 +871,8 @@ class Keeper : public StationHandler {
       r.var_h = last.var_h;
       r.saved_wall_ns = wall_ns();
       r.boot_id = cfg_.boot_id;
-      if (roverd_ != nullptr && roverd_->have) {
+      const bool seen = roverd_ != nullptr && roverd_->have;
+      if (seen && roverd_->unchanged_since(std::min(last.t_ns, f.sensor_boot_ns))) {
         r.have_roverd = true;
         r.roverd_synced = roverd_->synced;
         r.roverd_seq = roverd_->seq;
@@ -893,8 +897,9 @@ class Keeper : public StationHandler {
       }
       ++stats_.rest_records;
       rest_seq_ = r.revision;
-      std::fprintf(stderr, "roverslam: rest record for revision %llu (%s): pan %+.1f deg, pose x %.2f y %.2f heading %.0f deg\n", static_cast<unsigned long long>(r.revision), how,
-                   r.pan_left_deg, r.x, r.y, r.heading * 180.0 / 3.14159265358979323846);
+      std::fprintf(stderr, "roverslam: rest record for revision %llu (%s): pan %+.1f deg, pose x %.2f y %.2f heading %.0f deg%s\n", static_cast<unsigned long long>(r.revision), how,
+                   r.pan_left_deg, r.x, r.y, r.heading * 180.0 / 3.14159265358979323846,
+                   seen && !r.have_roverd ? "; without roverd's evidence (it relayed a command, or started, after the pose or its frame)" : "");
       return true;
     }
     return false;

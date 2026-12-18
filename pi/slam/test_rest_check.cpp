@@ -256,13 +256,21 @@ void test_record() {
 
   // the witness's rate and a restart within one run of roverslam
   RoverdWitness x;
-  for (int i = 0; i < 300; ++i) x.on_state(true, true, 100 + i, 1000000000LL + i * 20000000LL, 7, 11, 2);
+  check(!x.unchanged_since(1000), "no State yet: it vouches for no time");
+  for (int i = 0; i < 300; ++i) x.on_state(10 + i, true, true, 100 + i, 1000000000LL + i * 20000000LL, 7, 11, 2);
   check(x.have && std::fabs(x.hz - 50.0) < 0.5 && x.intent_seq == 7 && x.instance == 11 && x.motion_commands == 2, "the witness measures State's rate");
-  x.on_state(true, true, 3, 9000000000LL, 7, 11, 2);
+  check(x.unchanged_since(10) && !x.unchanged_since(9), "the same all along: it vouches from the first State on, not before");
+  x.on_state(400, true, true, 3, 9000000000LL, 7, 11, 2);
   check(x.seq == 3 && x.hz == 0, "a sequence that goes back starts the rate again");
-  for (int i = 0; i < 300; ++i) x.on_state(true, true, 4 + i, 9020000000LL + i * 20000000LL, 7, 11, 2);
-  x.on_state(true, true, 400, 16000000000LL, 7, 12, 1);
+  check(x.unchanged_since(400) && !x.unchanged_since(399), "... and what it vouches for");
+  for (int i = 0; i < 300; ++i) x.on_state(401 + i, true, true, 4 + i, 9020000000LL + i * 20000000LL, 7, 11, 2);
+  x.on_state(800, true, true, 400, 16000000000LL, 7, 12, 1);
   check(x.hz == 0 && x.instance == 12 && x.motion_commands == 1, "so does another instance");
+  check(x.unchanged_since(800) && !x.unchanged_since(799), "... here too");
+  x.on_state(900, true, true, 401, 16020000000LL, 7, 12, 2);
+  check(x.unchanged_since(900) && !x.unchanged_since(899), "a command counted: nothing from before it is vouched for");
+  x.on_state(1000, true, true, 402, 16040000000LL, 8, 12, 2);
+  check(x.unchanged_since(1000) && !x.unchanged_since(999), "another Intent's number (an older roverd's only word): the same");
 }
 
 void test_record_files() {

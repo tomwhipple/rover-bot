@@ -22,9 +22,16 @@ struct RoverdWitness {
   double hz = 0;                 // State's rate over the run (0 until two seconds were seen)
   std::uint64_t first_seq = 0;
   std::int64_t first_ns = 0;
-  void on_state(bool has_header, bool is_synced, std::uint64_t s, std::int64_t src_ns, std::uint64_t intents, std::uint64_t inst, std::uint64_t commands) {
+  std::int64_t changed_ns = 0;   // when the first State came (boot clock) that says of restarts and commands what the newest says
+  // Whether what the newest State says of restarts and commands was already so at `t_ns` (boot clock): only then does it vouch for a pose or a
+  // frame of that time. A command is seen when its State comes, up to a period late, so one given just before `t_ns` may say no: never a wrong yes.
+  bool unchanged_since(std::int64_t t_ns) const { return have && changed_ns <= t_ns; }
+  // `t_ns`: when it came, on the boot clock.
+  void on_state(std::int64_t t_ns, bool has_header, bool is_synced, std::uint64_t s, std::int64_t src_ns, std::uint64_t intents, std::uint64_t inst, std::uint64_t commands) {
     if (!has_header) return;
-    if (!have || s < seq || inst != instance) {  // (a sequence that went back or another instance: roverd restarted while this ran; the rate starts again)
+    const bool restarted = !have || s < seq || inst != instance;  // (the first; or a sequence that went back or another instance: roverd restarted while this ran)
+    if (restarted || intents != intent_seq || commands != motion_commands) changed_ns = t_ns;
+    if (restarted) {  // (the rate starts again)
       first_seq = s;
       first_ns = src_ns;
       hz = 0;

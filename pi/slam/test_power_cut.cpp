@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <random>
 #include <string>
@@ -144,10 +145,17 @@ struct FakeRoverd {
   std::uint64_t instance = 0, commands = 0;  // State's adapter_instance and motion_commands (0: a roverd from before they were)
   bool synced = true;
   std::int64_t utc = 1800000000LL * 1000000000LL;
-  void state() {  // one State, 100 ms after the last
+  void state(std::int64_t t_ns) {  // one State, 100 ms after the last; it comes at `t_ns` on the boot clock
     utc += 100000000LL;
     ++seq;
-    w.on_state(true, synced, seq, utc, intents, instance, commands);
+    w.on_state(t_ns, true, synced, seq, utc, intents, instance, commands);
+  }
+  void relay(std::uint64_t n) {  // n Intents relayed, a line to the board each
+    intents += n;
+    if (instance != 0) commands += n;
+  }
+  void stop_line() {  // an S for a Release, a Stop or the deadman: only the count of commands shows it
+    if (instance != 0) ++commands;
   }
   void run_for(std::int64_t ns) {  // roverd runs on while roverslam is down: no witness sees it
     for (std::int64_t k = 0; k < ns; k += 100000000LL) {
@@ -167,6 +175,7 @@ struct Rig {
   std::unique_ptr<Keeper> keeper;
   std::int64_t t = 0;              // the clock of the poses, the States and on_idle
   unsigned char scene = 0;         // what the camera sees (0: the lab as saved, 1: the lab turned)
+  bool camera = true;              // false: no frame comes, and so no pose; the States go on
   std::int64_t last_frame = -kS, last_state = -kS;
   PoseIn pose;
 
@@ -189,8 +198,12 @@ struct Rig {
       t += 100 * kMs;
       if (t - last_state >= 100 * kMs) {
         mapper.on_state(t, true, 0.0, false, 0.0);
-        if (roverd != nullptr) roverd->state();
+        if (roverd != nullptr) roverd->state(t);
         last_state = t;
+      }
+      if (!camera) {  // (the last pose stands: rs-core makes one for each frame)
+        if (idle) keeper->on_idle(mapper, pose, true, t);
+        continue;
       }
       if (t - last_frame >= 200 * kMs) {
         KeyFrameSlot* s = frames.claim();
@@ -442,7 +455,7 @@ void the_no_motion_rule(const std::string& root) {
     fresh.run_for(8 * 3600 * kS);
     FakeRoverd w = fresh;
     w.w = RoverdWitness();
-    for (int k = 0; k < 30; ++k) w.state();
+    for (int k = 0; k < 30; ++k) w.state(k * 100 * kMs);
     std::string cwhy;
     check(judge_continuity(rec, "boot-1", w.w, &cwhy) == Continuity::kContinuous, "(the count test alone does not see that restart)");
     o = second_boot(root, 2, 0, nullptr, nullptr, "map-short", "boot-1", &fresh);
@@ -549,6 +562,112 @@ void the_no_motion_rule_by_instance(const std::string& root) {
   o = start(quiet, "boot-1", "map-older");
   check(o.kind == RestOutcome::kDiffer && has(o.text, "cannot be told from its count"), "an older record, roverd up too briefly for its count: refused as before", o.kind,
         RestOutcome::kDiffer);
+}
+
+// A clean shutdown with the rover standing, and what the record vouches for (the review of rover-bot#269): `end` is what happens between the rover's
+// settling and on_finish. The next start, 5 s later in the same boot, sees `scene_then`.
+RestOutcome shut_down(const std::string& root, const char* id, bool named, unsigned char scene, unsigned char scene_then, const std::function<void(Rig*, FakeRoverd*)>& end,
+                      RestRecord* rec) {
+  FakeRoverd rd;
+  if (named) {
+    rd.instance = 5;
+    rd.commands = 41;
+  }
+  rd.run_for(600 * kS);  // (an older roverd's count at the save is past the uptime guard)
+  double x = 0;
+  {
+    Rig r(root, id, "boot-1");
+    r.scene = scene;
+    r.attach(&rd);
+    std::string err;
+    check(r.keeper->start(nullptr, &err), "the keeper opens its directory");
+    r.run_to(2 * kS, true);
+    r.view();
+    r.run_to(8 * kS, false);
+    end(&r, &rd);
+    r.keeper->on_finish(r.mapper, r.pose, true);
+    x = r.pose.x;
+  }
+  LoadedMap lm;
+  std::vector<unsigned char> jpeg;
+  std::string why;
+  check(load_map(root, id, 64, &lm, &why) && lm.info.clean && load_rest_record(root + "/" + id, lm.info.seq, rec, &jpeg, &why) && rec->how == "shutdown" &&
+            std::fabs(rec->x - x) < 1e-4,
+        "the clean shutdown leaves a rest record of the last pose");
+  rd.run_for(5 * kS);
+  return second_boot(root, scene_then, 0, nullptr, nullptr, id, "boot-1", &rd);
+}
+
+void the_record_vouches_for_its_own_time(const std::string& root) {
+  for (const bool named : {true, false}) {  // roverd's instance and count; then an older roverd's State count and intent number
+    const std::string tag = named ? "-n" : "-o";
+    const char* const whose = named ? "(roverd's two numbers)" : "(an older roverd)";
+    const auto say = [whose](const std::string& what) { return what + " " + whose; };
+    RestRecord rec;
+    RestOutcome o = shut_down(root, ("shut-rest" + tag).c_str(), named, 2, 2, [](Rig*, FakeRoverd*) {}, &rec);
+    check(rec.have_roverd && o.kind == RestOutcome::kStill, say("a shutdown at rest, which sends no line: the map goes on").c_str(), o.kind, RestOutcome::kStill);
+
+    // The camera stops before a blank wall, somebody drives the rover (an Intent a State, then the release's stop), and roverslam is stopped. The
+    // pose and the frame are from before the drive.
+    for (const int s : {1, 3, 9, 11}) {
+      const auto drive = [s](Rig* r, FakeRoverd* rd) {
+        r->camera = false;
+        for (int k = 0; k < 10 * s; ++k) {
+          rd->relay(2);
+          r->run_to(r->t + 100 * kMs, false);
+        }
+        rd->stop_line();
+        r->run_to(r->t + 100 * kMs, false);
+      };
+      o = shut_down(root, ("shut-blind" + std::to_string(s) + tag).c_str(), named, 2, 2, drive, &rec);
+      check(!rec.have_roverd && o.kind == RestOutcome::kDiffer && has(o.text, "the save has no roverd evidence") && has(o.text, "no motion is not trusted"),
+            say("a drive of " + std::to_string(s) + " s the camera did not see: a new map").c_str(), o.kind, RestOutcome::kDiffer);
+    }
+    // ... with corners, the old pose and the old frame still belong together: the view decides, on the tight bound
+    const auto short_drive = [](Rig* r, FakeRoverd* rd) {
+      r->camera = false;
+      rd->relay(20);
+      r->run_to(r->t + kS, false);
+    };
+    o = shut_down(root, ("shut-turned" + tag).c_str(), named, 0, 1, short_drive, &rec);
+    check(o.kind == RestOutcome::kDiffer && has(o.text, "tight bound"), say("corners, driven unseen and turned: the views differ").c_str(), o.kind, RestOutcome::kDiffer);
+    o = shut_down(root, ("shut-same" + tag).c_str(), named, 0, 0, short_drive, &rec);
+    check(o.kind == RestOutcome::kAgree && has(o.text, "tight bound"), say("corners, a command unseen but the same view: the view check agrees").c_str(), o.kind, RestOutcome::kAgree);
+    // The camera stops and nothing is sent: still the same place, however old the frame
+    o = shut_down(root, ("shut-dark" + tag).c_str(), named, 2, 2, [](Rig* r, FakeRoverd*) {
+      r->camera = false;
+      r->run_to(r->t + 5 * kS, false);
+    }, &rec);
+    check(rec.have_roverd && o.kind == RestOutcome::kStill, say("no frame for 5 s and no command: the map goes on").c_str(), o.kind, RestOutcome::kStill);
+    // roverd restarted after the last frame: whatever it relayed before is gone
+    o = shut_down(root, ("shut-restart" + tag).c_str(), named, 2, 2, [named](Rig* r, FakeRoverd* rd) {
+      r->camera = false;
+      rd->seq = 0;
+      rd->instance = named ? 6 : 0;
+      r->run_to(r->t + kS, false);
+    }, &rec);
+    check(!rec.have_roverd && o.kind == RestOutcome::kDiffer, say("roverd restarted after the last frame: a new map").c_str(), o.kind, RestOutcome::kDiffer);
+  }
+
+  // A shutdown that ends a run: HOME (an S and a P), then the RELEASE's S, counted after the frames before it. Slam::stop() keeps the camera going
+  // for half a second more, so the record is of a frame after the last line.
+  RestRecord rec;
+  const auto end_run = [](Rig* r, FakeRoverd* rd) {
+    rd->commands += 2;
+    r->run_to(r->t + kS, false);
+    rd->stop_line();
+  };
+  RestOutcome o = shut_down(root, "shut-run", true, 2, 2, [&end_run](Rig* r, FakeRoverd* rd) {
+    end_run(r, rd);
+    r->run_to(r->t + 500 * kMs, false);
+  }, &rec);
+  check(rec.roverd_motion_commands == 44 && o.kind == RestOutcome::kStill, "a run ended by the shutdown, its stop lines counted, frames after them: the map goes on", o.kind, RestOutcome::kStill);
+  o = shut_down(root, "shut-run-cut", true, 2, 2, [&end_run](Rig* r, FakeRoverd* rd) {
+    end_run(r, rd);
+    r->camera = false;
+    r->run_to(r->t + 100 * kMs, false);
+  }, &rec);
+  check(!rec.have_roverd && o.kind == RestOutcome::kDiffer, "... no frame after the last of them: not vouched for", o.kind, RestOutcome::kDiffer);
 }
 
 // The torn writes.
@@ -753,6 +872,7 @@ int main() {
   the_torn_writes(root);
   the_no_motion_rule(root);
   the_no_motion_rule_by_instance(root);
+  the_record_vouches_for_its_own_time(root);
   rm_tree(root);
   the_home_window();
   if (failures != 0) {
