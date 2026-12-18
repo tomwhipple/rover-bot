@@ -13,23 +13,26 @@ to something stiff, a ruler, the console, and a rover that runs the current code
 2. Stand the board 60 cm ahead of the lens, facing it, upright or leaning back a little, its lower edge level. (50 to 80 cm is fine. At 60 cm
    the lens, 119 mm up and level, sees all of it whether the page stands on the floor or 6 cm above it.)
 3. Measure the height of the lower edge of the lowest squares above the floor, at the left and at the right end seen from the rover, to half a millimetre.
-   It is the squares' edge, not the paper's.
+   It is the squares' edge, not the paper's. **The command cannot notice a wrong number here**: the paper's edge instead puts the pitch about 1.4 degrees off,
+   one row of squares too high 3.3 degrees, and it still says OK. So measure the top edge of the highest squares too: on an upright board it is 252 mm (7 x 36) above this one.
 4. Measure the height of the lens's middle above the floor, to a millimetre or two.
 5. `make slam-record REC=head-1` in a terminal. It stops the roverslam service for the recording.
 6. `make console SIM=0` in another, and TAKE CONTROL. Leave the drive keys and the stick alone: the wheels must stay still.
 7. Press Q six times (the head goes left, 5 degrees a press), then E twelve times, then Q six times. Wait a full second after each press.
    Nobody touches the rover or the board.
 8. RELEASE, then Ctrl-C in the recording's terminal. The service starts again.
-9. `make slam-fetch REC=head-1`
+9. `make slam-fetch REC=head-1`. The two `FALLBACK` lines that the next command prints are expected: the lab has no run for a recording made by hand.
 10. `make head-calibration REC=head-1 BOTTOM=15.5,15 HEIGHT=118.5` with your own numbers: `BOTTOM` is step 3's (left, right), `HEIGHT` step 4's.
 
 Then roll the rover half a metre away and back by hand and do steps 2 to 10 once more as `head-2`. The two answers differ by how the body
 happens to sit (0.5 to 1.1 degrees of pitch between the runs of 2026-12-06); no single recording shows that.
+If they agree within that, put in the lines of one of them; if they are further apart, measure the two heights again and make a third.
 
 ## What comes out
 
 - `OK`: the lines for `/etc/rover.conf` are printed, and the whole mount is in `build/head-calibration/head-1.conf`. Nothing is changed on the rover. Keep a copy
-  of `/etc/rover.conf`, put the lines in, add `slam_cam_calibrated = 1`, and `sudo systemctl restart roverslam`.
+  of `/etc/rover.conf`, put the lines in, and `sudo systemctl restart roverslam`.
+  Leave `slam_cam_calibrated` at 0: it also vouches for the floor scale, which this does not measure; it goes to 1 after the taped drive (rover-bot#42).
 - `REFUSED`, with the reason and what to do about it: too few stops (wait longer at each), too narrow a sweep (under 35 degrees), the board further than 1 m
   or more than 45 degrees off, the board or the rover moved, the head is loose, no height given. Nothing is written, and an earlier answer under that name is gone.
 - A key marked `not determined` keeps its setting.

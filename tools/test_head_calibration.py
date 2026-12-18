@@ -199,11 +199,13 @@ def test_recording(tmp: str) -> None:
     check(rc == 1 and "ties the board to the floor" in text and not os.path.exists(conf), "no floor reference is refused:\n" + text)
     narrow, driven = os.path.join(tmp, "narrow"), os.path.join(tmp, "driven")
     write_recording(narrow, g, board_in_body(g, 0.6), [0.0, 4.0, 8.0, 4.0, 0.0, -4.0, -8.0, -4.0, 0.0], rng, mount_lines=False)
-    rc, text = run([narrow, "--bottom", "15.4", "--out", conf])
+    rc, text = run([rec, "--bottom", "15.4", "--out", conf])
+    check(rc == 1 and "HEIGHT=mm" in text and not os.path.exists(conf), "BOTTOM without the lens's height is refused:\n" + text)
+    rc, text = run([narrow, "--bottom", "15.4", "--height", "119", "--out", conf])
     check(rc == 1 and "too narrow a pan range" in text and not os.path.exists(conf), "a narrow sweep is refused:\n" + text)
     check("the shipped defaults" in text and "slam_mount_height_mm                 119" in text, "a recording of 2026-12-18 without mount lines is the new head's:\n" + text)
     write_recording(driven, g, board_in_body(g, 0.6), [0.0, 10.0], rng, drive=True)
-    rc, text = run([driven, "--bottom", "15.4", "--out", conf])
+    rc, text = run([driven, "--bottom", "15.4", "--height", "119", "--out", conf])
     check(rc == 1 and "at rest" in text, "a driven recording is refused:\n" + text)
 
 

@@ -663,7 +663,7 @@ def main() -> int:
             return 2
         current, where = current_mount(meta)
         height = args.height / 1000 if args.height else None
-        if height is None and args.floor_tag is None:
+        if height is None and args.floor_tag is None and args.bottom is None:  # with BOTTOM the ruler's is asked for, not assumed
             height = int(current["slam_mount_height_mm"]) / 1000
         ahead = args.lens_ahead / 1000 if args.lens_ahead is not None else None
         res = calibrate(stops, Evidence(args.bottom, height, args.floor_tag is not None, ahead), {k: int(current[k]) for k in KEYS})
