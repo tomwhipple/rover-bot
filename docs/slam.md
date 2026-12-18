@@ -374,6 +374,10 @@ stays: [2026-12-06-mount-calibration.md](2026-12-06-mount-calibration.md).*
 **Starting on a saved map.** At start the rover sweeps once and matches the station against the
 saved ones. A match places it on the old map and the session extends it; no match starts a new
 map, which is joined to the old one when a later station matches.
+*Status 2026-12-18 (rover-bot#45): the matching is built as a library and an offline tool (`pi/slam/map_find.hpp`, `make slam-find
+ARGS="--station ID MAP_DIR [FROM_MAP_DIR]"`) and is NOT used by the start: the bar was no wrong "found" on held-out maps, and it gave 4 in 285 finds
+on the twin (about 1 m off, where the pictures repeat) and at least 2 on real maps. The start rule under "Keeping the map" stands. Measured, and what
+would change it: [2026-12-18-find-on-map.md](2026-12-18-find-on-map.md).*
 
 **The home marker as a fix** (rover-bot#149, [2026-12-09-home-fix.md](2026-12-09-home-fix.md)). A map begun at home
 (`slam_home_marker`, kept in the manifest as `home 0|1`) has the yellow tape triangle at its origin, map +x toward its
@@ -552,7 +556,7 @@ The console can name a map, load one and start a new one.
 or layers beyond occupancy: `<root>/<map_id>/objects/` (written once) and `rev-N/` (committed by a rename), the newest 5
 revisions kept, saved by `rs-map` at each station and at a clean shutdown. A start is a NEW map unless `--continue-map`
 (the operator's word that the rover was not moved; the pose then says `MAP_UNVERIFIED`): matching a station against the
-saved ones does not exist yet. `make pull-maps` copies the revisions to `~/rover-data/maps/`. Measured, rule and
+saved ones did not exist then (2026-12-18: built offline, not good enough to start on, [2026-12-18-find-on-map.md](2026-12-18-find-on-map.md)). `make pull-maps` copies the revisions to `~/rover-data/maps/`. Measured, rule and
 limits: [2026-12-06-stations-keyframes-saving.md](2026-12-06-stations-keyframes-saving.md). Still to build: matching,
 the pose graph's corrections, joining maps, landmarks.*
 
