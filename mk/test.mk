@@ -170,7 +170,7 @@ PI_TESTS := build/test/test_map_store_accept build/test/test_map_join build/test
   build/test/test_pan_mount_fit_accept build/test/test_planner_accept 'sh pi/test_rovercam.sh' build/test/test_surface_layer \
   build/test/test_breakaway_accept 'sh pi/test_cross.sh' build/test/test_explorer_home build/test/test_explorer_tof \
   build/test/test_frame_source build/test/test_frontier_accept build/test/test_keyframe_http build/test/test_mount_calibration \
-  build/test/test_odometry build/test/test_pose_graph 'sh tools/test_pull_maps.sh' 'sh tools/test_slam_run.sh' build/test/test_run_recording \
+  build/test/test_odometry build/test/test_pose_graph 'sh tools/test_pull_maps.sh' 'sh tools/test_slam_run.sh' 'sh tools/test_head_calibration.sh' build/test/test_run_recording \
   build/test/test_view_gain build/test/test_attitude build/test/test_bno08x 'sh pi/test_board_journal.sh' \
   'sh pi/test_board_reset.sh' 'sh pi/test_board_tof.sh' build/test/test_breakaway 'sh pi/test_build_opencv.sh' \
   build/test/test_camera_view build/test/test_capture_stamps build/test/test_frame_ring build/test/test_corrector_anchor build/test/test_corrector \
