@@ -676,6 +676,12 @@ frame does not move them.
    roverd's uptime and however long ago the save; they need no clock. A rest record without them (an older roverd or roverslam wrote it) is
    judged by State's count `seq` consistent with the time since the save at its rate, `last_intent_seq` unchanged and the clock synchronised;
    a record with them and a roverd that sends none means that roverd was replaced, so restarted: no evidence.
+   *The record vouches for its own time only.* Its pose and frame are the camera's newest, and the camera can stop while States come on. So
+   what roverd said, of either kind, goes into the record only when no State after the pose's time, or the frame's, whichever is older, changed
+   it (`RoverdWitness::unchanged_since`: another instance or a count that went back, another `motion_commands`, another `last_intent_seq`).
+   Otherwise the record is written without it: the pose and the frame still belong together, the next start has the tight bound, and the
+   no-motion rule does not apply. A shutdown with no run on sends roverd nothing. One that ends a run sends HOME and a RELEASE, each a stop
+   line in the count; the camera then runs on for 0.5 s (`Slam::kAfterReleaseNs`), so that the record is of a frame after the last of them.
    *The no-motion rule (rover-bot#164, 2026-12-17).* A rover standing before a blank wall gives the check no corners, and before this its
    start began a new map although nothing had moved it (seen on the twin 2026-12-16: 0 features). When the saved frame and the new one
    both have fewer features than the check needs matches (25), the few matches there are show no turn (fewer than 8 agreeing on a shift

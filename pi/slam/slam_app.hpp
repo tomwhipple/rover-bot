@@ -751,6 +751,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     frame_thread_ = std::thread([this] { frame_main(); });
   }
 
+  static constexpr std::int64_t kAfterReleaseNs = 500000000LL;  // stop(): the camera and State run on this long after the RELEASE of a run it ended
+
   // Ends the producers, then the core and the recorder once they have drained. Safe to call twice.
   void stop() {
     if (!started_ || stopped_) return;
@@ -761,9 +763,14 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // stop_join below, unanswered.
     if (explore_) {
       explore_->cancel_join();
+      const bool run_on = !explore_->quiescent();
       explore_->request_end();
       const std::int64_t give_up = boot_ns() + 8000000000;
       while ((!explore_->quiescent() || explore_->join_under_way()) && boot_ns() < give_up) sleep_for_ns(20000000);
+      // The RELEASE that ended the run makes roverd stop the wheels once more, one command more in its count. The camera runs on until the State that
+      // counts it (every 50 ms) and then a frame have come: else the rest record is older than the last command and has no evidence
+      // (station_keeper.hpp write_rest). With no run on, a shutdown sends nothing.
+      if (run_on) sleep_for_ns(kAfterReleaseNs);
     }
     stopped_at_ns_.store(boot_ns());  // (the camera's state at the end is judged as of here: summary())
     stop_.store(true, std::memory_order_release);

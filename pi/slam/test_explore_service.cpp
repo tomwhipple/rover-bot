@@ -457,9 +457,12 @@ void test_refusals() {
     check(!r.st().map_unverified, "... and the status says so");
     const RoverdWitness& wit = r.svc->roverd_witness();
     check(wit.have && wit.synced && wit.seq > 0 && wit.intent_seq == 0, "the service keeps roverd's evidence from State: its count and no command relayed");
+    const std::int64_t before = r.now;
+    check(wit.unchanged_since(before), "... the same until now");
     r.intents_relayed = 3;
     r.run(0.2);
     check(r.svc->roverd_witness().intent_seq == 3, "... and sees a relayed command");
+    check(!wit.unchanged_since(before) && wit.unchanged_since(r.now), "... and when: on the clock the States come on");
     check(wit.instance == 0xfedcba9876543210ULL && wit.motion_commands == 4, "... and keeps roverd's instance and its count of commands");
     r.command(mw::kCmdExplore);
     r.run(0.1);
