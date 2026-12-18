@@ -204,6 +204,8 @@ struct Rig {
       w.varint_field(3, ++state_seq);
       w.end(h);
       w.varint_field(10, intents_relayed);
+      w.varint_field(12, 0xfedcba9876543210ULL);
+      w.varint_field(13, 1 + intents_relayed);
     }
     w.string_field(2, "IDLE", 4);
     if (wheel_pwm != 0) {
@@ -458,6 +460,7 @@ void test_refusals() {
     r.intents_relayed = 3;
     r.run(0.2);
     check(r.svc->roverd_witness().intent_seq == 3, "... and sees a relayed command");
+    check(wit.instance == 0xfedcba9876543210ULL && wit.motion_commands == 4, "... and keeps roverd's instance and its count of commands");
     r.command(mw::kCmdExplore);
     r.run(0.1);
     check(r.st().reply_accepted, "after the operator's word: Explore starts");

@@ -141,11 +141,13 @@ struct FakeDescriber : KeyframeDescriber {
 struct FakeRoverd {
   RoverdWitness w;
   std::uint64_t seq = 0, intents = 7;
+  std::uint64_t instance = 0, commands = 0;  // State's adapter_instance and motion_commands (0: a roverd from before they were)
+  bool synced = true;
   std::int64_t utc = 1800000000LL * 1000000000LL;
   void state() {  // one State, 100 ms after the last
     utc += 100000000LL;
     ++seq;
-    w.on_state(true, true, seq, utc, intents);
+    w.on_state(true, synced, seq, utc, intents, instance, commands);
   }
   void run_for(std::int64_t ns) {  // roverd runs on while roverslam is down: no witness sees it
     for (std::int64_t k = 0; k < ns; k += 100000000LL) {
@@ -485,6 +487,70 @@ void the_no_motion_rule(const std::string& root) {
   check(!view_has_nothing_to_check(m, p), "the head away from the saved pan: not the saved view");
 }
 
+// The same rule on roverd's own word: State's adapter_instance and motion_commands (rover-bot#164). the_no_motion_rule() above is a roverd that
+// does not send them.
+void the_no_motion_rule_by_instance(const std::string& root) {
+  const auto start = [&root](FakeRoverd rd, const char* boot = "boot-1", const char* id = "map-inst") {
+    return second_boot(root, 2, 0, nullptr, nullptr, id, boot, &rd);
+  };
+  FakeRoverd rd;  // roverd started with this roverslam: seconds of uptime at the save
+  rd.instance = 0xfedcba9876543210ULL;
+  rd.commands = 41;
+  save_standing(root, "map-inst", 2, &rd);  // facing a blank wall
+  RestRecord rec;
+  std::vector<unsigned char> jpeg;
+  std::string why;
+  LoadedMap lm;
+  check(load_map(root, "map-inst", 64, &lm, &why) && load_rest_record(root + "/map-inst", lm.info.seq, &rec, &jpeg, &why) && rec.names_roverd() &&
+            rec.roverd_instance == 0xfedcba9876543210ULL && rec.roverd_motion_commands == 41,
+        "the save holds roverd's instance and its count of commands");
+  rd.run_for(5 * kS);
+
+  RestOutcome o = start(rd);
+  check(o.kind == RestOutcome::kStill && has(o.text, "the no-motion rule"), "an undisturbed wait, roverd up a few seconds at the save: the map goes on", o.kind, RestOutcome::kStill);
+  FakeRoverd late = rd;
+  late.run_for(8 * 3600 * kS);
+  o = start(late);
+  check(o.kind == RestOutcome::kStill, "... and after 8 h (the State count alone refuses this one)", o.kind, RestOutcome::kStill);
+  late.synced = false;
+  late.seq += 5000;
+  o = start(late);
+  check(o.kind == RestOutcome::kStill, "... and no clock or State count is asked", o.kind, RestOutcome::kStill);
+
+  // roverd restarted between the save and the start, everything else as if it had not: the State count as the clock expects, the same sender's
+  // number, the same count of commands
+  FakeRoverd restarted = rd;
+  restarted.instance = 77;
+  o = start(restarted);
+  check(o.kind == RestOutcome::kDiffer && has(o.text, "roverd restarted") && has(o.text, "no motion is not trusted"), "a roverd restart alone: a new map", o.kind, RestOutcome::kDiffer);
+
+  // a second sender, whose own number ends on the first one's
+  FakeRoverd second = rd;
+  second.commands += 1;
+  o = start(second);
+  check(o.kind == RestOutcome::kDiffer && has(o.text, "relayed commands"), "a second sender's command, the same last_intent_seq: a new map", o.kind, RestOutcome::kDiffer);
+
+  o = start(rd, "boot-2");
+  check(o.kind == RestOutcome::kDiffer && has(o.text, "the Pi was rebooted"), "a reboot: a new map", o.kind, RestOutcome::kDiffer);
+
+  // roverd replaced by an older one, which does not say: it did restart
+  FakeRoverd older = rd;
+  older.instance = older.commands = 0;
+  o = start(older);
+  check(o.kind == RestOutcome::kDiffer && has(o.text, "roverd restarted"), "an older roverd now: a new map", o.kind, RestOutcome::kDiffer);
+
+  // a record without the two (an older roverslam's), roverd now sends them: the older rule, its guard too
+  FakeRoverd quiet;
+  save_standing(root, "map-older", 2, &quiet);
+  check(load_map(root, "map-older", 64, &lm, &why) && load_rest_record(root + "/map-older", lm.info.seq, &rec, &jpeg, &why) && !rec.names_roverd(), "an older record names no instance");
+  quiet.run_for(5 * kS);
+  quiet.instance = 99;
+  quiet.commands = 1;
+  o = start(quiet, "boot-1", "map-older");
+  check(o.kind == RestOutcome::kDiffer && has(o.text, "cannot be told from its count"), "an older record, roverd up too briefly for its count: refused as before", o.kind,
+        RestOutcome::kDiffer);
+}
+
 // The torn writes.
 void the_torn_writes(const std::string& root) {
   LoadedMap lm;
@@ -686,6 +752,7 @@ int main() {
   the_second_boot(root);
   the_torn_writes(root);
   the_no_motion_rule(root);
+  the_no_motion_rule_by_instance(root);
   rm_tree(root);
   the_home_window();
   if (failures != 0) {

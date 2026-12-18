@@ -36,6 +36,8 @@ struct BusState {
   std::uint64_t seq = 0;            // Header.seq: per publisher and topic, from 1 when roverd starts
   std::int64_t source_time_ns = 0;  // Header.source_time_ns, UTC
   std::uint64_t last_intent_seq = 0;
+  std::uint64_t adapter_instance = 0;  // this run of roverd; 0: an older roverd, which does not say
+  std::uint64_t motion_commands = 0;   // its count, from 1, of the commands it gave the board; 0: it does not say
 };
 
 struct BusIntent {
@@ -184,6 +186,10 @@ inline bool decode_state(const unsigned char* data, std::size_t len, BusState* o
       }
     } else if (f == 10 && w == 0) {
       if (!top.varint(&st.last_intent_seq)) return false;
+    } else if (f == 12 && w == 0) {
+      if (!top.varint(&st.adapter_instance)) return false;
+    } else if (f == 13 && w == 0) {
+      if (!top.varint(&st.motion_commands)) return false;
     } else if (!top.skip(w)) {
       return false;
     }

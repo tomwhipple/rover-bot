@@ -10,6 +10,7 @@
 #include <deque>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -71,6 +72,13 @@ int64_t mono_ms() {
 }
 
 int64_t wall_ns() { return static_cast<int64_t>(robo::bus::now_ns()); }
+
+// State.adapter_instance: a new number at each start of roverd. Random, not the time: the Pi has no battery behind
+// its clock. Never 0, which means "does not say".
+uint64_t new_instance() {
+    std::random_device rd;
+    return std::uniform_int_distribution<uint64_t>(1)(rd);
+}
 
 std::string host_name() {
     char buf[256] = {0};
@@ -147,7 +155,7 @@ public:
             int64_t now = mono_ms();
             if (!serial_.is_open() && now >= next_open_ms_) try_open(now);
             if (serial_.is_open() && !hello_seen_on_port_ && now >= next_hello_ms_) {
-                send(cmd_hello());
+                ask_hello();
                 next_hello_ms_ = now + HELLO_RETRY_MS;
             }
 
@@ -349,6 +357,8 @@ private:
         m.set_firmware_link_age_ms(last_heard_ms_ >= 0 ? static_cast<float>(now - last_heard_ms_) : -1.0f);
         m.set_last_intent_seq(last_intent_seq_);
         m.set_at_home(link && at_home());
+        m.set_adapter_instance(instance_);
+        m.set_motion_commands(motion_commands_);
         put(need(pub_state_), m);
     }
 
@@ -361,8 +371,20 @@ private:
 
     // ---- serial ----
 
+    // A command to the firmware, counted in State.motion_commands whoever asked for it (robo-control
+    // docs/interfaces.md section 1). Counted before the write: one that fails may have gone out in part or whole.
     void send(const std::string& framed) {
         if (!serial_.is_open()) return;
+        ++motion_commands_;
+        write(framed);
+    }
+
+    // The one line that is not a command: it asks for the hello and moves nothing.
+    void ask_hello() {
+        if (serial_.is_open()) write(cmd_hello());
+    }
+
+    void write(const std::string& framed) {
         if (!serial_.write(framed)) log("serial write failed: " + serial_.error());
     }
 
@@ -462,7 +484,7 @@ private:
             announce_restart();
         } else {
             // No hello from this boot yet: ask, and say it when the answer comes.
-            send(cmd_hello());
+            ask_hello();
             restart_wait_since_ms_ = now;
         }
     }
@@ -762,6 +784,8 @@ private:
     unsigned v_seq_ = 0;
     uint64_t last_intent_seq_ = 0;
     uint64_t relayed_ = 0;
+    const uint64_t instance_ = new_instance();
+    uint64_t motion_commands_ = 1;  // from 1: 0 on the bus means "does not say"
     uint64_t dropped_homing_ = 0;
     int64_t homing_since_ms_ = -1;
     uint64_t bad_lines_ = 0, bad_lines_reported_ = 0, unknown_lines_ = 0;
