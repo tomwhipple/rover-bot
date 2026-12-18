@@ -6,9 +6,12 @@
 //   sweeps     three sweeps with legs between them: the pose given is the last one's;
 //   other room a sweep of another room is not found;
 //   two alike  a hall with two ends that look the same, the sweep taken in one: refused (ambiguous), whichever end it guesses;
-//   one place  stations that all stand at one place do not make a "found";
+//   one place  stations that all stand at one place do not make a "found", and the reason says so;
 //   left out   `skip`: the stations left out are not used;
-//   distance   a ray that goes down cannot meet a point under the floor: the distance it allows ends there.
+//   rules      two agreeing stations of three are refused, and each threshold just over what the good find has refuses it, for its own reason;
+//   head       the same problem given by the cameras' places and no head offset has the same answer, to 1e-9 m;
+//   distance   a ray that goes down cannot meet a point under the floor: the distance it allows ends there;
+//   vote       the bins of distance one match votes in: not under the floor, too near, too far or behind the cameras; a degree of slack in heading.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -131,6 +134,8 @@ std::vector<StationRec> map_of(const std::vector<Point>& world, const std::vecto
 double off_m(const Pose2& a, const Pose2& b) { return std::hypot(a.x - b.x, a.y - b.y); }
 double off_deg(const Pose2& a, const Pose2& b) { return std::fabs(geom::wrap(a.h - b.h)) * 180.0 / geom::kPi; }
 
+bool says(const FindResult& r, const char* why) { return r.why.find(why) != std::string::npos; }
+
 void test_room(const FindConfig& cfg) {
   const std::vector<Point> world = room(0, 0, 3.4, 2.6, 900, 11);
   const std::vector<Pose2> t = tour();
@@ -184,9 +189,50 @@ void test_room(const FindConfig& cfg) {
   std::vector<Pose2> still;
   for (int k = 0; k < 5; ++k) still.push_back({1.2 + 0.01 * k, 0.7, 0.1 + 0.02 * k});
   const FindResult one = find_on_map(map_of(world, still, still, cfg), {sweep}, cfg);
-  check(!one.found, "one place: five stations standing together are one witness", one.spread_m, cfg.spread_m);
+  check(!one.found && one.places == 1, "one place: five stations standing together are one witness", one.spread_m, cfg.spread_m);
+  check(says(one, "all stand at one place"), ("one place: says so, not: " + one.why).c_str());
 
   check(!find_on_map(map, std::vector<StationRec>(), cfg).found, "no sweep is not found");
+
+  // three stations that all see the view, one of them saved 4 m from where it stood: the other two agree, and two are not enough
+  std::vector<StationRec> torn = {map[1], map[2], map[9]};
+  torn[2].x += 4.0;
+  const FindResult pair = find_on_map(torn, {sweep}, cfg);
+  check(pair.agree == 2 && !pair.found && says(pair, "too few stations agree"), ("two of three: " + pair.why).c_str(), pair.agree, 2);
+
+  // each threshold just over what the good find has: refused, and for that reason; at what it has: found
+  const auto refused = [&](const FindConfig& c, const char* why) {
+    const FindResult q = find_on_map(map, {sweep}, c);
+    check(!q.found && says(q, why), ("threshold \"" + std::string(why) + "\", got: " + q.why).c_str());
+  };
+  FindConfig c = cfg;
+  c.min_score = r.score + 1;
+  refused(c, "too weak");
+  c = cfg;
+  c.spread_m = r.spread_m + 0.01;
+  refused(c, "all stand at one place");
+  c = cfg;
+  c.min_lead = r.score - r.rival_score + 1;
+  refused(c, "ambiguous");
+  c = cfg;
+  c.min_places = r.places + 1;
+  refused(c, "too few places");
+  c.min_places = r.places;
+  check(r.places >= 3 && find_on_map(map, {sweep}, c).found, "places: as many as there are is enough", r.places, 3);
+
+  // The head ahead of the body's centre: the same stations and sweeps given by their CAMERAS' places (worked out here) with no head offset are the same
+  // problem to the last bit, so the pose is the same but for the offset. A map station's, a sweep's and the answer's offset all show.
+  c = cfg;
+  c.head_ahead_m = 0;
+  std::vector<StationRec> map_cam = map, sweeps_cam = sweeps;
+  for (std::vector<StationRec>* v : {&map_cam, &sweeps_cam})
+    for (StationRec& q : *v) {
+      q.x += std::cos(q.heading) * kHead;
+      q.y += std::sin(q.heading) * kHead;
+    }
+  const FindResult lens = find_on_map(map_cam, sweeps_cam, c);
+  const Pose2 body{lens.pose.x - std::cos(lens.pose.h) * kHead, lens.pose.y - std::sin(lens.pose.h) * kHead, lens.pose.h};
+  check(off_m(s.pose, body) < 1e-9 && off_deg(s.pose, body) < 1e-9, "head: the offset is taken off again, for every station", off_m(s.pose, body), 0);
 }
 
 // Two ends of a hall that look the same (the second a copy of the first, 4 m on), the sweep taken in the first.
@@ -217,6 +263,60 @@ void test_distance(const FindConfig& cfg) {
   check(lo > 0.4 && lo < 0.6, "distance: not nearer than near_m", lo, 0.5);
 }
 
+// A point (from the first camera, z from the lens) as the two cameras see it, the second `dist` away in the direction of alpha step ia, turned by delta
+// step id. `sign` -1: the point behind both, on the same two lines.
+geom::RayMatch seen(double x, double y, double z, double dist, int ia, int id, double sign = 1) {
+  const double al = ia * find_detail::kAlphaStep, de = id * find_detail::kDeltaStep;
+  const double qx = x - dist * std::cos(al), qy = y - dist * std::sin(al), na = sign * std::sqrt(x * x + y * y + z * z), nb = sign * std::sqrt(qx * qx + qy * qy + z * z);
+  geom::RayMatch m;
+  m.a.x = x / na, m.a.y = y / na, m.a.z = z / na;
+  m.b.x = (std::cos(de) * qx + std::sin(de) * qy) / nb, m.b.y = (-std::sin(de) * qx + std::cos(de) * qy) / nb, m.b.z = z / nb;
+  return m;
+}
+
+// What one match votes for at its own true motion, in each bin of distance; and how far the map's slack in heading spreads it.
+void test_vote(const FindConfig& cfg) {
+  using namespace find_detail;
+  constexpr int kA = 6, kD = 10;  // 30 degrees, 10 degrees
+  const std::size_t at = static_cast<std::size_t>(kA) * kRow + static_cast<std::size_t>(kD);
+  const auto bins = [&](const geom::RayMatch& m) {
+    std::vector<std::uint16_t> c[kBins];
+    count_motions({m}, kLens, kLens, cfg, c);
+    std::string s;
+    for (const std::vector<std::uint16_t>& b : c) s += static_cast<char>('0' + b[at]);
+    return s;
+  };
+  const auto same = [](const std::string& got, const char* want, const char* what) { check(got == want, (std::string(what) + ": bins " + got + ", want " + want).c_str()); };
+  // a point of the floor 0.63 m off, seen from 0.4 m apart: from 0.75 m apart (bin 4) the same two rays would meet under the floor
+  const geom::RayMatch floor = seen(0.6, 0.2, -kLens, 0.4, kA, kD);
+  same(bins(floor), "11110000", "vote: not under the floor");
+  // a point 0.12 m off, seen from 0.4 m apart: from under 0.3 m apart it would be nearer than near_m
+  same(bins(seen(0.1, 0.05, 0.04, 0.4, kA, kD)), "00111111", "vote: not nearer than near_m");
+  // a point 2 m off, seen from 0.4 m apart: from 1.6 m apart and more it would be past far_point_m
+  same(bins(seen(1.0, 1.6, 0.7, 0.4, kA, kD)), "11111110", "vote: not past far_point_m");
+  // 150 moves away in front: a point at the least distance, with no parallax to speak of. Behind: none (nearer ones behind have no distance at all)
+  same(bins(seen(120, -60, 60, 1.0, kA, kD)), "10000000", "vote: far in front");
+  same(bins(seen(120, -60, 60, 1.0, kA, kD, -1)), "00000000", "vote: not behind the cameras");
+  same(bins(seen(1.0, 1.6, 0.7, 0.4, kA, kD, -1)),"00000000", "vote: not behind the cameras, near");
+
+  // with no slack in place, a vote is the counts spread over one step of heading to each side (a map's saved headings are a degree off), no more
+  FindConfig c = cfg;
+  c.slack_m = 0;
+  std::vector<std::uint16_t> raw[kBins];
+  count_motions({floor}, kLens, kLens, c, raw);
+  Vote v;
+  make_vote({floor}, kLens, kLens, c, &v);
+  int wrong = 0, wider = 0;
+  for (std::size_t a = 0; a < static_cast<std::size_t>(kAlpha); ++a)
+    for (int d = 0; d < kDelta; ++d) {
+      const auto n = [&](int k) { return raw[2][a * kRow + static_cast<std::size_t>(wrap_index(k, kDelta))]; };
+      const std::uint16_t want = std::max(n(d), std::max(n(d - 1), n(d + 1)));
+      wrong += v.count[2][a * kRow + static_cast<std::size_t>(d)] != want;
+      wider += want > n(d);
+    }
+  check(wrong == 0 && wider > 0, "vote: a degree of slack in heading", wrong, 0);
+}
+
 }  // namespace
 
 int main() {
@@ -224,6 +324,7 @@ int main() {
   cfg.cam_height_m = kLens;
   cfg.head_ahead_m = kHead;
   test_distance(cfg);
+  test_vote(cfg);
   test_room(cfg);
   test_two_alike(cfg);
   if (failures == 0) std::printf("test_map_find: OK\n");

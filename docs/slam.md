@@ -376,7 +376,7 @@ saved ones. A match places it on the old map and the session extends it; no matc
 map, which is joined to the old one when a later station matches.
 *Status 2026-12-18 (rover-bot#45): the matching is built as a library and an offline tool (`pi/slam/map_find.hpp`, `make slam-find
 ARGS="--station ID MAP_DIR [FROM_MAP_DIR]"`) and is NOT used by the start: the bar was no wrong "found" on held-out maps, and it gave 4 in 285 finds
-on the twin (about 1 m off, where the pictures repeat) and at least 2 on real maps. The start rule under "Keeping the map" stands. Measured, and what
+on the twin (about 1 m off, along a wall whose texture repeats; away from the runs' common start 4 in 87, with 2.2 % of trials found) and at least 2 on real maps. The start rule under "Keeping the map" stands. Measured, and what
 would change it: [2026-12-18-find-on-map.md](2026-12-18-find-on-map.md).*
 
 **The home marker as a fix** (rover-bot#149, [2026-12-09-home-fix.md](2026-12-09-home-fix.md)). A map begun at home
