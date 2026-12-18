@@ -40,8 +40,9 @@ is positive down. The recordings name no mount, so the lens is held 50 mm ahead 
 - **How the roll splits between axis and camera differs** from the published fit by 0.8 to 0.9 degrees on the floor recordings (2.5 sds); their sum at pan 0 does not. The stand sweep, the best of
   the three for the camera on the head, has +1.85.
 - **The published gain of 1.016 and a lens 50 mm ahead of the axis do not go together.** What a board 0.7 to 0.9 m away shows is their sum, about 1.00. With the lens 50 mm ahead the gain would be 0.93 to 0.95; 1.016
-  needs it at or behind the axis. 1.016 is also the new head's default, with the lens 27 mm ahead by its drawing: expect the new head's gain to come out
-  lower, about 0.96 to 0.98 if the servo is the same. That is an expectation, not a measurement.
+  needs it at or behind the axis. It is the old mast's 50 mm, a guess, that does not fit: features far away, where the
+  lens's place hardly counts, gave a gain of 1.011, 1.001 and 1.003 (± 0.013) on `floor-02`, `floor-03` and `floor-06`. So expect about 1.00 on the new head
+  if its drawing's 27 mm is right and the servo is the same. That is an expectation, not a measurement.
 - Refused, rightly: `floor-04-pivots` and `floor-06-wander50` (one stop each), `floor-05-straight` (the board never seen), the stand sweep (no floor).
 
 **The ruler's route on the same data.** The tag fit puts the lowest squares' edge 75.6 mm (left) and 69.4 mm (right) over the mat in `floor-02`. With those as `BOTTOM`, `HEIGHT=147.1`, `LENS_AHEAD=0` and no
