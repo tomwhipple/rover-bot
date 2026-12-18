@@ -90,9 +90,8 @@ for the horn), two small cable ties.
 ## What changes on the rover when it is fitted
 
 - **The camera's mount is a new one.** Its height, its distance ahead of the pan axis and its
-  angles change, so the `slam_mount_*` and `slam_cam_*` keys and the head's zero are measured again
-  ([2026-12-06-mount-calibration.md](2026-12-06-mount-calibration.md),
-  [2026-12-07-pan-mount.md](2026-12-07-pan-mount.md)). By design the lens is 27 mm ahead of the axis
+  angles change, so the `slam_mount_*` and `slam_cam_*` keys are measured again:
+  [head-calibration.md](head-calibration.md), one pan sweep in front of the board and `make head-calibration`. By design the lens is 27 mm ahead of the axis
   and level, and 119 mm above the floor (design 114 mm until 2026-12-17; 165 mm on the old mast, which is
   `pi/mounts/mast-2026-12-06.conf`). Measured with the head fitted (the owner's ruler,
   2026-12-14): the lens is 118.5 mm above the floor; the rover's `/etc/rover.conf` has
