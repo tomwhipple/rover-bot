@@ -340,12 +340,12 @@ struct PairMatch {
   std::vector<Origin> origin;
 };
 
-// Station b against station a (a is the "first view": delta and alpha say where b is, in a's frame). `odo_*` is the
-// estimate's own placement of b in a's frame (for the prior and the length scan); has_odo false: none.
-inline PairMatch match_pair(const StationRec& a, const StationRec& b, const StationMatchParams& p, MatchScratch* sc, bool has_odo, double odo_delta,
-                            double odo_dx, double odo_dy) {
-  PairMatch pm;
-  std::vector<geom::RayMatch> rays;
+// The pooled descriptor matches of every keyframe pair of stations a and b, as rays (*out) and as pixels, origins and counts (in *pm), twins and
+// duplicates out, the strongest max_pool: what match_pair gives to the geometry, and map_find.hpp to its vote.
+inline void pool_matches(const StationRec& a, const StationRec& b, const StationMatchParams& p, MatchScratch* sc, PairMatch* out_pm, std::vector<geom::RayMatch>* out) {
+  PairMatch& pm = *out_pm;
+  std::vector<geom::RayMatch>& rays = *out;
+  rays.clear();
   std::vector<DescMatch> dm;
   std::vector<int> dists;
   StationMatchParams own_a, own_b;  // each station's rays through its own camera (StationRec own_camera)
@@ -449,6 +449,15 @@ inline PairMatch match_pair(const StationRec& a, const StationRec& b, const Stat
     pm.origin.swap(o2);
     pm.pix.swap(x2);
   }
+}
+
+// Station b against station a (a is the "first view": delta and alpha say where b is, in a's frame). `odo_*` is the
+// estimate's own placement of b in a's frame (for the prior and the length scan); has_odo false: none.
+inline PairMatch match_pair(const StationRec& a, const StationRec& b, const StationMatchParams& p, MatchScratch* sc, bool has_odo, double odo_delta,
+                            double odo_dx, double odo_dy) {
+  PairMatch pm;
+  std::vector<geom::RayMatch> rays;
+  pool_matches(a, b, p, sc, &pm, &rays);
   for (const PairMatch::Origin& o : pm.origin) {  // the keyframe pairs the pooled matches came from, in order
     if (pm.used.empty() || pm.used.back().ka != o.ka || pm.used.back().kb != o.kb) {
       PairMatch::Used u;
