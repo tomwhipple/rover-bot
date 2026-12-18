@@ -2,8 +2,8 @@
 // Given the sweeps' keyframes as StationRecs (pans known; their poses only against each other, the odometry's over the last legs) and the map's
 // stations at their saved poses: a pose on the map, or "not found" with the reason. Pure (no I/O, no clock): slam_find.cpp runs it over saved maps.
 // It allocates (about 2 MB a station matched): never on rs-core.
-// NOT USED BY THE ROVER: on held-out maps 4 of its 285 finds on the twin were wrong (about 1 m, where the pictures repeat) and at least 2 on real maps;
-// the bar for a start that trusts it was none. Read the record before wiring it.
+// NOT USED BY THE ROVER: on held-out maps 4 of its 285 finds on the twin were wrong (about 1 m, along a wall whose texture repeats) and at least 2 on real
+// maps; away from the runs' common start it was 4 of 87. The bar for a start that trusts it was none. Read the record before wiring it.
 //
 // WHY NOT match_pair'S VERDICTS. With no estimate there is no odometry gate (station_match.hpp odometry_disagrees), a pair gives no distance, and
 // the matcher accepts few pairs of two different visits (on the twin 72 % of sweeps have no accepted pair at all, 1 % have three). But a pair the
@@ -67,6 +67,8 @@ struct FindConfig {
   double agree_worth = 5.0;
   int min_agree = 3;
   double spread_m = 0.3;           // two agreeing stations at least this far apart
+  int min_places = 1;              // the agreeing stations stand at this many places (FindResult::places); 1: off. 3 was tried AFTER the held-out run
+                                   // (the record, section 3): it takes out 2 of the 4 wrong finds, so it is no cure, and its gain is not evidence
   double min_score = 160.0;
   double min_lead = 40.0;          // over the runner-up's score
 };
@@ -89,6 +91,7 @@ struct FindResult {
   double rival_score = 0;
   int agree = 0;
   double spread_m = 0;             // the furthest apart two agreeing stations are
+  int places = 0;                  // the agreeing stations, best first, that stand over FindConfig::spread_m from every one counted before
   std::vector<FindWitness> witnesses;  // worth > 0 at the best pose, best first
   int screened = 0, matched = 0;
 };
@@ -427,6 +430,7 @@ inline FindResult find_on_map(const std::vector<StationRec>& stations, const std
     }
   }
   std::stable_sort(out.witnesses.begin(), out.witnesses.end(), [](const FindWitness& p, const FindWitness& q) { return p.worth > q.worth; });
+  std::vector<const StationRec*> places;
   for (std::size_t i = 0; i < out.witnesses.size() && out.witnesses[i].worth >= cfg.agree_worth; ++i) {
     ++out.agree;
     const StationRec& p = stations[static_cast<std::size_t>(out.witnesses[i].index)];
@@ -434,9 +438,12 @@ inline FindResult find_on_map(const std::vector<StationRec>& stations, const std
       const StationRec& q = stations[static_cast<std::size_t>(out.witnesses[k].index)];
       out.spread_m = std::max(out.spread_m, std::hypot(p.x - q.x, p.y - q.y));
     }
+    if (std::all_of(places.begin(), places.end(), [&](const StationRec* q) { return std::hypot(p.x - q->x, p.y - q->y) > cfg.spread_m; })) places.push_back(&p);
   }
+  out.places = static_cast<int>(places.size());
   if (out.agree < cfg.min_agree) out.why = "too few stations agree on a pose";
   else if (out.spread_m < cfg.spread_m) out.why = "the stations that agree all stand at one place";
+  else if (out.places < cfg.min_places) out.why = "the stations that agree stand at too few places";
   else if (out.score < cfg.min_score) out.why = "the stations' agreement is too weak";
   else if (out.score - out.rival_score < cfg.min_lead) out.why = "ambiguous: another place fits nearly as well";
   out.found = out.why.empty();
