@@ -32,7 +32,7 @@ void usage(std::FILE* f) {
       "  the stations that agree and the runner-up. With one map, the stations made within S seconds of the sweep (default 120) are left out with it.\n"
       "  --sweeps N: with the N - 1 stations before it, at their saved places from it (stations with fewer before them are not tried).\n"
       "  --set: a number of FindConfig (candidates, ratio, min_matches, inlier_rad, slack_head_deg, slack_m, worth_soft, cam_height_m, far_point_m, rival_m,\n"
-      "  rival_deg, agree_worth, min_agree, spread_m, min_score, min_lead). --csv: a line per sweep. The maps are only read.\n",
+      "  rival_deg, agree_worth, min_agree, spread_m, min_places, min_score, min_lead). --csv: a line per sweep. The maps are only read.\n",
       f);
 }
 
@@ -71,7 +71,8 @@ bool set_number(const std::string& kv, FindConfig* c) {
                                {"spread_m", &FindConfig::spread_m},
                                {"min_score", &FindConfig::min_score},
                                {"min_lead", &FindConfig::min_lead}};
-  static const Whole kWhole[] = {{"candidates", &FindConfig::candidates}, {"min_matches", &FindConfig::min_matches}, {"min_agree", &FindConfig::min_agree}};
+  static const Whole kWhole[] = {{"candidates", &FindConfig::candidates}, {"min_matches", &FindConfig::min_matches}, {"min_agree", &FindConfig::min_agree},
+                                 {"min_places", &FindConfig::min_places}};
   for (const Real& q : kReal)
     if (k == q.name) {
       c->*(q.field) = v;
@@ -198,8 +199,8 @@ int main(int argc, char** argv) {
     found += r.found ? 1 : 0;
     std::printf("station %u of %s (%d sweeps) on %s (%d stations, %d left out): %s%s\n", from.recs[k].id, from.id.c_str(), n_sweeps, M.id.c_str(),
                 static_cast<int>(M.size()) - skipped, skipped, r.found ? "FOUND" : "not found: ", r.why.c_str());
-    std::printf("  pose (%.2f, %.2f) m, %.1f deg; sd %.2f m, %.1f deg; score %.1f, %d stations agree, %.2f m apart; %.0f ms\n", r.pose.x, r.pose.y, deg(r.pose.h), r.sd_m,
-                deg(r.sd_rad), r.score, r.agree, r.spread_m, ms);
+    std::printf("  pose (%.2f, %.2f) m, %.1f deg; sd %.2f m, %.1f deg; score %.1f, %d stations agree, %.2f m apart, at %d places; %.0f ms\n", r.pose.x, r.pose.y,
+                deg(r.pose.h), r.sd_m, deg(r.sd_rad), r.score, r.agree, r.spread_m, r.places, ms);
     std::printf("  runner-up (%.2f, %.2f) m, %.1f deg, score %.1f\n  agreeing:", r.rival.x, r.rival.y, deg(r.rival.h), r.rival_score);
     std::string wit;
     for (const FindWitness& w : r.witnesses) {
