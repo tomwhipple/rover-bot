@@ -496,7 +496,8 @@ class ExploreService : private ExploreSink {
   // the maps are, here, on a worker thread (seconds on the lab server, about five times that on the Pi 4: the mapper's loop must not wait), and the
   // answer (reply_to) comes when it is done; MapStatus.join says it is running meanwhile. Refused at once while a run is on (exploring or going
   // home), while another join runs, for a name no saved map has; refused when done on evidence that is thin or disagrees (JOIN_REFUSED, the
-  // numbers in reply_text). Nothing of the map being built changes: A and B are read, the new map is written beside them.
+  // numbers in reply_text). An operator's alignment (MapCommand 13 to 16) is refused at once when it is not finite or out of range (BAD_ALIGNMENT),
+  // else handed to the join, which checks it. Nothing of the map being built changes: A and B are read, the new map is written beside them.
   void join_request(const map_wire::CommandIn& c) {
     if (running_) return answer(c, false, map_wire::kRefBusy, "stop the run first: a join is refused while the rover explores or goes home");
     if (joining_) return answer(c, false, map_wire::kRefBusy, "another join is being computed");
@@ -517,8 +518,17 @@ class ExploreService : private ExploreSink {
       }
     }
     if (std::strcmp(c.join_a, c.join_b) == 0) return answer(c, false, map_wire::kRefBadName, "A and B are the same map");
+    if (c.has_align) {
+      if (const char* bad = align_problem(c.align_x_m, c.align_y_m, c.align_heading_rad)) return answer(c, false, map_wire::kRefBadAlignment, bad);
+    }
     if (actions_ == nullptr || !parts_.have_store) return answer(c, false, map_wire::kRefNoMapStore, "the robot keeps no saved maps");
     JoinAsk ask;
+    if (c.has_align) {  // (without the flag the numbers are nothing: an older sender, or none meant)
+      ask.align = true;
+      ask.align_x = static_cast<double>(c.align_x_m);
+      ask.align_y = static_cast<double>(c.align_y_m);
+      ask.align_h = std::remainder(static_cast<double>(c.align_heading_rad), 2.0 * 3.14159265358979323846);
+    }
     ask.a = c.join_a;
     ask.b = c.join_b;
     ask.name = c.name;
@@ -535,6 +545,10 @@ class ExploreService : private ExploreSink {
     j.request_id = c.request_id != 0 ? c.request_id : 1;  // (a request without an id still gets a report)
     j.running = true;
     j.dry_run = ask.dry_run;
+    j.has_align = ask.align;
+    j.align_x_m = static_cast<float>(ask.align_x);
+    j.align_y_m = static_cast<float>(ask.align_y);
+    j.align_heading_rad = static_cast<float>(ask.align_h);
     map_wire::set_text(j.map_a, map_wire::kMaxName, c.join_a);
     map_wire::set_text(j.map_b, map_wire::kMaxName, c.join_b);
     map_wire::set_text(j.result_name, map_wire::kMaxName, ask.name.empty() ? join_default_name(ask.a, ask.b).c_str() : ask.name.c_str());
@@ -543,6 +557,9 @@ class ExploreService : private ExploreSink {
     join_done_.store(false, std::memory_order_relaxed);
     std::fprintf(stderr, "roverslam: %s asks to join '%s' and '%s'%s%s: computing\n", ask.who.c_str(), c.join_a, c.join_b, ask.dry_run ? " (dry run)" : "",
                  ask.load ? " and load the result" : "");
+    if (ask.align)
+      std::fprintf(stderr, "roverslam: ... with the operator's alignment: B at (%.3f, %.3f) m, %.1f deg in A\n", ask.align_x, ask.align_y,
+                   ask.align_h * 180.0 / 3.14159265358979323846);
     try {
       join_thread_ = std::thread([this, ask]() {
 #ifdef __linux__
@@ -600,6 +617,11 @@ class ExploreService : private ExploreSink {
     j.b_origin_x_m = static_cast<float>(v.b_origin_x);
     j.b_origin_y_m = static_cast<float>(v.b_origin_y);
     j.b_origin_heading_rad = static_cast<float>(v.b_origin_h);
+    // (the alignment itself is in the report since the request: a join that failed on the way says what it was asked with too)
+    j.align_decided = v.align_decided;
+    j.has_align_off = v.has_align_off;
+    j.align_off_m = static_cast<float>(v.align_off_m);
+    j.align_off_heading_rad = static_cast<float>(v.align_off_h);
     ++lists_rev_;
     std::string text = v.text;
     if (v.joined && !c.dry_run) {

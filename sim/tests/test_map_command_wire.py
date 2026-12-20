@@ -441,6 +441,43 @@ def test_cpp_reads_a_join_command():
     inp = "".join(c.SerializeToString().hex() + "\n" for c in cmds)
     out = subprocess.run([str(BIN), "--decode-join"], input=inp, check=True, capture_output=True, text=True, timeout=60).stdout
     rows = [line.split() for line in out.splitlines() if line.strip()]
-    assert rows[0] == ["jn", "1", str(pb.MAP_COMMAND_JOIN_MAPS), "lab".encode().hex(), "lab later".encode().hex(), "both".encode().hex(), "1", "0"]
-    assert rows[1] == ["jn", "1", str(pb.MAP_COMMAND_JOIN_MAPS), "lab".encode().hex(), "hall".encode().hex(), "-", "0", "1"]
+    assert rows[0][:8] == ["jn", "1", str(pb.MAP_COMMAND_JOIN_MAPS), "lab".encode().hex(), "lab later".encode().hex(), "both".encode().hex(), "1", "0"]
+    assert rows[1][:8] == ["jn", "1", str(pb.MAP_COMMAND_JOIN_MAPS), "lab".encode().hex(), "hall".encode().hex(), "-", "0", "1"]
     assert s(rows[2][3]) == "ł" * 100 and s(rows[2][4]) == "b"
+    for r in rows:  # no alignment sent (a sender from before it writes the same bytes): none read
+        assert r[8] == "0" and [float.fromhex(v) for v in r[9:]] == [0, 0, 0]
+
+
+HAS_ALIGN = HAS_JOIN and "has_align" in pb.MapCommand.DESCRIPTOR.fields_by_name
+needs_align = pytest.mark.skipif(not HAS_ALIGN, reason="robo-control without MapCommand.has_align (rover-bot#164, an operator's alignment): "
+                                 "ROBO_CONTROL_DIR must have that schema")
+
+
+@needs_align
+def test_cpp_reads_an_operators_alignment():
+    """MapCommand 13 to 16 as the library writes them; zeros with the flag are an alignment, the numbers alone are not."""
+    join = dict(kind=pb.MAP_COMMAND_JOIN_MAPS, join_a="lab", join_b="hall")
+    cmds = [pb.MapCommand(request_id=71, has_align=True, align_x_m=1.3, align_y_m=-0.7, align_heading_rad=0.436, **join),
+            pb.MapCommand(request_id=72, has_align=True, **join),
+            pb.MapCommand(request_id=73, align_x_m=1.5, **join)]
+    inp = "".join(c.SerializeToString().hex() + "\n" for c in cmds)
+    out = subprocess.run([str(BIN), "--decode-join"], input=inp, check=True, capture_output=True, text=True, timeout=60).stdout
+    rows = [line.split() for line in out.splitlines() if line.strip()]
+    assert [(r[1], r[8]) for r in rows] == [("1", "1"), ("1", "1"), ("1", "0")]
+    for r, c in zip(rows, cmds):
+        assert [float.fromhex(v) for v in r[9:]] == [c.align_x_m, c.align_y_m, c.align_heading_rad]
+    assert pb.REFUSAL_BAD_ALIGNMENT == 16  # map_command_wire.hpp kRefBadAlignment
+
+
+@needs_align
+def test_the_join_report_carries_the_alignment_and_how_far_b_ended_from_it():
+    """MapJoinReport 25 to 32: the C++ bytes are the library's."""
+    out = subprocess.run([str(BIN), "--emit-join"], check=True, capture_output=True, text=True, timeout=60).stdout
+    rows = [line.split()[1] for line in out.splitlines() if line.startswith("sa ")]
+    assert len(rows) == 1
+    got = pb.MapStatus.FromString(bytes.fromhex(rows[0]))
+    want = pb.MapStatus.FromString(bytes.fromhex([line.split()[1] for line in out.splitlines() if line.startswith("so ")][0]))
+    j = want.join
+    j.has_align = j.align_decided = j.has_align_off = True
+    j.align_x_m, j.align_y_m, j.align_heading_rad, j.align_off_m, j.align_off_heading_rad = 0.25, -0.125, 0.1, 0.3, -0.1089
+    assert got == want and bytes.fromhex(rows[0]) == want.SerializeToString(deterministic=True)

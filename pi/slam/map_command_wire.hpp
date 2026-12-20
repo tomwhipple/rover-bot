@@ -40,7 +40,8 @@ constexpr std::uint32_t kEndNone = 1, kEndDone = 2, kEndStoppedByRequest = 3, kE
 constexpr std::uint32_t kRefNone = 0, kRefControlHeld = 1, kRefStopLatched = 2, kRefPoseLost = 3, kRefMapUnverified = 4, kRefRobotUnfit = 5,
                         kRefAlreadyExploring = 6, kRefBadLimits = 7, kRefBadName = 8, kRefNoMapStore = 9, kRefNotSupported = 10,
                         kRefBusy = 11, kRefControlNotGranted = 12, kRefBadOffLimits = 13, kRefNoSuchMap = 14,
-                        kRefJoinRefused = 15;  // a join's evidence is too thin or disagrees (rover-bot#164): reply_text has the numbers
+                        kRefJoinRefused = 15,  // a join's evidence is too thin or disagrees (rover-bot#164): reply_text has the numbers
+                        kRefBadAlignment = 16;  // a join's alignment by the operator is not finite or out of range
 
 constexpr std::size_t kMaxNameChars = 64;  // a map's name: 1 to 64 characters (the console's rule; the service counts UTF-8 characters)
 constexpr std::size_t kMaxName = 256;      // ... and so many bytes at most (4 per character)
@@ -55,7 +56,7 @@ constexpr std::size_t kMaxSavedMaps = 16;  // names in MapStatus.saved_maps
 constexpr std::size_t kMaxSensors = 4;         // entries in MapStatus.sensors (gyro, time-of-flight, camera, one spare)
 constexpr std::size_t kMaxSensorReason = 64;   // SensorStatus.reason
 // (the director's five fields, rover-bot#148, are up to 230 bytes of it; go home's three 28; the home map's seven 31; the sensors, robo-control#205,
-// 4 x 76 + 2; the join's report, rover-bot#164, three names of 256 and 17 numbers: under 900; reply_text 400 instead of 120: 280 more)
+// 4 x 76 + 2; the join's report, rover-bot#164, three names of 256 and 25 numbers: under 950; reply_text 400 instead of 120: 280 more)
 constexpr std::size_t kMaxStatusBytes = 8400;
 
 // MapRect: a rectangle in the map frame, metres (the schema says min <= max; the service checks it).
@@ -84,6 +85,9 @@ struct CommandIn {
   bool join_a_cut = false, join_b_cut = false;
   bool dry_run = false;
   bool load_joined = false;
+  // ... and an operator's alignment (MapCommand 13 to 16): where B lies in A, as MapJoinReport's transform; as sent (the service checks the numbers)
+  bool has_align = false;
+  float align_x_m = 0, align_y_m = 0, align_heading_rad = 0;
   char requester[kMaxRequester + 1] = {0};
   // MAP_COMMAND_SET_OFF_LIMITS: the rectangles, in the order sent; the first kMaxRects are kept and `rects_over` says there were more
   // (the service refuses that).
@@ -168,13 +172,19 @@ inline bool decode_map_command(const unsigned char* data, std::size_t len, Comma
       } else if (!decode_limits(d, n, &c.limits)) {
         return false;
       }
-    } else if ((f == 3 || f == 4 || f == 8 || f == 11 || f == 12) && w == 0) {
+    } else if (f >= 14 && f <= 16 && w == 5) {
+      float v = 0;
+      if (!r.fixed32(&v)) return false;
+      float* dst[] = {&c.align_x_m, &c.align_y_m, &c.align_heading_rad};
+      *dst[f - 14] = v;
+    } else if ((f == 3 || f == 4 || f == 8 || f == 11 || f == 12 || f == 13) && w == 0) {
       std::uint64_t v = 0;
       if (!r.varint(&v)) return false;
       if (f == 3) c.request_id = v;
       else if (f == 8) c.at_home = v != 0;
       else if (f == 11) c.dry_run = v != 0;
       else if (f == 12) c.load_joined = v != 0;
+      else if (f == 13) c.has_align = v != 0;
       else c.kind = static_cast<std::uint32_t>(v);
     } else if (!r.skip(w)) {
       return false;
@@ -256,6 +266,11 @@ struct StatusOut {  // NOLINT(clang-analyzer-optin.performance.Padding): one per
     // MapJoinReport 21 to 24 (the console's preview): B's origin in A's frame after the joined graph's solve; written only when there is one.
     bool has_solved_origin = false;
     float b_origin_x_m = 0, b_origin_y_m = 0, b_origin_heading_rad = 0;
+    // MapJoinReport 25 to 32: the operator's alignment as taken, whether it decided, and how far B's origin ended from it.
+    bool has_align = false;
+    float align_x_m = 0, align_y_m = 0, align_heading_rad = 0;
+    bool align_decided = false, has_align_off = false;
+    float align_off_m = 0, align_off_heading_rad = 0;
   } join;
 };
 constexpr std::uint32_t kSensorGyro = 1, kSensorTof = 2, kSensorCamera = 3;
@@ -360,6 +375,14 @@ inline std::size_t encode_map_status(const StatusOut& s, const explore_wire::Sta
     w.float_field(22, j.b_origin_x_m);
     w.float_field(23, j.b_origin_y_m);
     w.float_field(24, j.b_origin_heading_rad);
+    w.bool_field(25, j.has_align);
+    w.float_field(26, j.align_x_m);
+    w.float_field(27, j.align_y_m);
+    w.float_field(28, j.align_heading_rad);
+    w.bool_field(29, j.align_decided);
+    w.bool_field(30, j.has_align_off);
+    w.float_field(31, j.align_off_m);
+    w.float_field(32, j.align_off_heading_rad);
     w.end(jm);
   }
   return w.size();
