@@ -1056,6 +1056,164 @@ void align_anchors() {
   }
 }
 
+// A stand-in for the finder (map_find.hpp): each station of B in `at` is found where it truly stood, moved by its entry, with the score and the lead.
+struct Places {
+  struct At {
+    double dx = 0, dy = 0, turn_deg = 0, score = 60, lead = 20;
+  };
+  std::vector<Pose2> truth;  // B's, A's frame
+  std::map<std::uint32_t, At> at;
+  int calls = 0;
+  std::atomic<bool>* stop = nullptr;  // set at the first call
+  FindResult operator()(const std::vector<StationRec>& on, const StationRec& b) {
+    ++calls;
+    if (stop != nullptr) stop->store(true);
+    FindResult r;
+    const auto it = at.find(b.id);
+    if (it == at.end()) return r;
+    const Pose2& t = truth[b.id - 100];
+    r.pose = {t.x + it->second.dx, t.y + it->second.dy, geom::wrap(t.h + rad(it->second.turn_deg))};
+    r.score = it->second.score;
+    r.rival_score = r.score - it->second.lead;
+    FindWitness w;
+    for (std::size_t k = 1; k < on.size(); ++k)
+      if (std::hypot(on[k].x - r.pose.x, on[k].y - r.pose.y) < std::hypot(on[static_cast<std::size_t>(w.index)].x - r.pose.x, on[static_cast<std::size_t>(w.index)].y - r.pose.y))
+        w.index = static_cast<int>(k);
+    r.witnesses.push_back(w);
+    return r;
+  }
+};
+
+void align_search() {  // the matches leave the alignment open: B's stations looked up one by one on the whole of A
+  using At = Places::At;
+  AlignCase c;
+  if (!c.open) return;
+  c.p.truth.none = true;
+  const Pose2 o = overlap(), hand = missed(kFrameB, 0.3, 0.2, 6, o.x, o.y);
+  const auto run = [&](std::map<std::uint32_t, At> at, const Pose2& t, JoinConfig cfg, int* calls) {
+    Places f;
+    f.truth = c.p.b.truth;
+    f.at = std::move(at);
+    cfg = aligned(cfg, t);
+    cfg.finder = [&f](const std::vector<StationRec>& on, const StationRec& b) { return f(on, b); };
+    const JoinTransform T = c.run(cfg);
+    if (calls != nullptr) *calls = f.calls;
+    return T;
+  };
+  const auto look = [&](std::map<std::uint32_t, At> at) { return run(std::move(at), hand, c.cfg, nullptr); };
+  const std::map<std::uint32_t, At> four = {{101, {0.05, 0, 2}}, {102, {0, -0.05, -2}}, {107, {-0.05, 0, 1}}, {108, {0, 0.05, -1}}};
+  {
+    const JoinTransform T = look(four);
+    std::printf("align, search: %s\n", T.ok ? T.sources.back().note.c_str() : T.why.c_str());
+    check(T.ok && T.align_decided && T.searched == 10 && T.places_found == 4 && T.places_used == 4 && T.support == 4 && T.support_stations == 4 && T.contradicting == 0,
+          ("align, search: four places join the maps: " + T.why).c_str(), T.places_used, 4);
+    check(off_truth(c.p, T.t) < 0.12 && off_truth(c.p, hand) > 0.3, "align, search: the places put B, not the operator's hand", off_truth(c.p, T.t), 0.12);
+    const JoinResult R = join_maps(c.A, c.B, T, aligned(c.cfg, hand), "", "", "", 3000);
+    check(R.ok && R.inter_edges == 4 && R.gate_checked == 4 && R.gate_refused == 0 && std::hypot(R.origin_b_x - kFrameB.x, R.origin_b_y - kFrameB.y) < 0.12,
+          ("align, search: solved with the places as its edges: " + R.why).c_str(), std::hypot(R.origin_b_x - kFrameB.x, R.origin_b_y - kFrameB.y), 0.12);
+    check(same_transform(T, run(four, missed(kFrameB, -0.3, 0.1, -7, o.x, o.y), c.cfg, nullptr)), "align, search: another rough hand, the same transform");
+    for (const Pose2& w : {missed(kFrameB, 1.5, 0, 0, o.x, o.y), missed(kFrameB, 0, 0, 40, o.x, o.y)}) {
+      const JoinTransform Tw = run(four, w, c.cfg, nullptr);
+      check(!Tw.ok && !Tw.align_decided && says(Tw.why, "0 agree with each other and the operator"), ("align, search, a wrong hand: refused: " + Tw.why).c_str());
+    }
+    // each station may stand with the hand, its place at its limit and its heading at its, but not both at once
+    const JoinTransform Tb = run({{101, {}}, {102, {}}, {107, {}}}, missed(kFrameB, 0.75, 0, 15, o.x, o.y), c.cfg, nullptr);
+    check(!Tb.ok && says(Tb.why, "together they put B"), ("align, search, off in place and heading: refused: " + Tb.why).c_str());
+  }
+  {  // stations found 0.6 m and more from any of A's: the edge carries where they stood, not "at one place with A's"
+    const JoinTransform T = look({{103, {}}, {104, {}}, {106, {}}});
+    const JoinResult R = join_maps(c.A, c.B, T, aligned(c.cfg, hand), "", "", "", 3000);
+    check(T.ok && R.ok && std::hypot(R.origin_b_x - kFrameB.x, R.origin_b_y - kFrameB.y) < 0.02 && std::fabs(geom::wrap(R.origin_b_h - kFrameB.h)) < rad(1),
+          ("align, search, found between A's stations: B where it truly lies: " + T.why + R.why).c_str(), std::hypot(R.origin_b_x - kFrameB.x, R.origin_b_y - kFrameB.y), 0.02);
+  }
+  {  // too few, too weak, at one place, too uncertain
+    const JoinTransform T2 = look({{101, {}}, {107, {}}});
+    check(!T2.ok && says(T2.why, "NOT checked: no match") && says(T2.why, "2 agree with each other and the operator (needs 3)"), ("align, search, two places: refused: " + T2.why).c_str());
+    const JoinTransform Ts = look({{101, {}}, {107, {}}, {108, {0, 0, 0, 39, 20}}});
+    const JoinTransform Tl = look({{101, {}}, {107, {}}, {108, {0, 0, 0, 60, 4}}});
+    check(!Ts.ok && Ts.places_found == 2 && !Tl.ok && Tl.places_found == 2, "align, search: a low score or a small lead does not count", Ts.places_found + Tl.places_found, 4);
+    JoinConfig near = c.cfg;
+    near.search_spread_m = 5.0;
+    const JoinTransform Tn = run(four, hand, near, nullptr);
+    check(!Tn.ok && says(Tn.why, "at one place"), ("align, search, all at one place: refused: " + Tn.why).c_str());
+    JoinConfig strict = c.cfg;
+    strict.max_sd_m = 0.05;
+    const JoinTransform Tu = run(four, hand, strict, nullptr);
+    check(!Tu.ok && says(Tu.why, "closely enough"), ("align, search, too uncertain: refused: " + Tu.why).c_str());
+  }
+  {  // stations that do not agree with the rest are left out: 0.6 m off, or turned
+    std::map<std::uint32_t, At> at = four;
+    at[103] = {0.6, 0, 0};
+    at[104] = {0, 0, 14};
+    const JoinTransform T = look(at);
+    check(T.ok && T.places_found == 6 && T.places_used == 4 && T.contradicting == 2 && off_truth(c.p, T.t) < 0.12, ("align, search: two that disagree are left out: " + T.why).c_str(),
+          T.places_used, 4);
+  }
+  {  // a wall's repeated texture: two stations shifted together by 0.8 m, which the hand allows too
+    std::map<std::uint32_t, At> at = four;
+    at[103] = at[104] = {0.8, 0, 0};
+    const JoinTransform T = run(at, missed(kFrameB, 0.3, 0, 0, o.x, o.y), c.cfg, nullptr);
+    check(!T.ok && says(T.why, "ambiguous") && says(T.why, "2 of its own"), ("align, search, two shifted together: refused: " + T.why).c_str());
+  }
+  {  // places elsewhere, which the hand contradicts: as many do not stop the join, more do
+    std::map<std::uint32_t, At> at = four;
+    at.erase(108);
+    for (const std::uint32_t k : {103u, 104u, 105u}) at[k] = {2.5, 0, 0};
+    const JoinTransform T = look(at);
+    check(T.ok && T.places_used == 3 && off_truth(c.p, T.t) < 0.12, ("align, search, as many elsewhere: the operator decides: " + T.why).c_str(), T.places_used, 3);
+    at[106] = {2.5, 0, 0};
+    const JoinTransform Tm = look(at);
+    check(!Tm.ok && says(Tm.why, "ambiguous") && says(Tm.why, "4 of its own"), ("align, search, more elsewhere: refused: " + Tm.why).c_str());
+  }
+  {  // the matcher's pairs with the places: the headings that agree stay, one that contradicts is left out, too many refuse the join
+    c.p.truth.none = false;
+    c.p.truth.only_b = {103, 104};
+    const JoinTransform T = look(four);
+    check(T.ok && T.places_used == 4 && T.support == 7 && T.support_stations == 6, ("align, search: the matcher's headings join too: " + T.why).c_str(), T.support, 7);
+    c.p.truth.only_b.clear();
+    c.p.truth.none = true;
+    c.p.truth.wrong_turn_deg = 0;
+    c.p.truth.wrong = {{8u, 107u}};  // (1.2 m from where it stood)
+    const Pose2 between_them = missed(kFrameB, -0.4, 0, 0, o.x, o.y);
+    const JoinTransform Tw = run(four, between_them, c.cfg, nullptr);
+    check(Tw.ok && Tw.accepted == 1 && Tw.support == 4 && Tw.contradicting == 1 && off_truth(c.p, Tw.t) < 0.12, ("align, search: a pair that contradicts the places is left out: " + Tw.why).c_str(),
+          Tw.support, 4);
+    JoinConfig none = c.cfg;
+    none.max_outlier_share = 0.1;
+    const JoinTransform To = run(four, between_them, none, nullptr);
+    check(!To.ok && says(To.why, "contradict the 4"), ("align, search: too many pairs against the places: refused: " + To.why).c_str());
+    c.p.truth.wrong.clear();
+  }
+  {  // only as the last resort: not without an alignment, where the matches decide or contradict it, or when told not to
+    int calls = 0;
+    JoinConfig off = c.cfg;
+    off.align_search = false;
+    const JoinTransform To = run(four, hand, off, &calls);
+    check(!To.ok && calls == 0 && To.why == c.run(aligned(off, hand)).why, "align, search: switched off, refused as before", calls, 0);
+    c.p.truth.none = false;
+    const JoinTransform T = run(four, hand, c.cfg, &calls);
+    check(T.ok && !T.align_decided && calls == 0, "align, search: not looked up when the matches place B", calls, 0);
+    c.p.truth.only_b = {100};
+    const JoinTransform Td = run(four, missed(kFrameB, 0.3, 0.3, 8), c.cfg, &calls);
+    check(Td.ok && calls == 0, "align, search: not looked up when the matches and the alignment are enough", calls, 0);
+    const JoinTransform Tc = run({{101, {1.5, 0, 0}}, {102, {1.5, 0, 0}}, {107, {1.5, 0, 0}}}, missed(kFrameB, 1.5, 0, 0), c.cfg, &calls);
+    check(!Tc.ok && calls == 0 && says(Tc.why, "contradicted"), ("align, search: not looked up when the matches contradict it: " + Tc.why).c_str(), calls, 0);
+    Places f;
+    JoinConfig plain = c.cfg;
+    plain.finder = [&f](const std::vector<StationRec>& on, const StationRec& b) { return f(on, b); };
+    check(!c.run(plain).ok && f.calls == 0, "align, search: not looked up without an alignment", f.calls, 0);
+    c.p.truth.only_b.clear();
+    c.p.truth.none = true;
+    std::atomic<bool> stop{false};
+    f.truth = c.p.b.truth;
+    f.at = four;
+    f.stop = &stop;
+    plain = aligned(plain, hand);
+    plain.cancel = &stop;
+    check(!c.run(plain).ok && f.calls == 1, "align, search: a stop cuts it short", f.calls, 1);
+  }
+}
+
 }  // namespace
 
 // The join asked for over the bus (join_service.hpp run_join, MapCommand JOIN_MAPS, rover-bot#164): by the maps' names, a dry run writes nothing,
@@ -1413,6 +1571,7 @@ int main() {
   align_too_few();
   align_tie();
   align_anchors();
+  align_search();
   service_align();
   if (failures != 0) {
     std::fprintf(stderr, "test_map_join: %d failure(s)\n", failures);

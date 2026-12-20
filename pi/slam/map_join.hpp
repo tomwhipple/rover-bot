@@ -29,7 +29,10 @@
 //      the matches tie, no anchor    it chooses the set it agrees with, when the other contradicts it;
 //      the matches are too thin      align_min_support that agree are enough, one of them one place (a heading alone says nothing of the place);
 //      any other refusal             stands (a strong rival, the home outside the set, over half outside);
-//      no match                      refused, unless align_unchecked_ok.
+//      no match                      refused, unless align_unchecked_ok;
+//      still open after that         (too thin, or a tie it allows both ways of) each station of B is looked up on the whole of A by the finder, which
+//                                    is told nothing of the alignment; search_min_stations places that agree with each other and with it are
+//                                    enough (search_check, docs/2026-12-20-join-guided.md).
 //    After the solve B must still lie where the operator put it, within the same limit (join_maps).
 //
 // 2. THE JOIN (join_maps). One graph: A's stations, B's (started at T o their pose), each map's own legs (as the keeper restores them: the
@@ -65,6 +68,7 @@
 
 #include "corrector.hpp"
 #include "map_dir.hpp"
+#include "map_find.hpp"
 #include "off_limits.hpp"
 #include "recording_mount.hpp"
 #include "station_mount.hpp"
@@ -87,6 +91,17 @@ struct JoinConfig {
   double align_sd_m = 0.25, align_sd_rad = 0.0873;
   int align_min_support = 2;        // the matches that must agree with it when the evidence is too thin alone, at least one of them one place
   bool align_unchecked_ok = false;  // ... used even when no match checks it (slam-join --align-unchecked; never over the bus)
+  // When the matches and the alignment together are still too thin, or leave a tie: each of B's stations is looked up on the whole of A (map_find.hpp,
+  // which is told nothing of the alignment), and the places found that agree with each other and with the alignment may join the maps (search_check).
+  // The numbers: docs/2026-12-20-join-guided.md (set on the 12 twin pairs of section 2 there, then held out on 45 others).
+  bool align_search = true;
+  double search_min_score = 40.0, search_min_lead = 5.0;  // a place counts from this score, and this far over the runner-up's (map_find.hpp's units)
+  double search_spread_m = 0.3;                           // two of the places that agree are at least this far apart
+  double search_agree_m = 0.45, search_agree_rad = 0.21;  // two places agree when B, laid by one, has the other's station this near
+  double search_sd_rad = 0.0524;                          // a found heading's sd (3 degrees; its place's is place_sd_m)
+  FindConfig find;                                        // the finder's own (the matcher's settings, the head and the lens's height from corr)
+  std::function<FindResult(const std::vector<StationRec>&, const StationRec&)> finder;  // null: find_on_map (the tests give their own)
+  int search_min_stations = 3;                            // the places that must agree, each of another station of B
   bool use_matches = true;
   // A match with parallax claims a direction from one camera to the other; on real pictures that direction is not trusted (corrector.hpp FixGateConfig:
   // "a match with parallax carries a direction, no place"; 18 of 34 real direction claims between two lab maps of 2026-12-10 were 25 to 172 degrees
@@ -274,6 +289,10 @@ struct JoinMatch {
   // against the transform chosen
   bool agrees = false;
   double head_dev_deg = 0, place_dev_m = 0, dir_dev_deg = 0;
+  // not a pair the matcher accepted but B's station looked up on the whole of A (search_check): where it stood (A's frame), as a place (ax, ay is its
+  // own camera there, not a's); a: the station of A that says most for it
+  bool found = false;
+  Pose2 at;
 };
 
 // One source of the transform.
@@ -306,6 +325,8 @@ struct JoinTransform {
   bool align = false;            // there is one
   bool align_decided = false;    // the evidence alone was too thin or tied, and the alignment decided
   bool align_unchecked = false;  // nothing checked it and it places B (align_unchecked_ok)
+  bool align_open = false;       // refused with it for want of evidence, or for a tie it leaves: nothing contradicts it (search_check may go on)
+  int searched = 0, places_found = 0, places_used = 0;  // search_check: B's stations looked up on A, the places that count, those the join stands on
   bool found = false;            // refused because the alignment contradicts T: `t` and `cov` are still what the evidence alone says
   double align_px = 0, align_py = 0;  // where the two are compared, B's frame: the middle of the agreeing one-place matches, else B's origin
   double align_dev_m = 0, align_dev_rad = 0, align_chi2 = 0;  // T against the alignment there
@@ -1137,6 +1158,10 @@ inline void align_check(const JoinSide& A, const JoinSide& B, const JoinConfig& 
     s.note += "; " + why;
     out->sources.push_back(s);
   };
+  const auto refuse_open = [&](const std::string& why) {  // nothing contradicts it: more evidence could still decide (search_check)
+    out->align_open = true;
+    refuse(why);
+  };
   if (out->ok) {  // the evidence places B alone: the alignment agrees, or refuses the join
     const AlignGap g = judge();
     if (g.chi2 > cfg.agree_chi2) {
@@ -1167,7 +1192,7 @@ inline void align_check(const JoinSide& A, const JoinSide& B, const JoinConfig& 
     if (may[k]) allowed.push_back(static_cast<int>(k));
   }
   const auto unchecked = [&](const std::string& why) {  // nothing contradicts it, nothing checks it enough
-    if (!cfg.align_unchecked_ok || allowed.size() != n) return refuse(why);
+    if (!cfg.align_unchecked_ok || allowed.size() != n) return refuse_open(why);
     s.usable = true;
     s.note += "; NOT checked, used on the operator's word";
     out->sources.push_back(s);
@@ -1236,7 +1261,7 @@ inline void align_check(const JoinSide& A, const JoinSide& B, const JoinConfig& 
       if (own < against) continue;
       tie = true;
       if (only_allowed == 1)
-        return refuse(fmt("the matches are ambiguous: two sets of %.0f matches stand with the operator's alignment and not with each other (%.0f claims of its own each):"
+        return refuse_open(fmt("the matches are ambiguous: two sets of %.0f matches stand with the operator's alignment and not with each other (%.0f claims of its own each):"
                           " place B more closely",
                           set.size(), own));
     }
@@ -1261,7 +1286,7 @@ inline void align_check(const JoinSide& A, const JoinSide& B, const JoinConfig& 
     return refuse("too uncertain: the matches that agree with the operator's alignment put B at " + pose_text(f.t, f.cov) +
                   fmt(" (the limits %.2f m and %.1f deg)", cfg.max_sd_m, deg(cfg.max_sd_rad)));
   if (tie && (support < cfg.min_support || stations < cfg.min_support_stations))
-    return refuse(fmt("too little evidence: the %.0f matches from %.0f stations of B that agree with the operator's alignment have a rival as large (to choose between two sets"
+    return refuse_open(fmt("too little evidence: the %.0f matches from %.0f stations of B that agree with the operator's alignment have a rival as large (to choose between two sets"
                       " it needs %.0f from %.0f)",
                       support, stations, cfg.min_support, cfg.min_support_stations));
   for (std::size_t k = 0; k < n; ++k) {
@@ -1284,6 +1309,174 @@ inline void align_check(const JoinSide& A, const JoinSide& B, const JoinConfig& 
   out->why.clear();
 }
 
+// Whether two of B's stations were found on A at places that agree: B laid on A by one puts the other's station where it was found (by the nearer of
+// the two ways round), and their headings of T agree. Flat limits, not the drift model's: what a wrong place along a repeated texture has to miss.
+inline bool places_agree(const JoinMatch& p, const JoinMatch& r, const JoinConfig& cfg) {
+  if (std::fabs(geom::wrap(p.th - r.th)) > cfg.search_agree_rad) return false;
+  const auto miss = [](const JoinMatch& by, const JoinMatch& of) {
+    const double c = std::cos(by.th), s = std::sin(by.th), dx = of.bx - by.bx, dy = of.by - by.by;
+    return std::hypot(by.ax + c * dx - s * dy - of.ax, by.ay + s * dx + c * dy - of.ay);
+  };
+  return std::min(miss(p, r), miss(r, p)) <= cfg.search_agree_m;
+}
+
+// The finder's settings for a join: the matcher's, the head's and the lens's height of the corrector's.
+inline FindConfig search_config(const JoinConfig& cfg) {
+  FindConfig fc = cfg.find;
+  fc.match = cfg.corr.match;
+  fc.head_ahead_m = cfg.corr.solve.head_ahead_m;
+  if (cfg.corr.match.mounted) fc.cam_height_m = cfg.corr.match.mount.pivot_height_m;
+  return fc;
+}
+
+// The last resort of a join with an alignment that the matches leave open (align_check's align_open): where each of B's stations was taken on A, each
+// looked up on its own over the WHOLE of A (map_find.hpp: the matches of all the pairs, also those the matcher refuses, vote for one pose). The
+// alignment is not told to the finder, so a place that agrees with it is evidence for it. B is placed by the largest set of places that agree with
+// each other and may stand with the alignment; refused, as before, when that has too few stations or they were all found at one place, when a rival
+// the alignment allows too has half as many places of its own (a wall's repeated texture shifts a run of stations together), when a rival anywhere
+// is larger, or when over half of everything (the matcher's pairs too) is outside it.
+inline void search_check(const JoinSide& A, const JoinSide& B, const JoinConfig& cfg, JoinTransform* out) {
+  const FindConfig fc = search_config(cfg);
+  std::vector<JoinMatch> places;
+  for (std::size_t b = static_cast<std::size_t>(std::max(cfg.b_from, 0)); b < B.size(); ++b) {
+    if (cfg.cancelled()) return;  // (refused as it was; the caller looks at the flag)
+    const FindResult r = cfg.finder ? cfg.finder(A.recs, B.recs[b]) : find_on_map(A.recs, {B.recs[b]}, fc);
+    ++out->searched;
+    if (r.witnesses.empty() || r.score < cfg.search_min_score || r.score - r.rival_score < cfg.search_min_lead) continue;
+    const Pose2 pb = B.pose(b);
+    JoinMatch j;
+    j.found = j.place = true;
+    j.at = r.pose;
+    j.a = r.witnesses.front().index;
+    j.b = static_cast<int>(b);
+    j.a_id = A.recs[static_cast<std::size_t>(j.a)].id;
+    j.b_id = B.recs[b].id;
+    j.delta = geom::wrap(r.pose.h - A.pose(static_cast<std::size_t>(j.a)).h);
+    j.raw_sd_delta = j.sd_delta = cfg.search_sd_rad;
+    j.raw_sd_alpha = j.sd_alpha = 1.0;
+    j.inliers = static_cast<int>(r.witnesses.front().inliers);
+    j.th = geom::wrap(r.pose.h - pb.h);
+    camera_of(r.pose, fc.head_ahead_m, &j.ax, &j.ay);
+    camera_of(pb, fc.head_ahead_m, &j.bx, &j.by);
+    places.push_back(j);
+  }
+  const std::size_t n = places.size();
+  out->places_found = static_cast<int>(n);
+  const auto refuse = [&](const std::string& why) {
+    const std::string more = fmt("; looked up on the whole of A, %.0f of %.0f stations of B have a place: ", n, out->searched) + why;
+    out->why += more;
+    out->sources.back().note += more;
+  };
+  std::vector<std::vector<char>> adj(n, std::vector<char>(n, 0));
+  std::vector<int> all, allowed;
+  std::vector<char> may(n, 0), in(n, 0);
+  for (std::size_t p = 0; p < n; ++p) {
+    for (std::size_t r = p + 1; r < n; ++r) adj[p][r] = adj[r][p] = places_agree(places[p], places[r], cfg) ? 1 : 0;
+    may[p] = align_allows(places[p], 0.0, cfg) ? 1 : 0;
+    all.push_back(static_cast<int>(p));
+    if (may[p]) allowed.push_back(static_cast<int>(p));
+  }
+  CliqueSearch search(adj, cfg.clique_budget);
+  const auto largest = [&](const std::vector<int>& among) {
+    bool exact = true;
+    std::vector<int> r = search.run(among, &exact);
+    out->clique_exact = out->clique_exact && exact;
+    return r;
+  };
+  const std::vector<int> set = largest(allowed);
+  double spread = 0;
+  for (const int p : set)
+    for (const int r : set)
+      spread = std::max(spread, std::hypot(places[static_cast<std::size_t>(p)].ax - places[static_cast<std::size_t>(r)].ax,
+                                           places[static_cast<std::size_t>(p)].ay - places[static_cast<std::size_t>(r)].ay));
+  if (static_cast<int>(set.size()) < cfg.search_min_stations)
+    return refuse(fmt("%.0f agree with each other and the operator (needs %.0f)", set.size(), cfg.search_min_stations));
+  if (spread < cfg.search_spread_m) return refuse(fmt("the %.0f that agree with the operator were all taken at one place", set.size()));
+  for (const int k : set) in[static_cast<std::size_t>(k)] = 1;
+  for (std::size_t o = 0; o < n; ++o) {
+    if (in[o]) continue;
+    for (int only_allowed = 0; only_allowed < (may[o] ? 2 : 1); ++only_allowed) {
+      std::vector<int> nb;
+      for (const int k : only_allowed == 1 ? allowed : all)
+        if (adj[o][static_cast<std::size_t>(k)]) nb.push_back(k);
+      std::vector<int> r = largest(nb);
+      r.push_back(static_cast<int>(o));
+      int shared = 0;
+      for (const int k : r) shared += in[static_cast<std::size_t>(k)];
+      const int own = static_cast<int>(r.size()) - shared, against = static_cast<int>(set.size()) - shared;
+      if (only_allowed == 1 ? own >= std::max(2, static_cast<int>(std::ceil(cfg.ambiguous_share * against))) : own > against)
+        return refuse(fmt("ambiguous: %.0f agree with each other and the operator, and a rival set has %.0f of its own against %.0f", set.size(), own, against));
+    }
+  }
+  // The matcher's pairs that agree with every one of these places stay in the join (the largest set of them that agree with each other), the rest are
+  // outside.
+  const Chain ca = make_chain(A, cfg), cb = make_chain(B, cfg);
+  const std::size_t m = out->matches.size();
+  std::vector<Claim> claims;
+  std::vector<std::vector<char>> madj(m, std::vector<char>(m, 0));
+  std::vector<int> stay;
+  for (std::size_t k = 0; k < m; ++k) {
+    claims.push_back(match_claim(out->matches[k], k, cfg));
+    double q = 0;
+    bool ok = true;
+    for (const int p : set) {
+      // (claims_agree walks A's chain from the claim's station; the place is the found one, off it by at most a few decimetres)
+      ok = ok && claims_agree(claims[k], match_claim(places[static_cast<std::size_t>(p)], 0, cfg), ca, cb, cfg, &q);
+    }
+    if (ok) stay.push_back(static_cast<int>(k));
+    for (std::size_t l = 0; l < k; ++l) madj[k][l] = madj[l][k] = claims_agree(claims[k], claims[l], ca, cb, cfg, &q) ? 1 : 0;
+  }
+  CliqueSearch msearch(madj, cfg.clique_budget);
+  bool exact = true;
+  const std::vector<int> kept = msearch.run(stay, &exact);
+  out->clique_exact = out->clique_exact && exact;
+  const int support = static_cast<int>(set.size() + kept.size()), total = static_cast<int>(n + m);
+  if (static_cast<double>(m - kept.size()) > cfg.max_outlier_share * static_cast<double>(m + set.size()))
+    return refuse(fmt("%.0f of the matcher's %.0f pairs contradict the %.0f that agree with the operator", m - kept.size(), m, set.size()));
+  const Fit f = fit(places, set, cfg);
+  if (!f.ok || std::sqrt(std::max(f.cov[0], f.cov[4])) > cfg.max_sd_m || std::sqrt(f.cov[8]) > cfg.max_sd_rad)
+    return refuse(fmt("the %.0f that agree with the operator do not place B closely enough", set.size()));
+  std::vector<JoinMatch> matches = out->matches;
+  for (std::size_t k = 0; k < m; ++k) matches[k].agrees = std::find(kept.begin(), kept.end(), static_cast<int>(k)) != kept.end();
+  for (std::size_t k = 0; k < n; ++k) {
+    matches.push_back(places[k]);
+    matches.back().agrees = in[k] != 0;
+  }
+  for (JoinMatch& j : matches) {  // (the deviations from the set's fit, for the report)
+    const double none[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    const bool in_set = j.agrees;
+    agrees(&j, f.t, none, cfg);
+    j.agrees = in_set;
+  }
+  double px = 0, py = 0;
+  overlap_middle(matches, &px, &py);
+  const AlignGap g = align_gap(f.t, f.cov, px, py, cfg);
+  if (g.chi2 > cfg.agree_chi2) return refuse("together they put B " + gap_text(g, cfg));
+  std::vector<int> bs;
+  for (const JoinMatch& j : matches)
+    if (j.agrees) bs.push_back(j.b);
+  std::sort(bs.begin(), bs.end());
+  out->matches = std::move(matches);
+  out->t = f.t;
+  for (int k = 0; k < 9; ++k) out->cov[k] = f.cov[k];
+  out->align_px = px;
+  out->align_py = py;
+  out->align_dev_m = g.m;
+  out->align_dev_rad = g.rad;
+  out->align_chi2 = g.chi2;
+  out->support = support;
+  out->support_stations = static_cast<int>(std::unique(bs.begin(), bs.end()) - bs.begin());
+  out->contradicting = total - support;
+  out->places_used = static_cast<int>(set.size());
+  out->sources.back().note += fmt("; looked up on the whole of A, %.0f of %.0f stations of B have a place, and %.0f agree with each other and the operator (%.0f of the"
+                                  " matcher's pairs with them): they put B at ",
+                                  n, out->searched, set.size(), kept.size()) +
+                              pose_text(f.t, f.cov) + ", " + gap_text(g, cfg);
+  out->align_decided = out->ok = true;
+  out->align_open = false;
+  out->why.clear();
+}
+
 }  // namespace join_detail
 
 // Step 1: the transform from B's frame to A's, or the refusal and why. `match`: the matcher (Corrector::MatchFn's signature; null: match_pair with
@@ -1291,6 +1484,7 @@ inline void align_check(const JoinSide& A, const JoinSide& B, const JoinConfig& 
 inline JoinTransform estimate_join(const JoinSide& A, const JoinSide& B, const JoinConfig& cfg, Corrector::MatchFn match = nullptr) {
   JoinTransform out = join_detail::estimate_evidence(A, B, cfg, std::move(match));
   if (cfg.align && !cfg.cancelled()) join_detail::align_check(A, B, cfg, &out);
+  if (cfg.align_search && out.align_open && !cfg.cancelled()) join_detail::search_check(A, B, cfg, &out);
   return out;
 }
 
@@ -1516,6 +1710,12 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
         const JoinMatch& m = T.matches[k];
         if (!m.agrees || gated[k]) continue;
         const int nbj = static_cast<int>(na) + m.b;
+        if (m.found) {  // where B's station stood from a's: a place, not only a heading
+          const Pose2 z = between(A.pose(static_cast<std::size_t>(m.a)), m.at);
+          const double v = cfg.place_sd_m * cfg.place_sd_m, cov[9] = {v, 0, 0, 0, v, 0, 0, 0, m.sd_delta * m.sd_delta};
+          inter.push_back({g.add_odometry(m.a, nbj, z.x, z.y, z.h, cov), m.a, nbj, true, &m});
+          continue;
+        }
         const Pose2 pa = placed[static_cast<std::size_t>(m.a)], pb = placed[static_cast<std::size_t>(nbj)];
         const bool dir = m.dir && std::hypot(pa.x - pb.x, pa.y - pb.y) >= cfg.corr.min_baseline_m;
         const int e = g.add_match(m.a, nbj, m.delta, m.sd_delta, dir, m.alpha, m.sd_alpha, m.a_id << 16 | (m.b_id & 0xffffu), m.place ? cfg.place_sd_m : 0.0);
