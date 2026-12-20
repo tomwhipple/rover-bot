@@ -5,7 +5,7 @@
 // written as one with each station's mount kept (map_dir.hpp StationRow mount_id).
 //
 //   slam-join [--conf FILE] [--handover] [--handover-unchecked] [--no-home] [--no-matches] [--matches-csv FILE] [--rigid [--max-contradicting N]]
-//             [--align X Y DEG [--align-unchecked]]
+//             [--align X Y DEG [--align-unchecked] [--align-no-search]] [--pairs-csv FILE] [--align-list FILE]  (the last two: studies, sim/join_guided.py)
 //             [--drift-deg-leg D] [--drift-m-leg M] [--drift-frac F] [--place-sd M] [--b-from N] [--directions] (--dry-run | --out ROOT [--id ID] [--name NAME]) MAP_A_DIR MAP_B_DIR
 //
 // Exit 0: joined (or, with --dry-run, would join: solved and measured, nothing written); 3: refused (the reason on stdout, with the numbers); 1: an error; 2: usage.
@@ -14,9 +14,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "corrector_setup.hpp"
+#include "guided_match.hpp"
 #include "join_request.hpp"
 #include "map_join.hpp"
 #include "map_service.hpp"
@@ -29,8 +33,8 @@ using namespace rover::slam;
 void usage(std::FILE* f) {
   std::fputs(
       "usage: slam-join [--conf FILE] [--handover] [--handover-unchecked] [--no-home] [--no-matches] [--matches-csv FILE] [--rigid [--max-contradicting N]]\n"
-      "                 [--align X Y DEG [--align-unchecked]]\n"
-      "                 [--drift-deg-leg D] [--drift-m-leg M] [--drift-frac F] [--place-sd M] [--b-from N] [--directions]\n"
+      "                 [--align X Y DEG [--align-unchecked] [--align-no-search]]\n"
+      "                 [--drift-deg-leg D] [--drift-m-leg M] [--drift-frac F] [--place-sd M] [--b-from N] [--directions] [--pairs-csv FILE] [--align-list FILE]\n"
       "                 (--dry-run | --out ROOT [--id ID] [--name NAME]) MAP_A_DIR MAP_B_DIR\n"
       "  joins saved map B into saved map A's frame (B's into A's when only B was begun on the home marker) and writes a NEW map\n"
       "  ROOT/ID (default ID: join-<A>--<B>); A and B are only read. The transform comes from the home marker (both maps begun on it),\n"
@@ -39,12 +43,17 @@ void usage(std::FILE* f) {
       "  --align X Y DEG: an operator's alignment, about where B lies in A (B's origin at X, Y m in A's frame, turned DEG), as the transform printed\n"
       "  here; by hand, to decimetres and several degrees. The matches refine it and must agree with it, else the join is refused; it decides only a\n"
       "  tie, or a set too thin alone, and never moves a join the evidence makes without it. With no match it is refused, unless --align-unchecked.\n"
+      "  Where they leave it open, B's stations are looked up one by one on the whole of A (map_find.hpp), and 3 or more places that agree with each\n"
+      "  other and with the alignment join the maps too; --align-no-search leaves that out.\n"
       "  The matches are judged against each other (pairwise, within the drift each map's legs allow between their stations; the home is one more\n"
       "  claim): the largest set that agrees goes into one graph with both maps and is solved; refused when the home is outside that set, a second\n"
       "  set rivals it, over half the matches are outside it, or the matcher's placement gate refuses over half of it against the joined estimate.\n"
       "  --drift-deg-leg D: a map's heading drift a leg (default 0.6); --drift-m-leg M and --drift-frac F: its position drift a leg, M plus F of the\n"
       "  leg's length (default 0.02 and 0.03); --place-sd M: a one-place match's cameras apart, per axis (default 0.15).\n"
       "  --b-from N: match only B's stations from the N-th on (a study: B as if begun elsewhere, with --no-home).\n"
+      "  --pairs-csv FILE: (a study) what the matcher makes of every pair of stations, tried by the join or not; with --align, of those it puts close\n"
+      "  together, also guided by it (guided_match.hpp). Nothing is joined.\n"
+      "  --align-list FILE: (a study) a dry run with each alignment of FILE (a line each: X Y DEG), without the look-up and with it, a line of numbers each.\n"
       "  --rigid: one rigid transform for all the matches (PR #215's test);\n"
       "  --max-contradicting N lets N accepted matches disagree with it (default 0: none; for studies of the matcher).\n"
       "  --directions: a match with parallax also says the direction between the cameras (not trusted on real pictures; default: its heading only).\n",
@@ -67,12 +76,100 @@ bool number(const char* s, double* out) {
   return end != s && *end == '\0' && std::isfinite(*out);
 }
 
-const char* kind_of(const JoinMatch& m) { return m.place ? "place" : (m.dir ? "direction" : "heading"); }
+const char* kind_of(const JoinMatch& m) { return m.found ? "found" : m.place ? "place" : (m.dir ? "direction" : "heading"); }
+
+// (a study, --pairs-csv) What the matcher makes of EVERY pair of stations, not only of those the screen gives the join: the screen's score and the
+// rank of A's station among B's candidates (the join tries the best max_candidates that reach screen_min), then the match without an estimate, as the
+// join makes it. The second motion is the one that makes a pair ambiguous. With --align, only the pairs whose cameras it puts within kNearM, each
+// matched again three ways: the alignment as the matcher's estimate (g_*; the placement gate off, so it shows what the estimate does to the geometry
+// alone), and guided_match.hpp's turn (t_*) and window (w_*).
+bool write_pairs(const JoinSide& A, const JoinSide& B, const JoinConfig& cfg, const std::string& path) {
+  std::FILE* f = std::fopen(path.c_str(), "w");
+  if (f == nullptr) return false;
+  std::fputs("a_station,b_station,screen,rank,tried,raw,twins,unique,leverage,inliers,cells,az_deg,ok,why,kind,delta_deg,sd_delta_deg,alpha_deg,rot_fraction,"
+             "second_inliers,second_delta_deg,th_deg,ax,ay,bx,by", f);
+  std::fputs(cfg.align ? ",g_ok,g_why,g_kind,g_inliers,g_th_deg,t_ok,t_why,t_kind,t_inliers,t_th_deg,w_ok,w_why,w_kind,w_inliers,w_th_deg\n" : "\n", f);
+  constexpr double kNearM = 0.8;  // the cameras of one place (0.35 m), and the alignment's and the maps' own error
+  MatchScratch scratch;
+  const double hh = cfg.corr.solve.head_ahead_m, d = 180.0 / geom::kPi;
+  StationMatchParams guided = cfg.corr.match;
+  guided.odo_gate = false;
+  const auto kind = [](const geom::TwoView& t) { return t.heading_only || t.rotation_only || !t.translation ? "place" : "heading"; };
+  for (std::size_t b = static_cast<std::size_t>(std::max(cfg.b_from, 0)); b < B.size(); ++b) {
+    std::vector<int> score(A.size()), order(A.size()), rank(A.size());
+    for (std::size_t a = 0; a < A.size(); ++a) {
+      score[a] = screen_score(A.recs[a], B.recs[b], cfg.corr.match, &scratch);
+      order[a] = static_cast<int>(a);
+    }
+    std::stable_sort(order.begin(), order.end(), [&](int x, int y) { return score[static_cast<std::size_t>(x)] > score[static_cast<std::size_t>(y)]; });
+    for (std::size_t k = 0; k < order.size(); ++k) rank[static_cast<std::size_t>(order[k])] = static_cast<int>(k);
+    for (std::size_t a = 0; a < A.size(); ++a) {
+      const Pose2 pa = A.pose(a), pb = B.pose(b), put = compose(cfg.align_t, pb);
+      double ax = 0, ay = 0, bx = 0, by = 0, px = 0, py = 0;
+      join_detail::camera_of(pa, hh, &ax, &ay);
+      join_detail::camera_of(pb, hh, &bx, &by);
+      join_detail::camera_of(put, hh, &px, &py);
+      if (cfg.align && std::hypot(px - ax, py - ay) > kNearM) continue;
+      const PairMatch m = match_pair(A.recs[a], B.recs[b], cfg.corr.match, &scratch, false, 0, 0, 0);
+      const bool tried = score[a] >= cfg.corr.match.screen_min && rank[a] < cfg.corr.match.max_candidates;
+      std::fprintf(f, "%u,%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.1f,%d,%s,%s,%.3f,%.3f,%.3f,%.3f,%d,%.3f,%.3f,%.4f,%.4f,%.4f,%.4f", A.recs[a].id, B.recs[b].id, score[a], rank[a],
+                   tried ? 1 : 0, m.raw_matches, m.twin_dropped, m.unique_matches, m.tv.n_leverage, m.tv.n_inliers, m.inlier_cells, m.tv.az_span_deg, m.ok ? 1 : 0, m.why,
+                   kind(m.tv), m.tv.delta * d, m.tv.sd_delta * d, m.tv.alpha * d, m.tv.rot_fraction, m.tv.second_inliers, m.tv.second_delta * d,
+                   geom::wrap(pa.h + m.tv.delta - pb.h) * d, ax, ay, bx, by);
+      if (cfg.align) {
+        const Pose2 rel = between(pa, put);
+        const PairMatch g[3] = {match_pair(A.recs[a], B.recs[b], guided, &scratch, true, rel.h, rel.x, rel.y),
+                                match_turned(A.recs[a], B.recs[b], cfg.corr.match, GuideParams(), &scratch, rel.h, false),
+                                match_turned(A.recs[a], B.recs[b], cfg.corr.match, GuideParams(), &scratch, rel.h, true)};
+        for (const PairMatch& q : g)
+          std::fprintf(f, ",%d,%s,%s,%d,%.3f", q.ok ? 1 : 0, q.why, kind(q.tv), q.tv.n_inliers, geom::wrap(pa.h + q.tv.delta - pb.h) * d);
+      }
+      std::fputc('\n', f);
+    }
+  }
+  return std::fclose(f) == 0;
+}
+
+// (a study, --align-list) The join as a dry run with each alignment of FILE (a line each: X Y DEG), without the look-up of B's stations on A and with
+// it: one line of numbers each. Every pair is matched and every station looked up once for all of them.
+bool try_aligns(const JoinSide& A, const JoinSide& B, JoinConfig cfg, const std::string& path) {
+  std::FILE* f = std::fopen(path.c_str(), "r");
+  if (f == nullptr) return false;
+  MatchScratch scratch;
+  std::map<std::pair<std::uint32_t, std::uint32_t>, PairMatch> pairs;
+  std::map<std::uint32_t, FindResult> places;
+  const StationMatchParams mp = cfg.corr.match;
+  const Corrector::MatchFn match = [&](const StationRec& a, const StationRec& b, bool, double, double, double) {
+    const std::pair<std::uint32_t, std::uint32_t> key(a.id, b.id);
+    auto it = pairs.find(key);
+    if (it == pairs.end()) it = pairs.emplace(key, match_pair(a, b, mp, &scratch, false, 0, 0, 0)).first;
+    return it->second;
+  };
+  const FindConfig fc = join_detail::search_config(cfg);
+  cfg.finder = [&](const std::vector<StationRec>& on, const StationRec& b) {
+    auto it = places.find(b.id);
+    if (it == places.end()) it = places.emplace(b.id, find_on_map(on, {b}, fc)).first;
+    return it->second;
+  };
+  double x = 0, y = 0, h = 0;
+  for (int k = 0; std::fscanf(f, "%lf %lf %lf", &x, &y, &h) == 3; ++k)
+    for (int search = 0; search < 2; ++search) {
+      cfg.align = true;
+      cfg.align_t = Pose2{x, y, geom::wrap(h * geom::kPi / 180.0)};
+      cfg.align_search = search == 1;
+      const JoinTransform T = estimate_join(A, B, cfg, match);
+      const JoinResult R = join_maps(A, B, T, cfg, std::string(), "study", "", 0);
+      std::printf("try %d %d %d %.4f %.4f %.3f %d %d %d %.4f %.4f %.3f %.4f %.4f %s\n", k, search, R.ok ? 1 : 0, R.origin_b_x, R.origin_b_y, R.origin_b_h * 180.0 / geom::kPi,
+                  T.align_decided ? 1 : 0, T.places_used, T.support, T.t.x, T.t.y, T.t.h * 180.0 / geom::kPi, T.align_px, T.align_py, R.ok ? "-" : R.why.c_str());
+    }
+  std::fclose(f);
+  return true;
+}
 
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string conf_path, out_root, out_id, name, csv;
+  std::string conf_path, out_root, out_id, name, csv, pairs_csv, align_list;
   bool dry = false;
   JoinConfig cfg;
   std::string dirs[2];
@@ -93,6 +190,10 @@ int main(int argc, char** argv) {
       name = argv[++i];
     } else if (a == "--matches-csv" && more) {
       csv = argv[++i];
+    } else if (a == "--pairs-csv" && more) {
+      pairs_csv = argv[++i];
+    } else if (a == "--align-list" && more) {
+      align_list = argv[++i];
     } else if (a == "--max-contradicting" && more) {
       cfg.max_contradicting = std::atoi(argv[++i]);
     } else if (a == "--rigid") {
@@ -129,6 +230,8 @@ int main(int argc, char** argv) {
       }
       cfg.align = true;
       cfg.align_t = Pose2{v[0], v[1], geom::wrap(h)};
+    } else if (a == "--align-no-search") {
+      cfg.align_search = false;
     } else if (a == "--align-unchecked") {
       cfg.align_unchecked_ok = true;
     } else if (a == "--no-home") {
@@ -142,7 +245,7 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
-  if (nd != 2 || (!dry && out_root.empty())) {
+  if (nd != 2 || (!dry && out_root.empty() && pairs_csv.empty() && align_list.empty())) {
     usage(stderr);
     return 2;
   }
@@ -197,6 +300,16 @@ int main(int argc, char** argv) {
       return 3;
     }
     cfg = own;
+  }
+  if (!align_list.empty()) {
+    if (try_aligns(A, B, cfg, align_list)) return 0;
+    std::fprintf(stderr, "slam-join: cannot read %s\n", align_list.c_str());
+    return 1;
+  }
+  if (!pairs_csv.empty()) {
+    if (write_pairs(A, B, cfg, pairs_csv)) return 0;
+    std::fprintf(stderr, "slam-join: cannot write %s\n", pairs_csv.c_str());
+    return 1;
   }
   const auto t0 = std::chrono::steady_clock::now();
   const JoinTransform T = estimate_join(A, B, cfg);
