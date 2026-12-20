@@ -745,6 +745,17 @@ lab) 6 join and 2 are refused as ambiguous; whether the joined walls agree withi
 do not repeat between runs), and with the home marker held out the matches alone put B's origin 0.18 to 0.74 m from A's:
 [2026-12-14-join-maps.md](2026-12-14-join-maps.md) section 6.
 
+*An operator's alignment* (`--align X Y DEG`; `JoinConfig align`) says about where B lies in A: B's origin in A's frame and its heading, as the
+transform is reported (A's pose = T o B's pose). It is a hand placement, taken as good to 0.25 m an axis and 5 degrees. The join is first judged
+without it, then it is checked; it never has a weight in the transform or the graph, so the matches carry the precision. Where the evidence places
+B alone, the join is the same join with it, or refused. Where the matches tie with no anchor, it chooses the set it agrees with when it contradicts
+the other. Where they are too few, 2 that agree with it are enough, one of them a one-place match (headings alone do not say where B lies). Every
+other refusal above stands. It is contradicted, and the join refused with the numbers, when B lies over a chi-square of 14.2 from it where the two
+maps overlap (0.94 m, or 19 degrees, for evidence with no uncertainty of its own), when a larger set of matches agrees on something else, or when
+the solve moves B out of that limit. With no match the join is refused: `--align-unchecked` takes the operator's word then, in slam-join only.
+What it does not guard against: when the evidence alone refuses, a wrong one-place match within the limit of a wrong alignment can carry the join,
+with B up to about 1 m from where the operator put it. Measured: [2026-12-20-join-alignment.md](2026-12-20-join-alignment.md).
+
 *Joining two maps on the rover (rover-bot#164).* The same join runs where the maps are, in roverslam's map service, when the console asks
 (`MAP_COMMAND_JOIN_MAPS`, `maprun join A B [--name N] [--dry-run | --load]`; On the bus below): `pi/slam/join_service.hpp` names the maps by
 their saved names, joins them with `map_join.hpp` and the corrector's settings as slam-join does, and writes a NEW map under the maps' directory
@@ -826,7 +837,12 @@ Additive messages in robo-control's schema, none of them specific to this rover:
   (`has_solved_origin`, `b_origin_*`) where the joined graph's solve put B's origin in A's frame (T is the claim that placed B; with the home, the
   home's own (0, 0, 0)). A
   refusal on the evidence is `REFUSAL_JOIN_REFUSED` with slam-join's words and numbers in `reply_text` (up to 400 bytes; the other texts stay at
-  120); accepted, "joined 'A' + 'B' as 'N' (id): ..." or "would join ... (dry run: nothing saved)". The mapper's end waits for a join under way
+  120); accepted, "joined 'A' + 'B' as 'N' (id): ..." or "would join ... (dry run: nothing saved)". With `has_align` the command carries an
+  operator's alignment (`align_x_m`, `align_y_m`, `align_heading_rad`, the transform's convention; Joining two maps above); without the flag the
+  numbers are ignored. Not finite, over 100 m or over a turn: refused at once (`REFUSAL_BAD_ALIGNMENT`). The report then echoes it from `running`
+  on, says whether it decided (`align_decided`) or was only checked, and how far B's origin ended from it (`has_align_off`, `align_off_*`); a
+  join refused because strong evidence contradicts it still has the transform (`has_transform`), so the console can show where the evidence puts
+  B. The mapper's end waits for a join under way
   (it may be writing the new map). `test_explore_service` (the service, a stand-in join on a real thread), `test_map_join` (`service`: the join
   in a maps' directory) and `test_map_command_wire` with `sim/tests/test_map_command_wire.py` (the bytes against robo-control's classes) test it.
 - `robot/<id>/map/stations`: the station graph, so the path redraws after a correction. *Built (2026-12-06):* the
