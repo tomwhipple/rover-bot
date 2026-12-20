@@ -2,7 +2,8 @@
 // Given the sweeps' keyframes as StationRecs (pans known; their poses only against each other, the odometry's over the last legs) and the map's
 // stations at their saved poses: a pose on the map, or "not found" with the reason. Pure (no I/O, no clock): slam_find.cpp runs it over saved maps.
 // It allocates (about 2 MB a station matched): never on rs-core.
-// NOT USED BY THE ROVER: on held-out maps 4 of its 285 finds on the twin were wrong (about 1 m, along a wall whose texture repeats) and at least 2 on real
+// NOT USED BY THE ROVER TO FIND ITSELF (a join with an operator's alignment looks B's stations up with it, and asks three that agree with each other
+// and with the operator: map_join.hpp search_check, docs/2026-12-20-join-guided.md): on held-out maps 4 of its 285 finds on the twin were wrong (about 1 m, along a wall whose texture repeats) and at least 2 on real
 // maps; away from the runs' common start it was 4 of 87. The bar for a start that trusts it was none. Read the record before wiring it.
 //
 // WHY NOT match_pair'S VERDICTS. With no estimate there is no odometry gate (station_match.hpp odometry_disagrees), a pair gives no distance, and
