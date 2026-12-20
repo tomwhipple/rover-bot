@@ -253,7 +253,8 @@ struct Rig {
     put(kEvMapCommand, b, w.size());
   }
   // MAP_COMMAND_JOIN_MAPS (rover-bot#164): MapCommand 9 to 12, the name in 6.
-  void join(const char* a, const char* b, const char* name = "", bool dry = false, bool load = false, std::uint64_t id = 0) {
+  // `align`: x, y (m) and heading (rad) of an operator's alignment (14 to 16); `flag`: whether has_align (13) goes with them.
+  void join(const char* a, const char* b, const char* name = "", bool dry = false, bool load = false, std::uint64_t id = 0, const float* align = nullptr, bool flag = true) {
     unsigned char m[1024];
     pb_out::Writer w(m, sizeof m);
     w.string_field(2, "tom@mac console", 15);
@@ -264,6 +265,10 @@ struct Rig {
     w.string_field(10, b, std::strlen(b));
     if (dry) w.bool_field(11, true);
     if (load) w.bool_field(12, true);
+    if (align != nullptr) {
+      if (flag) w.bool_field(13, true);
+      for (std::uint32_t k = 0; k < 3; ++k) w.float_field(14 + k, align[k]);
+    }
     put(kEvMapCommand, m, w.size());
   }
   // Steps until the join's answer is in (the worker is a real thread), at most `s` seconds of steps.
@@ -1596,6 +1601,47 @@ void test_join_maps() {
     check(r.st().reply_accepted && std::strstr(r.st().reply_text, "loading it") != nullptr, "joined, and loading it");
     check(r.st().n_saved == 3 && !std::strcmp(r.st().saved_maps[0], "both"), "the joined map is listed first");
     check(r.actions.loaded == "both" && r.svc->restart_requested() && r.actions.at_home.empty(), "loaded as a load does, unverified");
+  }
+  {  // an operator's alignment (MapCommand 13 to 16): handed to the join, in the report from the start, what became of it in the verdict
+    Rig r;
+    ready(r);
+    joined_verdict(r);
+    r.actions.verdict.align = r.actions.verdict.align_decided = r.actions.verdict.has_align_off = true;
+    r.actions.verdict.align_off_m = 0.31;
+    r.actions.verdict.align_off_h = -0.07;
+    r.actions.join_go = false;
+    const float at[3] = {1.25f, -0.5f, 6.0f};
+    r.join("hall", "kitchen", "", true, false, 0, at);
+    r.run(0.1);
+    const mw::StatusOut::JoinOut& j = r.st().join;
+    check(j.running && j.has_align && j.align_x_m == 1.25f && j.align_y_m == -0.5f && std::fabs(j.align_heading_rad - (6.0f - 6.2831853f)) < 1e-5f && !j.has_align_off,
+          "the running report says the alignment, its heading within half a turn");
+    r.actions.join_go = true;
+    check(r.until_joined(), "the join ends");
+    const JoinAsk& a = r.actions.last_ask;
+    check(a.align && a.align_x == 1.25 && a.align_y == -0.5 && std::fabs(a.align_h - (6.0 - 6.28318531)) < 1e-5, "the join is asked with it");
+    check(j.has_align && j.align_x_m == 1.25f && j.align_decided && j.has_align_off && j.align_off_m == 0.31f && j.align_off_heading_rad == -0.07f,
+          "the verdict says whether it decided and how far B ended from it");
+    // none sent, or the numbers without the flag: no alignment, and nothing of the last one left in the report
+    r.actions.verdict.align = r.actions.verdict.align_decided = r.actions.verdict.has_align_off = false;
+    for (const float* p : {static_cast<const float*>(nullptr), at}) {
+      r.join("hall", "kitchen", "", true, false, 0, p, false);
+      check(r.until_joined() && r.st().reply_accepted && !r.actions.last_ask.align && r.actions.last_ask.align_x == 0 && !j.has_align && j.align_x_m == 0 && !j.has_align_off,
+            "no alignment without the flag");
+    }
+    const int before = r.actions.joins;
+    const float nan = std::nanf("");
+    const float bad[][3] = {{nan, 0, 0}, {0, nan, 0}, {0, 0, nan}, {HUGE_VALF, 0, 0}, {100.5f, 0, 0}, {0, -101.0f, 0}, {0, 0, 6.5f}, {0, 0, -360.0f}};
+    for (const float* p : bad) {
+      r.join("hall", "kitchen", "", true, false, 0, p);
+      r.run(0.1);
+      check(!r.st().reply_accepted && r.st().reply_refusal == mw::kRefBadAlignment && std::strstr(r.st().reply_text, "the alignment is not usable") != nullptr,
+            "an alignment that is not finite or out of range is refused at once");
+    }
+    check(r.actions.joins == before && !r.svc->joining(), "... without a join");
+    const float edge[3] = {100.0f, -100.0f, -3.14159265f};
+    r.join("hall", "kitchen", "", true, false, 0, edge);
+    check(r.until_joined() && r.st().reply_accepted && r.actions.last_ask.align, "the range's ends are usable");
   }
   {  // a dry run never loads, even when asked to
     Rig r;

@@ -304,6 +304,14 @@ void checks() {
     mw::CommandIn d;
     check(mw::decode_map_command(bare, sizeof bare, &d) && d.kind == mw::kCmdJoinMaps && d.join_a[0] == '\0' && !d.dry_run && !d.load_joined, "a bare join reads empty");
     check(!mw::decode_map_command(jm, sizeof jm - 8, &c), "a join cut inside a name is refused");
+    // an operator's alignment: has_align (13), x 1.5 (14), y -0.5 (15), heading 0.25 (16); none in a join without it, and cut in a number: refused
+    check(!d.has_align && d.align_x_m == 0 && d.align_y_m == 0 && d.align_heading_rad == 0, "a join without an alignment has none");
+    const unsigned char ja[] = {0x20, 0x09, 0x68, 0x01, 0x75, 0, 0, 0xc0, 0x3f, 0x7d, 0, 0, 0, 0xbf, 0x85, 0x01, 0, 0, 0x80, 0x3e};
+    check(mw::decode_map_command(ja, sizeof ja, &c) && c.has_align && c.align_x_m == 1.5f && c.align_y_m == -0.5f && c.align_heading_rad == 0.25f,
+          "an alignment is read");
+    check(!mw::decode_map_command(ja, sizeof ja - 2, &c), "an alignment cut inside a number is refused");
+    const unsigned char at_zero[] = {0x20, 0x09, 0x68, 0x01};
+    check(mw::decode_map_command(at_zero, sizeof at_zero, &c) && c.has_align && c.align_x_m == 0, "an alignment at zero is an alignment");
     mw::StatusOut s;
     ew::Stamp st;
     const std::size_t n0 = mw::encode_map_status(s, st, buf, sizeof buf);
@@ -721,6 +729,15 @@ void emit_join() {
     st.seq = 43;
     const std::size_t n = mw::encode_map_status(s, st, buf, sizeof buf);
     std::printf("so %s\n", hex(buf, n).c_str());
+    // ... and with an operator's alignment (MapJoinReport 25 to 32): "sa"
+    j.has_align = j.align_decided = j.has_align_off = true;
+    j.align_x_m = 0.25f;
+    j.align_y_m = -0.125f;
+    j.align_heading_rad = 0.1f;
+    j.align_off_m = 0.3f;
+    j.align_off_heading_rad = -0.1089f;
+    const std::size_t na = mw::encode_map_status(s, st, buf, sizeof buf);
+    std::printf("sa %s\n", hex(buf, na).c_str());
   }
   // the widest status, with a full join report and a reply of 400, still fits
   mw::StatusOut s;
@@ -749,6 +766,8 @@ void emit_join() {
   s.join.t_x_m = s.join.t_y_m = s.join.t_heading_rad = s.join.t_sd_m = s.join.t_sd_heading_rad = s.join.seconds = 1.5f;
   s.join.has_solved_origin = true;
   s.join.b_origin_x_m = s.join.b_origin_y_m = s.join.b_origin_heading_rad = -999.5f;
+  s.join.has_align = s.join.align_decided = s.join.has_align_off = true;
+  s.join.align_x_m = s.join.align_y_m = s.join.align_heading_rad = s.join.align_off_m = s.join.align_off_heading_rad = -99.5f;
   s.join.matches_used = s.join.matches_left_out = s.join.stations_a = s.join.stations_b = 0xffffffffu;
   ew::Stamp st;
   st.seq = ~std::uint64_t{0};
@@ -758,6 +777,7 @@ void emit_join() {
 }
 
 // One line per MapCommand read from stdin (hex): jn <read ok> <kind> <join_a hex|-> <join_b hex|-> <name hex|-> <dry_run> <load_joined>
+// <has_align> <align_x_m> <align_y_m> <align_heading_rad> (hex floats)
 void decode_join() {
   static char h[32768];
   while (std::scanf("%32767s", h) == 1) {
@@ -766,8 +786,8 @@ void decode_join() {
     unhex(h, b, &n);
     mw::CommandIn c;
     const bool ok = mw::decode_map_command(b, n, &c);
-    std::printf("jn %d %u %s %s %s %d %d\n", ok ? 1 : 0, c.kind, dash(c.join_a).c_str(), dash(c.join_b).c_str(), dash(c.name).c_str(), c.dry_run ? 1 : 0,
-                c.load_joined ? 1 : 0);
+    std::printf("jn %d %u %s %s %s %d %d %d %a %a %a\n", ok ? 1 : 0, c.kind, dash(c.join_a).c_str(), dash(c.join_b).c_str(), dash(c.name).c_str(), c.dry_run ? 1 : 0,
+                c.load_joined ? 1 : 0, c.has_align ? 1 : 0, static_cast<double>(c.align_x_m), static_cast<double>(c.align_y_m), static_cast<double>(c.align_heading_rad));
   }
 }
 
