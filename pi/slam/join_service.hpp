@@ -201,7 +201,11 @@ inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const J
     std::snprintf(b, sizeof b, "; the operator's alignment %s, B's origin ended %.2f m and %.1f deg from it", v.align_decided ? "decided" : "agreed", v.align_off_m,
                   v.align_off_h * 180.0 / geom::kPi);
     text += b;
-    if (v.align_decided) text += " (the matches alone were refused: look at the walls)";
+    if (v.align_decided) {  // first in the reply, which is cut at its end: the operator's look is the last guard of such a join
+      std::snprintf(b, sizeof b, "look at the walls (the matches alone were refused%s): ",
+                    T.places_used > 0 ? ("; " + std::to_string(T.places_used) + " of those used are places the look-up found").c_str() : "");
+      text = b + text;
+    }
   }
   v.text = utf8_cut(text, map_wire::kMaxReplyText);
   return v;

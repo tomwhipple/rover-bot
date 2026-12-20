@@ -1369,12 +1369,28 @@ void service_align() {
   ask.align_h = rad(33 - 360);  // (wrapped: 33 degrees)
   t = p.truth;
   JoinVerdict v = run_join(p.root, ask, cfg, 3000, matcher(&t));
-  check(v.joined && v.align && v.align_decided && says(v.text, "look at the walls") && v.matches_used == 3 && v.align_x == 1.6 && v.align_y == -1.1 && std::fabs(v.align_h - rad(33)) < 1e-9,
+  check(v.joined && v.align && v.align_decided && v.text.rfind("look at the walls (the matches alone were refused): would join", 0) == 0 && v.matches_used == 3 && v.align_x == 1.6 && v.align_y == -1.1 && std::fabs(v.align_h - rad(33)) < 1e-9,
         ("service-align: joined, and says what it used: " + v.text).c_str());
   check(v.has_align_off && v.has_solved_origin && std::fabs(v.align_off_m - std::hypot(v.b_origin_x - 1.6, v.b_origin_y + 1.1)) < 1e-9 && v.align_off_m > 0.4 &&
             v.align_off_m < 0.6 && v.align_off_h < rad(-6) && v.align_off_h > rad(-10),
         "service-align: how far B's origin ended from it", v.align_off_m, 0.5);
   check(says(v.text, "would join 'lab' + 'hall'") && says(v.text, "the operator's alignment decided") && v.text.size() <= mw::kMaxReplyText, ("service-align: the words: " + v.text).c_str());
+  {  // no match at all, and the look-up finds four places: the reply begins with what the join stands on
+    JoinConfig look = cfg;
+    Places f;
+    f.truth = p.b.truth;
+    f.at = {{101, {0.05, 0, 2}}, {102, {0, -0.05, -2}}, {107, {-0.05, 0, 1}}, {108, {0, 0.05, -1}}};
+    look.finder = [&f](const std::vector<StationRec>& on, const StationRec& b) { return f(on, b); };
+    t = p.truth;
+    t.none = true;
+    JoinAsk near = ask;
+    near.align_x = 1.4;
+    near.align_y = -0.8;
+    near.align_h = rad(27);
+    const JoinVerdict w = run_join(p.root, near, look, 3000, matcher(&t));
+    check(w.joined && w.align_decided && w.text.rfind("look at the walls (the matches alone were refused; 4 of those used are places the look-up found): would join", 0) == 0,
+          ("service-align: a join on looked-up places says so first: " + w.text).c_str());
+  }
   ask.align_x = 3.0;
   t = p.truth;
   v = run_join(p.root, ask, cfg, 3000, matcher(&t));
