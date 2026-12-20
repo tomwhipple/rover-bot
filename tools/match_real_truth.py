@@ -35,7 +35,6 @@ HEAD_AHEAD_M = 0.08          # pi/slam/sweep_check.hpp: the pan axis ahead of th
 WINDOW_SETTLE_S = 0.4        # after the wheels stop
 MAX_WINDOW_S = 11.0          # the collector keeps 224 frames (15 s) of history
 MIN_WINDOW_S = 1.5
-MASK_DILATE_PX = 24
 
 # The measured mount (pi/rover.conf's slam_mount_*): axis pitch, axis roll, mount pitch, mount roll (decidegrees), gain, lens ahead.
 MOUNT = dict(axis_pitch=-2.0 * DEG, axis_roll=-0.2 * DEG, mount_pitch=-2.7 * DEG, mount_roll=2.3 * DEG, gain=1.016, lens=0.05)

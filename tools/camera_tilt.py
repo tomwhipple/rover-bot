@@ -130,48 +130,6 @@ def track(g0: np.ndarray, g1: np.ndarray, max_pts: int = 700) -> tuple[np.ndarra
     return p0[ok, 0], p1[ok, 0]
 
 
-def fit_foe(p: np.ndarray, d: np.ndarray, rng: np.random.Generator, thr: float = 0.0016, iters: int = 400):
-    """Point (normalized) every flow line d_i through p_i passes through; RANSAC then a weighted least squares on the inliers.
-    Returns (foe, inlier mask, normal-equation pieces (A, b) for pooling) or None. Weights |d|^2 (the line's angle is known to ~1/|d|)."""
-    n = len(p)
-    if n < 12:
-        return None
-    mag = np.linalg.norm(d, axis=1)
-    u = d / np.maximum(mag, 1e-12)[:, None]
-    nrm = np.stack([-u[:, 1], u[:, 0]], axis=1)
-    c = np.einsum("ij,ij->i", nrm, p)  # n . foe = c for a line through foe
-    best = None
-    for _ in range(iters):
-        i, j = rng.choice(n, 2, replace=False)
-        A = np.array([nrm[i], nrm[j]])
-        if abs(np.linalg.det(A)) < 0.2:
-            continue
-        s = np.linalg.solve(A, [c[i], c[j]])
-        if abs(s[0]) > 1.5 or abs(s[1]) > 1.5:
-            continue
-        r = nrm @ s - c
-        # radial away from the foe: p + d points away: (p - foe) . d > 0
-        away = np.einsum("ij,ij->i", p - s, d) > 0
-        inl = (np.abs(r) < thr * np.maximum(1, mag / 0.004)) & away & (mag > 0.002)
-        if best is None or inl.sum() > best[1].sum():
-            best = (s, inl)
-    if best is None or best[1].sum() < 10:
-        return None
-    inl = best[1]
-    for _ in range(3):
-        w = mag[inl] ** 2
-        A = (nrm[inl] * w[:, None]).T @ nrm[inl]
-        b = (nrm[inl] * w[:, None]).T @ c[inl]
-        s = np.linalg.solve(A, b)
-        r = nrm @ s - c
-        away = np.einsum("ij,ij->i", p - s, d) > 0
-        inl = (np.abs(r) < thr * np.maximum(1, mag / 0.004)) & away & (mag > 0.002)
-    w = mag[inl] ** 2
-    A = (nrm[inl] * w[:, None]).T @ nrm[inl]
-    b = (nrm[inl] * w[:, None]).T @ c[inl]
-    return s, inl, A, b
-
-
 SIGMA_PX = 1.5  # the noise of one feature's flow after derotation (tracker, rolling shutter, the gyro's timing)
 
 
@@ -466,24 +424,6 @@ def cmd_wall(args: argparse.Namespace) -> None:
 
 
 # ---- method 3c: true verticals (wall panel seams) of the tape-drive scene -------------------------------------------------------------
-def vertical_up(gray: np.ndarray, min_len: float, exclude_cols: list[tuple[int, int]], rows_max: float):
-    """LSD segments near the image's vertical, at least min_len long, above rows_max (the wall, not the carpet), outside exclude_cols (the
-    furniture: desk legs, the bin and its board, cables are curved and drop out by the RANSAC); their common vanishing point.
-    Returns (up unit vector in the camera frame, segments, inliers, rms deg, inlier segments) or None."""
-    res = cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD).detect(gray)[0]
-    if res is None:
-        return None
-    s = res.reshape(-1, 4)
-    L = np.hypot(s[:, 2] - s[:, 0], s[:, 3] - s[:, 1])
-    tilt = np.degrees(np.arctan2(np.abs(s[:, 2] - s[:, 0]), np.abs(s[:, 3] - s[:, 1])))
-    mx = 0.5 * (s[:, 0] + s[:, 2])
-    keep = (L >= min_len) & (tilt <= 10) & (np.maximum(s[:, 1], s[:, 3]) < rows_max)
-    for a, b in exclude_cols:
-        keep &= ~((mx > a) & (mx < b))
-    s = s[keep]
-    return s
-
-
 def up_vector_from_segments(s: np.ndarray, tol_deg: float = 0.25, seed: int = 1, undistorted: bool = False):
     if undistorted:
         p0 = (s[:, :2] - [CX, CY]) / F
@@ -616,15 +556,6 @@ def seam_lines(gray: np.ndarray, y0: int, y1: int, exclude_cols, max_deg: float 
         t = math.tan(math.radians(a))
         segs.append([x + t * (y0 - (y0 + yc)), y0, x + t * (y1 - (y0 + yc)), y1, sc])
     return np.array(segs).reshape(-1, 5)
-
-
-def dedupe_segments_local(s: np.ndarray) -> np.ndarray:
-    seen: dict[tuple[int, int, int], np.ndarray] = {}
-    for a in s:
-        k = (int((a[0] + a[2]) / 16), int((a[1] + a[3]) / 40), int(math.degrees(math.atan2(a[2] - a[0], a[3] - a[1])) / 1.0))
-        if k not in seen or np.hypot(a[2] - a[0], a[3] - a[1]) > np.hypot(seen[k][2] - seen[k][0], seen[k][3] - seen[k][1]):
-            seen[k] = a
-    return np.array(list(seen.values())).reshape(-1, 4)
 
 
 # ---- method 2: the home triangle's known outline ----------------------------------------------------------------------------------------

@@ -36,12 +36,6 @@ def nproto(P):
     return int((np.abs(P).sum(axis=1) > 0).sum())
 
 
-def verdict_v1(cells_frame, gain, P, r0, b0, kind):
-    """True when the patch is accepted as floor: the follower follows the floor through the patch's rows in at least 3 of its 4 bands
-    (horizon patches, which are outside the cell grid: 9 of 12 cells in the model)."""
-    return None
-
-
 def main():
     z = np.load(sys.argv[1])
     d = {k: z[k] for k in z.files}

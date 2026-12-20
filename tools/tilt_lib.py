@@ -91,21 +91,3 @@ def read_csv_cols(path, cols):
                 vals.append(float("nan"))
         out[c] = np.array(vals)
     return out
-
-
-def exceed_runs(t, x, thr):
-    """Durations (s) of the stretches where |x| > thr, as (start_t, duration) pairs."""
-    above = np.abs(x) > thr
-    runs = []
-    i = 0
-    n = len(x)
-    while i < n:
-        if above[i]:
-            j = i
-            while j + 1 < n and above[j + 1]:
-                j += 1
-            runs.append((t[i], t[j] - t[i] + (t[1] - t[0] if n > 1 else 0)))
-            i = j + 1
-        else:
-            i += 1
-    return runs

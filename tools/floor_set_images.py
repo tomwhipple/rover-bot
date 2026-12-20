@@ -2,7 +2,6 @@
 and a sheet of tiles. Needs OpenCV and numpy (robo-control's venv python). Read-only on recordings."""
 from __future__ import annotations
 
-import os
 import struct
 
 import cv2

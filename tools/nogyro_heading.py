@@ -9,7 +9,6 @@ the reference run of at least 20 degrees at over --rate deg/s) with the turn's e
 in the pivots in which the far turn was valid and used, whether the pose was declared lost (flag bit 3), and VISION_LOST (bit 2).
 """
 import csv
-import math
 import os
 import sys
 

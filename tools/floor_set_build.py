@@ -25,7 +25,6 @@ from floor_set_lib import follow, in_model, meta_of, protos_of, read_dump, statu
 
 REPO = os.path.dirname(HERE)
 RECS = os.path.expanduser("~/rover-data/recordings")
-HALLWAY_RUNS = ("20261210-214519", "20261210-215348", "20261210-215658", "20261210-215936", "20261210-220123")
 HORIZON_V = 128          # half-size pixel rows above this are above the horizon for the measured mount (horizon about 148, roll +-6)
 KIND_NAMES = {0: "floor", 1: "foot", 2: "nofloor", 3: "horizon"}
 
