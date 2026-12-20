@@ -13,6 +13,11 @@
 //   home-bad both say home but B's frame is really turned: the matches contradict the home (the solved home edge), refused;
 //   handover B begun where A ended (A's saved last pose), checked by A's last station against B's first; and a wrong hand-over refused;
 //   b-home   only B has home: the joined map is in B's frame, its home is B's;
+//   align    an operator's alignment (JoinConfig align): where the evidence places B alone, the same join to the last bit with a good or a rough one,
+//            and refused with a wrong one (1.5 m, or 30 degrees); too thin alone, joined with a rough one, B nearer the truth than the operator put
+//            it, and refused with a wrong one, with one match, or with headings alone; a tie, decided by it, or refused when both sets stand with
+//            it, or when the sets are thin too; no match: refused, or used on its word when told to; with the home and with a hand-over: checked
+//            against them; a refusal that is not its to lift stands; after the solve B must still lie where it says;
 //   mounts   each map is matched through the mount it was made with (its manifest's, else the old mast's before 2026-12-14, else the settings'):
 //            every station carries its map's camera; two maps of different mounts are written as one, each station with its own map's mount
 //            (A's the map's, B's an other mount), opened again each through its own camera, and joined again with a third map keeping them;
@@ -755,6 +760,302 @@ void b_home() {
   remove_tree(p.root);
 }
 
+// ---- an operator's alignment ----
+
+// The config with the alignment `t`.
+JoinConfig aligned(JoinConfig cfg, const Pose2& t) {
+  cfg.align = true;
+  cfg.align_t = t;
+  return cfg;
+}
+// The truth `t` as a hand would miss it: the maps lined up (dx, dy) m and deg degrees off at the point (px, py) of B's frame.
+Pose2 missed(const Pose2& t, double dx, double dy, double degrees, double px = 0, double py = 0) {
+  const Pose2 at = compose(t, Pose2{px, py, 0});
+  const Pose2 turned{0, 0, geom::wrap(t.h + rad(degrees))};
+  const Pose2 arm = compose(turned, Pose2{px, py, 0});
+  return {at.x + dx - arm.x, at.y + dy - arm.y, turned.h};
+}
+bool says(const std::string& why, const char* what) { return why.find(what) != std::string::npos; }
+// How far B's stations lie from the truth (A's frame) when T places the saved ones: the largest.
+double off_truth(const Pair& p, const Pose2& t) {
+  double e = 0;
+  for (std::size_t k = 0; k < p.b.saved.size(); ++k) {
+    const Pose2 q = compose(t, p.b.saved[k]);
+    e = std::max(e, std::hypot(q.x - p.b.truth[k].x, q.y - p.b.truth[k].y));
+  }
+  return e;
+}
+bool same_transform(const JoinTransform& a, const JoinTransform& b) {
+  bool same = a.t.x == b.t.x && a.t.y == b.t.y && a.t.h == b.t.h && a.support == b.support && a.contradicting == b.contradicting && a.matches.size() == b.matches.size();
+  for (int k = 0; k < 9; ++k) same = same && a.cov[k] == b.cov[k];
+  for (std::size_t k = 0; same && k < a.matches.size(); ++k) same = a.matches[k].agrees == b.matches[k].agrees;
+  return same;
+}
+
+const Pose2 kFrameB{1.3, -0.7, rad(25)};
+// The middle of where the two tours overlap, B's frame: where an operator lines them up.
+Pose2 overlap() { return compose(inverse(kFrameB), Pose2{2.1, 0.8, 0}); }
+
+// One estimate of a fresh pair of maps (the stand-in matcher's noise starts over, so two runs see the same matches).
+struct AlignCase {
+  Pair p;
+  JoinConfig cfg = test_config();
+  JoinSide A, B;
+  bool open = false;
+  explicit AlignCase(const Pose2& frame_b = kFrameB, double bias = 0.0, double scale = 1.0, bool home = false) : p(make_pair_maps(frame_b, bias, scale)) {
+    p.a.home = p.b.home = home;
+    check(write_map(p.root, p.a) && write_map(p.root, p.b), "align: the maps are written");
+    open = open_both(p, cfg, &A, &B);
+  }
+  AlignCase(const AlignCase&) = delete;
+  AlignCase& operator=(const AlignCase&) = delete;
+  ~AlignCase() { remove_tree(p.root); }
+  JoinTransform run(const JoinConfig& c) const {
+    Truth t = p.truth;
+    return estimate_join(A, B, c, matcher(&t));
+  }
+  JoinTransform with(const Pose2& t) const { return run(aligned(cfg, t)); }
+};
+
+void align_strong() {  // the evidence places B alone: the alignment never changes the join, it agrees or refuses it
+  const AlignCase c(kFrameB, 0.4, 1.02);
+  if (!c.open) return;
+  const JoinTransform T0 = c.run(c.cfg);
+  check(T0.ok && !T0.align && T0.sources.back().kind == "matches", "align: without one the join is as it was, and says nothing of one");
+  const JoinResult R0 = join_maps(c.A, c.B, T0, c.cfg, "", "", "", 3000);
+  const Pose2 o = overlap();
+  const struct {
+    const char* what;
+    Pose2 t;
+  } good[] = {{"exact", kFrameB}, {"rough", missed(kFrameB, 0.35, -0.3, 8, o.x, o.y)}, {"rough at B's origin", missed(kFrameB, -0.3, 0.3, -8)}};
+  for (const auto& g : good) {
+    const JoinTransform T = c.with(g.t);
+    check(T.ok && T.align && !T.align_decided && same_transform(T, T0), (std::string("align, ") + g.what + ": the same transform and matches as without it: " + T.why).c_str());
+    const JoinResult R = join_maps(c.A, c.B, T, aligned(c.cfg, g.t), "", "", "", 3000);
+    check(R.ok && R.origin_b_x == R0.origin_b_x && R.origin_b_y == R0.origin_b_y && R.origin_b_h == R0.origin_b_h && R.inter_edges == R0.inter_edges &&
+              R.cost_after == R0.cost_after,
+          (std::string("align, ") + g.what + ": the same solve, to the last bit: " + R.why).c_str());
+  }
+  std::printf("align, strong evidence: %s\n", c.with(good[1].t).sources.back().note.c_str());
+  const Pose2 wrong[] = {missed(kFrameB, 1.5, 0, 0, o.x, o.y), missed(kFrameB, 0, -1.1, 0, o.x, o.y), missed(kFrameB, 0, 0, 30, o.x, o.y), missed(kFrameB, 0, 0, 180, o.x, o.y)};
+  for (const Pose2& w : wrong) {
+    const JoinTransform T = c.with(w);
+    check(!T.ok && T.found && says(T.why, "the operator's alignment is contradicted") && says(T.why, "chi-square") && T.t.x == T0.t.x && T.t.h == T0.t.h,
+          ("align, wrong: refused with the numbers, and where the evidence puts B: " + T.why).c_str());
+    check(!join_maps(c.A, c.B, T, aligned(c.cfg, w), "", "", "", 3000).ok, "align, wrong: nothing to join");
+  }
+  std::printf("align, wrong: %s\n", c.with(wrong[0]).why.c_str());
+  {  // the rigid test: the same check, and no refusal of its own lifted
+    JoinConfig rc = c.cfg;
+    rc.pairwise = false;
+    const JoinTransform Tr = c.run(rc), Tg = c.run(aligned(rc, kFrameB)), Tw = c.run(aligned(rc, wrong[0]));
+    check(Tr.ok && Tg.ok && same_transform(Tr, Tg) && !Tw.ok && says(Tw.why, "alignment is contradicted"), "align, rigid: checked as pairwise");
+  }
+  {  // after the solve: the transform passed, but B does not lie where the operator's alignment says
+    JoinTransform T = c.with(kFrameB);
+    const JoinResult R = join_maps(c.A, c.B, T, aligned(c.cfg, wrong[0]), "", "", "", 3000);
+    check(!R.ok && says(R.why, "evidence contradicts the operator's alignment: after the solve"), ("align: after the solve: " + R.why).c_str());
+  }
+}
+
+void align_thin() {  // only B's first station matches (too_thin): a few matches and the operator's word are enough
+  AlignCase c;
+  if (!c.open) return;
+  c.p.truth.only_b = {100};
+  const JoinTransform T0 = c.run(c.cfg);
+  check(!T0.ok && T0.refusal == JoinTransform::Refusal::kThin, "align, thin: refused without it");
+  const Pose2 rough = missed(kFrameB, 0.3, 0.3, 8);
+  const JoinTransform T = c.with(rough);
+  std::printf("align, thin: %s; B's stations at most %.3f m from the truth (the operator's word alone: %.3f m)\n", T.ok ? T.sources.back().note.c_str() : T.why.c_str(),
+              off_truth(c.p, T.t), off_truth(c.p, rough));
+  check(T.ok && T.align_decided && T.support == 3 && T.contradicting == 0, ("align, thin: joined: " + T.why).c_str(), T.support, 3);
+  check(off_truth(c.p, T.t) < 0.12 && off_truth(c.p, rough) > 0.4, "align, thin: the matches place B, not the operator's hand", off_truth(c.p, T.t), 0.12);
+  const JoinResult R = join_maps(c.A, c.B, T, aligned(c.cfg, rough), c.p.root, "map-ab", "", 3000);
+  check(R.ok && R.inter_edges == 3, ("align, thin: written, the matches its only edges between the maps: " + R.why).c_str(), R.inter_edges, 3);
+  // the operator's error does not reach the answer: another rough one, the same join
+  check(same_transform(T, c.with(missed(kFrameB, -0.4, 0.1, -9))), "align, thin: another rough one gives the same transform");
+  for (const Pose2& w : {missed(kFrameB, 1.5, 0, 0), missed(kFrameB, 0, 0, 40)}) {
+    const JoinTransform Tw = c.with(w);
+    check(!Tw.ok && !Tw.align_decided && says(Tw.why, "contradicted"), ("align, thin, wrong: refused: " + Tw.why).c_str());
+  }
+  {  // every match may stand with it, the place at its limit and the headings at theirs, but not both at once
+    const JoinTransform Tb = c.with(missed(kFrameB, 0.85, 0, 14, c.p.b.saved[0].x, c.p.b.saved[0].y));
+    check(!Tb.ok && says(Tb.why, "the matches nearest it put B"), ("align, thin, off in place and heading: refused: " + Tb.why).c_str(), Tb.align_chi2, c.cfg.agree_chi2);
+  }
+  {  // the matches that agree must still place B as closely as any join asks
+    JoinConfig strict = aligned(c.cfg, rough);
+    strict.max_sd_m = 0.1;
+    const JoinTransform Ts = c.run(strict);
+    check(!Ts.ok && says(Ts.why, "too uncertain"), ("align, thin, a tighter limit: refused: " + Ts.why).c_str());
+  }
+  // the headings stand with it and the one place does not (1.5 m): "contradicted" says where the matches put B
+  std::printf("align, thin, wrong: %s\n", c.with(missed(kFrameB, 1.5, 0, 0)).why.c_str());
+  JoinConfig word = aligned(c.cfg, missed(kFrameB, 1.5, 0, 0));
+  word.align_unchecked_ok = true;
+  check(!c.run(word).ok, "align, thin, wrong: --align-unchecked does not pass over a contradiction");
+}
+
+void align_too_few() {
+  {  // headings alone: three matches from two stations, no one place: nothing checks where the operator put B
+    AlignCase c;
+    if (!c.open) return;
+    c.p.truth.only_b = {103, 104};
+    const JoinTransform T0 = c.run(c.cfg), T = c.with(kFrameB);
+    check(T0.accepted == 3 && !T0.ok, "align, headings: three matches", T0.accepted, 3);
+    check(!T.ok && says(T.why, "NOT checked enough") && says(T.why, "0 of them one place"), ("align, headings alone: refused: " + T.why).c_str());
+    JoinConfig word = aligned(c.cfg, kFrameB);
+    word.align_unchecked_ok = true;
+    const JoinTransform Tu = c.run(word);
+    check(Tu.ok && Tu.align_unchecked && Tu.t.x == kFrameB.x, "align, headings alone: used on the operator's word when told to");
+    word.align_t = missed(kFrameB, 0, 0, 40);
+    const JoinTransform Th = c.run(word);
+    check(!Th.ok && says(Th.why, "contradicted") && says(Th.why, "whose headings put B up to"), ("align, headings alone, turned: the word is contradicted: " + Th.why).c_str());
+  }
+  {  // one match, then two, each one place and true
+    AlignCase c;
+    if (!c.open) return;
+    c.p.truth.none = true;
+    c.p.truth.wrong_turn_deg = 0;
+    c.p.truth.wrong = {{6u, 107u}};
+    const Pose2 rough = missed(kFrameB, 0.3, 0.2, 6, overlap().x, overlap().y);
+    const JoinTransform T1 = c.with(rough);
+    check(!T1.ok && says(T1.why, "1 matches agree with it"), ("align, one match: refused: " + T1.why).c_str());
+    {  // it and another that contradicts it: the operator's word is not free of a contradiction, so it is not used unchecked either
+      c.p.truth.wrong.insert({1u, 107u});
+      JoinConfig word = aligned(c.cfg, rough);
+      word.align_unchecked_ok = true;
+      const JoinTransform Tw = c.run(word);
+      check(Tw.accepted == 2 && !Tw.ok && says(Tw.why, "1 matches agree with it"), ("align, one match and one against: refused unchecked too: " + Tw.why).c_str());
+      c.p.truth.wrong.erase({1u, 107u});
+    }
+    c.p.truth.wrong.insert({7u, 108u});
+    check(!c.run(c.cfg).ok, "align, two matches: too thin without it");
+    const JoinTransform T2 = c.with(rough);
+    check(T2.ok && T2.align_decided && T2.support == 2 && off_truth(c.p, T2.t) < 0.25, ("align, two matches, one place each: joined: " + T2.why).c_str(), off_truth(c.p, T2.t), 0.25);
+    // two others that agree between themselves and put B 2.2 m off: as many, and neither pair would be enough alone
+    c.p.truth.wrong.insert({1u, 107u});
+    c.p.truth.wrong.insert({0u, 108u});
+    const JoinTransform T3 = c.with(rough);
+    check(T3.accepted == 4 && !T3.ok && says(T3.why, "rival as large"), ("align, two against two: refused: " + T3.why).c_str());
+  }
+  {  // no match at all
+    AlignCase c;
+    if (!c.open) return;
+    c.p.truth.none = true;
+    const Pose2 rough = missed(kFrameB, 0.2, 0.1, 4);
+    const JoinTransform T = c.with(rough);
+    std::printf("align, no match: %s\n", T.why.c_str());
+    check(!T.ok && says(T.why, "NOT checked: no match"), ("align, no match: refused: " + T.why).c_str());
+    JoinConfig word = aligned(c.cfg, rough);
+    word.align_unchecked_ok = true;
+    const JoinTransform Tu = c.run(word);
+    const JoinResult R = join_maps(c.A, c.B, Tu, word, c.p.root, "map-ab", "", 3000);
+    check(Tu.ok && Tu.align_unchecked && R.ok && R.inter_edges == 1 && std::hypot(R.origin_b_x - rough.x, R.origin_b_y - rough.y) < 0.01,
+          ("align, no match, on the operator's word: B where the operator put it: " + Tu.why + R.why).c_str(), std::hypot(R.origin_b_x - rough.x, R.origin_b_y - rough.y), 0.01);
+  }
+}
+
+void align_tie() {  // tie(): two one-place claims of B's station 107, one true: the operator says which
+  AlignCase c;
+  if (!c.open) return;
+  c.p.truth.only_b = {103, 107};
+  c.p.truth.wrong_turn_deg = 0;
+  c.p.truth.wrong.insert({1u, 107u});
+  const Pose2 b107 = c.p.b.saved[7];
+  const JoinTransform T0 = c.run(c.cfg);
+  check(!T0.ok && T0.refusal == JoinTransform::Refusal::kTie, "align, tie: refused without it");
+  const JoinTransform T = c.with(missed(kFrameB, 0.4, -0.2, 7, b107.x, b107.y));
+  std::printf("align, tie: %s\n", T.ok ? T.sources.back().note.c_str() : T.why.c_str());
+  bool true_in = false, wrong_out = false;
+  for (const JoinMatch& m : T.matches) {
+    if (m.a_id == 6 && m.b_id == 107) true_in = m.agrees;
+    if (m.a_id == 1 && m.b_id == 107) wrong_out = !m.agrees;
+  }
+  check(T.ok && T.align_decided && true_in && wrong_out && off_truth(c.p, T.t) < 0.2, ("align, tie: the set it agrees with: " + T.why).c_str(), off_truth(c.p, T.t), 0.2);
+  {  // the same tie among scattered wrong matches, each alone: the alignment chooses the set, and over half of the matches are still outside it
+    AlignCase m;
+    if (!m.open) return;
+    m.p.truth.only_b = {103, 107};
+    m.p.truth.wrong_turn_deg = 0;
+    m.p.truth.wrong = {{1u, 107u}, {0u, 105u}, {10u, 101u}, {4u, 109u}, {11u, 102u}, {11u, 104u}};
+    const JoinTransform Tn = m.run(m.cfg), Tm = m.with(kFrameB);
+    check(Tn.refusal == JoinTransform::Refusal::kTie && Tn.contradicting > Tn.support, ("align, tie among outliers: refused without it as a tie: " + Tn.why).c_str(),
+          Tn.contradicting, Tn.support);
+    check(!Tm.ok && says(Tm.why, "outside the set that stands with the operator's alignment"), ("align, tie among outliers: refused: " + Tm.why).c_str());
+  }
+  // between the two (1.02 m from each): neither stands with it
+  const JoinTransform Tm = c.with(missed(kFrameB, -0.835, -0.59, 0, b107.x, b107.y));
+  check(!Tm.ok && says(Tm.why, "contradicted"), ("align, tie, between them: refused: " + Tm.why).c_str());
+  {  // the wrong claim only 1.2 m from the true one, the operator between them: both stand with it, so it decides nothing
+    AlignCase n;
+    if (!n.open) return;
+    n.p.truth.only_b = {103, 107};
+    n.p.truth.wrong_turn_deg = 0;
+    n.p.truth.wrong.insert({8u, 107u});
+    check(!n.run(n.cfg).ok, "align, near tie: refused without it");
+    const JoinTransform Tn = n.with(missed(kFrameB, -0.62, 0, 0, b107.x, b107.y));
+    check(!Tn.ok && says(Tn.why, "place B more closely"), ("align, near tie: refused: " + Tn.why).c_str());
+    const JoinTransform Tc = n.with(missed(kFrameB, 0.2, 0, 3, b107.x, b107.y));
+    check(Tc.ok && off_truth(n.p, Tc.t) < 0.2, ("align, near tie, placed more closely: joined: " + Tc.why).c_str(), off_truth(n.p, Tc.t), 0.2);
+  }
+}
+
+void align_anchors() {
+  {  // both begun on the home marker, no match: the home places B, the alignment is checked against it
+    AlignCase c(Pose2{}, 0.0, 1.0, true);
+    if (!c.open) return;
+    c.p.truth.none = true;
+    const JoinTransform T0 = c.run(c.cfg), T = c.with(Pose2{0.3, -0.2, rad(6)}), Tw = c.with(Pose2{1.2, 0, 0});
+    check(T0.ok && T.ok && same_transform(T0, T) && !T.align_decided, ("align, home: the home places B: " + T.why).c_str());
+    check(!Tw.ok && Tw.found && says(Tw.why, "contradicted"), ("align, home: a wrong one is refused: " + Tw.why).c_str());
+    const JoinResult R = join_maps(c.A, c.B, T, aligned(c.cfg, Pose2{0.3, -0.2, rad(6)}), "", "", "", 3000);
+    check(R.ok && std::hypot(R.origin_b_x, R.origin_b_y) < 1e-6, "align, home: B's origin stays on A's");
+    // ... and with the matches
+    c.p.truth.none = false;
+    check(same_transform(c.run(c.cfg), c.with(Pose2{0.3, -0.2, rad(6)})) && !c.with(Pose2{0, 1.5, 0}).ok, "align, home and matches: the same, and a wrong one refused");
+  }
+  {  // the home contradicted by the matches: an alignment that sides with the matches does not lift it
+    AlignCase c(Pose2{0.5, 0.2, rad(10)}, 0.0, 1.0, true);
+    if (!c.open) return;
+    const JoinConfig cfg = aligned(c.cfg, Pose2{0.5, 0.2, rad(10)});
+    const JoinTransform T = c.run(cfg);
+    const JoinResult R = T.ok ? join_maps(c.A, c.B, T, cfg, "", "", "", 3000) : JoinResult{};
+    check(!(T.ok && R.ok) && says(T.ok ? R.why : T.why, "disagree"), "align, home-bad: still refused");
+  }
+  {  // a strong rival (rival()): the alignment does not choose between two sets that many matches hold
+    AlignCase c;
+    if (!c.open) return;
+    c.p.truth.only_b = {100, 101, 102};
+    c.p.truth.wrong_turn_deg = 0;
+    for (std::uint32_t k = 5; k <= 10; ++k) c.p.truth.wrong.insert({k, 99 + k});
+    const JoinTransform T0 = c.run(c.cfg), T = c.with(kFrameB);
+    check(!T.ok && T.why == T0.why && says(T.why, "ambiguous"), ("align, strong rival: refused as without it: " + T.why).c_str());
+  }
+  for (int wrong = 0; wrong < 2; ++wrong) {  // a checked hand-over places B: the alignment agrees with it, or refuses
+    Pair p = make_pair_maps(Pose2{}, 0.0, 1.0);
+    const Pose2 start = p.b.truth.front();
+    p.b.saved = saved_of(p.b.truth, start, 0.0, 1.0);
+    p.a.last_pose = true;
+    p.a.last = start;
+    p.a.truth.push_back(start);
+    p.a.saved.push_back(start);
+    p.truth.a = p.a.truth;
+    p.truth.only_b = {100};
+    check(write_map(p.root, p.a) && write_map(p.root, p.b), "align, hand-over: the maps are written");
+    JoinConfig cfg = test_config();
+    cfg.handover = true;
+    cfg.use_matches = false;
+    JoinSide A, B;
+    if (!open_both(p, cfg, &A, &B)) return;
+    Truth again = p.truth;
+    const JoinTransform T0 = estimate_join(A, B, cfg, matcher(&again));
+    const JoinTransform T = estimate_join(A, B, aligned(cfg, missed(start, wrong ? 1.4 : 0.3, 0, 5)), matcher(&p.truth));
+    if (wrong == 0) check(T.ok && T.handover_checked && !T.align_decided && same_transform(T0, T), ("align, hand-over: it places B: " + T.why).c_str());
+    else check(!T.ok && says(T.why, "alignment is contradicted"), ("align, hand-over: a wrong alignment is refused: " + T.why).c_str());
+    remove_tree(p.root);
+  }
+}
+
 }  // namespace
 
 // The join asked for over the bus (join_service.hpp run_join, MapCommand JOIN_MAPS, rover-bot#164): by the maps' names, a dry run writes nothing,
@@ -883,6 +1184,52 @@ void service() {
   check(!v.joined && v.refusal == mw::kRefJoinRefused && v.text.find("disagree") != std::string::npos && list_maps(q.root).size() == 2,
         ("service-bad: refused, with the numbers: " + v.text).c_str());
   remove_tree(q.root);
+}
+
+// The same join with an operator's alignment in the ask (MapCommand 13 to 16): what the verdict says was used, whether it decided, and how far B's
+// origin ended from it; refused as JOIN_REFUSED, with where the evidence puts B; an ask without one is answered as before.
+void service_align() {
+  namespace mw = map_wire;
+  Pair p = make_pair_maps(Pose2{1.3, -0.7, rad(25)}, 0.0, 1.0);
+  check(write_map(p.root, p.a) && write_map(p.root, p.b), "service-align: the maps are written");
+  std::string err;
+  check(map_dir_detail::atomic_write(p.root + "/map-a/name", "lab", 3, &err) && map_dir_detail::atomic_write(p.root + "/map-b/name", "hall", 4, &err),
+        "service-align: the maps are named");
+  p.truth.only_b = {100};  // too thin alone
+  const JoinConfig cfg = test_config();
+  JoinAsk ask;
+  ask.a = "lab";
+  ask.b = "hall";
+  ask.dry_run = true;
+  Truth t = p.truth;
+  const JoinVerdict plain = run_join(p.root, ask, cfg, 3000, matcher(&t));
+  check(!plain.joined && plain.refusal == mw::kRefJoinRefused && says(plain.text, "too little evidence") && !plain.align && !plain.has_align_off && !says(plain.text, "operator"),
+        ("service-align: without one, refused as before: " + plain.text).c_str());
+  ask.align = true;
+  ask.align_x = 1.6;
+  ask.align_y = -1.1;
+  ask.align_h = rad(33 - 360);  // (wrapped: 33 degrees)
+  t = p.truth;
+  JoinVerdict v = run_join(p.root, ask, cfg, 3000, matcher(&t));
+  check(v.joined && v.align && v.align_decided && v.matches_used == 3 && v.align_x == 1.6 && v.align_y == -1.1 && std::fabs(v.align_h - rad(33)) < 1e-9,
+        ("service-align: joined, and says what it used: " + v.text).c_str());
+  check(v.has_align_off && v.has_solved_origin && std::fabs(v.align_off_m - std::hypot(v.b_origin_x - 1.6, v.b_origin_y + 1.1)) < 1e-9 && v.align_off_m > 0.4 &&
+            v.align_off_m < 0.6 && v.align_off_h < rad(-6) && v.align_off_h > rad(-10),
+        "service-align: how far B's origin ended from it", v.align_off_m, 0.5);
+  check(says(v.text, "would join 'lab' + 'hall'") && says(v.text, "the operator's alignment decided") && v.text.size() <= mw::kMaxReplyText, ("service-align: the words: " + v.text).c_str());
+  ask.align_x = 3.0;
+  t = p.truth;
+  v = run_join(p.root, ask, cfg, 3000, matcher(&t));
+  check(!v.joined && v.refusal == mw::kRefJoinRefused && v.align && !v.align_decided && !v.has_transform && says(v.text, "contradicted"),
+        ("service-align: a wrong one refused: " + v.text).c_str());
+  p.truth.only_b.clear();  // enough evidence: refused still, and the verdict carries where the evidence puts B
+  t = p.truth;
+  v = run_join(p.root, ask, cfg, 3000, matcher(&t));
+  check(!v.joined && v.refusal == mw::kRefJoinRefused && v.has_transform && std::fabs(v.t_x - 1.3) < 0.05 && v.has_align_off && v.align_off_m > 1.5 && !v.has_solved_origin,
+        ("service-align: refused, with where the evidence puts B: " + v.text).c_str(), v.align_off_m, 1.7);
+  check(v.text.size() < mw::kMaxReplyText && list_maps(p.root).size() == 2, "service-align: the whole reason fits the reply, nothing written", static_cast<double>(v.text.size()),
+        mw::kMaxReplyText);
+  remove_tree(p.root);
 }
 
 void mounts() {
@@ -1061,6 +1408,12 @@ int main() {
   home_contradicted();
   handover();
   b_home();
+  align_strong();
+  align_thin();
+  align_too_few();
+  align_tie();
+  align_anchors();
+  service_align();
   if (failures != 0) {
     std::fprintf(stderr, "test_map_join: %d failure(s)\n", failures);
     return 1;

@@ -5,6 +5,7 @@
 #define ROVER_SLAM_JOIN_REQUEST_HPP
 
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -17,6 +18,10 @@ struct JoinAsk {
   std::string name;       // the joined map's name; empty: "join-<A>-<B>"
   bool dry_run = false;   // compute and report, save nothing
   bool load = false;      // after a saved join, go on with it (as LOAD_MAP)
+  // An operator's alignment (MapCommand 13 to 16; map_join.hpp JoinConfig align): about where B lies in A, as the report's transform says it
+  // (A's pose = T o B's pose). Checked by align_problem before it gets here.
+  bool align = false;
+  double align_x = 0, align_y = 0, align_h = 0;  // m, m, rad
   std::string who;        // the requester, for the log
   const std::atomic<bool>* cancel = nullptr;  // set (by the service's stop): the join ends early, "cancelled", nothing saved
 };
@@ -37,7 +42,21 @@ struct JoinVerdict {
   // claim that placed B (with the home, the home's own); this is where the solve put B (MapJoinReport 21 to 24, the console's preview).
   bool has_solved_origin = false;
   double b_origin_x = 0, b_origin_y = 0, b_origin_h = 0;
+  // The operator's alignment (MapJoinReport 25 to 32): as the join took it (ask's, the heading wrapped); whether it decided (the evidence alone
+  // was too thin or tied) or only agreed with evidence that places B alone; how far B's origin ended from it: after the solve, or (refused once
+  // the transform was found) by the transform.
+  bool align = false, align_decided = false, has_align_off = false;
+  double align_x = 0, align_y = 0, align_h = 0;
+  double align_off_m = 0, align_off_h = 0;
 };
+
+// What is wrong with an operator's alignment as sent, or nullptr: finite, within 100 m (a saved map is a house at most), within a turn.
+inline const char* align_problem(double x, double y, double h) {
+  if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(h)) return "the alignment is not usable: x, y or the heading is not a finite number";
+  if (std::fabs(x) > 100.0 || std::fabs(y) > 100.0) return "the alignment is not usable: x and y must be within 100 m";
+  if (std::fabs(h) > 6.2832) return "the alignment is not usable: the heading must be within one turn (2 pi radians)";
+  return nullptr;
+}
 
 // The joined map's name when none is asked for: "join-<A>-<B>", cut to a map name's 64 characters (UTF-8 characters, not bytes; robo-control's
 // mapcontrol.join_default_name says the same).

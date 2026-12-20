@@ -116,6 +116,19 @@ inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const J
   if (ida == idb) return done(map_wire::kRefBadName, "'" + utf8_cut(ask.a, 80) + "' and '" + utf8_cut(ask.b, 80) + "' are the same saved map (" + ida + ")");
   JoinConfig base = cfg0;
   base.cancel = ask.cancel;
+  if (ask.align) {  // an operator's alignment: the join checks it, and reports what it used (map_join.hpp align_check)
+    base.align = v.align = true;
+    base.align_t = Pose2{ask.align_x, ask.align_y, geom::wrap(ask.align_h)};
+    v.align_x = base.align_t.x;
+    v.align_y = base.align_t.y;
+    v.align_h = base.align_t.h;
+  }
+  const auto align_off = [&](double x, double y, double h) {  // B's origin there, from where the operator put it
+    if (!v.align) return;
+    v.has_align_off = true;
+    v.align_off_m = std::hypot(x - v.align_x, y - v.align_y);
+    v.align_off_h = geom::wrap(h - v.align_h);
+  };
   JoinSide A, B;
   std::string why;
   if (!open_join_side(root, ida, base, &A, &why) || !open_join_side(root, idb, base, &B, &why)) return done(map_wire::kRefNone, "cannot read: " + why);
@@ -130,17 +143,21 @@ inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const J
   v.matches_used = T.support;
   v.matches_left_out = T.contradicting;
   v.home_used = T.home && (!cfg.pairwise || T.home_in_set || T.support == 0);
+  v.align_decided = T.align_decided;
+  if (T.ok || T.found) {  // (found: the evidence places B, and contradicts the operator's alignment: where it puts B is what the operator needs)
+    v.has_transform = true;
+    v.t_x = T.t.x;
+    v.t_y = T.t.y;
+    v.t_heading = T.t.h;
+    v.t_sd_m = std::sqrt(std::max(T.cov[0], T.cov[4]));
+    v.t_sd_heading = std::sqrt(std::max(T.cov[8], 0.0));
+    align_off(T.t.x, T.t.y, T.t.h);
+  }
   if (!T.ok) {
     v.home_used = false;
     v.stations_a = v.stations_b = 0;
     return done(map_wire::kRefJoinRefused, T.why);
   }
-  v.has_transform = true;
-  v.t_x = T.t.x;
-  v.t_y = T.t.y;
-  v.t_heading = T.t.h;
-  v.t_sd_m = std::sqrt(std::max(T.cov[0], T.cov[4]));
-  v.t_sd_heading = std::sqrt(std::max(T.cov[8], 0.0));
   std::string stage, out_id;
   if (!ask.dry_run) {
     out_id = join_map_id(root, ida, idb);
@@ -170,6 +187,7 @@ inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const J
   v.b_origin_x = R.origin_b_x;
   v.b_origin_y = R.origin_b_y;
   v.b_origin_h = R.origin_b_h;
+  if (v.has_solved_origin) align_off(R.origin_b_x, R.origin_b_y, R.origin_b_h);
   if (!ask.dry_run) v.result_id = out_id;
   v.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   const std::string where = ask.dry_run ? std::string(" (dry run: nothing saved)") : " (" + out_id + ")";
@@ -178,7 +196,13 @@ inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const J
                 ask.dry_run ? "would join" : "joined", utf8_cut(ask.a, 40).c_str(), utf8_cut(ask.b, 40).c_str(), utf8_cut(v.result_name, 64).c_str(), where.c_str(),
                 v.stations_a, v.stations_b, v.t_x, v.t_y, v.t_heading * 180.0 / geom::kPi, v.matches_used, v.matches_left_out, v.home_used ? "used" : "not used",
                 v.seconds);
-  v.text = utf8_cut(b, map_wire::kMaxReplyText);
+  std::string text = b;
+  if (v.align) {
+    std::snprintf(b, sizeof b, "; the operator's alignment %s, B's origin ended %.2f m and %.1f deg from it", v.align_decided ? "decided" : "agreed", v.align_off_m,
+                  v.align_off_h * 180.0 / geom::kPi);
+    text += b;
+  }
+  v.text = utf8_cut(text, map_wire::kMaxReplyText);
   return v;
 }
 

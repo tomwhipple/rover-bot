@@ -5,6 +5,7 @@
 // written as one with each station's mount kept (map_dir.hpp StationRow mount_id).
 //
 //   slam-join [--conf FILE] [--handover] [--handover-unchecked] [--no-home] [--no-matches] [--matches-csv FILE] [--rigid [--max-contradicting N]]
+//             [--align X Y DEG [--align-unchecked]]
 //             [--drift-deg-leg D] [--drift-m-leg M] [--drift-frac F] [--place-sd M] [--b-from N] [--directions] (--dry-run | --out ROOT [--id ID] [--name NAME]) MAP_A_DIR MAP_B_DIR
 //
 // Exit 0: joined (or, with --dry-run, would join: solved and measured, nothing written); 3: refused (the reason on stdout, with the numbers); 1: an error; 2: usage.
@@ -16,6 +17,7 @@
 #include <string>
 
 #include "corrector_setup.hpp"
+#include "join_request.hpp"
 #include "map_join.hpp"
 #include "map_service.hpp"
 #include "slam_config.hpp"
@@ -27,12 +29,16 @@ using namespace rover::slam;
 void usage(std::FILE* f) {
   std::fputs(
       "usage: slam-join [--conf FILE] [--handover] [--handover-unchecked] [--no-home] [--no-matches] [--matches-csv FILE] [--rigid [--max-contradicting N]]\n"
+      "                 [--align X Y DEG [--align-unchecked]]\n"
       "                 [--drift-deg-leg D] [--drift-m-leg M] [--drift-frac F] [--place-sd M] [--b-from N] [--directions]\n"
       "                 (--dry-run | --out ROOT [--id ID] [--name NAME]) MAP_A_DIR MAP_B_DIR\n"
       "  joins saved map B into saved map A's frame (B's into A's when only B was begun on the home marker) and writes a NEW map\n"
       "  ROOT/ID (default ID: join-<A>--<B>); A and B are only read. The transform comes from the home marker (both maps begun on it),\n"
       "  --handover (B was begun where A ended: A's last pose, checked by matching A's last station with B's first) and the matcher\n"
       "  on B's stations against A's; a join on evidence that disagrees or is too thin is refused, with the numbers (exit 3).\n"
+      "  --align X Y DEG: an operator's alignment, about where B lies in A (B's origin at X, Y m in A's frame, turned DEG), as the transform printed\n"
+      "  here; by hand, to decimetres and several degrees. The matches refine it and must agree with it, else the join is refused; it decides only a\n"
+      "  tie, or a set too thin alone, and never moves a join the evidence makes without it. With no match it is refused, unless --align-unchecked.\n"
       "  The matches are judged against each other (pairwise, within the drift each map's legs allow between their stations; the home is one more\n"
       "  claim): the largest set that agrees goes into one graph with both maps and is solved; refused when the home is outside that set, a second\n"
       "  set rivals it, over half the matches are outside it, or the matcher's placement gate refuses over half of it against the joined estimate.\n"
@@ -52,6 +58,13 @@ bool split_dir(std::string p, std::string* root, std::string* id) {
   *root = s == std::string::npos ? "." : (s == 0 ? "/" : p.substr(0, s));
   *id = s == std::string::npos ? p : p.substr(s + 1);
   return valid_map_id(*id);
+}
+
+// A whole argument as a number (not finite, or with anything after it: false).
+bool number(const char* s, double* out) {
+  char* end = nullptr;
+  *out = std::strtod(s, &end);
+  return end != s && *end == '\0' && std::isfinite(*out);
 }
 
 const char* kind_of(const JoinMatch& m) { return m.place ? "place" : (m.dir ? "direction" : "heading"); }
@@ -102,6 +115,22 @@ int main(int argc, char** argv) {
       cfg.handover = true;
     } else if (a == "--handover-unchecked") {
       cfg.handover = cfg.handover_unchecked_ok = true;
+    } else if (a == "--align" && i + 3 < argc) {
+      double v[3] = {0, 0, 0};
+      for (double& x : v)
+        if (!number(argv[++i], &x)) {
+          std::fprintf(stderr, "slam-join: --align: '%s' is not a number (X Y in metres, then degrees)\n", argv[i]);
+          return 2;
+        }
+      const double h = v[2] * geom::kPi / 180.0;
+      if (const char* bad = align_problem(v[0], v[1], h)) {
+        std::fprintf(stderr, "slam-join: --align: %s\n", bad);
+        return 2;
+      }
+      cfg.align = true;
+      cfg.align_t = Pose2{v[0], v[1], geom::wrap(h)};
+    } else if (a == "--align-unchecked") {
+      cfg.align_unchecked_ok = true;
     } else if (a == "--no-home") {
       cfg.use_home = false;
     } else if (a == "--no-matches") {
@@ -172,7 +201,7 @@ int main(int argc, char** argv) {
   const auto t0 = std::chrono::steady_clock::now();
   const JoinTransform T = estimate_join(A, B, cfg);
   const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-  for (const JoinSource& s : T.sources) std::printf("  %-9s %s%s\n", s.kind.c_str(), s.usable ? "" : "(not used) ", s.note.c_str());
+  for (const JoinSource& s : T.sources) std::printf("  %-9s %s%s\n", s.kind.c_str(), s.usable || s.kind == "operator" ? "" : "(not used) ", s.note.c_str());
   std::printf("  matching: %d pairs screened, %d matched, %.1f s\n", T.screened, T.tried, secs);
   if (!csv.empty()) {
     std::FILE* f = std::fopen(csv.c_str(), "w");
@@ -219,6 +248,11 @@ int main(int argc, char** argv) {
               std::hypot(R.origin_b_x, R.origin_b_y));
   if (T.home) std::printf("; the home edge's chi-square %.1f", R.home_chi2);
   std::printf("\n");
+  if (T.align)
+    std::printf("the operator's alignment %s: B's origin ended %.3f m and %.2f deg from it; where the maps overlap %.3f m and %.2f deg (chi-square %.1f)\n",
+                T.align_unchecked ? "placed B, NOT checked" : T.align_decided ? "decided" : "agreed",
+                std::hypot(R.origin_b_x - cfg.align_t.x, R.origin_b_y - cfg.align_t.y), geom::wrap(R.origin_b_h - cfg.align_t.h) * 180 / geom::kPi, R.align_dev_m,
+                R.align_dev_rad * 180 / geom::kPi, R.align_chi2);
   std::printf("walls (cells of log-odds 8 or more): A %llu, B %llu; of B's, within 7.5 cm of one of A's: %.1f %%, within 10 cm: %.1f %% (B pasted by T alone: %.1f %%, %.1f %%;"
               " the joined B shifted 0.25 m: %.1f %% within 10 cm)\n",
               static_cast<unsigned long long>(R.walls_a), static_cast<unsigned long long>(R.walls_b), 100 * R.wall_near_075, 100 * R.wall_near_10, 100 * R.pasted_near_075,
