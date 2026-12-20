@@ -143,7 +143,6 @@ inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const J
   v.matches_used = T.support;
   v.matches_left_out = T.contradicting;
   v.home_used = T.home && (!cfg.pairwise || T.home_in_set || T.support == 0);
-  v.align_decided = T.align_decided;
   if (T.ok || T.found) {  // (found: the evidence places B, and contradicts the operator's alignment: where it puts B is what the operator needs)
     v.has_transform = true;
     v.t_x = T.t.x;
@@ -183,6 +182,7 @@ inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const J
     remove_join_staging(root);
   }
   v.joined = true;
+  v.align_decided = T.align_decided;  // (only of a join that was made: one refused later, by the solve or the saving, decided nothing)
   v.has_solved_origin = v.stations_a > 0 && v.stations_b > 0;  // (join_maps solved the graph whole, a dry run too, and placed B's first station)
   v.b_origin_x = R.origin_b_x;
   v.b_origin_y = R.origin_b_y;
@@ -201,6 +201,7 @@ inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const J
     std::snprintf(b, sizeof b, "; the operator's alignment %s, B's origin ended %.2f m and %.1f deg from it", v.align_decided ? "decided" : "agreed", v.align_off_m,
                   v.align_off_h * 180.0 / geom::kPi);
     text += b;
+    if (v.align_decided) text += " (the matches alone were refused: look at the walls)";
   }
   v.text = utf8_cut(text, map_wire::kMaxReplyText);
   return v;

@@ -1211,7 +1211,7 @@ void service_align() {
   ask.align_h = rad(33 - 360);  // (wrapped: 33 degrees)
   t = p.truth;
   JoinVerdict v = run_join(p.root, ask, cfg, 3000, matcher(&t));
-  check(v.joined && v.align && v.align_decided && v.matches_used == 3 && v.align_x == 1.6 && v.align_y == -1.1 && std::fabs(v.align_h - rad(33)) < 1e-9,
+  check(v.joined && v.align && v.align_decided && says(v.text, "look at the walls") && v.matches_used == 3 && v.align_x == 1.6 && v.align_y == -1.1 && std::fabs(v.align_h - rad(33)) < 1e-9,
         ("service-align: joined, and says what it used: " + v.text).c_str());
   check(v.has_align_off && v.has_solved_origin && std::fabs(v.align_off_m - std::hypot(v.b_origin_x - 1.6, v.b_origin_y + 1.1)) < 1e-9 && v.align_off_m > 0.4 &&
             v.align_off_m < 0.6 && v.align_off_h < rad(-6) && v.align_off_h > rad(-10),

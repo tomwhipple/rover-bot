@@ -754,7 +754,8 @@ other refusal above stands. It is contradicted, and the join refused with the nu
 maps overlap (0.94 m, or 19 degrees, for evidence with no uncertainty of its own), when a larger set of matches agrees on something else, or when
 the solve moves B out of that limit. With no match the join is refused: `--align-unchecked` takes the operator's word then, in slam-join only.
 What it does not guard against: when the evidence alone refuses, a wrong one-place match within the limit of a wrong alignment can carry the join,
-with B up to about 1 m from where the operator put it. Measured: [2026-12-20-join-alignment.md](2026-12-20-join-alignment.md).
+with B up to about 1.5 m from where the operator put it (the limit with T as uncertain as a join allows). The reply of a
+join the alignment decided says to look at the walls. Measured: [2026-12-20-join-alignment.md](2026-12-20-join-alignment.md).
 
 *Joining two maps on the rover (rover-bot#164).* The same join runs where the maps are, in roverslam's map service, when the console asks
 (`MAP_COMMAND_JOIN_MAPS`, `maprun join A B [--name N] [--dry-run | --load]`; On the bus below): `pi/slam/join_service.hpp` names the maps by
