@@ -753,6 +753,14 @@ the other. Where they are too few, 2 that agree with it are enough, one of them 
 other refusal above stands. It is contradicted, and the join refused with the numbers, when B lies over a chi-square of 14.2 from it where the two
 maps overlap (0.94 m, or 19 degrees, for evidence with no uncertainty of its own), when a larger set of matches agrees on something else, or when
 the solve moves B out of that limit. With no match the join is refused: `--align-unchecked` takes the operator's word then, in slam-join only.
+Before a join is refused because the matches leave the alignment open (too few, no one-place match, or a tie it allows both ways of), each of B's stations is
+looked up on the whole of A by the finder of `map_find.hpp` (`map_join.hpp` `search_check`). The finder is not told the alignment, so a place that agrees
+with it is evidence. B is placed by the largest set of places that agree with each other (0.45 m, 12 degrees) and may stand with the alignment: at least 3
+stations, two of them 0.3 m apart. It is refused when a rival set that the alignment also allows has 2 places of its own and half as many as the set has (a
+wall's repeated texture shifts stations together), when a rival anywhere has more of its own, or when the matcher's pairs contradict it
+(`--align-no-search` leaves the look-up out). On twin maps that were not used to set these numbers it raises the joins with a rough placement from 10 to
+40 %, with no new wrong one; on the real maps it has joined no further pair yet. Where it runs the join takes three to five times as long (minutes on the Pi,
+not measured there): [2026-12-20-join-guided.md](2026-12-20-join-guided.md).
 What it does not guard against: when the evidence alone refuses, a wrong one-place match within the limit of a wrong alignment can carry the join,
 with B up to about 1.5 m from where the operator put it (the limit with T as uncertain as a join allows). The reply of a
 join the alignment decided says to look at the walls. Measured: [2026-12-20-join-alignment.md](2026-12-20-join-alignment.md).
