@@ -29,7 +29,9 @@ with sd 0.25 m an axis and 5 degrees), 3 wrong ones (1.6 m off) and one turned b
 - Of the 29 rough ones still refused in the second column, 18 (6 pairs) had no one-place match among the 1 to 5 that agree, 10 a tie of two sets
   that both stand with the alignment ("place B more closely"), and 1 was itself too far off.
 - So the alignment makes a wrong join rarer, and some refused pairs joinable. It does not make new evidence: a pair with no one-place match stays
-  refused. Trying more of the matcher's candidates near where the operator put B would be the next thing to try there. It is not built.
+  refused. Trying more of the matcher's candidates near where the operator put B would be the next thing to try there. (Tried the same
+  night: it finds nothing, but looking B's stations up on the whole of A does: [2026-12-20-join-guided.md](2026-12-20-join-guided.md). The numbers
+  of this record are without that look-up.)
 - The placement is as good as the matches, 0.2 to 0.5 m at B's origin, not as good as the home marker.
 
 ## 3. The real maps
