@@ -88,7 +88,7 @@ would put B, the first exactly there). Joined without the look-up, then with it;
 
 | the operator's placement | tuning, 12 map pairs | held out, 45 map pairs |
 |---|---|---|
-| good (0.1 m an axis, 2 degrees) | 20 → 70 of 120 | 46 → 191 of 450 |
+| good (0.1 m an axis, 2 degrees) | 20 → 70 of 120 | 46 → 191 of 450 (190 in a second run) |
 | rough (0.25 m an axis, 5 degrees) | 19 → 65 of 120 | 47 → 180 of 450 |
 | 0.6 to 1.2 m off | 15 → 35 of 120 | 34 (2) → 91 (2) of 450 |
 | 1.2 to 3 m off, some turned by 90 to 270 degrees | 0 → 0 of 120 | 0 → 0 of 450 |
@@ -158,4 +158,6 @@ Each rule was taken out in a copy, one at a time: 21 of 21 caught (two only afte
 * A real pair that the look-up joins (section 6).
 * The twin's walls repeat every 0.4 m. A real room with a longer repeat, and a placement wrong by just that much, is the case that could still fool three
   stations. The reply's "look at the walls" stands.
-* The console's report does not say that a join stands on looked-up places. slam-join's output does.
+* The twin never put three wrong places together: of the 64 wrong ones over the 45 refused held-out pairs, at most two agreed. With a stand-in finder, three
+  stations shifted by the same 0.8 m and an alignment off by the same amount do join, 0.8 m wrong (a reviewer's test). Two right places refuse it.
+* The reply says how many of the matches used are looked-up places, first, with "look at the walls". `MapJoinReport` has no field for it.

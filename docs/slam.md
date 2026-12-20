@@ -759,7 +759,7 @@ with it is evidence. B is placed by the largest set of places that agree with ea
 stations, two of them 0.3 m apart. It is refused when a rival set that the alignment also allows has 2 places of its own and half as many as the set has (a
 wall's repeated texture shifts stations together), when a rival anywhere has more of its own, or when the matcher's pairs contradict it
 (`--align-no-search` leaves the look-up out). On twin maps that were not used to set these numbers it raises the joins with a rough placement from 10 to
-40 %, with no new wrong one; on the real maps it has joined no further pair yet. Where it runs the join takes three to five times as long (minutes on the Pi,
+40 %, with no new wrong one (the twin never shifted three stations alike, which would pass); on the real maps it has joined no further pair yet. Where it runs the join takes three to five times as long (minutes on the Pi,
 not measured there): [2026-12-20-join-guided.md](2026-12-20-join-guided.md).
 What it does not guard against: when the evidence alone refuses, a wrong one-place match within the limit of a wrong alignment can carry the join,
 with B up to about 1.5 m from where the operator put it (the limit with T as uncertain as a join allows). The reply of a
