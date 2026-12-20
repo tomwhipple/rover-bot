@@ -173,10 +173,13 @@ public:
                 }
             }
             if (pr > 0 && nfds == 2 && fds[1].revents) {
-                const int64_t rx_ns = wall_ns();
-                now = mono_ms();
                 for (int i = 0; i < 16 && serial_.is_open(); ++i) {
                     const ssize_t n = serial_.read(buf.data(), buf.size());
+                    // The clock after each read, never before: a thread held up between the two would give a line a time from
+                    // before it was sent, and the clock map, which keeps the least delay it sees, would put every State of the
+                    // next 10 s that much too early.
+                    const int64_t rx_ns = wall_ns();
+                    now = mono_ms();
                     if (n < 0) {
                         serial_lost(now);
                         break;
