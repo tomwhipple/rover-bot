@@ -206,58 +206,6 @@ def load(path: str, odom_dir: Optional[str] = None) -> Rec:
     return rec
 
 
-ACCEL_BANDS = ((1.5, 6.0), (6.0, 15.0), (15.0, 30.0), (30.0, 62.0))
-GYRO_BANDS = ((1.5, 6.0), (6.0, 15.0), (15.0, 30.0), (30.0, 50.0))
-
-
-def band_rms(x: np.ndarray, rate: float, bands: Tuple[Tuple[float, float], ...]) -> np.ndarray:
-    """RMS of one axis in each band, from the Hann-windowed FFT of the window with its mean removed (Parseval: the units of x)."""
-    n = len(x)
-    w = np.hanning(n)
-    y = (x - x.mean()) * w
-    spec = np.abs(np.fft.rfft(y, 2 * n)) ** 2
-    f = np.fft.rfftfreq(2 * n, 1.0 / rate)
-    norm = float(np.sum(w * w)) * 2 * n / 2.0  # so that sum over all bins of spec / norm = mean square of x
-    out = np.zeros(len(bands))
-    for k, (lo, hi) in enumerate(bands):
-        m = (f >= lo) & (f < hi)
-        out[k] = math.sqrt(max(0.0, 2.0 * float(spec[m].sum()) / norm))
-    return out
-
-
-def window_features(rec: Rec, t_end: float, width_s: float) -> Optional[Dict[str, float]]:
-    """FFT-based exploration features of the window (t_end - width_s, t_end]; None when either sensor lacks samples
-    (a window with a gap of over 3 samples counts as a dropout: returned with dropout = 1 and no spectra)."""
-    out: Dict[str, float] = {}
-    assert rec.accel is not None and rec.gyro is not None
-    ok = True
-    for tag, ser, bands in (("a", rec.accel, ACCEL_BANDS), ("g", rec.gyro, GYRO_BANDS)):
-        i1 = int(np.searchsorted(ser.t, t_end, side="right"))
-        i0 = int(np.searchsorted(ser.t, t_end - width_s, side="right"))
-        n_exp = int(round(width_s * ser.rate_hz))
-        t = ser.t[i0:i1]
-        if len(t) < 0.8 * n_exp or (len(t) > 1 and float(np.max(np.diff(t))) > 3.5 / ser.rate_hz):
-            ok = False
-            continue
-        v = ser.v[i0:i1]
-        # a short hole (a few samples) is bridged by the previous sample's value; an even grid is assumed (the times were rebuilt)
-        seg = v[-n_exp:] if len(v) >= n_exp else np.vstack([v, np.repeat(v[-1:], n_exp - len(v), axis=0)])
-        tot = np.zeros(len(bands))
-        for k in range(3):
-            b = band_rms(seg[:, k], ser.rate_hz, bands)
-            tot += b * b
-            out["%s_var%s" % (tag, "xyz"[k])] = float(np.var(seg[:, k]))
-            for j, bj in enumerate(b):
-                out["%s_b%d%s" % (tag, j, "xyz"[k])] = float(bj)
-        for j in range(len(bands)):
-            out["%s_b%d" % (tag, j)] = math.sqrt(float(tot[j]))
-        out["%s_rms" % tag] = math.sqrt(float(np.sum(np.var(seg, axis=0))))
-        # the first difference's rms: a cheap high-pass (the jerk), with no filter state at all
-        out["%s_jerk" % tag] = float(np.sqrt(np.sum(np.mean(np.diff(seg, axis=0) ** 2, axis=0))))
-    out["dropout"] = 0.0 if ok else 1.0
-    return out
-
-
 Biquad = Tuple[float, float, float, float, float]  # b0, b1, b2, a1, a2 (a0 = 1), as pi/slam/imu_witness.hpp
 
 

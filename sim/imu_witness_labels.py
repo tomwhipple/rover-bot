@@ -10,7 +10,7 @@ A class per window of a recording, from two sources:
 Classes of a driven window: `cruise` (rolling straight at 0.1 m/s or more), `creep` (rolling straight, 3 to 5 cm/s), `pivot` (turning in place or
 about the right wheel, rotation seen by the gyro), `stall` (wheels driven, nothing moves: stalled, slipping, pushing), `wheelsup` (wheels in the air).
 """
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 import numpy as np
 
@@ -186,7 +186,3 @@ def level_of(rec: iw.Rec, t_end: np.ndarray) -> np.ndarray:
     """The larger wheel's PWM magnitude at each window's end."""
     t0 = first_time(rec)
     return iw.sample_at(t_end + t0, rec.st_t, np.maximum(np.abs(rec.left), np.abs(rec.right)))
-
-
-def table_rows() -> Dict[str, List[Tuple[float, float, str, str]]]:
-    return {}

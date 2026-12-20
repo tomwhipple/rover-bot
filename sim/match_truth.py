@@ -18,7 +18,6 @@ pan lag are replay-time things). Then it runs `slam-match --truth --tsv` on each
 Standard library; needs the repo's Python for the drive (make match-truth sets it up).
 """
 import argparse
-import os
 import pathlib
 import subprocess
 import sys

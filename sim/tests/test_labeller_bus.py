@@ -289,7 +289,6 @@ def read_truth(path):
 
 def test_the_labeller_follows_roverslams_keyframes_on_the_twin(tools, tmp_path):
     from robo.labeller import reply
-    from robo.labeller.merge import normalise
     from robo.testing import labeller_bench as bench
 
     stub = OllamaStub(bench)

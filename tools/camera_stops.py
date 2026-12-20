@@ -108,10 +108,6 @@ def read_fe(path):
     return out
 
 
-def classify_hint(pitch_rate, head_pitch, status_prev, rng, row):
-    return ""
-
-
 def analyse(rec, work, gain):
     tr = read_trace(os.path.join(rec, "explore-trace.csv"))
     frames = read_range(os.path.join(work, "range.csv"), gain)

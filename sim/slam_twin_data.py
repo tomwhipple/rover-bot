@@ -15,7 +15,6 @@ Usage: slam_twin_data.py OUT_DIR [--work DIR] [--only NAME ...]
 """
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
