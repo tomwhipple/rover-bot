@@ -1214,7 +1214,140 @@ void align_search() {  // the matches leave the alignment open: B's stations loo
   }
 }
 
+// A rest record (rest_check.hpp's two files) for the newest revision of a map write_map wrote, at `pose`, with a made-up frame of n bytes and
+// roverd's word as a station keeper writes it.
+bool write_rest_for(const std::string& root, const std::string& id, const Pose2& pose, std::size_t n, std::vector<unsigned char>* frame) {
+  LoadedMap m;
+  std::string err;
+  if (!load_map(root, id, 1024, &m, &err)) return false;
+  frame->resize(n);
+  for (std::size_t i = 0; i < n; ++i) (*frame)[i] = static_cast<unsigned char>(i * 7 + 3);
+  RestRecord r;
+  r.valid = true;
+  r.revision = m.info.seq;
+  r.pan_left_deg = 4.5;
+  r.x = pose.x;
+  r.y = pose.y;
+  r.heading = pose.h;
+  r.var_x = 0.0004;
+  r.var_y = 0.0009;
+  r.var_h = 0.0001;
+  r.saved_wall_ns = 77;
+  r.boot_id = "boot-x";
+  r.have_roverd = r.roverd_synced = true;
+  r.roverd_seq = 1234;
+  r.roverd_intent_seq = 9;
+  r.roverd_source_ns = 55;
+  r.roverd_hz = 50;
+  r.roverd_instance = 42;
+  r.roverd_motion_commands = 17;
+  r.how = "settle";
+  r.have_jpeg = true;
+  r.jpeg_size = n;
+  r.jpeg_crc = crc32(frame->data(), n);
+  const std::string t = r.to_text(), dir = root + "/" + id;
+  return map_dir_detail::atomic_write(dir + "/rest.jpg", frame->data(), n, &err) && map_dir_detail::atomic_write(dir + "/rest.txt", t.data(), t.size(), &err);
+}
+
 }  // namespace
+
+// The rover's pose and rest record carried through a join (rover-bot#164, docs/2026-12-21-continue-from-join.md). A join's output used to have no rest
+// record, so a load of it had no view to check, and the next start found nothing to go on with. Now:
+//   a join (B saved later) writes the newer map's rest record for its revision, the pose carried as the last pose is, roverd's word and the frame as
+//   they were, the transform's covariance added; a start's load_rest_record reads it;
+//   JOIN_AND_CONTINUE's join (JoinAsk carry) takes B's last pose and rest record even when A was saved later, and says the carried pose and its sd,
+//   also in a dry run; A being the map being built (live_id) is refused; a B without a rest record still joins, with the pose and no record.
+void service_carry() {
+  namespace mw = map_wire;
+  Pair p = make_pair_maps(Pose2{}, 0.0, 1.0);  // both begun on the triangle: B's frame is A's
+  p.a.home = p.b.home = true;
+  p.a.last_pose = p.b.last_pose = true;
+  p.a.last = Pose2{p.a.saved[3].x + 0.1, p.a.saved[3].y, p.a.saved[3].h};
+  p.b.last = Pose2{p.b.saved[6].x + 0.05, p.b.saved[6].y - 0.04, geom::wrap(p.b.saved[6].h + rad(10))};
+  check(write_map(p.root, p.a) && write_map(p.root, p.b), "carry: the maps are written");
+  std::string err;
+  check(map_dir_detail::atomic_write(p.root + "/map-a/name", "lab", 3, &err) && map_dir_detail::atomic_write(p.root + "/map-b/name", "hall", 4, &err), "carry: named");
+  std::vector<unsigned char> frame_a, frame_b;
+  check(write_rest_for(p.root, "map-a", p.a.last, 300, &frame_a) && write_rest_for(p.root, "map-b", p.b.last, 420, &frame_b), "carry: the rest records are written");
+  const JoinConfig cfg = test_config();
+  // a plain join, B saved later: the joined map's last pose and rest record are B's
+  JoinAsk ask;
+  ask.a = "lab";
+  ask.b = "hall";
+  ask.name = "plain";
+  JoinVerdict v = run_join(p.root, ask, cfg, 3000, matcher(&p.truth));
+  check(v.joined && v.rest_carried && !v.has_carried, ("carry: a plain join carries B's rest record, and no pose is asked for: " + v.text).c_str());
+  LoadedMap J;
+  check(load_map(p.root, v.result_id, 1024, &J, &err) && J.info.have_last_pose, "carry: the joined map loads with a last pose");
+  RestRecord rec;
+  std::vector<unsigned char> jpeg;
+  std::string why;
+  check(load_rest_record(p.root + "/" + v.result_id, J.info.seq, &rec, &jpeg, &why), ("carry: a start reads the joined map's rest record: " + why).c_str());
+  check(jpeg == frame_b && rec.pan_left_deg == 4.5 && rec.how == "settle" && rec.boot_id == "boot-x", "carry: the frame, its pan and how, B's");
+  check(rec.names_roverd() && rec.roverd_instance == 42 && rec.roverd_motion_commands == 17 && rec.roverd_seq == 1234, "carry: roverd's word as B's rest record had it");
+  check(std::hypot(rec.x - J.info.last_x, rec.y - J.info.last_y) < 1e-4 && std::fabs(geom::wrap(rec.heading - J.info.last_heading)) < 1e-5,
+        "carry: the record's pose is the joined map's last pose (one carry)", std::hypot(rec.x - J.info.last_x, rec.y - J.info.last_y));
+  check(std::hypot(rec.x - p.b.last.x, rec.y - p.b.last.y) < 0.08 && std::fabs(geom::wrap(rec.heading - p.b.last.h)) < rad(2),
+        "carry: B's frame is A's here, so the carried pose is about B's own", std::hypot(rec.x - p.b.last.x, rec.y - p.b.last.y));
+  check(rec.var_x > 0.0004 && rec.var_y > 0.0009 && rec.var_h > 0.0001, "carry: the transform's covariance is added", rec.var_x, 0.0004);
+  // JOIN_AND_CONTINUE's join with A saved later: still B's pose and record (B is the map the rover is on)
+  {
+    MapSpec a2 = p.a;
+    a2.saved_ns = 5000;
+    check(write_map(p.root, a2), "carry: A saved again, later than B");
+  }
+  check(write_rest_for(p.root, "map-a", p.a.last, 300, &frame_a), "carry: A's rest record for its new revision");
+  JoinAsk cont = ask;
+  cont.name = "";
+  cont.carry = true;
+  cont.live_id = "map-b";
+  cont.dry_run = true;
+  v = run_join(p.root, cont, cfg, 6000, matcher(&p.truth));
+  check(v.joined && v.has_carried && v.result_id.empty() && !v.rest_carried, ("carry: a dry run says the carried pose and writes nothing: " + v.text).c_str());
+  check(std::hypot(v.carried_x - p.b.last.x, v.carried_y - p.b.last.y) < 0.08 && std::fabs(geom::wrap(v.carried_h - p.b.last.h)) < rad(2),
+        "carry: B's last pose, not A's newer one", std::hypot(v.carried_x - p.b.last.x, v.carried_y - p.b.last.y));
+  check(v.carried_sd_m >= kCarrySdFloorM && v.carried_sd_h >= kCarrySdFloorRad && v.carried_sd_m >= v.t_sd_m && v.carried_sd_m >= 0.03 - 1e-9,
+        "carry: its sd, at least the floor and the transform's", v.carried_sd_m, v.t_sd_m);
+  check(v.carried_sd_m >= std::sqrt(0.0009) - 1e-9 && v.carried_sd_h >= std::sqrt(0.0001) - 1e-9, "carry: ... and B's own (its rest record's larger axis)", v.carried_sd_m, 0.03);
+  check(v.carried_own, "carry: B's rest record gave its own sd");
+  check(v.text.find("the rover would be at (") != std::string::npos, ("carry: the words say where: " + v.text).c_str());
+  cont.dry_run = false;
+  v = run_join(p.root, cont, cfg, 6000, matcher(&p.truth));
+  check(v.joined && v.has_carried && v.rest_carried && v.result_name == "join-lab-hall", ("carry: JOIN_AND_CONTINUE's join: " + v.text).c_str());
+  LoadedMap K;
+  check(load_map(p.root, v.result_id, 1024, &K, &err) && K.info.have_last_pose, "carry: it loads");
+  check(std::hypot(K.info.last_x - v.carried_x, K.info.last_y - v.carried_y) < 1e-4 && std::fabs(geom::wrap(K.info.last_heading - v.carried_h)) < 1e-5,
+        "carry: the joined map's last pose is the carried one");
+  check(load_rest_record(p.root + "/" + v.result_id, K.info.seq, &rec, &jpeg, &why) && jpeg == frame_b, ("carry: ... and its rest record B's frame: " + why).c_str());
+  // B saved again after the save the continue asked for: refused (the pose at that save is the one the rover stood at)
+  {
+    LoadedMap B;
+    check(load_map(p.root, "map-b", 1024, &B, &err), "carry: B loads");
+    JoinAsk again = cont;
+    again.name = "again";
+    again.b_seq = B.info.seq + 1;
+    v = run_join(p.root, again, cfg, 6500, matcher(&p.truth));
+    check(!v.joined && v.text.find("saved again") != std::string::npos, ("carry: B's revision is not the one asked for: " + v.text).c_str());
+    again.b_seq = B.info.seq;
+    again.dry_run = true;
+    v = run_join(p.root, again, cfg, 6500, matcher(&p.truth));
+    check(v.joined && v.has_carried, ("carry: ... and it is: " + v.text).c_str());
+  }
+  // A is the map being built: refused before anything is read
+  JoinAsk self = cont;
+  self.a = "hall";
+  self.b = "lab";
+  self.name = "x";
+  v = run_join(p.root, self, cfg, 7000, matcher(&p.truth));
+  check(!v.joined && v.refusal == mw::kRefBadName && v.text.find("is the map being built") != std::string::npos, ("carry: A being the map being built: " + v.text).c_str());
+  // B without a rest record: joined, the pose carried, no record (the next start's load has no view to check: the join's word is what it has)
+  check(std::remove((p.root + "/map-b/rest.txt").c_str()) == 0, "carry: B's rest record removed");
+  cont.name = "no-rest";
+  v = run_join(p.root, cont, cfg, 8000, matcher(&p.truth));
+  check(v.joined && v.has_carried && !v.rest_carried && !v.carried_own && v.carried_sd_m >= kCarrySdFloorM, ("carry: B without a rest record: " + v.text).c_str());
+  check(!load_rest_record(p.root + "/" + v.result_id, 1, &rec, &jpeg, &why), "carry: ... and the joined map has none");
+  remove_tree(p.root);
+}
 
 // The join asked for over the bus (join_service.hpp run_join, MapCommand JOIN_MAPS, rover-bot#164): by the maps' names, a dry run writes nothing,
 // a join writes a new named map that a load finds by that name (A and B untouched), a second gets a fresh id, a missing name and evidence that
@@ -1570,6 +1703,7 @@ void mounts() {
 
 int main() {
   service();
+  service_carry();
   mounts();
   split(true);
   split(false);

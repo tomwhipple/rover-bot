@@ -734,6 +734,8 @@ class Keeper : public StationHandler {
   // The map's revision as the bus has it (MapTiles.revision: one counter over the occupancy grid and both layers) at the newest save. A
   // map continued and not yet saved again: the occupancy grid's revision it was saved with (the manifest keeps no other).
   std::uint64_t saved_revision() const { return saved_once_ ? saved_map_revision_ : saved_revision_; }
+  // The newest revision this run wrote, as its manifest numbers it (seq; a rest record names it), or 0 when it wrote none.
+  std::uint64_t newest_seq() const { return next_seq_ > 1 ? next_seq_ - 1 : 0; }
 
   const std::string& last_error() const { return last_error_; }
 

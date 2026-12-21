@@ -99,6 +99,22 @@ struct ExploreParts {
   } tof_fallback;
 };
 
+// The rover's pose carried into a joined map (JOIN_AND_CONTINUE, rover-bot#164): where the next start places it, what it is worth, and who said so.
+struct CarriedPose {
+  double x = 0, y = 0, h = 0;  // the joined map's frame
+  double sd_m = 0, sd_h = 0;   // the position's sd (the larger axis) and the heading's: added to the filter's at the start (FrameOrigin sd_*)
+  std::string by;              // the requester and the join, for the log and the start line
+  std::string id;              // the joined map's id, when the join wrote it (the marker names that map, not whichever has the name by then)
+};
+// How far the rover may have moved, by the filter's pose, between B's save and the end of the join for its pose at the save still to be carried: a
+// stand still's jitter, well inside the carried pose's own sd floor and a rest check's tight bound (rest_check.hpp).
+constexpr double kCarryMoveM = 0.03;
+constexpr double kCarryTurnRad = 2.0 * 3.14159265358979323846 / 180.0;
+// The largest carried sd the next start takes as verified: past it the join's evidence does not place the rover well enough to draw with (the
+// filter's own UNCERTAIN limits are near these), and the joined map is kept but not gone on with.
+constexpr double kCarryMaxSdM = 0.5;
+constexpr double kCarryMaxSdRad = 0.35;
+
 // What the service asks of the map's keeping (rs-map's thread: the app implements it on the keeper and the maps' directory).
 class MapActions {
  public:
@@ -108,6 +124,8 @@ class MapActions {
   // Makes the next start a new map (a marker the next start reads; roverslam then ends and the service manager starts it again).
   virtual bool new_map(std::string* why) = 0;
   virtual std::uint64_t saved_revision() const = 0;
+  // The newest revision written, by its manifest's number (a join reads that number back: JoinAsk b_seq); 0 when not known.
+  virtual std::uint64_t saved_seq() const { return 0; }
   virtual const char* map_name() const = 0;
   // The off-limits rectangles changed (the console's SET_OFF_LIMITS, already checked): the map's off_limits layer is drawn again and the
   // next saved revision keeps the list.
@@ -129,6 +147,15 @@ class MapActions {
   virtual bool load_map(const char* name, const char* at_home_by, std::string* why, bool* no_such) {
     (void)name;
     (void)at_home_by;
+    *no_such = false;
+    *why = "this run keeps no saved maps";
+    return false;
+  }
+  // As load_map, with the rover's pose in that map said by a join (JOIN_AND_CONTINUE): the next start places the rover there with that sd and takes
+  // the pose as verified by the join's evidence.
+  virtual bool load_map_carried(const char* name, const CarriedPose& pose, std::string* why, bool* no_such) {
+    (void)name;
+    (void)pose;
     *no_such = false;
     *why = "this run keeps no saved maps";
     return false;
@@ -488,6 +515,7 @@ class ExploreService : private ExploreSink {
       case map_wire::kCmdLoadMap: return load_request(c);
       case map_wire::kCmdConfirmPose: return confirm_pose_request(now, c);
       case map_wire::kCmdJoinMaps: return join_request(c);
+      case map_wire::kCmdJoinAndContinue: return join_and_continue_request(now, c);
       default: return answer(c, false, map_wire::kRefNotSupported, "unknown command");
     }
   }
@@ -503,32 +531,10 @@ class ExploreService : private ExploreSink {
     if (joining_) return answer(c, false, map_wire::kRefBusy, "another join is being computed");
     if (restart_flag_.load(std::memory_order_acquire)) return answer(c, false, map_wire::kRefBusy, "roverslam is restarting");
     if (end_requested_.load(std::memory_order_acquire)) return answer(c, false, map_wire::kRefBusy, "roverslam is shutting down");
-    char b[map_wire::kMaxText + 1];
-    const struct {
-      const char* what;
-      const char* name;
-      bool cut;
-    } names[] = {{"A", c.join_a, c.join_a_cut}, {"B", c.join_b, c.join_b_cut}, {"the name", c.name, c.name_cut}};
-    for (std::size_t i = 0; i < 3; ++i) {
-      const auto& n = names[i];
-      if (i == 2 && n.name[0] == '\0' && !n.cut) continue;  // (the joined map's name may be left out: the default)
-      if (const char* bad = name_problem(n.name, n.cut)) {
-        std::snprintf(b, sizeof b, "%s: %s", n.what, bad);
-        return answer(c, false, map_wire::kRefBadName, b);
-      }
-    }
-    if (std::strcmp(c.join_a, c.join_b) == 0) return answer(c, false, map_wire::kRefBadName, "A and B are the same map");
-    if (c.has_align) {
-      if (const char* bad = align_problem(c.align_x_m, c.align_y_m, c.align_heading_rad)) return answer(c, false, map_wire::kRefBadAlignment, bad);
-    }
-    if (actions_ == nullptr || !parts_.have_store) return answer(c, false, map_wire::kRefNoMapStore, "the robot keeps no saved maps");
     JoinAsk ask;
-    if (c.has_align) {  // (without the flag the numbers are nothing: an older sender, or none meant)
-      ask.align = true;
-      ask.align_x = static_cast<double>(c.align_x_m);
-      ask.align_y = static_cast<double>(c.align_y_m);
-      ask.align_h = std::remainder(static_cast<double>(c.align_heading_rad), 2.0 * 3.14159265358979323846);
-    }
+    if (!join_fields_ok(c, false, &ask)) return;
+    if (std::strcmp(c.join_a, c.join_b) == 0) return answer(c, false, map_wire::kRefBadName, "A and B are the same map");
+    if (actions_ == nullptr || !parts_.have_store) return answer(c, false, map_wire::kRefNoMapStore, "the robot keeps no saved maps");
     ask.a = c.join_a;
     ask.b = c.join_b;
     ask.name = c.name;
@@ -540,23 +546,127 @@ class ExploreService : private ExploreSink {
     std::string why;
     std::uint32_t refusal = map_wire::kRefNone;
     if (!actions_->join_check(ask, &why, &refusal)) return answer(c, false, refusal, why.c_str());
+    start_join(c, ask);
+  }
+
+  // The names of a join's command (A, B and the joined map's name; `b_optional`: B may be left out, JOIN_AND_CONTINUE) and its alignment, checked as
+  // JOIN_MAPS checks them; false when it answered the refusal. The alignment goes into *ask.
+  bool join_fields_ok(const map_wire::CommandIn& c, bool b_optional, JoinAsk* ask) {
+    char b[map_wire::kMaxText + 1];
+    const struct {
+      const char* what;
+      const char* name;
+      bool cut;
+      bool optional;
+    } names[] = {{"A", c.join_a, c.join_a_cut, false}, {"B", c.join_b, c.join_b_cut, b_optional}, {"the name", c.name, c.name_cut, true}};
+    for (const auto& n : names) {
+      if (n.optional && n.name[0] == '\0' && !n.cut) continue;  // (left out: the default)
+      if (const char* bad = name_problem(n.name, n.cut)) {
+        std::snprintf(b, sizeof b, "%s: %s", n.what, bad);
+        answer(c, false, map_wire::kRefBadName, b);
+        return false;
+      }
+    }
+    if (c.has_align) {
+      if (const char* bad = align_problem(c.align_x_m, c.align_y_m, c.align_heading_rad)) {
+        answer(c, false, map_wire::kRefBadAlignment, bad);
+        return false;
+      }
+      ask->align = true;  // (without the flag the numbers are nothing: an older sender, or none meant)
+      ask->align_x = static_cast<double>(c.align_x_m);
+      ask->align_y = static_cast<double>(c.align_y_m);
+      ask->align_h = std::remainder(static_cast<double>(c.align_heading_rad), 2.0 * 3.14159265358979323846);
+    }
+    return true;
+  }
+
+  // JOIN_AND_CONTINUE (rover-bot#164, docs/2026-12-21-continue-from-join.md): "continue map A from here". The rover stands in the map being built
+  // (B), its pose verified; B is saved now (under join_b, else the name it has, else its id), joined to the saved map A on the worker as JOIN_MAPS
+  // joins, and when the join holds the mapper goes on with the joined map (roverslam restarts) with the rover's pose at B's save carried through the
+  // join: the join's evidence is the check, so the pose is verified at the next start (the load marker carries it, slam_app.hpp). Refused at once as
+  // JOIN_MAPS is, and while the pose is LOST or unverified (nothing to carry), while the rover moves or has no fresh pose, and for A being B. A dry run
+  // saves B and computes the join, and says where the rover would be. If the rover moved while the join was computed, the joined map is saved but not
+  // gone on with (finish_join).
+  void join_and_continue_request(std::int64_t now, const map_wire::CommandIn& c) {
+    if (running_) return answer(c, false, map_wire::kRefBusy, "stop the run first: continuing from a join is refused while the rover explores or goes home");
+    if (joining_) return answer(c, false, map_wire::kRefBusy, "another join is being computed");
+    if (restart_flag_.load(std::memory_order_acquire)) return answer(c, false, map_wire::kRefBusy, "roverslam is restarting");
+    if (end_requested_.load(std::memory_order_acquire) || join_cancel_.load(std::memory_order_relaxed)) return answer(c, false, map_wire::kRefBusy, "roverslam is shutting down");
+    JoinAsk ask;
+    if (!join_fields_ok(c, true, &ask)) return;
+    if (actions_ == nullptr || !parts_.have_store) return answer(c, false, map_wire::kRefNoMapStore, "the robot keeps no saved maps");
+    const bool lost = have_pose_ && pose_in_map_.valid && (pose_in_map_.flags & kFlagLost) != 0;
+    if (lost) return answer(c, false, map_wire::kRefPoseLost, "the pose is LOST: there is no pose to carry into the joined map");
+    if (have_pose_ && pose_in_map_.valid && (pose_in_map_.flags & kFlagUncertain) != 0)
+      return answer(c, false, map_wire::kRefPoseLost, "the pose is UNCERTAIN: confirm it first, or the joined map would take a drifted pose as checked");
+    if (map_unverified_)
+      return answer(c, false, map_wire::kRefMapUnverified, "this map's pose is not verified: confirm it first, or the joined map would take a guess as checked");
+    if (!have_pose_ || !pose_in_map_.valid || static_cast<double>(now - pose_rx_) / 1e9 > parts_.config.pose_stale_s)
+      return answer(c, false, map_wire::kRefNone, "no fresh pose: wait for the rover's pose to come, with the rover still");
+    if (std::fabs(pose_in_map_.v) > 0.02 || std::fabs(pose_in_map_.w) > 0.05) return answer(c, false, map_wire::kRefBusy, "the rover is moving: let it stand still, then ask again");
+    std::string bname = c.join_b;
+    if (bname.empty()) bname = actions_->map_name();
+    if (bname.empty()) bname = parts_.map_id;
+    if (const char* bad = name_problem(bname.c_str(), false)) {
+      char b[map_wire::kMaxText + 1];
+      std::snprintf(b, sizeof b, "B: %s", bad);
+      return answer(c, false, map_wire::kRefBadName, b);
+    }
+    if (bname == c.join_a) return answer(c, false, map_wire::kRefBadName, "A is the map being built: A must be another saved map");
+    ask.a = c.join_a;
+    ask.b = bname;
+    ask.name = c.name;
+    ask.dry_run = c.dry_run;
+    ask.load = !c.dry_run;
+    ask.carry = true;
+    ask.live_id = parts_.map_id;
+    ask.who = c.requester[0] != '\0' ? c.requester : "(unnamed requester)";
+    ask.cancel = &join_cancel_;
+    std::string why;
+    std::uint32_t refusal = map_wire::kRefNone;
+    const std::string result = ask.name.empty() ? join_default_name(ask.a, ask.b) : ask.name;
+    if (result == bname) return answer(c, false, map_wire::kRefBadName, "the joined map's name is the name this map is saved under: ask for another");
+    {  // before B is saved: A saved and not the map being built, the joined map's name free (a refusal here saves nothing)
+      JoinAsk pre = ask;
+      pre.b = ask.a;  // (B is not saved under its name yet: the join looks at it after the save)
+      pre.name = result;
+      if (!actions_->join_check(pre, &why, &refusal)) return answer(c, false, refusal, why.c_str());
+    }
+    if (!actions_->save(bname.c_str(), &why)) return answer(c, false, map_wire::kRefNone, ("B was not saved: " + why).c_str());
+    describe_saved_maps();
+    ask.b_seq = actions_->saved_seq();  // (the join refuses if B is saved again before it reads it: the pose at this save is the one carried)
+    carry_x_ = pose_in_map_.x;
+    carry_y_ = pose_in_map_.y;
+    carry_h_ = pose_in_map_.heading;
+    std::fprintf(stderr, "roverslam: %s asks to continue '%s' from here: this map saved as '%s' (revision %llu) at x %.2f y %.2f heading %.0f deg\n", ask.who.c_str(), c.join_a,
+                 bname.c_str(), static_cast<unsigned long long>(actions_->saved_revision()), carry_x_, carry_y_, carry_h_ * 180.0 / 3.14159265358979323846);
+    refusal = map_wire::kRefNone;
+    if (!actions_->join_check(ask, &why, &refusal)) return answer(c, false, refusal, why.c_str());
+    start_join(c, ask);
+  }
+
+  // The join's report while it runs, its command kept for finish_join, and the worker started (after the checks: JOIN_MAPS, JOIN_AND_CONTINUE).
+  void start_join(const map_wire::CommandIn& c, const JoinAsk& ask) {
+    char b[map_wire::kMaxText + 1];
     map_wire::StatusOut::JoinOut& j = status_.join;
     j = map_wire::StatusOut::JoinOut();
     j.request_id = c.request_id != 0 ? c.request_id : 1;  // (a request without an id still gets a report)
     j.running = true;
     j.dry_run = ask.dry_run;
+    j.continue_here = ask.carry;
     j.has_align = ask.align;
     j.align_x_m = static_cast<float>(ask.align_x);
     j.align_y_m = static_cast<float>(ask.align_y);
     j.align_heading_rad = static_cast<float>(ask.align_h);
-    map_wire::set_text(j.map_a, map_wire::kMaxName, c.join_a);
-    map_wire::set_text(j.map_b, map_wire::kMaxName, c.join_b);
+    map_wire::set_text(j.map_a, map_wire::kMaxName, ask.a.c_str());
+    map_wire::set_text(j.map_b, map_wire::kMaxName, ask.b.c_str());
     map_wire::set_text(j.result_name, map_wire::kMaxName, ask.name.empty() ? join_default_name(ask.a, ask.b).c_str() : ask.name.c_str());
     ++lists_rev_;
     join_cmd_ = c;
+    join_ask_b_ = ask.b;
     join_done_.store(false, std::memory_order_relaxed);
-    std::fprintf(stderr, "roverslam: %s asks to join '%s' and '%s'%s%s: computing\n", ask.who.c_str(), c.join_a, c.join_b, ask.dry_run ? " (dry run)" : "",
-                 ask.load ? " and load the result" : "");
+    std::fprintf(stderr, "roverslam: %s asks to join '%s' and '%s'%s%s: computing\n", ask.who.c_str(), ask.a.c_str(), ask.b.c_str(), ask.dry_run ? " (dry run)" : "",
+                 ask.carry ? (ask.load ? " and continue the result from here" : " to continue from here") : ask.load ? " and load the result" : "");
     if (ask.align)
       std::fprintf(stderr, "roverslam: ... with the operator's alignment: B at (%.3f, %.3f) m, %.1f deg in A\n", ask.align_x, ask.align_y,
                    ask.align_h * 180.0 / 3.14159265358979323846);
@@ -622,8 +732,15 @@ class ExploreService : private ExploreSink {
     j.has_align_off = v.has_align_off;
     j.align_off_m = static_cast<float>(v.align_off_m);
     j.align_off_heading_rad = static_cast<float>(v.align_off_h);
+    j.has_carried_pose = v.has_carried;
+    j.carried_x_m = static_cast<float>(v.carried_x);
+    j.carried_y_m = static_cast<float>(v.carried_y);
+    j.carried_heading_rad = static_cast<float>(v.carried_h);
+    j.carried_sd_m = static_cast<float>(v.carried_sd_m);
+    j.carried_sd_heading_rad = static_cast<float>(v.carried_sd_h);
     ++lists_rev_;
     std::string text = v.text;
+    if (c.kind == map_wire::kCmdJoinAndContinue) return finish_continue(v, std::move(text));
     if (v.joined && !c.dry_run) {
       describe_saved_maps();  // (the joined map's name is one a load can use now)
       if (c.load_joined) {
@@ -641,6 +758,76 @@ class ExploreService : private ExploreSink {
     }
     std::fprintf(stderr, "roverslam: join of '%s' and '%s': %s%s\n", c.join_a, c.join_b, v.joined ? "" : "REFUSED: ", text.c_str());
     answer(c, v.joined, v.joined ? map_wire::kRefNone : v.refusal, text.c_str());
+  }
+
+  // The verdict of a JOIN_AND_CONTINUE: the mapper goes on with the joined map, the rover's pose carried (the load marker says it, and the next start
+  // takes it as verified by the join), unless the join was refused, was a dry run, gave no pose to carry, or the rover moved or lost its pose while it
+  // was computed (the pose at B's save is the one carried; State's motion is not looked at: the filter's pose is, as CONFIRM_POSE looks at it). The
+  // answer is accepted only when it goes on (or, with a dry run, would): the joined map stays saved either way.
+  void finish_continue(const JoinVerdict& v, std::string text) {
+    const map_wire::CommandIn& c = join_cmd_;
+    map_wire::StatusOut::JoinOut& j = status_.join;
+    bool ok = v.joined;
+    std::uint32_t refusal = v.joined ? map_wire::kRefNone : v.refusal;
+    if (v.joined && !c.dry_run) describe_saved_maps();
+    if (v.joined && !v.has_carried) {
+      ok = false;
+      text += "; not continued: the join gave no pose for the rover (B was saved without one)";
+    } else if (v.joined && !v.carried_own) {
+      ok = false;
+      text += "; not continued: B's save left no rest record, so what the carried pose is worth is not known";
+    } else if (v.joined && (v.carried_sd_m > kCarryMaxSdM || v.carried_sd_h > kCarryMaxSdRad)) {
+      ok = false;
+      char b[map_wire::kMaxText + 1];
+      std::snprintf(b, sizeof b, "; not continued: the carried pose's sd (%.2f m, %.0f deg) is too large to take as verified", v.carried_sd_m,
+                    v.carried_sd_h * 180.0 / 3.14159265358979323846);
+      text += b;
+    } else if (v.joined && !c.dry_run) {
+      const bool lost = have_pose_ && pose_in_map_.valid && (pose_in_map_.flags & kFlagLost) != 0;
+      const double moved = std::hypot(pose_in_map_.x - carry_x_, pose_in_map_.y - carry_y_);
+      const double turned = std::fabs(std::remainder(pose_in_map_.heading - carry_h_, 2.0 * 3.14159265358979323846));
+      char b[map_wire::kMaxText + 1];
+      std::string why;
+      bool no_such = false;
+      if (lost || !have_pose_ || !pose_in_map_.valid) {
+        ok = false;
+        refusal = map_wire::kRefPoseLost;
+        text += "; not continued: the pose was lost while the join was computed";
+      } else if (static_cast<double>(last_now_ - pose_rx_) / 1e9 > parts_.config.pose_stale_s) {
+        ok = false;
+        text += "; not continued: no fresh pose at the join's end, so whether the rover stayed is not known";
+      } else if (moved > kCarryMoveM || turned > kCarryTurnRad || std::fabs(pose_in_map_.v) > 0.02 || std::fabs(pose_in_map_.w) > 0.05) {
+        ok = false;
+        std::snprintf(b, sizeof b, "; not continued: the rover moved %.2f m and %.0f deg while the join was computed", moved, turned * 180.0 / 3.14159265358979323846);
+        text += b;
+      } else if (running_ || restart_flag_.load(std::memory_order_acquire) || end_requested_.load(std::memory_order_acquire)) {
+        ok = false;
+        refusal = map_wire::kRefBusy;
+        text += "; not continued: the mapper is busy";
+      } else {
+        CarriedPose p;
+        p.x = v.carried_x;
+        p.y = v.carried_y;
+        p.h = v.carried_h;
+        p.sd_m = v.carried_sd_m;
+        p.sd_h = v.carried_sd_h;
+        p.id = v.result_id;
+        p.by = utf8_cut(std::string(c.requester[0] != '\0' ? c.requester : "(unnamed requester)") + ", the join of '" + utf8_cut(c.join_a, 40) + "' and '" +
+                            utf8_cut(join_ask_b_, 40) + "'",
+                        160);
+        if (actions_->load_map_carried(v.result_name.c_str(), p, &why, &no_such)) {
+          restart_flag_.store(true, std::memory_order_release);
+          j.continued = true;
+          text += "; continuing it from here: roverslam restarts";
+        } else {
+          ok = false;
+          text += "; not continued: " + why;
+        }
+      }
+    }
+    if (!ok && !v.joined) refusal = v.refusal;
+    std::fprintf(stderr, "roverslam: continue '%s' from here (this map as '%s'): %s%s\n", c.join_a, join_ask_b_.c_str(), ok ? "" : "NOT CONTINUED: ", text.c_str());
+    answer(c, ok, ok ? map_wire::kRefNone : refusal, text.c_str());
   }
 
   // The rectangles of a SET_OFF_LIMITS as a list, all or nothing: false with `why` ("rectangle 3: ...", counted from 1) at the first
@@ -1517,6 +1704,8 @@ class ExploreService : private ExploreSink {
   std::atomic<bool> join_flag_{false};  // join_under_way(): from the join's start until the pass that published its answer
   JoinVerdict join_verdict_;
   map_wire::CommandIn join_cmd_;
+  std::string join_ask_b_;  // B's name as the join took it (JOIN_AND_CONTINUE: the name the map being built was saved under)
+  double carry_x_ = 0, carry_y_ = 0, carry_h_ = 0;  // JOIN_AND_CONTINUE: the pose at B's save (map frame), against which a move during the join is judged
 };
 
 }  // namespace slam

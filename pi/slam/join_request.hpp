@@ -24,9 +24,15 @@ struct JoinAsk {
   double align_x = 0, align_y = 0, align_h = 0;  // m, m, rad
   std::string who;        // the requester, for the log
   const std::atomic<bool>* cancel = nullptr;  // set (by the service's stop): the join ends early, "cancelled", nothing saved
+  // JOIN_AND_CONTINUE ("continue map A from here", docs/2026-12-21-continue-from-join.md): B is the map being built, saved just before, and the
+  // rover stands where B's last pose says. The joined map's last pose (and its rest record) are B's, whichever map was saved later, and the verdict
+  // carries that pose (JoinVerdict carried_*). `live_id`: the map being built, which A must not be.
+  bool carry = false;
+  std::string live_id;
+  std::uint64_t b_seq = 0;  // the revision B's save made: the join refuses another (B saved again meanwhile: the rover moved and settled)
 };
 
-struct JoinVerdict {
+struct JoinVerdict {  // NOLINT(clang-analyzer-optin.performance.Padding): one per join, its fields in MapJoinReport's order
   bool joined = false;           // the evidence held: saved (or, dry, would be)
   std::uint32_t refusal = 0;     // MapRefusal when not joined (map_command_wire.hpp kRef*)
   std::string text;              // the answer in words: a refusal with slam-join's numbers
@@ -48,7 +54,19 @@ struct JoinVerdict {
   bool align = false, align_decided = false, has_align_off = false;
   double align_x = 0, align_y = 0, align_h = 0;
   double align_off_m = 0, align_off_h = 0;
+  // With JoinAsk carry: B's last pose (the rover's at B's save) in the joined map's frame, carried by the correction of B's station nearest it, and
+  // its sd as the next start takes it (MapJoinReport 34 to 39): the join's transform's and the pose's own (B's rest record), at least
+  // kCarrySdFloor*. Also with a dry run.
+  bool has_carried = false;
+  double carried_x = 0, carried_y = 0, carried_h = 0, carried_sd_m = 0, carried_sd_h = 0;
+  bool carried_own = false;      // B's rest record gave the pose's own covariance (its save found the rover standing, the head steady)
+  bool rest_carried = false;     // the joined map got a rest record (the last pose's map's, its pose carried): the view check of a load
 };
+
+// The least sd a carried pose is given (a pose through a join is never better than a hand placement on the marker: load --at-home's 5 cm and 5 deg
+// are a person's; these are what a saved station's correction leaves at best).
+constexpr double kCarrySdFloorM = 0.03;
+constexpr double kCarrySdFloorRad = 1.0 * 3.14159265358979323846 / 180.0;
 
 // What is wrong with an operator's alignment as sent, or nullptr: finite, within 100 m (a saved map is a house at most), within a turn.
 inline const char* align_problem(double x, double y, double h) {

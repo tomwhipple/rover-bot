@@ -1093,6 +1093,7 @@ int main(int argc, char** argv) {
   std::string rest_note;          // why there is no rest record to check against
   std::string at_home_by;         // who said, with load --at-home, that the rover is on the home marker
   bool at_home = false;           // ... and that it did
+  StartLoad by_join;             // a join's word for the pose (JOIN_AND_CONTINUE: the load marker's `carried` line); by_join.carried when there is one
   bool pose_vouched = false;      // the pose is verified at the start by that word
   StartPlan start_plan;           // a verified start's plan (start_rule.hpp); empty otherwise
   if (keep_on && !o.maps_dir.empty()) {
@@ -1113,17 +1114,12 @@ int main(int argc, char** argv) {
        // as --continue-map --map-id ID would, whatever was configured
       const std::string marker = o.maps_dir + "/" + kStartLoadMarker;
       if (std::FILE* mf = std::fopen(marker.c_str(), "r")) {
-        char b[256] = {};
+        char b[512] = {};
         const std::size_t got = std::fread(b, 1, sizeof b - 1, mf);
         std::fclose(mf);
-        std::string id(b, got), extra;  // line 1: the map's id; line 2, when the operator said the rover is on the home marker: "at-home <who>"
-        const std::size_t nl = id.find('\n');
-        if (nl != std::string::npos) {
-          extra = id.substr(nl + 1);
-          id.resize(nl);
-        }
-        while (!id.empty() && id.back() == '\r') id.pop_back();
-        while (!extra.empty() && (extra.back() == '\n' || extra.back() == '\r')) extra.pop_back();
+        // line 1: the map's id; line 2, when someone vouched for the pose: "at-home <who>" or "carried <pose> <sd> <boot> <who>" (map_dir.hpp parse_start_load)
+        const StartLoad sl = parse_start_load(std::string(b, got));
+        const std::string& id = sl.id;
         std::remove(marker.c_str());
         if (valid_map_id(id)) {
           std::fprintf(stderr, "roverslam: the console asked to load the saved map %s: continuing it\n", id.c_str());
@@ -1132,9 +1128,21 @@ int main(int argc, char** argv) {
           o.map_id = id;
           o.map_id_given = true;
           new_why.clear();
-          if (extra.compare(0, 7, "at-home") == 0) {
+          if (sl.at_home) {
             at_home = true;
-            at_home_by = extra.size() > 8 ? extra.substr(8) : std::string("(unnamed requester)");
+            at_home_by = sl.by;
+          } else if (sl.carried) {
+            timespec bt{};
+            clock_gettime(CLOCK_BOOTTIME, &bt);
+            std::string stale;
+            if (carried_fresh(sl, current_boot_id(), static_cast<std::int64_t>(bt.tv_sec) * 1000000000LL + bt.tv_nsec, &stale)) {
+              by_join = sl;
+            } else {
+              std::fprintf(stderr, "roverslam: the marker's carried pose (by %s) is not taken: %s: map %s is loaded and its pose checked as any load's\n",
+                           sl.by.c_str(), stale.c_str(), id.c_str());
+            }
+          } else if (sl.carried_bad) {
+            std::fprintf(stderr, "roverslam: warning: the marker's carried pose is not usable: map %s is loaded unverified\n", id.c_str());
           }
         } else {
           std::fprintf(stderr, "roverslam: warning: the marker %s does not hold a map id: ignored\n", marker.c_str());
@@ -1207,7 +1215,7 @@ int main(int argc, char** argv) {
       if (have_loaded && !verified_start) {  // a load or --continue-map: the check only ends "unverified" (the verified start armed its own above)
         const std::string mapdir = o.maps_dir + "/" + loaded.info.map_id;
         rest_note.clear();
-        if (!at_home) {
+        if (!at_home && !by_join.carried) {  // (a pose vouched for needs no view check: the operator's word, or the join's evidence)
           RestRecord rec;
           std::vector<unsigned char> jpeg;
           if (load_rest_record(mapdir, loaded.info.seq, &rec, &jpeg, &rest_note)) {
@@ -1226,12 +1234,18 @@ int main(int argc, char** argv) {
           origin.x = origin.y = origin.heading = 0;
           origin.sd_pos_m = 0.05;
           origin.sd_heading_rad = 5.0 * kPi / 180.0;
+        } else if (by_join.carried) {  // a join carried the rover's pose into this map (JOIN_AND_CONTINUE): there, with the sd the join gave
+          origin.x = by_join.x;
+          origin.y = by_join.y;
+          origin.heading = by_join.heading;
+          origin.sd_pos_m = by_join.sd_m;
+          origin.sd_heading_rad = by_join.sd_rad;
         } else if (loaded.info.have_last_pose) {
           origin.x = loaded.info.last_x;
           origin.y = loaded.info.last_y;
           origin.heading = loaded.info.last_heading;
         }
-        if (!at_home && start_plan.after_cut) {  // not closed cleanly: the rover may have been nudged while it was off (start_rule.hpp)
+        if (!at_home && !by_join.carried && start_plan.after_cut) {  // not closed cleanly: the rover may have been nudged while it was off (start_rule.hpp)
           origin.sd_pos_m = start_plan.sd_pos_m;
           origin.sd_heading_rad = start_plan.sd_heading_rad;
         }
@@ -1241,13 +1255,20 @@ int main(int argc, char** argv) {
                      o.map_id.c_str(), static_cast<unsigned long long>(loaded.info.seq), static_cast<unsigned long long>(loaded.info.map_revision),
                      static_cast<unsigned>(loaded.info.tile_count), loaded.info.stations.size(), loaded.info.keyframes.size(),
                      loaded.info.clean ? "saved at a clean shutdown" : "NOT saved at a clean shutdown: the last stop of the run may be missing",
-                     at_home ? "ON THE HOME MARKER (the operator's word, from the console; hand placement: 5 cm and 5 deg sd) at" : "TAKEN to be (poses carry MAP_UNVERIFIED until the check, a home fix or the operator says so) at",
+                     at_home         ? "ON THE HOME MARKER (the operator's word, from the console; hand placement: 5 cm and 5 deg sd) at"
+                     : by_join.carried ? "CARRIED BY A JOIN (continue from here: the join's evidence places it) at"
+                                       : "TAKEN to be (poses carry MAP_UNVERIFIED until the check, a home fix or the operator says so) at",
                      origin.x, origin.y, origin.heading * 180.0 / kPi, loaded.revisions_refused ? "; newer revisions were damaged and are skipped: " : "",
                      loaded.note.c_str(), "");
         if (at_home) {
           pose_vouched = true;
           std::fprintf(stderr, "roverslam: the pose is verified: %s says the rover is on the home marker (load --at-home)\n", at_home_by.c_str());
           start_note = "continuing map " + o.map_id + ", pose verified by the operator's word: " + at_home_by + " says the rover is on the home marker";
+        } else if (by_join.carried) {
+          pose_vouched = true;
+          std::fprintf(stderr, "roverslam: the pose is verified by the join: %s carried it into this map (sd %.2f m, %.1f deg)\n", by_join.by.c_str(), by_join.sd_m,
+                       by_join.sd_rad * 180.0 / kPi);
+          start_note = "continuing map " + o.map_id + ", pose verified by the join: " + by_join.by + " (continue from here)";
         } else if (parts.keep.rest.armed) {
           start_note = "continuing map " + o.map_id + (start_plan.after_cut ? " after a power cut" : "") + ": the pose check is pending (" + how_start +
                        (start_plan.go_on ? ": " + start_plan.checks : std::string()) + ")";

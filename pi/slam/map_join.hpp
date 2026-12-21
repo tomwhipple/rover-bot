@@ -48,7 +48,9 @@
 //    station nearest them (their bounding box, so a turned rectangle grows); one home: A's origin when A has home, else B's when B has (the
 //    joined map is then written in B's frame), else none. Station and keyframe objects are written again in the joined map's frame (B's ids
 //    after A's), the JPEGs copied byte for byte. The joined map is a NEW map (its own id, revision 1, not clean, no boot id): a start never
-//    takes its pose as verified.
+//    takes its pose as verified by itself. Its last pose and rest record are those of the map saved later (B's with last_from_b, "continue from
+//    here"), carried by that map's nearest station, so a load's view check compares the rover with that map's last frame
+//    (docs/2026-12-21-continue-from-join.md).
 #ifndef ROVER_SLAM_MAP_JOIN_HPP
 #define ROVER_SLAM_MAP_JOIN_HPP
 
@@ -71,12 +73,13 @@
 #include "map_find.hpp"
 #include "off_limits.hpp"
 #include "recording_mount.hpp"
+#include "rest_check.hpp"
 #include "station_mount.hpp"
 
 namespace rover {
 namespace slam {
 
-struct JoinConfig {
+struct JoinConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): one per join, its fields grouped by what they are for
   CorrectorConfig corr;  // the matcher's settings (corrector_setup.hpp), the solve's, sigma_inflate and min_baseline_m
   bool use_home = true;
   // Each map's origin on the triangle: as well as the corrector believes a home sighting at best (CorrectorConfig anchor_min_sd_m, anchor_min_sd_rad).
@@ -152,6 +155,9 @@ struct JoinConfig {
   double warp_soft_m = 0.5;
   int warp_nearest = 3;
   std::size_t max_tiles = 1024;                // per layer of a map read
+  // The joined map's last pose and rest record are B's, not the newer map's (JOIN_AND_CONTINUE: B is the map the rover is on, saved just before;
+  // docs/2026-12-21-continue-from-join.md).
+  bool last_from_b = false;
   // Set by another thread to cut a join short (roverslam stopping, rover-bot#164: a join takes up to a minute and more on the Pi, systemd
   // gives a stop 30 s): the matching, the grid's re-drawing and the copying look at it and end with why "cancelled". Null: never.
   const std::atomic<bool>* cancel = nullptr;
@@ -1489,7 +1495,7 @@ inline JoinTransform estimate_join(const JoinSide& A, const JoinSide& B, const J
 }
 
 // What the join did.
-struct JoinResult {
+struct JoinResult {  // NOLINT(clang-analyzer-optin.performance.Padding): one per join, its fields grouped by what they say
   bool ok = false;
   std::string why;
   std::string out_id;
@@ -1513,6 +1519,19 @@ struct JoinResult {
   // share by chance at a wrong alignment: what says whether the measure can see an alignment at all).
   std::uint64_t walls_a = 0, walls_b = 0;
   double wall_near_075 = 0, wall_near_10 = 0, pasted_near_075 = 0, pasted_near_10 = 0, shifted_near_10 = 0;
+  // The joined map's last pose (where the rover was at the newer map's save, or B's with JoinConfig last_from_b) in the joined frame, carried by the
+  // correction of that map's station nearest it; also with a dry run. The same map's rest record (rest_check.hpp), when it has one for the revision
+  // read: its pose's covariance (has_last_var), and, written, the joined map's rest record for its revision with the pose carried the same way and
+  // the transform's covariance added (rest_carried; rest_why says why not). The frame is the same picture: the view check of the next start
+  // compares it as it would have for that map.
+  bool has_last = false, last_from_b = false;
+  Pose2 last;
+  double last_lever_m = 0;  // how far the last pose is from its own map's origin: a heading error of the transform moves it by this much a radian
+  std::uint64_t last_seq = 0;  // the revision of that map the join read
+  bool has_last_var = false;
+  double last_var[3] = {0, 0, 0};
+  bool rest_carried = false;
+  std::string rest_why;
 };
 
 namespace join_detail {
@@ -2002,6 +2021,37 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
     }
   }
 
+  // ---- the last pose: the newer map's (B's with last_from_b), carried by its nearest station; that map's rest record beside it ----
+  const bool last_b = cfg.last_from_b || B.map.info.saved_wall_ns >= A.map.info.saved_wall_ns;
+  const JoinSide& LM = last_b ? B : A;
+  const auto carry = [&](const Pose2& p) {
+    const Warp& w = last_b ? wb : wa;
+    Pose2 f = last_b ? frame_b : frame_a;
+    if (LM.size() > 0) {
+      std::size_t best = 0;
+      for (std::size_t k = 1; k < LM.size(); ++k)
+        if (std::hypot(LM.pose(k).x - p.x, LM.pose(k).y - p.y) < std::hypot(LM.pose(best).x - p.x, LM.pose(best).y - p.y)) best = k;
+      f = inverse(w.back[best]);
+    }
+    return compose(f, p);
+  };
+  if (LM.map.info.have_last_pose) {
+    res.has_last = true;
+    res.last_from_b = last_b;
+    res.last = carry(Pose2{LM.map.info.last_x, LM.map.info.last_y, LM.map.info.last_heading});
+    res.last_lever_m = std::hypot(LM.map.info.last_x, LM.map.info.last_y);
+  }
+  res.last_seq = LM.map.info.seq;
+  RestRecord rest;
+  std::vector<unsigned char> rest_jpeg;
+  const bool have_rest = !LM.root.empty() && load_rest_record(LM.root + "/" + LM.id, LM.map.info.seq, &rest, &rest_jpeg, &res.rest_why);
+  if (have_rest) {
+    res.has_last_var = true;
+    res.last_var[0] = rest.var_x;
+    res.last_var[1] = rest.var_y;
+    res.last_var[2] = rest.var_h;
+  }
+
   if (dry) {
     res.ok = true;
     return res;
@@ -2134,25 +2184,15 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
     o.rejected = ge.rejected;
     info.matches.push_back(o);
   }
-  // the last pose: the newer map's, carried by its nearest station
+  // the last pose (above: the newer map's, or B's with last_from_b, carried by its nearest station); the floors are the newer map's
   {
     const bool b_newer = B.map.info.saved_wall_ns >= A.map.info.saved_wall_ns;
     const JoinSide& M = b_newer ? B : A;
-    const Warp& w = b_newer ? wb : wa;
-    if (M.map.info.have_last_pose) {
-      const Pose2 lp{M.map.info.last_x, M.map.info.last_y, M.map.info.last_heading};
-      Pose2 f = b_newer ? frame_b : frame_a;
-      if (M.size() > 0) {
-        std::size_t best = 0;
-        for (std::size_t k = 1; k < M.size(); ++k)
-          if (std::hypot(M.pose(k).x - lp.x, M.pose(k).y - lp.y) < std::hypot(M.pose(best).x - lp.x, M.pose(best).y - lp.y)) best = k;
-        f = inverse(w.back[best]);
-      }
-      const Pose2 q = compose(f, lp);
+    if (res.has_last) {
       info.have_last_pose = true;
-      info.last_x = q.x;
-      info.last_y = q.y;
-      info.last_heading = q.h;
+      info.last_x = res.last.x;
+      info.last_y = res.last.y;
+      info.last_heading = res.last.h;
     }
     const RevisionInfo& n = M.map.info;
     const RevisionInfo& o = (b_newer ? A : B).map.info;
@@ -2171,6 +2211,29 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
   if (!md.commit(&info, to.data(), to.size(), &ts, &tk, 1, 1, &fm)) {
     res.why = md.error();
     return res;
+  }
+  // The rest record of the last pose's map, for the joined revision: the same frame and pan, roverd's word as it was, the pose carried as the last
+  // pose is and the transform's covariance added. Without it a load of the join has no view to check, and an unverified pose writes no rest record
+  // of its own, so the next start found nothing to go on with (rover-bot#164, the twin 2026-12-16). Best effort: the join stands without it.
+  if (have_rest) {
+    RestRecord r = rest;
+    const Pose2 q = carry(Pose2{rest.x, rest.y, rest.heading});
+    r.revision = info.seq;
+    r.x = q.x;
+    r.y = q.y;
+    r.heading = q.h;
+    const double lever2 = (rest.x * rest.x + rest.y * rest.y) * std::max(T.cov[8], 0.0);  // (the transform's heading error, at the pose's distance)
+    r.var_x += std::max(T.cov[0], 0.0) + lever2;
+    r.var_y += std::max(T.cov[4], 0.0) + lever2;
+    r.var_h += std::max(T.cov[8], 0.0);
+    const std::string dir = out_root + "/" + out_id, t = r.to_text();
+    std::string err;
+    if (map_dir_detail::atomic_write(dir + "/rest.jpg", rest_jpeg.data(), rest_jpeg.size(), &err) && map_dir_detail::atomic_write(dir + "/rest.txt", t.data(), t.size(), &err)) {
+      res.rest_carried = true;
+    } else {
+      res.rest_why = "the rest record was not written: " + err;
+      std::remove((dir + "/rest.txt").c_str());  // (a frame without its record is never read; a record must not name a frame it lacks)
+    }
   }
   if (!name.empty()) {
     std::string err;

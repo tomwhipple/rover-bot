@@ -562,7 +562,43 @@ void names_for_loading() {
 
 }  // namespace
 
+// The load marker's second line (parse_start_load, rover-bot#46 and #164): none, the operator's at-home word, a join's carried pose read back as written,
+// and a carried line that is not usable is a plain load (an older roverslam takes any line it does not know as one). A carried pose holds only in the
+// boot it was written in and for kCarriedMaxAgeS after (carried_fresh).
+void start_load_marker() {
+  StartLoad s = parse_start_load("map-1\n");
+  check(s.id == "map-1" && !s.at_home && !s.carried && !s.carried_bad, "start-load: an id alone is a plain load");
+  s = parse_start_load("map-1\r\nat-home tom@mac console\n");
+  check(s.id == "map-1" && s.at_home && !s.carried && s.by == "tom@mac console", "start-load: at-home and who");
+  const std::string boot = "0b6c2a4e-1f0d-4c55-9a3e-6f1b2c3d4e5f";
+  const std::int64_t t0 = 5000000000000LL;
+  const std::string t = start_load_carried_text("join-a--b", 1.23456, -0.5, 3.0, 0.0625, 0.0175, boot, t0, "tom@mac console, the join of 'lab' and 'hall'\nx");
+  s = parse_start_load(t);
+  check(s.id == "join-a--b" && s.carried && !s.at_home && !s.carried_bad, ("start-load: a carried pose is read back: " + t).c_str());
+  check(std::fabs(s.x - 1.23456) < 1e-4 && s.y == -0.5 && std::fabs(s.heading - 3.0) < 1e-6 && s.sd_m == 0.0625 && std::fabs(s.sd_rad - 0.0175) < 1e-6,
+        "start-load: its numbers", s.x, 1.23456);
+  check(s.boot_id == boot && s.boot_ns == t0, "start-load: its boot and boot clock");
+  check(s.by == "tom@mac console, the join of 'lab' and 'hall' x", ("start-load: who, on one line: " + s.by).c_str());
+  std::string why;
+  check(carried_fresh(s, boot, t0 + 8000000000LL, &why), ("start-load: fresh 8 s later in the same boot: " + why).c_str());
+  check(!carried_fresh(s, "another-boot", t0 + 8000000000LL, &why) && why.find("another boot") != std::string::npos, ("start-load: another boot: " + why).c_str());
+  check(!carried_fresh(s, "", t0 + 8000000000LL, &why), "start-load: no boot id to compare: not fresh");
+  check(!carried_fresh(s, boot, t0 + 121000000000LL, &why) && why.find("old") != std::string::npos, ("start-load: too old: " + why).c_str());
+  check(!carried_fresh(s, boot, t0 - 1000000000LL, &why), "start-load: written after the start (a clock that went back): not fresh");
+  s = parse_start_load(start_load_carried_text("m", 1, 2, 0.5, 0.05, 0.02, "", 7, ""));
+  check(s.carried && s.boot_id == "-" && s.by == "(unnamed requester)" && !carried_fresh(s, "-x", 7, &why), "start-load: no boot id is written as '-', no who");
+  s = parse_start_load("map-1\ncarried 1 2 0.5 0.05 0.02 b 9\n");
+  check(s.carried && s.by == "(unnamed requester)" && s.boot_id == "b" && s.boot_ns == 9, "start-load: carried without a who");
+  for (const char* bad : {"map-1\ncarried 1 2 0.5 0.05\n", "map-1\ncarried 1 2 0.5 0.05 0.02 x\n", "map-1\ncarried 1 2 0.5 0.05 0.02 b -3 x\n",
+                          "map-1\ncarried nan 2 0.5 0.05 0.02 b 9 x\n", "map-1\ncarried 1 2 0.5 0 0.02 b 9 x\n", "map-1\ncarried 2000 2 0.5 0.05 0.02 b 9 x\n",
+                          "map-1\ncarried 1 2 0.5 0.05 -1 b 9 x\n", "map-1\ncarried 1 2 9 0.05 0.02 b 9 x\n"}) {
+    s = parse_start_load(bad);
+    check(s.id == "map-1" && !s.carried && s.carried_bad && !s.at_home, (std::string("start-load: not usable, a plain load: ") + bad).c_str());
+  }
+}
+
 int main() {
+  start_load_marker();
   names_for_loading();
   floors_and_layers();
   round_trip_and_fallbacks();
