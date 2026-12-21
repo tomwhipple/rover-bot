@@ -161,7 +161,9 @@ head while driving (see Rhythm), so the two rarely mix.
 have their own gains, so a rover that curves is modelled as one that curves.
 
 **From the sonar.** Driving squarely at a surface, the change in range is the distance driven. It
-is used only while the reading stays on one object (no jump) and as a check on the camera's scale.
+is used only while the reading stays on one object (no jump) and as a check on the camera's scale. It teaches the motor model's gains
+only while the stall window (below) holds enough of the model's travel to judge: used frame after frame driving at a surface, it does; in the
+odd burst of two or three frames (a held body that shakes), it only corrects the speed.
 
 **From the IMU, when fitted.** The gyro gives the turn rate between frames, during fast pivots
 when the image blurs, in the dark and while the head pans. The tilt corrects the floor geometry
@@ -189,6 +191,10 @@ seconds of driving.
   camera raised ends when six poor fits in a row all read forward (median over 0.08 m/s), so a
   creep the fit under-reads (2 to 3 mm a frame against its own 2 to 3 mm of noise) is not stuck and
   an acceleration out of it is not held at zero (`docs/2026-12-09-false-stuck.md`).
+- **A stall STUCK does not see:** the body held on the spot but shaking, so no fit reads rest. While the forward measurements used (the floor's
+  forward fit, the sonar's range-rate) read under 0.3 of the motor model's travel over their last six frames (within 1.5 s), the gains do not
+  learn, and what those frames taught is undone when it is seen; the hold ends when they read over 0.45 of it (`gain_stall_share`,
+  [2026-12-21-final-leg-stall.md](2026-12-21-final-leg-stall.md)). A grip inside the gains' band never reads under 0.48 of the model.
 - **Slip:** the wheels are driven harder than the motion seen explains, short of stuck. The
   uncertainty is raised and the surface cell is marked.
 
@@ -548,7 +554,8 @@ the run "no known way home" (it never explores to find one). Go home is that mod
   direction if the heading is off by more than 4 degrees; the park error is the finds' sigma and spread plus the odometry over the blind part.
   While the finds go on, the leg's end follows the marker's range, and the range closed over the pose's travel is the leg's scale. Pose travel over which
   the range did not close (under 0.3 of it per 0.15 m) is a stall, not a scale ([2026-12-21-final-leg-stall.md](2026-12-21-final-leg-stall.md)): counted,
-  logged, the scale back to the last one measured over travel that passed the check, and measured again from there. At the park the explorer compares the pose with where the leg's scale says it would be on the
+  logged, the scale back to the last one measured over travel that passed the check, and measured again from the first find at which the range closes
+  again (the rest of a stall is no part of the next scale). At the park the explorer compares the pose with where the leg's scale says it would be on the
   marker. If they are more than 0.15 m apart, the end text says "NOT known to be on it" (not "parked on the marker") and the error includes the gap
   (`home_run_leg_stalls`, `home_run_park_off_m`).
 

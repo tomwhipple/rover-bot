@@ -199,6 +199,17 @@ struct OdomConfig {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double gain_pivot_hold_s = 0.8;  // no learning while the wheels pivot (the gains' effect on the turn is the sum, on the speed the difference) and this long after (the caster swings round)
   double gain_settle_s = 0.5;      // nor until the commanded drive has held this long (a start or a stop is the lag's and the wheels' timing's, not the gain's)
   double gain_steady_rel = 0.3;    // "held": the model's target speed changed by less than this share from the frame before
+  // Nor while the forward measurements say the body is held (rover-bot#149, docs/2026-12-21-final-leg-stall.md): over the last gain_stall_frames frames
+  // with a forward measurement used (the floor's forward fit, the sonar's range-rate), none older than gain_stall_window_s, the measurements read under
+  // gain_stall_share of the motor model's travel over the same frames, the model's being gain_stall_min_m or more (when it is seen, what the frames of
+  // the window taught is undone). Rest the camera sees is STUCK, and the gains already stay; this is
+  // the stall it does not see: on the twin the body stood 4.4 s on a final leg, shaking on the spot (fits that read no motion but were not counted
+  // as rest), and the sonar and those fits took the gains to the bottom of their band (0.098 to 0.060). The pose then read its travel 1.2 to 1.6
+  // times short for the rest of the leg and the blind part ran 0.2 to 0.7 m past the marker. A gain inside the band changes the reading by
+  // at most a factor 1.45 squared (a measurement at 0.48 of the model at the least), so 0.3 refuses no grip the band allows. 0: off.
+  double gain_stall_share = 0.3;
+  double gain_stall_window_s = 1.5;
+  double gain_stall_min_m = 0.04;
 
   // Process noise: standard deviation per square root of a second.
   double q_v = 0.35;        // m/s: what the model does not know of the speed
@@ -375,10 +386,17 @@ struct OdomConfig {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int stuck_loose_inliers = 8;       // the loosest fit that may end a camera-raised STUCK (see stuck_loose_speed; 0 = that rule is off)
   int stuck_agree_frames = 8;      // the frames whose fits and model must agree on motion to end a camera-raised STUCK (see stuck_agree_speed; 0 = off)
   int slip_min_inliers = 20;         // and the fit good by its own numbers (0 = any fit that passed the filter's own gate)
+  int gain_stall_frames = 6;         // the window of gain_stall_share (the twin's held body: a forward measurement in one frame of two to five, 1 cm of the model's travel each)
   bool gyro_first = true;            // the gyro carries the heading (see "THE GYRO FIRST" above)
   bool gyro_first_fuse = true;       // and the camera's turns still go into w (above)
   bool gain_turn_diff_only = true;   // a turn measurement (the gyro's, the camera's) teaches the gains' DIFFERENCE only, never their common part (the speed's scale)
   bool gain_rules = true;          // false: the filter as it was before (the gains learn in any frame, any size of step, inside gain_min..gain_max)
+  // The sonar's range-rate teaches the gains only while the stall window (gain_stall_share) has enough of the model's travel to judge, and then not
+  // in a stall (rover-bot#149, docs/2026-12-21-final-leg-stall.md). On a held body its reading was used in bursts of two or three frames two seconds
+  // apart, each frame moving the gains by their step limit (0.103 to 0.067 in two bursts), too few for the window to judge. Driving at a surface it
+  // is used frame after frame and teaches them as before. Without it (false) the twin's gains, which only the sonar taught while exploring, were
+  // never learnt and their sd (and the pose's) grew to the soft limit: the pose read UNCERTAIN in most runs. false: it never teaches them.
+  bool sonar_gains = true;
   bool gap_witness = true;           // in a gyro gap the heading advances by the best witness (the camera's far-field turn, else the gyro's last rate, else the model)
   double gap_far_scale = 0.94;       // the far field reads 1.03 to 1.10 (mean 1.06) of the gyro's turn in the 7 real pivots round the 2026-12-09 gaps: its turn is scaled back
   double gap_max_s = 0.5;            // a gyro gap is the gyro away for up to this long after it delivered (the hub's restarts: 0.27 to 0.33 s, every one of the 17 on 2026-12-09); longer: the model, as before
@@ -569,6 +587,11 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     good_age_s_ = 0;
     for (int i = 0; i < kLoose; ++i) loose_fwd_[i] = loose_dt_[i] = 0, loose_ok_[i] = false;
     loose_head_ = n_loose_ = 0;
+    for (int i = 0; i < kStallWin; ++i) stall_win_[i] = StallEntry();
+    stall_head_ = n_stall_ = fwd_meas_n_ = 0;
+    fwd_meas_m_ = 0;
+    stall_hold_ = false;
+    stall_judged_ = false;
     for (int i = 0; i < kAgree; ++i) agree_fit_[i] = agree_model_[i] = 0, agree_ok_[i] = false;
     agree_head_ = n_agree_ = 0;
     agree_motion_ = false;
@@ -582,6 +605,9 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     x_[kGL] = gl;
     x_[kGR] = gr;
   }
+
+  // This frame's gains were held for a stall the forward measurements showed (OdomConfig::gain_stall_share).
+  bool gain_stall_hold() const { return stall_hold_; }
 
   // One frame. The first call (dt_s == 0) starts the filter at the origin.
   void step(const OdomIn& in, OdomOut* out) {
@@ -737,6 +763,19 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // holds, that is every frame, panning or not.
     // A poor fit with the head still (a texture boundary: the twin's carpet edge) teaches nothing either.
     hold_ = driven_ && (fit_still_ || (head_moving_ && !pan_moving) || (flags_ & kFlagStuck) != 0);
+    // A stall the camera's rest does not show: the forward measurements of the last frames read far under the model (OdomConfig::gain_stall_share).
+    // The window sees it only once it holds more of the stall than of the driving before: what the stall's first frames taught is undone then.
+    // Once seen it holds until the measurements read the body moving again (1.5 times the share, 0.45: still under the band's least grip, 0.48): a
+    // window that dips back over the share for a frame or two of the stall, or has too few frames to say, would let the gains learn between holds.
+    const bool was_held = stall_hold_;
+    stall_hold_ = driven_ && stall_window_held(was_held, &stall_judged_);
+    if (stall_hold_ && !was_held) stall_window_restore();
+    hold_ = hold_ || stall_hold_;
+    fwd_meas_m_ = 0;
+    fwd_meas_n_ = 0;
+    pre_gl_ = x_[kGL];
+    pre_gr_ = x_[kGR];
+    pre_db_ = x_[kDb];
     bool camera_used = false;
     if (still_) {
       // Nothing moved: v and w are zero. With the wheels driven that is STUCK, and the gains stay.
@@ -761,6 +800,8 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
         zero_update(kW, cfg_.stuck_w_sigma, true);
       }
     }
+    if (still_) fwd_meas_n_ = 1;  // (the front end's "nothing moved" is a forward measurement of none)
+    stall_window_push(dt);
     integrate_pose(dt);
     sanitize();
     update_flags(in, dt, camera_used);
@@ -1330,6 +1371,10 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
                                nullptr, cfg_.gain_rules ? sq(cfg_.fwd_prior_sigma_max_m) : -1.0, r_pure);
         mark(kMeasFloorFwd, ok);
         used_any = used_any || ok;
+        if (ok) {
+          fwd_meas_m_ += in.floor_fwd_m - cfg_.pan_lever_fwd_m * pc;
+          ++fwd_meas_n_;
+        }
       } else {
         gated_ |= kMeasFloorFwd;  // offered and not believed
       }
@@ -1362,7 +1407,70 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     double h[kOdomN] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     h[kV] = 0.5 * dt;
     const double r = sq(cfg_.sonar_sigma_m) + sq(cfg_.sonar_rel_sigma * s) + 0.25 * dt * dt * pv_prev_;
-    mark(kMeasSonar, update(h, z - s, r, 5, true, false));
+    const bool used = update(h, z - s, r, 5, true, !cfg_.sonar_gains || !stall_judged_);
+    mark(kMeasSonar, used);
+    if (used) {
+      fwd_meas_m_ += z;
+      ++fwd_meas_n_;
+    }
+  }
+
+  struct StallEntry {  // (one frame of the window)
+    std::int64_t t_ns = 0;
+    double model_m = 0, meas_m = 0;
+    double gl = 0, gr = 0, db = 0;  // the gains and the deadband before the frame's measurements
+  };
+  // The window of OdomConfig::gain_stall_share: one entry for each frame with a forward measurement used, the model's travel and the measurements'
+  // (their mean), and the gains before the frame.
+  void stall_window_push(double dt) {
+    if (cfg_.gain_stall_share <= 0 || fwd_meas_n_ == 0) return;
+    StallEntry& e = stall_win_[stall_head_];
+    e.t_ns = last_t_;
+    e.model_m = model_v_ * dt;
+    e.meas_m = fwd_meas_m_ / fwd_meas_n_;
+    e.gl = pre_gl_;
+    e.gr = pre_gr_;
+    e.db = pre_db_;
+    stall_head_ = (stall_head_ + 1) % kStallWin;
+    if (n_stall_ < kStallWin) ++n_stall_;
+  }
+  // The window: the last gain_stall_frames entries, none older than gain_stall_window_s (fewer when there are fewer). Returns how many, and the oldest.
+  int stall_window(const StallEntry** oldest) const {
+    int n = 0;
+    *oldest = nullptr;
+    for (int k = 1; k <= n_stall_ && n < cfg_.gain_stall_frames && n < kStallWin; ++k) {
+      const StallEntry& e = stall_win_[(stall_head_ - k + kStallWin) % kStallWin];
+      if (static_cast<double>(last_t_ - e.t_ns) > cfg_.gain_stall_window_s * 1e9) break;
+      *oldest = &e;
+      ++n;
+    }
+    return n;
+  }
+  // The measurements' travel over the window, along the model's, under gain_stall_share of it (under 1.5 times that to stay held).
+  // *judged: the window holds enough of the model's travel to say (gain_stall_min_m; always, with the window off).
+  bool stall_window_held(bool was_held, bool* judged) const {
+    *judged = cfg_.gain_stall_share <= 0;
+    if (cfg_.gain_stall_share <= 0) return false;
+    const StallEntry* oldest = nullptr;
+    const int n = stall_window(&oldest);
+    double model = 0, meas = 0;
+    for (int k = 1; k <= n; ++k) {
+      const StallEntry& e = stall_win_[(stall_head_ - k + kStallWin) % kStallWin];
+      model += std::fabs(e.model_m);
+      meas += (e.model_m >= 0 ? 1.0 : -1.0) * e.meas_m;
+    }
+    if (n == 0) return false;
+    if (model < cfg_.gain_stall_min_m) return was_held;  // (too little to say: as it was)
+    *judged = true;
+    return meas < (was_held ? 1.5 : 1.0) * cfg_.gain_stall_share * model;
+  }
+  // The gains and the deadband back to what they were before the oldest frame of the window (the stall's first frames, before it was seen).
+  void stall_window_restore() {
+    const StallEntry* oldest = nullptr;
+    if (stall_window(&oldest) == 0 || oldest == nullptr) return;
+    x_[kGL] = oldest->gl;
+    x_[kGR] = oldest->gr;
+    x_[kDb] = oldest->db;
   }
 
   // ---- the pose ----
@@ -1692,6 +1800,13 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int n_good_ = 0, good_head_ = 0;
   double good_age_s_ = 0;              // since the last one went in
   // The gyro band's veto of the fit's "about zero", and the loose fits that end a camera-raised STUCK (OdomConfig::stuck_imu_veto_rms, stuck_loose_speed).
+  // The stall the camera's rest does not show (OdomConfig::gain_stall_share): this frame's forward measurements, and the window of the last frames'.
+  static constexpr int kStallWin = 16;  // (at most: OdomConfig::gain_stall_frames)
+  StallEntry stall_win_[kStallWin];
+  int stall_head_ = 0, n_stall_ = 0, fwd_meas_n_ = 0;
+  double fwd_meas_m_ = 0, pre_gl_ = 0, pre_gr_ = 0, pre_db_ = 0;
+  bool stall_hold_ = false;
+  bool stall_judged_ = false;  // the window had enough of the model's travel to say, at this frame's start (the sonar teaches the gains only then)
   static constexpr int kLoose = 6;
   double loose_fwd_[kLoose] = {0, 0, 0, 0, 0, 0}, loose_dt_[kLoose] = {0, 0, 0, 0, 0, 0};  // the last kLoose frames' fits (ring)
   bool loose_ok_[kLoose] = {false, false, false, false, false, false};
