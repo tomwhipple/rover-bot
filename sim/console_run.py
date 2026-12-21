@@ -129,14 +129,15 @@ class Chain:
     """The twin, roverd and roverslam (no --explore), and a Client on their session. Close it with .close()."""
 
     def __init__(self, out, *, world, start, roverd, roverslam, lib, maps_dir=None, slam_extra=(), twin_extra=(),
-                 record_dir=None, record_keep_mb=None, gyro=True, jpeg=(10, True), conf_extra=None):
+                 record_dir=None, record_keep_mb=None, gyro=True, jpeg=(10, True), conf_extra=None, imu=False):
         """record_dir: the service's slam_record_dir (a recording for each exploring run), in its conf, and without --no-record.
         gyro: the twin's simulated gyro (sim/rover_twin.py --sim-sensors, no dropouts) goes to roverslam, as the real rover's hub gives
         its own. Without it the filter turns on the wheels and the camera alone, and in the twin's blank-walled rooms a pivot facing a wall
         loses the camera: the heading's sd (never reduced by anything) adds up over the runs of one process until the pose is LOST on the
         third or fourth (rover-bot#77, docs/2026-12-08-third-run-pose-lost.md). gyro=False is that worst case, for a test that wants it.
         jpeg: (quality, grey) of the twin's stream: the home marker is yellow, so a run that looks for it needs colour (the default is grey, small).
-        conf_extra: more settings of roverslam's conf (a dict)."""
+        conf_extra: more settings of roverslam's conf (a dict).
+        imu: roverslam without --no-imu, for a test that gives it an IMU of its own (--sim-imu-hang: the twin's hanging bus, with gyro=False)."""
         self.out = pathlib.Path(out)
         self.out.mkdir(parents=True, exist_ok=False)
         self.world, self.start = world, start
@@ -190,7 +191,7 @@ class Chain:
             conf.update(conf_extra or {})
             conf_path.write_text("".join("%s = %s\n" % kv for kv in conf.items()))
             slam_env["ROVER_CONF"] = str(conf_path)
-            args = [roverslam, *([] if record_dir is not None else ["--no-record"]), "--require-bus", "--no-imu", "--url", "http://127.0.0.1:%d/mast.mjpg" % http,
+            args = [roverslam, *([] if record_dir is not None else ["--no-record"]), "--require-bus", *([] if imu else ["--no-imu"]), "--url", "http://127.0.0.1:%d/mast.mjpg" % http,
                     "--bus-connect", "tcp/127.0.0.1:%d" % zport, "--status", "0", "--map-full", "8",
                     "--explore-trace", str(self.out / "trace.csv")]
             args += ["--maps-dir", str(maps_dir), "--no-keyframes"] if maps_dir else ["--no-save"]

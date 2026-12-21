@@ -43,6 +43,7 @@
 #include "frame_source.hpp"
 #include "imu_probe.hpp"
 #include "sensor_presence.hpp"
+#include "sim_imu_bus.hpp"
 #include "keyframe_http.hpp"
 #include "map_dir.hpp"
 #include "map_files.hpp"
@@ -101,9 +102,19 @@ constexpr std::size_t kTofChunkBytes = 128;
 constexpr std::uint32_t kTofYieldMs = 1;
 
 // The IMU on the Pi's I2C bus; its pauses are on the boot clock.
-class PiImuBus : public rover::bno08x::LinuxI2c {
+// TWIN ONLY: with simulate() (--sim-imu-hang) the bus is the twin's simulated hub that hangs at a set time (sim_imu_bus.hpp), and no device is opened.
+class PiImuBus {
  public:
   void sleep_until(std::int64_t t_ns) { sleep_until_boot(t_ns); }
+  void simulate(std::int64_t hang_at_ns) { sim_.reset(new rover::slam::SimImuBus(hang_at_ns)); }
+  bool open(const char* dev, int address) { return sim_ ? true : i2c_.open(dev, address); }
+  rover::bno08x::ReadResult read_packet(std::uint8_t* buf, std::size_t cap) { return sim_ ? sim_->read_packet(buf, cap) : i2c_.read_packet(buf, cap); }
+  bool write_packet(const std::uint8_t* pkt, std::size_t len) { return sim_ ? sim_->write_packet(pkt, len) : i2c_.write_packet(pkt, len); }
+  std::int64_t now_ns() { return sim_ ? sim_->now_ns() : i2c_.now_ns(); }
+
+ private:
+  rover::bno08x::LinuxI2c i2c_;
+  std::unique_ptr<rover::slam::SimImuBus> sim_;
 };
 
 struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per run, grouped by meaning
@@ -185,6 +196,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   // Refused unless the odometry profile is the twin's (slam_odom_profile = twin) and there is no real IMU.
   std::string sim_sensors;
   std::string sim_tof;     // TWIN ONLY: the twin's time-of-flight frames (--sim-tof, rover-bot#143)
+  double sim_imu_hang_s = -1;  // TWIN ONLY: --sim-imu-hang S: the IMU is a simulated hub whose bus blocks for ever S s after the start (-1: off; sim_imu_bus.hpp)
   bool tof = false;        // the time-of-flight sensor beside the camera (rover_conf::range_sensor_is_tof)
   bool tof_flip_cols = true, tof_flip_rows = false;  // slam_tof_flip_cols / _rows: the sensor's orientation on this mount (tof_frame.hpp orient_tof)
   bool require_imu = false;  // slam_require_imu: an IMU that is configured and silent refuses a run (default: the run goes ahead, declared "no gyro")
@@ -322,6 +334,9 @@ const char* const kUsage =
     "                      slam_odom_profile = twin and --no-imu, refused otherwise\n"
     "  --sim-tof FILE      TWIN ONLY: the twin's time-of-flight frames from FILE (sim/rover_twin.py --sim-tof); with --range-sensor tof or\n"
     "                      auto they are the sensor's (tof_stop.hpp: the stop for what it sees; the camera's rules stay in force)\n"
+    "  --sim-imu-hang S    TWIN ONLY, a test of a hung I2C bus: the IMU is a simulated hub (no device is opened) that answers until S seconds\n"
+    "                      after the start, then every call on its bus blocks for ever, as with its clock line held low (0: from the\n"
+    "                      first call). Needs slam_odom_profile = twin and the IMU on, not with --sim-sensors\n"
     "  --sim-true-pose     TWIN ONLY, with --sim-sensors: the pose is the twin's true pose, not the filter's\n"
     "  --rehearse-real-profile  TWIN ONLY, with --sim-sensors and --no-imu: run the simulated sensors with the REAL rover's odometry\n"
     "                      constants (slam_odom_profile = rover, the default; refused with twin), to rehearse the real filter in closed\n"
@@ -565,6 +580,11 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
       const char* v = val();
       if (v == nullptr || *v == '\0') return false;
       o->sim_sensors = v;
+    } else if (a == "--sim-imu-hang") {
+      const char* v = val();
+      double d = 0;
+      if (v == nullptr || !to_double(v, &d) || d < 0 || d > 3600) return false;
+      o->sim_imu_hang_s = d;
     } else if (a == "--explore-exit") {
       o->explore_exit = true;
     } else if (a == "--explore-trace") {
@@ -776,6 +796,10 @@ int main(int argc, char** argv) {
     std::fputs(kUsage, stderr);
     return 2;
   }
+  if (const char* refusal = sim_imu_hang_refusal(o.sim_imu_hang_s >= 0, o.imu, !o.sim_sensors.empty(), conf.at("slam_odom_profile"))) {
+    std::fprintf(stderr, "roverslam: %s\n", refusal);
+    return 2;
+  }
   if (const char* refusal = sim_sensors_refusal(!o.sim_sensors.empty(), o.sim_true_pose, o.rehearse_real, o.imu,
                                                 conf.at("slam_odom_profile"))) {
     std::fprintf(stderr, "roverslam: %s\n", refusal);
@@ -877,6 +901,12 @@ int main(int argc, char** argv) {
   DeviceLock imu_lock;  // held for the run: one reader of the IMU (single_owner.hpp: roverslam, imu_dump)
   std::string imu_status = "off";
   bool imu_bus_hung = false;
+  const bool sim_imu = o.imu && o.sim_imu_hang_s >= 0;
+  if (sim_imu) {  // TWIN ONLY (refused otherwise above): a simulated hub, no device, no device lock
+    imu_bus_owner->simulate(boot_ns() + static_cast<std::int64_t>(o.sim_imu_hang_s * 1e9));
+    o.imu_dev = "the twin's simulated hub";
+    std::fprintf(stderr, "roverslam: TWIN: the IMU is a simulated hub whose bus hangs for ever %.1f s after the start (--sim-imu-hang)\n", o.sim_imu_hang_s);
+  }
   if (o.imu) {
     // "Present" is the device ANSWERING, not its node opening: the open is made on a helper thread with a deadline (a hung bus must not hang the
     // start), and the answer is asked for below, once the reports are configured (probe_imu).
@@ -894,7 +924,7 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "roverslam: warning: no IMU (%s)\n", imu_status.c_str());
     } else if (opened.first) {
       std::string lock_err;
-      if (!imu_lock.acquire(o.imu_dev, o.imu_addr, &lock_err)) {
+      if (!sim_imu && !imu_lock.acquire(o.imu_dev, o.imu_addr, &lock_err)) {
         std::fprintf(stderr, "roverslam: %s\n", lock_err.c_str());
         return 1;
       }

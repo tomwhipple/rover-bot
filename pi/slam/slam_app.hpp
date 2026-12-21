@@ -197,6 +197,8 @@ struct Summary {  // NOLINT(clang-analyzer-optin.performance.Padding): grouped b
   std::uint64_t imu_reports = 0;             // valid reports that arrived (the IMU's, or the twin's gyro's)
   std::int64_t imu_last_report_ns = 0;       // boot clock of the newest, 0 = none
   std::uint64_t bus_threads_abandoned = 0;   // bus threads stop() left behind (a bus call stuck in the kernel)
+  bool imu_left_behind = false;              // the IMU's thread was one of them: its bus hung (rover-bot#240 gap 1)
+  double imu_silent_at_stop_s = -1;          // from the newest report to the stop, when that is over the IMU's window (-1: not silent, or no report)
   bool tof_expected = false;                 // a time-of-flight reader is on (or the twin's frames): tof_words says whether it is there
   char tof_words[160] = {0};                 // "ToF on (N frames, ...)" / "ToF absent: no ranging frame yet (...)" / "ToF FAILED: ..." (sensor_presence.hpp)
   std::uint64_t imu_samples = 0;             // delivered by the reader
@@ -817,7 +819,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // map is saved and the recording closed, whatever the bus does. (In the normal case both end within one transaction of stop_, a few ms.)
     {
       const std::int64_t deadline = boot_ns() + parts_.bus_join_ns;
-      join_bounded(imu_thread_, imu_done_, deadline, "IMU");
+      imu_left_behind_.store(!join_bounded(imu_thread_, imu_done_, deadline, "IMU"));
       join_bounded(tof_read_thread_, tof_done_, deadline, "time-of-flight reader");
     }
     producers_done_.store(true, std::memory_order_release);
@@ -835,12 +837,13 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // stats) and the bus object main made. Neither is destroyed while it can run: ~Slam ends the process rather than destroy a Slam with a thread left
   // behind (abandoned_), main ends the process (std::_Exit, no destructors) before its own stack goes, and the late writes are to atomics and rings
   // nobody reads any more; the one plain member it writes (imu_stats_) is under imu_stats_mu_ and skipped once the thread is orphaned.
-  void join_bounded(std::thread& t, const std::atomic<bool>& done, std::int64_t deadline_ns, const char* what) {
-    if (!t.joinable()) return;
+  // False when it left the thread behind.
+  bool join_bounded(std::thread& t, const std::atomic<bool>& done, std::int64_t deadline_ns, const char* what) {
+    if (!t.joinable()) return true;
     while (!done.load(std::memory_order_acquire) && boot_ns() < deadline_ns) sleep_for_ns(5000000);
     if (done.load(std::memory_order_acquire)) {
       t.join();
-      return;
+      return true;
     }
     {
       std::lock_guard<std::mutex> g(imu_stats_mu_);
@@ -852,6 +855,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
                  what, static_cast<double>(parts_.bus_join_ns) / 1e9);
     t.detach();
     abandoned_.fetch_add(1);
+    return false;
   }
 
   // The counts so far (final after stop()).
@@ -887,6 +891,12 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
     s.imu_reports = imu_presence_.reports();
     s.imu_last_report_ns = imu_presence_.last_ns();
     s.bus_threads_abandoned = static_cast<std::uint64_t>(abandoned_.load());
+    s.imu_left_behind = imu_left_behind_.load();
+    {  // a gyro that answered and was silent at the stop is not "answering" (rover-bot#240: a bus that hung during the run)
+      const std::int64_t at = stopped_at_ns_.load();
+      if (s.imu_reports > 0 && at != 0 && at - s.imu_last_report_ns > parts_.explore.gyro.window_ns)
+        s.imu_silent_at_stop_s = static_cast<double>(at - s.imu_last_report_ns) / 1e9;
+    }
     s.tof_expected = tof_presence_.expected();
     tof_presence_.words(boot_ns(), parts_.tof_window_ns, s.tof_words, sizeof s.tof_words);
     s.frames_repeated = camera_presence_.repeated();
@@ -1521,6 +1531,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   CameraPresence camera_presence_;
   std::atomic<bool> imu_done_{false}, tof_done_{false};
   std::atomic<int> abandoned_{0};
+  std::atomic<bool> imu_left_behind_{false};
   Report core_report_;
   std::int64_t core_latency_max_ = 0, core_latency_sum_ = 0;
   std::uint64_t core_frames_taken_ = 0;

@@ -491,6 +491,15 @@ int main(int argc, char** argv) {
     const char* m = sim_sensors_refusal(true, false, false, false, "rover");
     check(m != nullptr && std::strstr(m, "twin only") != nullptr, "the refusal says 'twin only'");
   }
+  {  // the twin's hanging IMU bus (slam_config.hpp sim_imu_hang_refusal(given, IMU on, sensors file, profile))
+    check(sim_imu_hang_refusal(false, true, false, "rover") == nullptr, "no --sim-imu-hang: nothing to refuse");
+    check(sim_imu_hang_refusal(true, true, false, "twin") == nullptr, "the hanging bus on the twin's profile, the IMU on: allowed");
+    check(sim_imu_hang_refusal(true, true, false, "rover") != nullptr, "the hanging bus on the rover's profile is refused");
+    check(sim_imu_hang_refusal(true, false, false, "twin") != nullptr, "the hanging bus with --no-imu is refused");
+    check(sim_imu_hang_refusal(true, false, true, "twin") != nullptr, "the hanging bus with the twin's gyro (--sim-sensors) is refused");
+    const char* m = sim_imu_hang_refusal(true, true, false, "rover");
+    check(m != nullptr && std::strstr(m, "twin only") != nullptr, "the refusal says 'twin only'");
+  }
 
   const OpenResult open = run_open(150.0, Camera::kPlainCarpet);
   std::printf("open room, poor floor: %.0f s, %llu frames, path %.1f m, legs done %d; STUCK frames %llu (false: %llu of %llu moving frames of the plant); heading error mean %.1f worst %.1f deg; gyro refused %llu of %llu; gains %.3f %.3f\n",

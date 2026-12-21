@@ -28,6 +28,7 @@
 
 #include "imu_probe.hpp"
 #include "recording_info.hpp"
+#include "sim_imu_bus.hpp"
 #include "slam_app.hpp"
 #include "summary.hpp"
 
@@ -1093,10 +1094,48 @@ void imu_probe_test() {
   }
 }
 
+void* volatile g_sim_bus = nullptr;
+void* volatile g_sim_bus_hung = nullptr;
+
+// The twin's hanging IMU bus (roverslam --sim-imu-hang, sim_imu_bus.hpp): a simulated hub on the boot clock that answers before its hang time, and a
+// bus whose every call blocks from then on. And what the summary says of an IMU whose bus hung during the run, or that was silent at the stop.
+void sim_imu_bus_test() {
+  std::printf("the twin's hanging IMU bus; the summary of an IMU that went quiet\n");
+  rover::bno08x::Config cfg;
+  cfg.game_rotation_us = cfg.gyro_us = cfg.accel_us = 10000;
+  cfg.poll_ns = 4000000;
+  {
+    auto* bus = new SimImuBus(boot_ns() + 3000000000);  // (leaked: a helper may be inside it if the probe did not answer in time)
+    g_sim_bus = bus;
+    check(probe_imu(bus, cfg, 1500000000, 2500000000) == ProbeResult::kAnswered, "before its hang time the simulated hub answers the probe");
+    check(bus->blocked() == 0, "and nothing blocked");
+  }
+  {
+    auto* bus = new SimImuBus(boot_ns());  // (leaked on purpose: the probe's helper is blocked inside it for ever)
+    g_sim_bus_hung = bus;
+    const std::int64_t t0 = boot_ns();
+    check(probe_imu(bus, cfg, 300000000, 600000000) == ProbeResult::kHung, "after it, the bus hangs: the probe is kHung at its deadline");
+    const std::int64_t took = boot_ns() - t0;
+    check(took >= 550000000 && took < 2000000000, "and the start was held no longer than the deadline", took / 1000000, 600);
+    check(bus->blocked() == 1, "one call is blocked", bus->blocked(), 1);
+  }
+  {
+    Summary s;
+    s.imu_present = true;
+    s.imu_reports = 500;
+    check(kv_has(summary_pairs(s, 10.0, 0), "imu", "yes: answering"), "reports until the stop: answering");
+    s.imu_silent_at_stop_s = 4.2;
+    check(kv_has(summary_pairs(s, 10.0, 0), "imu", "FAILED: no report in the last 4.2 s before the stop"), "silent at the stop: FAILED, how long");
+    s.imu_left_behind = true;
+    check(kv_has(summary_pairs(s, 10.0, 0), "imu", "FAILED: its bus hung"), "its thread left behind at the stop: FAILED, the bus hung");
+  }
+}
+
 }  // namespace
 
 int main() {
   imu_probe_test();
+  sim_imu_bus_test();
   hung_bus_stop_test();
   end_to_end_test();
   camera_gate_test();
