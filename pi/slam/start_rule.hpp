@@ -22,7 +22,7 @@
 namespace rover {
 namespace slam {
 
-// The saved pose's uncertainty after a start that was not a clean shutdown, added to the filter's (FrameOrigin::sd_*): the rover may have been
+// The saved pose's uncertainty after a start that was not a clean shutdown, the filter's start covariance (place_start below): the rover may have been
 // nudged or moved while it was off. The view check's tight bound (rest_check.hpp: the Pi was rebooted, roverd's evidence is gone) already holds the
 // move to a few centimetres and 0.8 degree when it agrees; these are a margin over that, not a guess at a carried rover.
 constexpr double kCutSdPosM = 0.10;
@@ -74,6 +74,63 @@ inline StartPlan plan_verified_start(const StartFacts& f) {
                 f.rest_why + "), and " + marker;
   }
   return p;
+}
+
+// A hand placement on the home marker (`load --at-home`): how well a person sets the rover on the triangle.
+constexpr double kAtHomeSdPosM = 0.05;
+constexpr double kAtHomeSdHeadingRad = 5.0 * 3.14159265358979323846 / 180.0;
+
+// What a start of a saved map was told besides the map (main.cpp: the load marker's second line).
+struct StartWord {
+  bool at_home = false;  // `load --at-home`: the operator says the rover stands on the home marker (only on a map begun on it)
+  bool carried = false;  // JOIN_AND_CONTINUE: a join carried the rover's pose into this map (the marker's `carried` line, fresh)
+  double x = 0, y = 0, heading = 0, sd_m = 0, sd_rad = 0;  // that pose in the map's frame, and its sd
+};
+
+// Where a continued map's start places the rover: the filter's (0, 0, 0) in the map's frame (frame_origin.hpp, an exact transform), and how
+// well that is known, which is the filter's start covariance (odometry.hpp OdomConfig::start_sd_*): the published pose, the explorer, the
+// flags (UNCERTAIN past 0.5 m or 0.25 rad) and the fixes' gates all see it, and fixes bring it down.
+struct StartPlace {
+  double x = 0, y = 0, heading = 0;
+  double sd_pos_m = 0, sd_heading_rad = 0;
+};
+
+// The operator's word: the map's origin, 5 cm and 5 degrees; a join's: its pose and sd; otherwise the saved last pose (when the manifest has
+// one), with the power cut's sd on a start that was not a clean shutdown (`plan`, a verified start's; a load's plan is empty).
+inline StartPlace place_start(const StartWord& w, bool have_last, double last_x, double last_y, double last_heading, const StartPlan& plan) {
+  StartPlace p;
+  if (w.at_home) {
+    p.sd_pos_m = kAtHomeSdPosM;
+    p.sd_heading_rad = kAtHomeSdHeadingRad;
+    return p;
+  }
+  if (w.carried) {
+    p.x = w.x;
+    p.y = w.y;
+    p.heading = w.heading;
+    p.sd_pos_m = w.sd_m;
+    p.sd_heading_rad = w.sd_rad;
+    return p;
+  }
+  if (have_last) {
+    p.x = last_x;
+    p.y = last_y;
+    p.heading = last_heading;
+  }
+  if (plan.after_cut) {
+    p.sd_pos_m = plan.sd_pos_m;
+    p.sd_heading_rad = plan.sd_heading_rad;
+  }
+  return p;
+}
+
+// The `map_start` line of the shutdown stats (main.cpp): a new map, or a continued one and what made its pose verified: the word it started on
+// (a join's, the operator's on the home marker), or something after the start (the view check, a home fix, CONFIRM_POSE), or nothing yet.
+inline std::string map_start_label(bool continued, const StartWord& w, bool unverified_at_end) {
+  if (!continued) return "new";
+  if (w.carried) return "continued, pose verified by the join";
+  if (w.at_home) return "continued, pose verified by the operator (on the home marker)";
+  return unverified_at_end ? "continued (MAP_UNVERIFIED)" : "continued, pose verified after the start";
 }
 
 }  // namespace slam

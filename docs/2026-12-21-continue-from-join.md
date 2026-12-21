@@ -6,7 +6,8 @@ rover's pose carried through the join. The join's evidence is the check, so the 
 marker carries the pose and its uncertainty. Separately, every join now copies the rest record of the map whose last pose it keeps, with the pose
 carried the same way. A `join --load` therefore gets a view check at the next start, as any load does, and once that check passes the restart after
 it continues the joined map. On 2026-12-16 the twin instead found no home marker in 20 s and began a new map. Tested on the host (the join in a maps
-directory, the service with a stand-in join, the marker, the wire against robo-control's classes). Not tried on the twin's bus or on the rover yet.
+directory, the service with a stand-in join, the marker, the wire against robo-control's classes) and on the twin's bus (section 6). The carried
+sd is the filter's start covariance, so the published pose carries it (section 6). Not tried on the rover yet.
 
 ## 1. What went wrong on 2026-12-16
 
@@ -80,7 +81,8 @@ The carried pose holds only for the restart that follows: a start in another boo
 or more than 120 s after the writing (`map_dir.hpp carried_fresh`) loads the map and checks the pose as any load does. The boot clock, not the
 wall clock, measures the age, because the Pi has no real-time clock and its wall clock jumps when it first syncs.
 
-The next start (`main.cpp`) places the rover at the carried pose with that sd added to the filter's covariance. It runs no view check (the join
+The next start (`main.cpp`) places the rover at the carried pose, the filter's pose covariance starting at that sd (`start_rule.hpp place_start`,
+`OdomConfig::start_sd_*`; section 6). It runs no view check (the join
 vouched, as the operator does with `at-home`), takes the pose as verified, and says so in the log and in `start-status.txt` ("pose verified by
 the join: <who>, the join of 'A' and 'B'"). A `carried` line whose numbers are unusable gives a plain load, unverified, and so does an older
 roverslam, which knows only `at-home`.
@@ -94,8 +96,10 @@ under.
   growing from a pose that only the join placed, with B's stations never in its graph. The joined map holds both maps' stations and keyframes
   in one solved graph and one frame (A's, or B's when only B began on the home marker). It is what the join was for. A and B stay as they were.
 * **The join's evidence as the check.** The pose in B is verified, and the join is the same join a dry run or `JOIN_MAPS` would make, refused on
-  the same evidence. The carried pose has the uncertainty the join gives it; past 0.5 m or 20 degrees it is not taken at all, and a large one
-  below that leaves the filter UNCERTAIN, so the explorer revisits before it trusts the map. That is the same treatment as a confirmed LOST pose. No view check is run at that start: the frame it would compare
+  the same evidence. The carried pose has the uncertainty the join gives it, and the filter starts with it: past 0.5 m or 20 degrees it is not
+  taken at all; a heading sd past the filter's soft limit (0.25 rad, 14.3 degrees) and up to 20 degrees starts the filter UNCERTAIN, so the
+  explorer revisits before it trusts the map, the same treatment as a confirmed LOST pose; anything smaller starts it TRACKING with that sd (a
+  position sd of at most 0.5 m is not past the soft limit, which is "over 0.5 m"). No view check is run at that start: the frame it would compare
   with is B's own last frame, taken seconds before, and it would add nothing but the restart's few seconds.
 * **The pose at B's save, guarded.** A join takes seconds on the lab server and up to minutes on the Pi. A hand drive is not refused while it
   runs, so the pose that is carried is the pose at the save, and a move beyond a standing rover's jitter (3 cm, 2 degrees) cancels the
@@ -120,5 +124,36 @@ under.
 * `test_map_dir` `start_load_marker`: the marker's lines read back, unusable `carried` lines give plain loads, and a carried pose is fresh only in
   its own boot and for 120 s.
 * `test_map_command_wire` and `sim/tests/test_map_command_wire.py`: kind 10 and `MapJoinReport` 33 to 40 against robo-control's classes.
+* `test_pose_encode` `test_carried_start_sd_is_published`: a carried start (0.22 m, 2.9 degrees at heading 80 degrees) placed by `place_start`, the
+  filter started with its sd, published through the `SharedFrame` as the bus thread does: the PoseEstimate's sds are the carried ones, and the
+  frame adds nothing of its own.
+* `test_odometry` `test_a_start_sd_is_the_filters_from_the_first_frame`: the first frame's covariance is the start's, round and uncorrelated; a
+  fix 14 cm off is let in and brings it under 6 cm; a heading sd of 18 degrees is UNCERTAIN (not LOST) from the first frame; none without one;
+  the same drive with and without it gives the same pose, with the gyro and without.
+* `test_power_cut` `the_start_place`: the place and sd of each kind of start (clean, after a cut, no saved pose, at home, carried), and the shutdown
+  stats' `map_start` words.
 
-Not tested: the whole command on the twin's bus (save, join, restart, the start's log line), which is a daytime step, and on the rover.
+On the rover: not tried yet.
+
+## 6. The carried sd in the filter, and the twin
+
+The daytime check of 2026-12-21 (the lab server's `~/rover-data/analysis/2026-12-21-continue-from-join/`, RECORD.md) ran the whole command on the
+twin's bus: save, join, restart, the start's log line, a restart after it, `join --load`, a dry run, a move during the join. All held. It found
+that the carried sd reached only the mapper's own poses: it was kept in the start's `FrameOrigin`, which the mapper adds to its poses, but the
+`SharedFrame` that carries the frame to the bus thread kept only x, y and the heading, so the PoseEstimate went out with the filter's own sd
+(0.005 to 0.02 m against the carried 0.22 and 0.28 m), and the filter, its UNCERTAIN flag and the explorer never had it. The same held for
+`load --at-home` and for the sd of a start after a power cut.
+
+The sd is now the filter's start covariance (`OdomConfig::start_sd_*`, set by `main.cpp` from `start_rule.hpp place_start`), and `FrameOrigin` is an
+exact transform with no sd. Seeding the filter rather than carrying the sd beside it is what the design already said ("added to the filter's
+covariance"), and it is the only place every reader sees: the pose published (the console's ellipse), the explorer (`ExplorePose::sd_m`), the flags,
+the mapper's poses and through them the stations, the rest records and the home fix's gate, which had the sd before and have the same at the start
+now. What changes after the start is that evidence brings it down: a fix (a station's match, the home marker) is gated against the filter's
+covariance and lowers it, where before the mapper's poses kept the start's sd for the whole run and the filter, at 0.005 m, gated a fix as if
+the pose were exact. The filter's track does not change: no measurement in it is of the pose itself, and a fix moves only the covariance.
+
+On the twin (`~/rover-data/analysis/2026-12-21-carried-sd/`, the morning's harness with its own build and maps): map A (explore 60 + 90 s, go
+home, save), a new map B (explore 60 s), `maprun continue lab-a --here lab-b`: carried `(0.57, 0.69) m, 130 deg, sd 0.28 m and 2.9 deg`. The first
+PoseEstimate after the restart had sd 0.279 m in x and y and 2.91 degrees, TRACKING, no flags; the start's log: `the filter's pose starts with sd
+0.28 m and 2.9 deg`, `the pose is verified by the join`; MapStatus `map_unverified=False`. An Explore of 60 s on the joined map ran as any (4
+stations, 0.72 m), and the shutdown stats said `map_start = continued, pose verified by the join`.

@@ -22,6 +22,7 @@
 
 #include "pose_encode.hpp"
 #include "pose_publisher.hpp"
+#include "start_rule.hpp"
 #include "state_decode.hpp"
 
 namespace {
@@ -232,6 +233,7 @@ struct Put {
   int count = 0;
   std::uint64_t source_time = 0, seq = 0, stamp = 0;
   float x = 0;
+  float cov[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};  // the covariance as published (map frame)
   bool ok = true;
 };
 
@@ -269,6 +271,12 @@ Put read_put(const unsigned char* d, std::size_t n) {
         if (g == 1 && gw == 5) r.fixed32(&p.x);
         else if (!r.skip(gw)) break;
       }
+    } else if (f == pose_wire::kPoseCovariance && w == 2) {  // packed floats
+      const unsigned char* h = nullptr;
+      std::size_t hn = 0;
+      top.bytes(&h, &hn);
+      pb_detail::Reader r{h, h + hn};
+      for (int k = 0; k < 9 && r.p < r.end; ++k) r.fixed32(&p.cov[k]);
     } else if (!top.skip(w)) {
       break;
     }
@@ -368,6 +376,61 @@ void test_origin() {
   check(n1 <= kMaxPoseBytes, "it fits the buffer");
 }
 
+// A start that carries an sd (rover-bot#164: a join's carried pose, here sd 0.22 m and 2.9 deg at heading 80 deg in the joined map) publishes it:
+// the start places the rover (start_rule.hpp place_start), the frame is exact and goes to the bus thread through the SharedFrame, and the sd is
+// the filter's start covariance (OdomConfig::start_sd_*). Before, the sd was in the FrameOrigin, the SharedFrame did not carry it, and the pose
+// went out with the filter's own sd alone (0.005 to 0.02 m on the twin, 2026-12-21).
+void test_carried_start_sd_is_published() {
+  StartWord w;
+  w.carried = true;
+  w.x = 0.72;
+  w.y = 0.50;
+  w.heading = 80.0 * 3.14159265358979323846 / 180.0;
+  w.sd_m = 0.22;
+  w.sd_rad = 2.9 * 3.14159265358979323846 / 180.0;
+  const StartPlace sp = place_start(w, true, 3.0, -1.0, 0.4, StartPlan());
+  check(sp.x == w.x && sp.y == w.y && sp.heading == w.heading && sp.sd_pos_m == w.sd_m && sp.sd_heading_rad == w.sd_rad, "the join's pose and sd, not the saved one");
+  FrameOrigin o;
+  o.on = true;
+  o.x = sp.x;
+  o.y = sp.y;
+  o.heading = sp.heading;
+  OdomConfig c;
+  c.start_sd_pos_m = sp.sd_pos_m;
+  c.start_sd_heading_rad = sp.sd_heading_rad;
+  OdometryFilter f(c);
+  OdomIn in;
+  in.t_ns = boot_ns();
+  FrameResult r;
+  r.t_ns = in.t_ns;
+  f.step(in, &r.odom);
+  SharedFrame shared;
+  shared.store(o, 0);
+  PosePublisher pub("join-map");
+  pub.set_origin(o, false);
+  pub.set_shared_frame(&shared);
+  bool have = true;
+  const auto pop = [&](FrameResult* out) {
+    if (!have) return false;
+    *out = r;
+    have = false;
+    return true;
+  };
+  Put got;
+  const auto put = [&](const unsigned char* d, std::size_t n) {
+    got = read_put(d, n);
+    return true;
+  };
+  check(pub.drain(pop, put, true) && got.count == 1, "the pose is published");
+  const double sx = std::sqrt(static_cast<double>(got.cov[0])), sy = std::sqrt(static_cast<double>(got.cov[4])), sh = std::sqrt(static_cast<double>(got.cov[8]));
+  std::printf("carried start: published sd x %.4f y %.4f m, heading %.2f deg (carried 0.22 m, 2.9 deg)\n", sx, sy, sh * 180.0 / 3.14159265358979323846);
+  check(std::fabs(sx - 0.22) < 1e-4 && std::fabs(sy - 0.22) < 1e-4, "the published position sd is the carried one", sx, 0.22);
+  check(std::fabs(sh - w.sd_rad) < 1e-4, "and the heading's", sh, w.sd_rad);
+  double mx = 0, my = 0, mh = 0, cov[9] = {0.04, 0, 0, 0, 0.04, 0, 0, 0, 0.01};
+  o.apply(&mx, &my, &mh, cov);
+  check(std::fabs(cov[0] - 0.04) < 1e-12 && std::fabs(cov[4] - 0.04) < 1e-12 && std::fabs(cov[8] - 0.01) < 1e-12, "the frame adds nothing of its own (no sd counted twice)");
+}
+
 // The tilt watch's flag (tilt_watch.hpp): a TILTED body is a flag of the pose, the state stays TRACKING (the pose is fine), and a pose with every flag fits.
 void test_tilted_flag() {
   Case k = cases()[1];
@@ -418,6 +481,7 @@ int main(int argc, char** argv) {
   test_long_submessage();
   test_publisher();
   test_origin();
+  test_carried_start_sd_is_published();
   test_tilted_flag();
   time_encode();
   if (failures != 0) {
