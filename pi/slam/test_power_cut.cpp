@@ -104,6 +104,41 @@ void the_plan() {
   check(p.go_on && p.rest_check && p.home_check && !p.after_cut && p.sd_pos_m == 0, "a clean home map: both, the pose's sd as saved");
 }
 
+// ---- where a continued map's start places the rover, and the sd the filter starts with (start_rule.hpp place_start) ----
+void the_start_place() {
+  StartPlan clean;
+  StartWord none;
+  StartPlace p = place_start(none, true, 1.5, -0.5, 0.3, clean);
+  check(p.x == 1.5 && p.y == -0.5 && p.heading == 0.3 && p.sd_pos_m == 0 && p.sd_heading_rad == 0, "a clean start: the saved pose, no start sd");
+  StartFacts f;
+  f.map_id = "map-a";
+  f.have_rest = true;  // (not clean)
+  const StartPlan cut = plan_verified_start(f);
+  p = place_start(none, true, 1.5, -0.5, 0.3, cut);
+  check(p.x == 1.5 && p.sd_pos_m == kCutSdPosM && p.sd_heading_rad == kCutSdHeadingRad, "after a power cut: the saved pose, the cut's sd for the filter", p.sd_pos_m, kCutSdPosM);
+  p = place_start(none, false, 1.5, -0.5, 0.3, clean);
+  check(p.x == 0 && p.y == 0 && p.heading == 0, "no saved pose: the origin");
+  StartWord home;
+  home.at_home = true;
+  p = place_start(home, true, 1.5, -0.5, 0.3, cut);
+  check(p.x == 0 && p.y == 0 && p.heading == 0 && p.sd_pos_m == kAtHomeSdPosM && p.sd_heading_rad == kAtHomeSdHeadingRad, "load --at-home: the origin, a hand placement's sd");
+  StartWord join;
+  join.carried = true;
+  join.x = 0.72;
+  join.y = 0.5;
+  join.heading = 1.4;
+  join.sd_m = 0.28;
+  join.sd_rad = 0.05;
+  p = place_start(join, true, 1.5, -0.5, 0.3, clean);
+  check(p.x == 0.72 && p.y == 0.5 && p.heading == 1.4 && p.sd_pos_m == 0.28 && p.sd_heading_rad == 0.05, "a join's carried pose: its place and its sd", p.sd_pos_m, 0.28);
+  // the shutdown stats' map_start: a carried start is verified from the start (it was labelled "continued (MAP_UNVERIFIED)" before)
+  check(map_start_label(false, none, false) == "new", "a new map");
+  check(map_start_label(true, join, false) == "continued, pose verified by the join", "a join's carried start", 0, 0);
+  check(map_start_label(true, home, false) == "continued, pose verified by the operator (on the home marker)", "an at-home start");
+  check(map_start_label(true, none, true) == "continued (MAP_UNVERIFIED)", "a continued map nothing checked");
+  check(map_start_label(true, none, false) == "continued, pose verified after the start", "a continued map the view check (or a home fix, or the operator) verified");
+}
+
 // ---- a keeper with fake frames ----
 struct FakeDecoder : GreyDecoder {
   bool decode_half_grey(const unsigned char*, std::size_t, unsigned char*, std::size_t, int*, int*) override { return false; }
@@ -865,6 +900,7 @@ void the_held_drawing() {
 
 int main() {
   the_plan();
+  the_start_place();
   the_held_drawing();
   const std::string root = temp_root();
   the_saves(root);

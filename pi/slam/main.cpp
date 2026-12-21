@@ -1126,6 +1126,8 @@ int main(int argc, char** argv) {
   StartLoad by_join;             // a join's word for the pose (JOIN_AND_CONTINUE: the load marker's `carried` line); by_join.carried when there is one
   bool pose_vouched = false;      // the pose is verified at the start by that word
   StartPlan start_plan;           // a verified start's plan (start_rule.hpp); empty otherwise
+  StartWord start_word;           // the word a continued map's start was given (at home, a join's carried pose), as start_rule.hpp takes it
+  StartPlace start_place;         // where that start places the rover, and the filter's start sd (start_rule.hpp place_start)
   if (keep_on && !o.maps_dir.empty()) {
     {  // the console asked for a new map (MapCommand NEW_MAP; the run before this one saved its map and ended): begin one, whatever was configured
       const std::string marker = o.maps_dir + "/" + kStartNewMarker;
@@ -1259,26 +1261,27 @@ int main(int argc, char** argv) {
       }
       if (have_loaded) {
         o.map_id = loaded.info.map_id;
+        // The operator says the rover is on the home marker: the map's origin, heading along +x, placed by hand. A join carried the rover's pose
+        // into this map (JOIN_AND_CONTINUE): there, with the sd the join gave. Otherwise the saved pose, its sd raised when the map was not closed
+        // cleanly (the rover may have been nudged while it was off). The sd is the filter's start covariance, not the frame's (start_rule.hpp place_start).
+        start_word.at_home = at_home;
+        start_word.carried = by_join.carried;
+        start_word.x = by_join.x;
+        start_word.y = by_join.y;
+        start_word.heading = by_join.heading;
+        start_word.sd_m = by_join.sd_m;
+        start_word.sd_rad = by_join.sd_rad;
+        start_place = place_start(start_word, loaded.info.have_last_pose, loaded.info.last_x, loaded.info.last_y, loaded.info.last_heading, start_plan);
         origin.on = true;
-        if (at_home) {  // the operator says the rover is on the home marker: the map's origin, heading along +x, placed by hand
-          origin.x = origin.y = origin.heading = 0;
-          origin.sd_pos_m = 0.05;
-          origin.sd_heading_rad = 5.0 * kPi / 180.0;
-        } else if (by_join.carried) {  // a join carried the rover's pose into this map (JOIN_AND_CONTINUE): there, with the sd the join gave
-          origin.x = by_join.x;
-          origin.y = by_join.y;
-          origin.heading = by_join.heading;
-          origin.sd_pos_m = by_join.sd_m;
-          origin.sd_heading_rad = by_join.sd_rad;
-        } else if (loaded.info.have_last_pose) {
-          origin.x = loaded.info.last_x;
-          origin.y = loaded.info.last_y;
-          origin.heading = loaded.info.last_heading;
-        }
-        if (!at_home && !by_join.carried && start_plan.after_cut) {  // not closed cleanly: the rover may have been nudged while it was off (start_rule.hpp)
-          origin.sd_pos_m = start_plan.sd_pos_m;
-          origin.sd_heading_rad = start_plan.sd_heading_rad;
-        }
+        origin.x = start_place.x;
+        origin.y = start_place.y;
+        origin.heading = start_place.heading;
+        const auto start_sd_note = [](const StartPlace& sp) {
+          if (sp.sd_pos_m <= 0 && sp.sd_heading_rad <= 0) return std::string();
+          char b[120];
+          std::snprintf(b, sizeof b, "; the filter's pose starts with sd %.2f m and %.1f deg", sp.sd_pos_m, sp.sd_heading_rad * 180.0 / kPi);
+          return std::string(b);
+        };
         std::fprintf(stderr,
                      "roverslam: continuing map %s: saved revision %llu (map revision %llu, %u tiles, %zu stations, %zu keyframes, %s); the rover is %s "
                      "x %.2f y %.2f heading %.0f deg%s%s%s\n",
@@ -1289,7 +1292,7 @@ int main(int argc, char** argv) {
                      : by_join.carried ? "CARRIED BY A JOIN (continue from here: the join's evidence places it) at"
                                        : "TAKEN to be (poses carry MAP_UNVERIFIED until the check, a home fix or the operator says so) at",
                      origin.x, origin.y, origin.heading * 180.0 / kPi, loaded.revisions_refused ? "; newer revisions were damaged and are skipped: " : "",
-                     loaded.note.c_str(), "");
+                     loaded.note.c_str(), start_sd_note(start_place).c_str());
         if (at_home) {
           pose_vouched = true;
           std::fprintf(stderr, "roverslam: the pose is verified: %s says the rover is on the home marker (load --at-home)\n", at_home_by.c_str());
@@ -1349,6 +1352,10 @@ int main(int argc, char** argv) {
   parts.keep.enabled = keep_on;
   parts.keep.loaded = have_loaded ? &loaded : nullptr;
   parts.keep.origin = origin;
+  // How well the start knows that place is the filter's start covariance (odometry.hpp OdomConfig::start_sd_*): the pose published, the explorer
+  // and the fixes see it, and the fixes bring it down. 0 on a new map, and on a continued map placed exactly (a clean shutdown's saved pose).
+  parts.core.odom.start_sd_pos_m = have_loaded ? start_place.sd_pos_m : 0.0;
+  parts.core.odom.start_sd_heading_rad = have_loaded ? start_place.sd_heading_rad : 0.0;
   parts.keep.keeper.root = keep_on ? o.maps_dir : std::string();
   parts.keep.keeper.map_id = o.map_id;
   parts.keep.keeper.pan_lag_ns = parts.map.config.pan_lag_ns;
@@ -2324,7 +2331,8 @@ int main(int argc, char** argv) {
     const auto num = [](std::uint64_t v) { return std::to_string(v); };
     const auto ms = [](std::int64_t ns) { return std::to_string(static_cast<double>(ns) / 1e6); };
     kv.emplace_back("map_id", o.map_id);
-    kv.emplace_back("map_start", have_loaded ? "continued (MAP_UNVERIFIED)" : "new");
+    const bool unverified_at_end = slam.explore() != nullptr ? slam.explore()->map_unverified_any() : parts.explore.map_unverified;
+    kv.emplace_back("map_start", map_start_label(have_loaded, start_word, unverified_at_end));
     kv.emplace_back("stations", num(k.stations));
     if (slam.stations() != nullptr) {
       const StationStats& ss = slam.stations()->stats();

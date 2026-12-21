@@ -414,8 +414,13 @@ struct OdomConfig {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double nogyro_blind_rel = 0.8;
   double gap_rate_hold_s = 0.0;     // the gyro's last rate is held this long into a gap where the camera has no turn (off: worse than the model on the twin's plant, no nearer the camera on the real gaps: see the doc)
   double lost_pos_sigma_m = 1.0, lost_heading_sigma_rad = 0.5;                 // the hard limit: LOST
-  double uncertain_pos_sigma_m = 0.5, uncertain_heading_sigma_rad = 0.25;       // the soft one: UNCERTAIN (the filter's sd is the whole drift since the start: nothing corrects it)
-  double max_dt_s = 1.0;             // a frame interval longer than this has its process noise scaled by dt/max_dt (never less)
+  double uncertain_pos_sigma_m = 0.5, uncertain_heading_sigma_rad = 0.25;       // the soft one: UNCERTAIN (the filter's sd is the start's and the whole drift since)
+  // THE START'S SD (not a setting: main.cpp sets it for each start). A start that places the rover in a saved map by a word that has an uncertainty
+  // (`load --at-home`, a join's carried pose, a saved pose after a power cut: start_rule.hpp place_start) begins the pose's covariance at these sds
+  // (round in x and y, uncorrelated) instead of at nothing, so that the pose published, the explorer and the flags have it from the first frame and
+  // the fixes (a station's match, the home marker) bring it down as they do any drift. 0: a start that knows where it is (a new map's origin).
+  double start_sd_pos_m = 0, start_sd_heading_rad = 0;
+  double max_dt_s = 1.0;            // a frame interval longer than this has its process noise scaled by dt/max_dt (never less)
   // POSE FIXES (apply_fix): the gate on the fix's whole innovation, as a multiple of the chi-square 99.7 % point for its number of rows (9.0, 11.8, 14.2),
   // and the heading's rule: a fix's heading row is used only while the filter's own heading sd is over this (the gyro carries the heading, and its sd is
   // 0.2 degrees: a heading row of a picture's 2 degrees would only drag it; the sd grows past this when the gyro has been away).
@@ -564,7 +569,8 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     x_[kGL] = cfg_.gain0;
     x_[kGR] = cfg_.gain0 * cfg_.gain_right_ratio;
     x_[kDb] = cfg_.deadband0;
-    p_[kX][kX] = p_[kY][kY] = p_[kTh][kTh] = 1e-8;
+    p_[kX][kX] = p_[kY][kY] = std::fmax(1e-8, cfg_.start_sd_pos_m * cfg_.start_sd_pos_m);  // (the start's sd, OdomConfig above)
+    p_[kTh][kTh] = std::fmax(1e-8, cfg_.start_sd_heading_rad * cfg_.start_sd_heading_rad);
     p_[kV][kV] = cfg_.v_sigma0 * cfg_.v_sigma0;
     p_[kW][kW] = cfg_.w_sigma0 * cfg_.w_sigma0;
     p_[kGL][kGL] = p_[kGR][kGR] = cfg_.gain_sigma0 * cfg_.gain_sigma0;
@@ -598,6 +604,7 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     pan_quiet_s_ = 0;
     imu_moving_ = loose_motion_ = false;
     dt_ = 0;
+    sd_flags();  // (a start's sd past the soft limit is UNCERTAIN from the first frame)
   }
 
   // Sets the start values of the gains (e.g. from the map's surface layer); keeps their prior sigma.

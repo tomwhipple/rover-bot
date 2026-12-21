@@ -669,7 +669,7 @@ frame does not move them.
    | newest revision | rest record for it | map begun on the marker, `slam_home_marker = fix` | the start |
    |---|---|---|---|
    | clean | yes | either | continued provisionally, the view check decides (below) |
-   | not clean (power cut, kill) | yes | either | the same, the saved pose's sd raised by 0.10 m and 3 degrees; the Pi rebooted, so the tight bound |
+   | not clean (power cut, kill) | yes | either | the same, the filter's pose starting at sd 0.10 m and 3 degrees; the Pi rebooted, so the tight bound |
    | either | no | yes | continued provisionally; only the home marker (below) can place it |
    | clean | no | no | NEW map: "cannot be checked against the rover's view: ..." |
    | not clean | no | no | NEW map, saying which check could not be made (no saved view for the newest revision and why; not begun on the marker, or its fix off) |
@@ -733,6 +733,17 @@ map saved before the rest record existed has none and is continued unverified on
 `MAP_COMMAND_LOAD_MAP` with `at_home` (`maprun load NAME --at-home`, the Map tab's "at home" box): the operator says the rover was set on
 the home marker facing along its centre line. The pose is then the map's origin with `(0.05 m, 0.05 m, 5 degrees)` standard deviations (a
 hand placement), verified by that word, logged with who sent it. It applies only to a map begun on the home marker.
+
+*The start's sd (rover-bot#164).* A start that places the rover with an uncertainty, `load --at-home` (5 cm, 5 degrees), a join's carried pose
+(below, *Continuing map A from here*) and a saved pose after a power cut (0.10 m, 3 degrees), begins the filter's pose covariance at that sd
+(`start_rule.hpp place_start`, `OdomConfig::start_sd_*`), round in x and y. The frame it places (`frame_origin.hpp`, the filter's origin in the
+map's) is exact and carries no sd of its own. So the PoseEstimate's covariance carries the sd from the first frame, the explorer reads it
+(`ExplorePose::sd_m`, a park's error when the marker is not seen), UNCERTAIN (0.5 m or 0.25 rad) is read off it, the stations, rest records and
+the home fix's gate (`0.15 + 3 sd + ...`) get it through the mapper's poses as before, and a fix (a station's match, the home marker) is gated
+against it and brings it down as it does any drift. It changes no pose: no measurement of the filter is of the pose itself, and a fix moves
+only the covariance (`test_odometry`). The start's log line says it (`the filter's pose starts with sd X m and Y deg`), and the shutdown stats'
+`map_start` says what verified a continued map's pose (`continued, pose verified by the join`, `... by the operator (on the home marker)`,
+`... after the start` for the view check, a home fix or `CONFIRM_POSE`, or `continued (MAP_UNVERIFIED)` when nothing did).
 
 `MapStatus.map_unverified` (30) tells the console, which shows **Confirm position** only then. `make deploy` stops roverslam with SIGTERM
 (clean: it saves the map and the rest record, well within `TimeoutStopSec=30`), starts it, waits for the check's verdict (up to 35 s) and
@@ -817,8 +828,8 @@ being built (B), its pose verified, in a room that an older saved map A also hol
 
 The marker's second line is `carried <x> <y> <heading> <sd_m> <sd_rad> <boot_id> <boot_ns> <who>` (`map_dir.hpp parse_start_load`). It holds only
 in the boot it was written in and for 120 s by the boot clock (`carried_fresh`); a later start loads the map and checks it as any load. The sd is
-the join transform's sd combined with the pose's own (B's rest record) and the lever arm, at least 3 cm and 1 degree. The next start places the rover there with that sd added to the
-filter's covariance and takes the pose as verified by the join: no view check and no `CONFIRM_POSE` (`start-status.txt`: "pose verified by the
+the join transform's sd combined with the pose's own (B's rest record) and the lever arm, at least 3 cm and 1 degree. The next start places the rover there, the
+filter's pose covariance starting at that sd (*The start's sd* above), and takes the pose as verified by the join: no view check and no `CONFIRM_POSE` (`start-status.txt`: "pose verified by the
 join: ..."). An older roverslam reads the line as a plain load, unverified. The command is refused at once, with nothing saved:
 
 * during a run or a join;

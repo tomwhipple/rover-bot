@@ -1921,6 +1921,57 @@ void test_a_fix_that_leaves_the_pose_lost_gets_the_floor() {
   check(rg.applied && !(rg.flags_after & kFlagLost) && rg.pos_sd_after < 0.2, "a fix that clears LOST itself: the floor does nothing", rg.pos_sd_after, 0.2);
 }
 
+// A start that carries an sd (rover-bot#164: a join's carried pose, `load --at-home`, a saved pose after a power cut; start_rule.hpp
+// place_start): the filter's pose covariance begins at it, so the pose published and the explorer see it from the first frame, the flags are
+// read off it, and a fix brings it down as it does any drift. Before, the sd was kept beside the filter (FrameOrigin) and the filter began at 0.
+void test_a_start_sd_is_the_filters_from_the_first_frame() {
+  OdomConfig c = OdomConfig::twin_gyroless();
+  c.start_sd_pos_m = 0.22;
+  c.start_sd_heading_rad = 2.9 * kPi / 180.0;
+  Rig r(c);
+  r.use_gyro = true;
+  r.frame(0, 0);
+  const double sx = std::sqrt(r.out.pose_cov[0]), sy = std::sqrt(r.out.pose_cov[4]), sh = std::sqrt(r.out.pose_cov[8]);
+  std::printf("  start sd: first frame sd x %.4f y %.4f m, heading %.3f deg (carried 0.22 m, 2.9 deg)\n", sx, sy, sh * 180.0 / kPi);
+  check(std::fabs(sx - 0.22) < 1e-6 && std::fabs(sy - 0.22) < 1e-6, "the first frame's position sd is the start's", sx, 0.22);
+  check(std::fabs(sh - 2.9 * kPi / 180.0) < 1e-6, "and its heading sd", sh, 2.9 * kPi / 180.0);
+  check(r.out.pose_cov[1] == 0 && r.out.pose_cov[2] == 0 && r.out.pose_cov[5] == 0, "round and uncorrelated");
+  check(!(r.out.flags & (kFlagUncertain | kFlagLost)), "0.22 m and 2.9 deg are short of the soft limit: not UNCERTAIN");
+  r.drive(2.0, 0, 0);  // standing: it stays (the drift adds to it, nothing takes it away)
+  check(std::sqrt(r.out.pose_cov[0]) >= 0.22 && std::sqrt(r.out.pose_cov[0]) < 0.23, "standing, it stays", std::sqrt(r.out.pose_cov[0]), 0.22);
+  const FixResult fx = r.f.apply_fix(xy_fix(0.12, -0.08, 0.05 * 0.05));  // a station's match 14 cm off: inside a gate this wide
+  check(fx.applied && fx.pos_sd_before > 0.21 && fx.pos_sd_after < 0.06, "a fix brings it down", fx.pos_sd_after, 0.06);
+  check(cov_ok(r.f), "the covariance stays sound");
+
+  OdomConfig wide = c;  // a carried heading sd past the soft limit (0.25 rad; a join carries up to 20 degrees): UNCERTAIN from the first frame
+  wide.start_sd_heading_rad = 18.0 * kPi / 180.0;
+  Rig u(wide);
+  u.frame(0, 0);
+  check((u.out.flags & kFlagUncertain) && !(u.out.flags & kFlagLost), "a start's heading sd past the soft limit: UNCERTAIN, not LOST, from the first frame");
+
+  Rig plain;  // a new map, or a clean shutdown's saved pose: no start sd, as before
+  plain.frame(0, 0);
+  check(plain.out.pose_cov[0] < 1e-6 && plain.out.pose_cov[8] < 1e-6, "no start sd: the filter starts at nothing", plain.out.pose_cov[0], 0);
+
+  // The start's sd is the covariance's, not the track's: the same drive, with and without it, gives the same pose (no measurement here is of the
+  // pose itself; only a fix is, and a fix moves no mean). With the gyro (the rover) and without it (the twin's --no-imu).
+  for (int gyro = 0; gyro < 2; ++gyro) {
+    Rig a(c), b;
+    a.use_gyro = b.use_gyro = gyro != 0;
+    for (Rig* q : {&a, &b}) {
+      q->frame(0, 0);
+      q->drive(2.0, 90, 90);
+      q->drive(1.5, -80, 80);
+      q->drive(2.0, 90, 70);
+      q->drive(1.0, 0, 0);
+    }
+    const double d = std::hypot(a.out.x - b.out.x, a.out.y - b.out.y), dh = std::fabs(wrap(a.out.heading - b.out.heading));
+    std::printf("  start sd, %s: the same drive with and without it: poses %.2g m and %.2g rad apart; sd %.3f vs %.3f m\n", gyro ? "gyro" : "no gyro", d, dh,
+                std::sqrt(a.out.pose_cov[0]), std::sqrt(b.out.pose_cov[0]));
+    check(d < 1e-6 && dh < 1e-6, gyro ? "the start sd moves no pose (gyro)" : "the start sd moves no pose (no gyro)", d, 0);
+  }
+}
+
 void test_pose_fix_costs_nothing_to_allocate() {
   Rig r;
   drift_to(&r, 0.6);
@@ -2090,6 +2141,7 @@ int main() {
   test_a_lost_pose_is_found_again_by_a_fix();
   test_a_declared_pose_clears_lost();
   test_a_fix_that_leaves_the_pose_lost_gets_the_floor();
+  test_a_start_sd_is_the_filters_from_the_first_frame();
   test_pose_fix_costs_nothing_to_allocate();
   if (failures != 0) {
     std::fprintf(stderr, "test_odometry: %d failures\n", failures);
