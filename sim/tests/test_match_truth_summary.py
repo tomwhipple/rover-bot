@@ -43,3 +43,21 @@ def test_the_place_keeps_its_own_k():
     r = row(30.0, 30.0, 0.0, verdict="full", odo_dy=0.8)  # b 0.8 m off the claimed ray along +x
     assert mts.odo_gate_refuses(r, 4.5, 0.4, 3.0, 10.0, 2.5) == "direction misses the estimate's place"
     assert mts.odo_gate_refuses(row(30.0, 30.0, 0.0, verdict="full", odo_dy=0.3), *DEFAULTS) == ""
+
+
+def bar_row(true_len, true_delta, verdict, err_delta=0.0, err_delta_sd=0.0, err_alpha=0.0, err_alpha_sd=0.0, raw=10):
+    return {"true_len": str(true_len), "true_delta": str(true_delta), "verdict": verdict, "err_delta": str(err_delta), "err_delta_sd": str(err_delta_sd),
+            "err_alpha": str(err_alpha), "err_alpha_sd": str(err_alpha_sd), "raw": str(raw)}
+
+
+def test_the_bar_counts_only_its_band_and_bins_by_the_true_turn():
+    rows = [bar_row(0.2, 0, "full"),  # under the band
+            bar_row(0.5, 5, "full", err_delta_sd=1.0, err_alpha_sd=3.0, raw=40),  # right, direction outside 2 sd
+            bar_row(0.9, -30, "heading", err_delta=6.0, err_delta_sd=2.5, raw=20),  # wrong heading
+            bar_row(1.2, 150, "refused", raw=2), bar_row(1.4, -170, "refused", raw=4),
+            bar_row(1.6, 0, "full")]  # past it
+    b = mts.bar_numbers(rows, 0.3, 1.5)
+    assert (b["pairs"], b["accepted"], b["wrong"], b["head_2sd"], b["full"], b["dir_2sd"]) == (4, 2, 1, 1, 1, 0)
+    assert [t["pairs"] for t in b["turns"]] == [1, 1, 0, 2]
+    assert [t["accepted"] for t in b["turns"]] == [1, 1, 0, 0]
+    assert b["turns"][3]["median_raw"] == 4.0

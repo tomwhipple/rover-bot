@@ -207,6 +207,10 @@ inline Conf defaults() {
           // triangle, facing its point (0: the middle of the detector's window for the mount, 850 on the old mast and 620 on the new head; or 300 to 1000); slam_home_near_mm: within this of where the map says the marker is, the rover stands once and looks;
           // slam_home_search_pivots / slam_home_search_s: the search's bounds (pivots of 45 degrees after the first look, each look standing 2.5 s; seconds per search, at the rover's own place and again at the staging pose).
           {"slam_explore_return_home", "0"},
+          // The match look (rover-bot#45, docs/2026-12-21-station-overlap.md): 1 = after a station's sweep, when an earlier station within 0.8 m looked
+          // another way (their keyframes over 15 degrees apart), the rover turns to that station's heading and sweeps again, so the corrector can match
+          // the two. After a look, two ordinary stations before the next (at most one look in three stations). 0 (the default) = off: the run is as without it.
+          {"slam_explore_match_look", "0"},
           // The explore box of a run that is asked for none (rover-bot#193): "none" (the default) = no box, the run covers the whole map; or
           // "x0,y0,x1,y1" (metres, the map frame, each side 1 to 10 m, as --explore-box), the box such a run gets, widened to hold the robot and
           // the known map, each with slam_explore_box_margin_mm (rover-bot#148; 500 to 10000 mm). A run that is given a box keeps it exactly.
@@ -452,6 +456,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_explore_director") ok = val == "onboard" || val == "external";
     if (ok && key == "slam_explore_rank") ok = val == "nearest" || val == "gain";
     if (ok && key == "slam_explore_return_home") ok = val == "0" || val == "1";
+    if (ok && key == "slam_explore_match_look") ok = val == "0" || val == "1";
     if (ok && key == "slam_explore_box") {
       double unused[4];
       ok = explore_box_setting(val, unused) != 0;

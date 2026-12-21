@@ -199,6 +199,67 @@ class ExploreSink {
   virtual void decided(const ChoiceRecord& /*r*/) {}
 };
 
+// THE MATCH LOOK (rover-bot#45 Next 2, docs/2026-12-21-station-overlap.md): a second sweep at a station, aimed at an earlier station's view. The station
+// matcher accepts no pair whose keyframes look over 15 degrees apart (the real home-map runs: 0 of 427; the twin's plain-carpet tables: 0 of 242 at
+// 0.3 to 1.5 m), and a station faces the leg that brought it, so two stations near each other often look different ways. After a station's own full
+// sweep, when an earlier station (not one of the last skip_recent) stands within min_m to max_m by the estimate and the two stations' keyframes look
+// further apart than overlap_deg, the rover turns in place to that station's heading and sweeps again: a second station at the same place (station.hpp
+// rule 5: a turn of 30 degrees or more in place is a new place) whose keyframes look where the earlier one's did, which the corrector then matches as
+// any other. Never after a look (no chains), and `gap` ordinary stations between two looks; the turn is at least min_turn_deg. Off by default
+// (slam_explore_match_look); nothing else in the run changes with it off.
+struct MatchLookConfig {
+  bool enabled = false;
+  double min_m = 0.0, max_m = 0.8;  // the earlier station's distance by the estimate (the twin's pairs over 0.8 m with overlapping views are rarely accepted)
+  double overlap_deg = 15.0;        // two keyframes this close in direction count as looking at the same thing (docs/2026-12-10-landmark-matching-real.md)
+  double kf_margin_deg = 10.0;      // a station's keyframes lie this far inside its sweep's ends (keyframe.hpp KeyframeRule::edge_margin_deg)
+  double min_turn_deg = 35.0;       // a look turns at least this (station.hpp's new_station_rad, 30, with a margin)
+  int skip_recent = 2;              // the stations just before this one are not looked back at: the short legs between them already tie them
+  int gap = 2;                      // after a look, this many ordinary stations before the next (2: at most one look in three stations; a look stands 7 to 14 s)
+};
+
+// A station as the match look knows it: where it stood (the map frame), the way it faced, the half-width of its sweep (degrees) and whether it was a look.
+struct LookPlace {
+  double x = 0, y = 0, heading = 0;
+  double half_deg = 0;
+  bool look = false;
+};
+
+// The half-width of the directions a station's keyframes look in, about its heading (degrees): its sweep less the keyframe margin at each end; a sweep
+// narrower than 40 degrees gets one keyframe at its middle (keyframe.hpp choose_keyframes).
+inline double look_kf_half_deg(double sweep_half_deg, double margin_deg) {
+  const double k = sweep_half_deg - margin_deg;
+  return 2.0 * k < 20.0 ? 0.0 : k;
+}
+
+// The smallest difference (degrees) between a keyframe direction of station a and one of station b.
+inline double look_view_gap_deg(const LookPlace& a, const LookPlace& b, double margin_deg) {
+  double d = std::fabs(std::remainder(a.heading - b.heading, 2.0 * 3.14159265358979323846)) * 180.0 / 3.14159265358979323846;
+  d -= look_kf_half_deg(a.half_deg, margin_deg) + look_kf_half_deg(b.half_deg, margin_deg);
+  return d > 0 ? d : 0.0;
+}
+
+// The earlier station the station `cur` (the newest of places[0..n), at index n - 1) should look back at, or -1: the nearest within min_m to max_m that
+// is not among the skip_recent before it and whose keyframes look over overlap_deg away from the current station's, the turn to its heading at least
+// min_turn_deg. Looks themselves may be looked back at; whether a look is due at all (gap, no chains) is the caller's.
+inline int choose_match_look(const LookPlace* places, std::size_t n, const MatchLookConfig& c) {
+  if (!c.enabled || n < 2) return -1;
+  const LookPlace& cur = places[n - 1];
+  const std::size_t skip = static_cast<std::size_t>(c.skip_recent > 0 ? c.skip_recent : 0);
+  int best = -1;
+  double bd = 1e18;
+  for (std::size_t k = 0; k + 1 + skip < n; ++k) {
+    const LookPlace& p = places[k];
+    const double d = std::hypot(p.x - cur.x, p.y - cur.y);
+    if (d < c.min_m || d > c.max_m || d >= bd) continue;
+    if (look_view_gap_deg(cur, p, c.kf_margin_deg) <= c.overlap_deg) continue;
+    const double turn = std::fabs(std::remainder(p.heading - cur.heading, 2.0 * 3.14159265358979323846)) * 180.0 / 3.14159265358979323846;
+    if (turn < c.min_turn_deg) continue;
+    best = static_cast<int>(k);
+    bd = d;
+  }
+  return best;
+}
+
 // What a run is for (rover-bot#149, docs/2026-12-10-go-home.md): kExplore as it always was; kGoto drives to a pose of the map over cells known free
 // and stops (no exploring to find a way: "no known way"); kHome is kGoto's legs under the three phases of going home.
 enum class ExploreMode : std::uint8_t { kExplore, kGoto, kHome };
@@ -382,6 +443,9 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // for one UNCERTAIN episode, then the run goes on as it did. 0 = off (the default: only a roverslam that applies pose fixes turns it on).
   int revisit_tries = 0;
   double revisit_min_m = 0.5, revisit_max_m = 2.5;
+  // THE MATCH LOOK (MatchLookConfig above): after a station's sweep, turn to an earlier near station's heading and sweep again, so that the two
+  // stations' keyframes overlap. Off by default (slam_explore_match_look = 1 turns it on).
+  MatchLookConfig match_look;
   int max_blind_legs = 0;               // ... for this many legs, then the run ends. 0 (default): never drive on the wheels alone, the
                                          // run ends when the camera does not recover; an option (--explore-blind N) for the twin's blank wall
   double corridor_check_s = 0.2, corridor_len_m = 1.2;
@@ -592,6 +656,7 @@ struct ExploreStats {
   std::uint64_t revisit_trips = 0;    // trips to an earlier place because the pose was UNCERTAIN (the revisit rule)
   std::uint64_t revisit_arrivals = 0; // ... that arrived and swept
   std::uint64_t revisit_cleared = 0;  // ... after which the pose was no longer UNCERTAIN
+  std::uint64_t match_looks = 0;      // second sweeps turned to an earlier station's heading (ExploreConfig::match_look)
   std::uint64_t uncertain_ticks = 0; // ticks of a run that went on with the pose UNCERTAIN (past the soft sd limit, short of LOST): the soft state
   std::uint64_t gyro_holds = 0;       // times the wheels were held for the gyro (gyro_gate)
   double gyro_hold_s = 0;             // ... and the seconds spent holding them
@@ -1512,8 +1577,20 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     lost_since_ = 0;
     set_cmd(0, 0, 0);
     ++stats_.stations;
-    if (!lost && n_seen_ < kMaxSeen) {  // a place swept: where keyframes were taken, for the revisit rule
-      seen_[n_seen_++] = {pose_.x, pose_.y};
+    const bool was_look = look_turn_;
+    look_turn_ = false;
+    look_ok_ = false;
+    ++stations_since_look_;
+    if (was_look) stations_since_look_ = 0;
+    if (!lost && n_seen_ < kMaxSeen) {  // a place swept: where keyframes were taken, for the revisit rule and the match look
+      SeenPlace sp;
+      sp.x = pose_.x;
+      sp.y = pose_.y;
+      sp.heading = pose_.heading;
+      sp.half_deg = staring() ? 0.0 : sweep_half();
+      sp.look = was_look;
+      seen_[n_seen_++] = sp;
+      look_ok_ = !was_look;
     }
     if (revisiting_ && std::hypot(pose_.x - revisit_x_, pose_.y - revisit_y_) < 0.3) {
       ++stats_.revisit_arrivals;
@@ -1697,8 +1774,33 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       have_target_ = false;
       look_station_ = false;
     }
+    look_due_ = look_ok_ && cfg_.match_look.enabled;  // a full sweep of a station entered in seen_ (never a look's own): the plan may look back first
+    look_ok_ = false;
     phase_ = Phase::kPlan;
     t_phase_ = now;
+  }
+
+  // The match look (ExploreConfig::match_look): after a station's full sweep, turn to an earlier near station's heading and sweep again. True when it
+  // began the turn. Not while lost, blind, going to a pose or home, or searching for the marker.
+  bool try_match_look(std::int64_t now) {
+    if (!look_due_) return false;
+    look_due_ = false;
+    const MatchLookConfig& c = cfg_.match_look;
+    if (!c.enabled || blind_ || lost_mode_ || goto_on_ || home_ || n_seen_ < 2) return false;
+    if (stations_since_look_ < c.gap) return false;
+    if (pose_.flags & (kFlagLost | kFlagVisionLost)) return false;
+    const int k = choose_match_look(seen_, n_seen_, c);
+    if (k < 0) return false;
+    const SeenPlace& p = seen_[static_cast<std::size_t>(k)];
+    const SeenPlace& cur = seen_[n_seen_ - 1];
+    if (std::hypot(pose_.x - cur.x, pose_.y - cur.y) > 0.08) return false;  // (the station's place: the rover has not moved since its sweep)
+    ++stats_.match_looks;
+    note("explore: match look: turning %.0f deg to the heading of station place %.0f (%.2f m away), to sweep where it looked",
+         wrap(p.heading - pose_.heading) * 180.0 / kPi, static_cast<double>(k), std::hypot(p.x - pose_.x, p.y - pose_.y));
+    look_turn_ = true;
+    look_station_ = false;  // the station's own full sweep, not a look at a frontier's narrow one
+    begin_turn(now, p.heading, After::kStation);
+    return true;
   }
 
   // Counted per pose frame: how many in a row had the gyro.
@@ -1762,6 +1864,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     if (blind_ && blind_legs_ >= cfg_.max_blind_legs) return begin_finish(now, "the pose is lost (the camera did not recover)");
     if (goto_on_) return plan_goto(now, grid);
+    if (try_match_look(now)) return;
+    look_turn_ = false;  // (a look's turn that ended without its station: the next station is no look)
     const CellRect rect = run_rect(grid);
     const std::int64_t t0 = clock_ != nullptr ? clock_() : 0;
     const GridPlanner::Status st = planner_->plan(grid, rect, pose_.x, pose_.y, cfg_.plan, nogo_, n_nogo_, exhausted_, n_ex_);
@@ -4338,12 +4442,14 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int lost_resweeps_ = 0;
   bool backing_from_lost_ = false;
   bool uncertain_noted_ = false;
-  struct SeenPlace {
-    double x, y;
-  };
+  using SeenPlace = LookPlace;  // (the revisit rule reads x and y; the match look all of it)
   static constexpr std::size_t kMaxSeen = 128;
   SeenPlace seen_[kMaxSeen] = {};
   std::size_t n_seen_ = 0;
+  // The match look (ExploreConfig::match_look): the station being made is a look (begin_station marks its place, post does not make a look due after it);
+  // a look is due after the full sweep of a station that was entered in seen_; stations since the last look.
+  bool look_turn_ = false, look_ok_ = false, look_due_ = false;
+  int stations_since_look_ = 1 << 20;
   bool revisiting_ = false, revisit_arrived_ = false;
   double revisit_x_ = 0, revisit_y_ = 0;
   int revisit_tries_used_ = 0;
