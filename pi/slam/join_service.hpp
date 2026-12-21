@@ -75,6 +75,11 @@ inline bool join_names_ok(const std::string& root, const JoinAsk& ask, std::stri
       return false;
     }
   }
+  if (!ask.live_id.empty() && saved_map_id(root, ask.a) == ask.live_id) {  // (JOIN_AND_CONTINUE: B is the map being built, saved as ask.b)
+    *refusal = map_wire::kRefBadName;
+    *why = "'" + utf8_cut(ask.a, 80) + "' is the map being built: A must be another saved map";
+    return false;
+  }
   const std::string name = ask.name.empty() ? join_default_name(ask.a, ask.b) : ask.name;
   if (!saved_map_id(root, name).empty()) {
     *refusal = map_wire::kRefBadName;
@@ -116,6 +121,7 @@ inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const J
   if (ida == idb) return done(map_wire::kRefBadName, "'" + utf8_cut(ask.a, 80) + "' and '" + utf8_cut(ask.b, 80) + "' are the same saved map (" + ida + ")");
   JoinConfig base = cfg0;
   base.cancel = ask.cancel;
+  base.last_from_b = ask.carry;
   if (ask.align) {  // an operator's alignment: the join checks it, and reports what it used (map_join.hpp align_check)
     base.align = v.align = true;
     base.align_t = Pose2{ask.align_x, ask.align_y, geom::wrap(ask.align_h)};
@@ -132,6 +138,9 @@ inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const J
   JoinSide A, B;
   std::string why;
   if (!open_join_side(root, ida, base, &A, &why) || !open_join_side(root, idb, base, &B, &why)) return done(map_wire::kRefNone, "cannot read: " + why);
+  if (ask.b_seq != 0 && B.map.info.seq != ask.b_seq)  // (JOIN_AND_CONTINUE: the pose carried is the one of the save that was asked)
+    return done(map_wire::kRefNone, "'" + utf8_cut(ask.b, 80) + "' was saved again while the join began (revision " + std::to_string(B.map.info.seq) + ", not " +
+                                        std::to_string(ask.b_seq) + "): its pose is not the one asked for; ask again with the rover standing still");
   JoinConfig cfg;  // the matcher through the maps' own mount (map_join.hpp join_config_for)
   if (!join_config_for(A, B, base, &cfg, &why)) return done(map_wire::kRefJoinRefused, why);
   cfg.cancel = ask.cancel;
@@ -188,6 +197,18 @@ inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const J
   v.b_origin_y = R.origin_b_y;
   v.b_origin_h = R.origin_b_h;
   if (v.has_solved_origin) align_off(R.origin_b_x, R.origin_b_y, R.origin_b_h);
+  v.rest_carried = R.rest_carried;
+  if (ask.carry && R.has_last && R.last_from_b) {  // the rover's pose at B's save, in the joined frame, and what it is worth
+    v.has_carried = true;
+    v.carried_x = R.last.x;
+    v.carried_y = R.last.y;
+    v.carried_h = R.last.h;
+    const double own_m = R.has_last_var ? std::sqrt(std::max({R.last_var[0], R.last_var[1], 0.0})) : 0.0;
+    const double own_h = R.has_last_var ? std::sqrt(std::max(R.last_var[2], 0.0)) : 0.0;
+    v.carried_own = R.has_last_var;
+    v.carried_sd_m = std::max(kCarrySdFloorM, std::sqrt(v.t_sd_m * v.t_sd_m + own_m * own_m + std::pow(R.last_lever_m * v.t_sd_heading, 2)));
+    v.carried_sd_h = std::max(kCarrySdFloorRad, std::hypot(v.t_sd_heading, own_h));
+  }
   if (!ask.dry_run) v.result_id = out_id;
   v.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   const std::string where = ask.dry_run ? std::string(" (dry run: nothing saved)") : " (" + out_id + ")";
@@ -206,6 +227,11 @@ inline JoinVerdict run_join(const std::string& root, const JoinAsk& ask, const J
                     T.places_used > 0 ? ("; " + std::to_string(T.places_used) + " of those used are places the look-up found").c_str() : "");
       text = b + text;
     }
+  }
+  if (v.has_carried) {
+    std::snprintf(b, sizeof b, "; the rover %s (%.2f, %.2f) m, %.0f deg in it, sd %.2f m and %.1f deg", ask.dry_run ? "would be at" : "is at", v.carried_x, v.carried_y,
+                  v.carried_h * 180.0 / geom::kPi, v.carried_sd_m, v.carried_sd_h * 180.0 / geom::kPi);
+    text += b;
   }
   v.text = utf8_cut(text, map_wire::kMaxReplyText);
   return v;

@@ -44,6 +44,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <map>
 #include <memory>
 #include <string>
@@ -1180,6 +1181,112 @@ inline std::vector<std::pair<std::string, std::string>> named_maps(const std::st
 // A file in the maps' directory beside .start-new: the console asked to load a saved map. It holds that map's id (and a newline); the
 // next start of roverslam continues that map as --continue-map --map-id ID would, and removes the file.
 constexpr const char* kStartLoadMarker = ".start-load";
+
+// What a load marker says (line 1: the map's id; line 2, when someone vouched for the pose):
+//   at-home <who>                               the operator says the rover is on the home marker (LOAD_MAP at_home, rover-bot#46)
+//   carried <x> <y> <heading> <sd_m> <sd_rad> <boot_id> <boot_ns> <who>
+//                                               a join carried the rover's pose into this map (JOIN_AND_CONTINUE, rover-bot#164,
+//                                               docs/2026-12-21-continue-from-join.md): the map frame's pose, metres and radians, its sd, and
+//                                               the kernel's boot id and boot clock when it was written (carried_fresh: the pose holds only for
+//                                               the restart that follows, not for a start after a power cycle or a long stop)
+// An older roverslam knows only `at-home`: a `carried` line is then a plain load, unverified. A `carried` line whose numbers are not usable (not
+// finite, over 1000 m, an sd not in (0, 10], no boot id or clock) is a plain load too (`carried_bad` says so).
+struct StartLoad {
+  std::string id;
+  bool at_home = false;
+  bool carried = false, carried_bad = false;
+  double x = 0, y = 0, heading = 0, sd_m = 0, sd_rad = 0;
+  std::string boot_id;          // carried: the boot the marker was written in
+  std::int64_t boot_ns = 0;     // carried: CLOCK_BOOTTIME when it was written
+  std::string by;  // who vouched (at-home or carried)
+};
+
+inline StartLoad parse_start_load(const std::string& text) {
+  StartLoad s;
+  std::string id = text, extra;
+  const std::size_t nl = id.find('\n');
+  if (nl != std::string::npos) {
+    extra = id.substr(nl + 1);
+    id.resize(nl);
+  }
+  while (!id.empty() && id.back() == '\r') id.pop_back();
+  while (!extra.empty() && (extra.back() == '\n' || extra.back() == '\r')) extra.pop_back();
+  s.id = id;
+  if (extra.compare(0, 7, "at-home") == 0) {
+    s.at_home = true;
+    s.by = extra.size() > 8 ? extra.substr(8) : std::string("(unnamed requester)");
+  } else if (extra.compare(0, 8, "carried ") == 0) {
+    double v[5] = {0, 0, 0, 0, 0};
+    char boot[48] = {};
+    long long boot_ns = -1;
+    int used = 0;
+    const int got = std::sscanf(extra.c_str() + 8, "%lf %lf %lf %lf %lf %47s %lld %n", &v[0], &v[1], &v[2], &v[3], &v[4], boot, &boot_ns, &used);
+    bool ok = got == 7 && boot_ns >= 0 && boot[0] != '\0';
+    for (const double d : v) ok = ok && std::isfinite(d);
+    ok = ok && std::fabs(v[0]) <= 1000.0 && std::fabs(v[1]) <= 1000.0 && std::fabs(v[2]) <= 7.0 && v[3] > 0 && v[3] <= 10.0 && v[4] > 0 && v[4] <= 10.0;
+    if (ok) {
+      s.carried = true;
+      s.x = v[0];
+      s.y = v[1];
+      s.heading = v[2];
+      s.sd_m = v[3];
+      s.sd_rad = v[4];
+      s.boot_id = boot;
+      s.boot_ns = static_cast<std::int64_t>(boot_ns);
+      s.by = used > 0 && 8 + static_cast<std::size_t>(used) < extra.size() ? extra.substr(8 + static_cast<std::size_t>(used)) : std::string("(unnamed requester)");
+    } else {
+      s.carried_bad = true;
+    }
+  }
+  return s;
+}
+
+// The marker's text for a load with a carried pose (parse_start_load reads it back to the printed precision: 0.1 mm, 1e-6 rad). `boot_id` must
+// hold no space (the kernel's is a UUID; an empty one is written as "-", which no boot has).
+inline std::string start_load_carried_text(const std::string& id, double x, double y, double heading, double sd_m, double sd_rad, const std::string& boot_id,
+                                           std::int64_t boot_ns, std::string by) {
+  for (char& ch : by) ch = (ch == '\n' || ch == '\r') ? ' ' : ch;
+  std::string boot = boot_id.empty() ? std::string("-") : boot_id;
+  for (char& ch : boot) ch = (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') ? '_' : ch;
+  char b[256];
+  std::snprintf(b, sizeof b, "carried %.4f %.4f %.6f %.4f %.6f %.40s %lld ", x, y, heading, sd_m, sd_rad, boot.c_str(), static_cast<long long>(boot_ns));
+  return id + "\n" + b + (by.empty() ? std::string("(unnamed requester)") : by) + "\n";
+}
+
+// This boot's id (the kernel's random UUID, one per boot), or "" when it cannot be read.
+inline std::string current_boot_id() {
+  std::string id;
+  if (std::FILE* f = std::fopen("/proc/sys/kernel/random/boot_id", "r")) {
+    char b[64] = {};
+    if (std::fgets(b, sizeof b, f) != nullptr) id = b;
+    std::fclose(f);
+  }
+  while (!id.empty() && (id.back() == '\n' || id.back() == '\r' || id.back() == ' ')) id.pop_back();
+  return id;
+}
+
+// How long after it is written a carried pose may still be taken: the restart that follows (roverslam ends, the service manager starts it again)
+// takes seconds; a start later than this, or in another boot (a power cycle: the rover may have been carried anywhere), loads the map unverified.
+constexpr double kCarriedMaxAgeS = 120.0;
+// Whether a marker's carried pose may be taken at a start in boot `boot_id` at boot clock `now_boot_ns`; false with the reason in *why.
+inline bool carried_fresh(const StartLoad& s, const std::string& boot_id, std::int64_t now_boot_ns, std::string* why) {
+  if (!s.carried) {
+    *why = "no carried pose";
+    return false;
+  }
+  if (boot_id.empty() || s.boot_id != boot_id) {
+    *why = "the marker was written in another boot (the rover was powered off since: it may have been moved)";
+    return false;
+  }
+  const double age = static_cast<double>(now_boot_ns - s.boot_ns) / 1e9;
+  if (age < 0 || age > kCarriedMaxAgeS) {
+    char b[120];
+    std::snprintf(b, sizeof b, "the marker is %.0f s old (a carried pose holds for %.0f s, the restart that follows the join)", age, kCarriedMaxAgeS);
+    *why = b;
+    return false;
+  }
+  return true;
+}
 
 // How the newest start went, one line, for `make deploy` and `make deployed` to print: "continuing map X, pose verified (...)", "continuing map X,
 // pose NOT verified (...)", "NEW map: why", or "continuing map X: pose check pending". Rewritten when the start's check has an outcome.

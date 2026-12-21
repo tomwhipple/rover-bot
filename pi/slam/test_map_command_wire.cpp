@@ -312,6 +312,11 @@ void checks() {
     check(!mw::decode_map_command(ja, sizeof ja - 2, &c), "an alignment cut inside a number is refused");
     const unsigned char at_zero[] = {0x20, 0x09, 0x68, 0x01};
     check(mw::decode_map_command(at_zero, sizeof at_zero, &c) && c.has_align && c.align_x_m == 0, "an alignment at zero is an alignment");
+    // JOIN_AND_CONTINUE (10): A "lab" (9), no B (the map's own name), a dry run (11)
+    const unsigned char jc[] = {0x20, 0x0a, 0x4a, 0x03, 'l', 'a', 'b', 0x58, 0x01};
+    check(mw::decode_map_command(jc, sizeof jc, &c) && c.kind == mw::kCmdJoinAndContinue && mw::kCmdJoinAndContinue == 10 && !std::strcmp(c.join_a, "lab") &&
+              c.join_b[0] == '\0' && c.dry_run && !c.load_joined,
+          "a JOIN_AND_CONTINUE command is read");
     mw::StatusOut s;
     ew::Stamp st;
     const std::size_t n0 = mw::encode_map_status(s, st, buf, sizeof buf);
@@ -738,6 +743,17 @@ void emit_join() {
     j.align_off_heading_rad = -0.1089f;
     const std::size_t na = mw::encode_map_status(s, st, buf, sizeof buf);
     std::printf("sa %s\n", hex(buf, na).c_str());
+    // ... and a JOIN_AND_CONTINUE that goes on (MapJoinReport 33 to 40, the reply's kind 10): "sc"
+    s.reply_kind = mw::kCmdJoinAndContinue;
+    j.dry_run = false;
+    j.continue_here = j.has_carried_pose = j.continued = true;
+    j.carried_x_m = 1.25f;
+    j.carried_y_m = -0.5f;
+    j.carried_heading_rad = 0.3f;
+    j.carried_sd_m = 0.0625f;
+    j.carried_sd_heading_rad = 0.04f;
+    const std::size_t nc = mw::encode_map_status(s, st, buf, sizeof buf);
+    std::printf("sc %s\n", hex(buf, nc).c_str());
   }
   // the widest status, with a full join report and a reply of 400, still fits
   mw::StatusOut s;
@@ -769,6 +785,8 @@ void emit_join() {
   s.join.has_align = s.join.align_decided = s.join.has_align_off = true;
   s.join.align_x_m = s.join.align_y_m = s.join.align_heading_rad = s.join.align_off_m = s.join.align_off_heading_rad = -99.5f;
   s.join.matches_used = s.join.matches_left_out = s.join.stations_a = s.join.stations_b = 0xffffffffu;
+  s.join.continue_here = s.join.has_carried_pose = s.join.continued = true;
+  s.join.carried_x_m = s.join.carried_y_m = s.join.carried_heading_rad = s.join.carried_sd_m = s.join.carried_sd_heading_rad = -999.5f;
   ew::Stamp st;
   st.seq = ~std::uint64_t{0};
   st.source_time_ns = ~std::uint64_t{0} >> 1;

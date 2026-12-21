@@ -53,6 +53,7 @@ struct FakeActions : MapActions {
     return true;
   }
   std::uint64_t saved_revision() const override { return rev; }
+  std::uint64_t saved_seq() const override { return 40 + static_cast<std::uint64_t>(saves); }
   const char* map_name() const override { return last_name.c_str(); }
   std::vector<std::string> names = {"hall", "kitchen"};  // the saved maps' names, newest first
   int loads = 0;
@@ -66,6 +67,22 @@ struct FakeActions : MapActions {
         ++loads;
         loaded = name;
         at_home = at_home_by;
+        return true;
+      }
+    *no_such = true;
+    *why = std::string("no saved map called '") + name + "'";
+    return false;
+  }
+  int carried_loads = 0;  // load_map_carried (JOIN_AND_CONTINUE): the map and the pose the next start would take
+  std::string carried_name;
+  CarriedPose carried;
+  bool load_map_carried(const char* name, const CarriedPose& p, std::string* why, bool* no_such) override {
+    *no_such = false;
+    for (const std::string& n : names)
+      if (n == name) {
+        ++carried_loads;
+        carried_name = name;
+        carried = p;
         return true;
       }
     *no_such = true;
@@ -269,6 +286,19 @@ struct Rig {
       if (flag) w.bool_field(13, true);
       for (std::uint32_t k = 0; k < 3; ++k) w.float_field(14 + k, align[k]);
     }
+    put(kEvMapCommand, m, w.size());
+  }
+  // MAP_COMMAND_JOIN_AND_CONTINUE (rover-bot#164): A in 9, the name B is saved under in 10 (may be empty), the joined map's name in 6.
+  void join_continue(const char* a, const char* here = "", const char* name = "", bool dry = false, std::uint64_t id = 0) {
+    unsigned char m[1024];
+    pb_out::Writer w(m, sizeof m);
+    w.string_field(2, "tom@mac console", 15);
+    w.varint_field(3, id != 0 ? id : ++next_id);
+    w.varint_field(4, mw::kCmdJoinAndContinue);
+    w.string_field(6, name, std::strlen(name));
+    w.string_field(9, a, std::strlen(a));
+    w.string_field(10, here, std::strlen(here));
+    if (dry) w.bool_field(11, true);
     put(kEvMapCommand, m, w.size());
   }
   // Steps until the join's answer is in (the worker is a real thread), at most `s` seconds of steps.
@@ -1529,6 +1559,182 @@ void test_the_home_map() {
 
 // JOIN_MAPS (rover-bot#164): refused at once when it cannot be done, computed on a worker thread while the service goes on stepping (the status
 // says it runs, other map commands that would restart or drive wait), answered when done with the verdict in MapStatus.join and the reply.
+void test_join_maps();
+
+// JOIN_AND_CONTINUE ("continue map A from here", rover-bot#164, docs/2026-12-21-continue-from-join.md): refused at once while a run is on, with
+// the pose LOST or unverified, while the rover moves, without a store, for a missing A and for A being the map being built, each before B is saved;
+// else B is saved (under join_b, the map's name, or its id), joined on the worker with JoinAsk carry, and on the verdict the next start's marker
+// carries the pose and roverslam restarts. A dry run saves B and loads nothing; a move or a lost pose during the join, a join with no pose to carry
+// and a refused join do not go on, and the answer is not accepted.
+void test_join_and_continue() {
+  const auto carried_verdict = [](Rig& r) {
+    JoinVerdict& v = r.actions.verdict;
+    v = JoinVerdict();
+    v.joined = true;
+    v.has_transform = true;
+    v.t_sd_m = 0.05;
+    v.t_sd_heading = 0.035;
+    v.home_used = true;
+    v.text = "joined";
+    v.has_carried = true;
+    v.carried_x = 1.25;
+    v.carried_y = -0.5;
+    v.carried_h = 0.3;
+    v.carried_sd_m = 0.06;
+    v.carried_sd_h = 0.04;
+    v.carried_own = true;
+    v.result_id = "join-hall-1";
+  };
+  {  // refused at once, nothing saved, no join
+    Rig u(false, true);
+    ready(u);
+    u.join_continue("hall");
+    u.run(0.1);
+    check(!u.st().reply_accepted && u.st().reply_refusal == mw::kRefMapUnverified && u.st().reply_kind == mw::kCmdJoinAndContinue, "continue: an unverified pose is refused");
+    Rig r;
+    ready(r);
+    r.pose_flags = kFlagLost;
+    r.run(0.1);
+    r.join_continue("hall");
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefPoseLost, "continue: a LOST pose is refused");
+    r.pose_flags = kFlagUncertain;
+    r.run(0.1);
+    r.join_continue("hall");
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefPoseLost && std::strstr(r.st().reply_text, "UNCERTAIN") != nullptr, "continue: an UNCERTAIN pose is refused");
+    r.pose_flags = 0;
+    r.pose_v = 0.2;
+    r.run(0.1);
+    r.join_continue("hall");
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefBusy && std::strstr(r.st().reply_text, "moving") != nullptr, "continue: the rover moving is refused");
+    r.pose_v = 0;
+    r.run(0.1);
+    r.join_continue("attic");
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefNoSuchMap && std::strstr(r.st().reply_text, "attic") != nullptr, "continue: a missing A is refused");
+    r.join_continue("hall", "hall");
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefBadName && std::strstr(r.st().reply_text, "map being built") != nullptr, "continue: A the name B would be saved under");
+    r.join_continue("hall", "corner", "corner");
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefBadName && std::strstr(r.st().reply_text, "joined map's name") != nullptr, "continue: the joined map named as B");
+    r.join_continue("");
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefBadName && !std::strcmp(r.st().reply_text, "A: the name is empty"), "continue: no A");
+    r.command(mw::kCmdExplore);
+    r.run(0.3);
+    r.join_continue("hall");
+    r.run(0.1);
+    check(r.st().reply_refusal == mw::kRefBusy && std::strstr(r.st().reply_text, "run") != nullptr, "continue: a run on is refused");
+    check(r.actions.saves == 0 && r.actions.joins == 0 && u.actions.saves == 0 && r.st().join.request_id == 0, "continue: none of them saved B or started a join");
+    Rig n(false, false, false);
+    ready(n);
+    n.join_continue("hall");
+    n.run(0.1);
+    check(n.st().reply_refusal == mw::kRefNoMapStore && n.actions.saves == 0, "continue: no maps' directory");
+  }
+  {  // continued: B (never named) saved under its id, joined with carry, the marker's pose the verdict's, roverslam restarts
+    Rig r;
+    r.px = 0.8;
+    r.py = 0.1;
+    ready(r);
+    carried_verdict(r);
+    r.actions.join_go = false;
+    r.join_continue("hall", "", "", false, 700);
+    r.run(0.1);
+    check(r.actions.saves == 1 && r.actions.last_name == "map-test" && r.svc->joining(), "continue: B saved under its id, the join running");
+    const mw::StatusOut::JoinOut& j = r.st().join;
+    check(j.running && j.continue_here && !std::strcmp(j.map_a, "hall") && !std::strcmp(j.map_b, "map-test") && !std::strcmp(j.result_name, "join-hall-map-test"),
+          "continue: the report says so from the start, B by the name it was saved under");
+    r.actions.join_go = true;
+    check(r.until_joined(), "continue: the join ends");
+    const JoinAsk& a = r.actions.last_ask;
+    check(a.carry && a.load && !a.dry_run && a.a == "hall" && a.b == "map-test" && a.live_id == "map-test", "continue: the join was asked to carry B's pose");
+    check(a.b_seq == 41, "continue: the join is told B's revision just saved (it refuses another)");
+    check(r.st().reply_to == 700 && r.st().reply_kind == mw::kCmdJoinAndContinue && r.st().reply_accepted && std::strstr(r.st().reply_text, "continuing it from here") != nullptr,
+          ("continue: accepted: " + std::string(r.st().reply_text)).c_str());
+    check(j.continued && j.has_carried_pose && j.carried_x_m == 1.25f && j.carried_y_m == -0.5f && j.carried_heading_rad == 0.3f && j.carried_sd_m == 0.06f &&
+              j.carried_sd_heading_rad == 0.04f,
+          "continue: the report has the carried pose and says it goes on");
+    check(r.actions.carried_loads == 1 && r.actions.carried_name == "join-hall-map-test" && r.actions.carried.id == "join-hall-1" && r.actions.carried.x == 1.25 &&
+              r.actions.carried.sd_h == 0.04 &&
+              r.actions.carried.by.find("tom@mac console") == 0 && r.actions.carried.by.find("'hall' and 'map-test'") != std::string::npos,
+          ("continue: the marker carries the pose, and who and which join: " + r.actions.carried.by).c_str());
+    check(r.svc->restart_requested() && r.actions.loads == 0, "continue: roverslam restarts (a carried load, not a plain one)");
+  }
+  {  // a named B, and a dry run: saved, joined, nothing loaded, no restart; the report says where the rover would be
+    Rig r;
+    ready(r);
+    carried_verdict(r);
+    r.join_continue("hall", "corner", "", true);
+    r.run(0.1);
+    check(r.until_joined(), "continue, dry: the join ends");
+    check(r.actions.saves == 1 && r.actions.last_name == "corner" && r.actions.last_ask.dry_run && !r.actions.last_ask.load, "continue, dry: B saved as asked, a dry join");
+    check(r.st().reply_accepted && r.st().join.has_carried_pose && !r.st().join.continued && r.actions.carried_loads == 0 && !r.svc->restart_requested(),
+          "continue, dry: accepted, the pose said, nothing loaded");
+  }
+  {  // the rover moved while the join ran: not continued, the joined map stays saved
+    Rig r;
+    ready(r);
+    carried_verdict(r);
+    r.actions.join_go = false;
+    r.join_continue("hall");
+    r.run(0.1);
+    r.px = 0.2;
+    r.run(0.1);
+    r.actions.join_go = true;
+    check(r.until_joined(), "continue, moved: the join ends");
+    check(!r.st().reply_accepted && std::strstr(r.st().reply_text, "moved 0.20 m") != nullptr && !r.st().join.continued && r.st().join.joined,
+          ("continue, moved: not continued: " + std::string(r.st().reply_text)).c_str());
+    check(r.actions.carried_loads == 0 && !r.svc->restart_requested() && !std::strcmp(r.st().saved_maps[0], "join-hall-map-test"), "continue, moved: nothing loaded, the join listed");
+  }
+  {  // the pose lost while the join ran
+    Rig r;
+    ready(r);
+    carried_verdict(r);
+    r.actions.join_go = false;
+    r.join_continue("hall");
+    r.run(0.1);
+    r.pose_flags = kFlagLost;
+    r.run(0.1);
+    r.actions.join_go = true;
+    check(r.until_joined() && !r.st().reply_accepted && r.st().reply_refusal == mw::kRefPoseLost && r.actions.carried_loads == 0, "continue: a pose lost during the join");
+  }
+  {  // a join with no pose to carry, and a refused join
+    Rig r;
+    ready(r);
+    carried_verdict(r);
+    r.actions.verdict.has_carried = false;
+    r.join_continue("hall");
+    r.run(0.1);
+    check(r.until_joined() && !r.st().reply_accepted && std::strstr(r.st().reply_text, "no pose") != nullptr && r.actions.carried_loads == 0, "continue: no pose to carry");
+    carried_verdict(r);
+    r.actions.verdict.carried_own = false;
+    r.join_continue("hall", "", "own");
+    r.run(0.1);
+    check(r.until_joined() && !r.st().reply_accepted && std::strstr(r.st().reply_text, "no rest record") != nullptr && r.actions.carried_loads == 0,
+          ("continue: B's own sd unknown: " + std::string(r.st().reply_text)).c_str());
+    carried_verdict(r);
+    r.actions.verdict.carried_sd_m = 0.8;
+    r.join_continue("hall", "", "wide");
+    r.run(0.1);
+    check(r.until_joined() && !r.st().reply_accepted && std::strstr(r.st().reply_text, "too large") != nullptr && r.actions.carried_loads == 0,
+          ("continue: a carried sd too wide: " + std::string(r.st().reply_text)).c_str());
+    carried_verdict(r);
+    r.actions.verdict.joined = false;
+    r.actions.verdict.has_carried = false;
+    r.actions.verdict.refusal = mw::kRefJoinRefused;
+    r.actions.verdict.text = "too thin: 2 matches";
+    r.join_continue("hall", "", "other");
+    r.run(0.1);
+    check(r.until_joined() && !r.st().reply_accepted && r.st().reply_refusal == mw::kRefJoinRefused && !std::strcmp(r.st().reply_text, "too thin: 2 matches") &&
+              r.st().join.continue_here && !r.st().join.continued,
+          ("continue: a refused join: " + std::string(r.st().reply_text)).c_str());
+  }
+}
+
 void test_join_maps() {
   const auto joined_verdict = [](Rig& r) {
     JoinVerdict& v = r.actions.verdict;
@@ -1773,6 +1979,7 @@ void test_join_maps() {
 
 int main() {
   test_join_maps();
+  test_join_and_continue();
   test_the_tof_settings_need_frames();
   test_the_gyro_presence();
   test_the_status_carries_each_sensors_state();

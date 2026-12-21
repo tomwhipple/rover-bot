@@ -27,7 +27,8 @@ namespace map_wire {
 constexpr std::uint32_t kCmdExplore = 1, kCmdStopExploring = 2, kCmdNewMap = 3, kCmdSaveMap = 4, kCmdSetOffLimits = 5, kCmdLoadMap = 6,
                         kCmdGoHome = 7,  // go home (rover-bot#149): the limits' time limit and speed cap apply, the box does not
                         kCmdConfirmPose = 8,  // the operator says the rover is where the map says (rover-bot#46): ends a continued map's "unverified"
-                        kCmdJoinMaps = 9;     // two saved maps joined into a new saved one, or a dry run (rover-bot#164, map_join.hpp)
+                        kCmdJoinMaps = 9,     // two saved maps joined into a new saved one, or a dry run (rover-bot#164, map_join.hpp)
+                        kCmdJoinAndContinue = 10;  // "continue map A from here": this map saved, joined to A, gone on with, the pose carried (rover-bot#164)
 // ExploreState
 constexpr std::uint32_t kStateIdle = 1, kStateExploring = 2, kStateEnded = 3;
 // ExploreActivity
@@ -271,6 +272,11 @@ struct StatusOut {  // NOLINT(clang-analyzer-optin.performance.Padding): one per
     float align_x_m = 0, align_y_m = 0, align_heading_rad = 0;
     bool align_decided = false, has_align_off = false;
     float align_off_m = 0, align_off_heading_rad = 0;
+    // MapJoinReport 33 to 40 (JOIN_AND_CONTINUE): the rover's pose at B's save in the joined map's frame, as the next start takes it, and whether
+    // the mapper goes on with the joined map.
+    bool continue_here = false, has_carried_pose = false;
+    float carried_x_m = 0, carried_y_m = 0, carried_heading_rad = 0, carried_sd_m = 0, carried_sd_heading_rad = 0;
+    bool continued = false;
   } join;
 };
 constexpr std::uint32_t kSensorGyro = 1, kSensorTof = 2, kSensorCamera = 3;
@@ -383,6 +389,14 @@ inline std::size_t encode_map_status(const StatusOut& s, const explore_wire::Sta
     w.bool_field(30, j.has_align_off);
     w.float_field(31, j.align_off_m);
     w.float_field(32, j.align_off_heading_rad);
+    w.bool_field(33, j.continue_here);
+    w.bool_field(34, j.has_carried_pose);
+    w.float_field(35, j.carried_x_m);
+    w.float_field(36, j.carried_y_m);
+    w.float_field(37, j.carried_heading_rad);
+    w.float_field(38, j.carried_sd_m);
+    w.float_field(39, j.carried_sd_heading_rad);
+    w.bool_field(40, j.continued);
     w.end(jm);
   }
   return w.size();

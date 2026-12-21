@@ -751,7 +751,7 @@ The join is one pose graph: both maps' stations and own edges (at the drift mode
 home's or hand-over's edge and every agreeing match as a match edge, solved once. The grid is re-drawn from both maps'
 cells, not pasted: each cell moves with its nearest stations' corrections (joined o saved^-1), and the two maps' log-odds add; the surface layer
 averages, stuck marks keep the larger, off-limits rectangles move with their nearest station. Stations and keyframes are written again with B's ids
-after A's; the joined map is revision 1, not clean, so a start never takes its pose as verified. On the real maps of 12-09 to 12-11 (8 pairs of the
+after A's; the joined map is revision 1, not clean, so a start never takes its pose as verified by itself (a view check against the rest record it carries, below, or a continue from here does). On the real maps of 12-09 to 12-11 (8 pairs of the
 lab) 6 join and 2 are refused as ambiguous; whether the joined walls agree within 10 cm these camera-only maps cannot show (their occupied cells
 do not repeat between runs), and with the home marker held out the matches alone put B's origin 0.18 to 0.74 m from A's:
 [2026-12-14-join-maps.md](2026-12-14-join-maps.md) section 6.
@@ -789,6 +789,38 @@ answer is published: `ExploreService::join_under_way`), and what a kill left in 
 the time of the join, so it is the newest saved map; it carries a `joined` file (the revision the join wrote), and while that is still its newest
 revision the start rule passes it by (`map_dir.hpp continuable_maps`): the next boot goes on with the map the rover was on, not the join. A load
 of it goes on with it, and its first saving after that makes it a map like any other.
+The joined map's last pose is the last pose of the map saved later, carried by the correction of that map's station nearest it, and so is
+that map's **rest record**, when it has one for the revision the join read. The frame is copied byte for byte, with its pan, roverd's word and
+the boot id as they were. The pose is carried as the last pose is, and the variances get the transform's covariance added (the heading's share
+times the pose's distance from the origin too). A load of the join
+(`--load`) therefore has a view to check: if the rover stands where that map left it, the check ends "unverified", the run writes rest records
+of its own, and the next restart continues the joined map. Without the record, a load stayed unverified, wrote no record, and the next start
+found nothing to go on with ([2026-12-21-continue-from-join.md](2026-12-21-continue-from-join.md) section 1).
+
+*Continuing map A from here (rover-bot#164, [2026-12-21-continue-from-join.md](2026-12-21-continue-from-join.md)).*
+`MAP_COMMAND_JOIN_AND_CONTINUE` (`maprun continue A [--here NAME] [--name N] [--dry-run] [--align X Y DEG]`) is for a rover standing in the map
+being built (B), its pose verified, in a room that an older saved map A also holds.
+
+1. The map service saves B (under `--here`, else its name, else its id).
+2. It joins A and B on the worker as `JOIN_MAPS` joins (`JoinAsk carry`: the joined map's last pose and rest record are B's, whichever map was
+   saved later).
+3. When the join holds, B's save left a rest record, the carried sd is at most 0.5 m and 20 degrees, and the rover has not moved meanwhile
+   (3 cm, 2 degrees by a fresh filter pose, standing; not LOST), it writes the load marker with the rover's pose at B's save, carried into the
+   joined frame, and restarts. The join refuses a B saved again after the asked revision.
+
+The marker's second line is `carried <x> <y> <heading> <sd_m> <sd_rad> <boot_id> <boot_ns> <who>` (`map_dir.hpp parse_start_load`). It holds only
+in the boot it was written in and for 120 s by the boot clock (`carried_fresh`); a later start loads the map and checks it as any load. The sd is
+the join transform's sd combined with the pose's own (B's rest record) and the lever arm, at least 3 cm and 1 degree. The next start places the rover there with that sd added to the
+filter's covariance and takes the pose as verified by the join: no view check and no `CONFIRM_POSE` (`start-status.txt`: "pose verified by the
+join: ..."). An older roverslam reads the line as a plain load, unverified. The command is refused at once, with nothing saved:
+
+* during a run or a join;
+* with the pose LOST, UNCERTAIN or unverified (a guess carried through a join would look checked);
+* while the rover moves;
+* for A being B, or for the joined map's name being B's.
+
+A dry run saves B, computes the join and says where the rover would be. A join that holds while the rover moved or lost its pose, or whose
+carried pose fails the checks of step 3, is saved and listed, and is not gone on with; the answer is refused and says why. Only an answer that goes on (or, dry, would) is accepted.
 
 ## On the bus
 
@@ -862,7 +894,9 @@ Additive messages in robo-control's schema, none of them specific to this rover:
   numbers are ignored. Not finite, over 100 m or over a turn: refused at once (`REFUSAL_BAD_ALIGNMENT`). The report then echoes it from `running`
   on, says whether it decided (`align_decided`) or was only checked, and how far B's origin ended from it (`has_align_off`, `align_off_*`); a
   join refused because strong evidence contradicts it still has the transform (`has_transform`), so the console can show where the evidence puts
-  B. The mapper's end waits for a join under way
+  B. `MAP_COMMAND_JOIN_AND_CONTINUE` (10) is the same join with the map being built as B, saved first, and the mapper going on with the result
+  (*Continuing map A from here* above). Its report adds `continue_here`, the carried pose and its sd (`has_carried_pose`, `carried_*`) and
+  `continued` (`MapJoinReport` 33 to 40), and `map_b` names what B was saved under. The mapper's end waits for a join under way
   (it may be writing the new map). `test_explore_service` (the service, a stand-in join on a real thread), `test_map_join` (`service`: the join
   in a maps' directory) and `test_map_command_wire` with `sim/tests/test_map_command_wire.py` (the bytes against robo-control's classes) test it.
 - `robot/<id>/map/stations`: the station graph, so the path redraws after a correction. *Built (2026-12-06):* the

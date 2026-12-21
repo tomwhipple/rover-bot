@@ -469,6 +469,43 @@ def test_cpp_reads_an_operators_alignment():
     assert pb.REFUSAL_BAD_ALIGNMENT == 16  # map_command_wire.hpp kRefBadAlignment
 
 
+HAS_CONTINUE = HAS_JOIN and hasattr(pb, "MAP_COMMAND_JOIN_AND_CONTINUE") and "continued" in pb.MapJoinReport.DESCRIPTOR.fields_by_name
+needs_continue = pytest.mark.skipif(not HAS_CONTINUE, reason="robo-control without MAP_COMMAND_JOIN_AND_CONTINUE and MapJoinReport 33 to 40 "
+                                    "(rover-bot#164, continue map A from here): ROBO_CONTROL_DIR must have that schema")
+
+
+@needs_continue
+def test_cpp_reads_a_join_and_continue_command():
+    """MAP_COMMAND_JOIN_AND_CONTINUE (10) with A, an optional B (the name the map being built is saved under), the name and a dry run."""
+    cmds = [pb.MapCommand(requester="tom@mac console", request_id=81, kind=pb.MAP_COMMAND_JOIN_AND_CONTINUE, join_a="lab"),
+            pb.MapCommand(request_id=82, kind=pb.MAP_COMMAND_JOIN_AND_CONTINUE, join_a="lab", join_b="corner", name="house", dry_run=True,
+                          has_align=True, align_x_m=0.5)]
+    inp = "".join(c.SerializeToString().hex() + "\n" for c in cmds)
+    out = subprocess.run([str(BIN), "--decode-join"], input=inp, check=True, capture_output=True, text=True, timeout=60).stdout
+    rows = [line.split() for line in out.splitlines() if line.strip()]
+    assert pb.MAP_COMMAND_JOIN_AND_CONTINUE == 10  # map_command_wire.hpp kCmdJoinAndContinue
+    assert rows[0][:8] == ["jn", "1", "10", "lab".encode().hex(), "-", "-", "0", "0"]
+    assert rows[1][:9] == ["jn", "1", "10", "lab".encode().hex(), "corner".encode().hex(), "house".encode().hex(), "1", "0", "1"]
+    assert float.fromhex(rows[1][9]) == 0.5
+
+
+@needs_continue
+def test_the_join_report_carries_the_rovers_pose_for_continue():
+    """MapJoinReport 33 to 40 (JOIN_AND_CONTINUE): the C++ bytes are the library's."""
+    out = subprocess.run([str(BIN), "--emit-join"], check=True, capture_output=True, text=True, timeout=60).stdout
+    rows = [line.split()[1] for line in out.splitlines() if line.startswith("sc ")]
+    assert len(rows) == 1
+    got = pb.MapStatus.FromString(bytes.fromhex(rows[0]))
+    want = pb.MapStatus.FromString(bytes.fromhex([line.split()[1] for line in out.splitlines() if line.startswith("sa ")][0]))
+    want.reply_kind = pb.MAP_COMMAND_JOIN_AND_CONTINUE
+    j = want.join
+    j.dry_run = False
+    j.continue_here = j.has_carried_pose = j.continued = True
+    j.carried_x_m, j.carried_y_m, j.carried_heading_rad, j.carried_sd_m, j.carried_sd_heading_rad = 1.25, -0.5, 0.3, 0.0625, 0.04
+    assert got == want and bytes.fromhex(rows[0]) == want.SerializeToString(deterministic=True)
+    assert got.join.carried_x_m == 1.25 and got.join.continued
+
+
 @needs_align
 def test_the_join_report_carries_the_alignment_and_how_far_b_ended_from_it():
     """MapJoinReport 25 to 32: the C++ bytes are the library's."""

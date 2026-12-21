@@ -515,7 +515,41 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       std::remove((root_ + "/" + kStartNewMarker).c_str());  // (the last request wins)
       return true;
     }
+    // JOIN_AND_CONTINUE (rover-bot#164): the load marker with the carried pose on its second line (map_dir.hpp parse_start_load), which the next
+    // start places the rover at and takes as verified.
+    bool load_map_carried(const char* name, const CarriedPose& p, std::string* why, bool* no_such) override {
+      *no_such = false;
+      if (keeper_ == nullptr || root_.empty()) {
+        *why = "this run keeps no saved map (no maps directory)";
+        return false;
+      }
+      std::string id;
+      if (valid_map_id(p.id) && map_dir_detail::is_dir(root_ + "/" + p.id)) id = p.id;  // the map the join wrote, by its id
+      for (const auto& m : named_maps(root_)) {
+        if (!id.empty()) break;
+        if (m.first == name) id = m.second;
+      }
+      if (id.empty()) {
+        *no_such = true;
+        *why = "no saved map called '" + utf8_cut(name, 80) + "'";
+        return false;
+      }
+      timespec ts{};
+      clock_gettime(CLOCK_BOOTTIME, &ts);
+      const std::string text = start_load_carried_text(id, p.x, p.y, p.h, p.sd_m, p.sd_h, current_boot_id(),
+                                                       static_cast<std::int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec, p.by);
+      std::string err;
+      if (!map_dir_detail::atomic_write(root_ + "/" + kStartLoadMarker, text.data(), text.size(), &err)) {
+        *why = "cannot write the marker for the next start: " + err;
+        return false;
+      }
+      std::remove((root_ + "/" + kStartNewMarker).c_str());  // (the last request wins)
+      std::fprintf(stderr, "roverslam: the next start continues '%s' (%s) with the rover at (%.3f, %.3f) m, %.1f deg, sd %.2f m and %.1f deg: carried by %s\n", name,
+                   id.c_str(), p.x, p.y, p.h * 180.0 / 3.14159265358979323846, p.sd_m, p.sd_h * 180.0 / 3.14159265358979323846, p.by.c_str());
+      return true;
+    }
     std::uint64_t saved_revision() const override { return keeper_ != nullptr ? keeper_->saved_revision() : 0; }
+    std::uint64_t saved_seq() const override { return keeper_ != nullptr ? keeper_->newest_seq() : 0; }
     const char* map_name() const override { return keeper_ != nullptr ? keeper_->map_name() : ""; }
     void set_off_limits(const OffLimits& list) override { map_->set_off_limits(list); }  // the layer, and through the mapper the saved revisions
     // A join of two saved maps (rover-bot#164, join_service.hpp): the names are checked here (rs-map), the join runs on the service's worker

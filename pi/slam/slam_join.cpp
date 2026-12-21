@@ -361,6 +361,9 @@ int main(int argc, char** argv) {
               std::hypot(R.origin_b_x, R.origin_b_y));
   if (T.home) std::printf("; the home edge's chi-square %.1f", R.home_chi2);
   std::printf("\n");
+  if (R.has_last)  // (the newer map's last pose and rest record, carried: docs/2026-12-21-continue-from-join.md)
+    std::printf("last pose (%s's, carried): (%.3f, %.3f) m, %.1f deg; rest record: %s\n", R.last_from_b ? "B" : "A", R.last.x, R.last.y, R.last.h * 180 / geom::kPi,
+                R.rest_carried ? "carried" : dry ? (R.has_last_var ? "would be carried" : ("none: " + R.rest_why).c_str()) : ("none: " + R.rest_why).c_str());
   if (T.align)
     std::printf("the operator's alignment %s: B's origin ended %.3f m and %.2f deg from it; where the maps overlap %.3f m and %.2f deg (chi-square %.1f)\n",
                 T.align_unchecked ? "placed B, NOT checked" : T.align_decided ? "decided" : "agreed",
