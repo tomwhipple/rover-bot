@@ -94,6 +94,10 @@ happens beyond 55 degrees.
   * A room run with sweeps of +-30: 2 looks in 14 stations, each turned to the heading of an earlier station within 0.85 m (to 8 degrees). No look follows
     a look, at most one in three stations, the room is explored (4096 cells, the same as off) and no wall is touched. The run took 128 s against 119 s off.
   * The same run off: no look and no line about one.
+* `test_explorer` `match_look_turn_fails_test` (fix after PR #277's review): a look whose pivot cannot reach its heading (the body knocked 25 degrees back
+  at each cut) is dropped. `explore: the match look's turn did not reach its heading: no look, a station here`; the pivot stall is counted, but no aborted
+  leg (it had gone through `abandon_leg`, which counted one toward "no leg could be driven" with no leg driven, and entered the station after it as a look).
+  The station made there is an ordinary one and does not start another look at once. The room is still explored. With the look off nothing changes.
 * `test_corrector` `match_look_tests`: a synthetic room (900 points on the walls with random descriptors, five keyframes a station at -60 to +60, pixels
   rounded, a third of the points missing from each view, bits flipped), the real `match_pair` and `Corrector`:
   * A faces east, B stands 0.5 m on facing west: the screen finds 3 matches (under its 8), the corrector has no candidate, and the full match refuses

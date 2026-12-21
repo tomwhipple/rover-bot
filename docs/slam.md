@@ -548,7 +548,7 @@ the run "no known way home" (it never explores to find one). Go home is that mod
   direction if the heading is off by more than 4 degrees; the park error is the finds' sigma and spread plus the odometry over the blind part.
   While the finds go on, the leg's end follows the marker's range, and the range closed over the pose's travel is the leg's scale. Pose travel over which
   the range did not close (under 0.3 of it per 0.15 m) is a stall, not a scale ([2026-12-21-final-leg-stall.md](2026-12-21-final-leg-stall.md)): counted,
-  logged, the scale held and measured again from there. At the park the explorer compares the pose with where the leg's scale says it would be on the
+  logged, the scale back to the last one measured over travel that passed the check, and measured again from there. At the park the explorer compares the pose with where the leg's scale says it would be on the
   marker. If they are more than 0.15 m apart, the end text says "NOT known to be on it" (not "parked on the marker") and the error includes the gap
   (`home_run_leg_stalls`, `home_run_park_off_m`).
 
