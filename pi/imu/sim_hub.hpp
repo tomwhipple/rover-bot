@@ -16,7 +16,7 @@
 //   with a bogus interval; Set Features before "initialize complete" swallowed; a hub that is deaf
 //   (answers reads with "nothing" and ignores every command, the soft reset too) between two times and
 //   restarts itself by its watchdog at the end; a hub that goes deaf after a soft reset of the host's.
-// Nothing here allocates after construction. Test code only.
+// Nothing here allocates after construction. Test code, and the twin's hanging IMU bus (roverslam --sim-imu-hang, pi/slam/sim_imu_bus.hpp).
 #ifndef ROVER_IMU_SIM_HUB_HPP
 #define ROVER_IMU_SIM_HUB_HPP
 

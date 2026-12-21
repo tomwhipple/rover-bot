@@ -61,7 +61,12 @@ inline KeyValues summary_pairs(const Summary& s, double duration_s, std::uint64_
   add("stream_parts_dropped", num(s.stream_parts_dropped));
   add("stream_bytes", num(s.stream_bytes));
   // "yes" only when reports arrived: a device node that opened and said nothing is not an IMU that is there (rover-bot#240).
-  if (s.imu_present && s.imu_reports > 0) add("imu", "yes: answering, " + num(s.imu_reports) + " reports");
+  // A gyro that answered and then went quiet is not "yes" either: its bus hung (the IMU thread was left behind at the stop), or it was silent at the end.
+  if (s.imu_present && s.imu_reports > 0 && s.imu_left_behind)
+    add("imu", "FAILED: its bus hung (the IMU thread did not end at the stop and was left behind) after " + num(s.imu_reports) + " reports: NO GYRO at the end");
+  else if (s.imu_present && s.imu_reports > 0 && s.imu_silent_at_stop_s >= 0)
+    add("imu", "FAILED: no report in the last " + dec(s.imu_silent_at_stop_s, 1) + " s before the stop, " + num(s.imu_reports) + " reports before: NO GYRO at the end");
+  else if (s.imu_present && s.imu_reports > 0) add("imu", "yes: answering, " + num(s.imu_reports) + " reports");
   else if (s.imu_present) add("imu", "absent: no report in " + dec(duration_s, 0) + " s (the device opened, nothing answered): NO GYRO");
   else if (s.imu_reports > 0) add("imu", "no (a simulated gyro)");
   else add("imu", "no: NO GYRO");

@@ -35,6 +35,17 @@ inline const char* sim_sensors_refusal(bool sensors_file_given, bool true_pose, 
   return nullptr;
 }
 
+// The rule for the twin's hanging IMU bus (--sim-imu-hang, sim_imu_bus.hpp; rover-bot#240 gap 1 end to end): nullptr when allowed, else the refusal's
+// text. The IMU is then a simulated hub, not the device, so on a real rover it would be a run without its gyro: it needs the twin's profile. And it IS
+// the run's IMU: it needs the IMU on, and no other simulated gyro beside it.
+inline const char* sim_imu_hang_refusal(bool given, bool imu_on, bool sensors_file_given, const std::string& profile) {
+  if (!given) return nullptr;
+  if (profile != "twin") return "--sim-imu-hang is for the simulated twin only: it needs slam_odom_profile = twin in the settings";
+  if (sensors_file_given) return "--sim-imu-hang is the run's IMU: it does not go with --sim-sensors (the twin's gyro), give one of them";
+  if (!imu_on) return "--sim-imu-hang simulates the IMU's bus: it needs the IMU on (no --no-imu, a report rate above 0)";
+  return nullptr;
+}
+
 inline CoreConfig core_config_from(const rover_conf::Conf& conf) {
   CoreConfig c;
   c.twin_profile = conf.at("slam_odom_profile") == "twin";

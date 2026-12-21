@@ -153,3 +153,20 @@ def test_roverslam_refuses_the_sim_sensors_outside_the_twin(tmp_path, args, conf
     p = subprocess.run([str(ROVERSLAM), "--no-record", "--seconds", "1", *args], env=env, capture_output=True, text=True, timeout=30)
     assert p.returncode == 2
     assert "twin only" in p.stderr
+
+
+@pytest.mark.skipif(not ROVERSLAM.exists(), reason="roverslam is not built")
+@pytest.mark.parametrize("args,conf,says", [
+    (["--sim-imu-hang", "5"], "", "twin only"),                                          # the rover's settings: no twin profile
+    (["--sim-imu-hang", "5", "--no-imu"], "slam_odom_profile = twin\n", "IMU on"),      # the twin, but no IMU to simulate
+    (["--sim-imu-hang", "5", "--no-imu", "--sim-sensors", "/nonexistent"], "slam_odom_profile = twin\n", "--sim-sensors"),  # two gyros
+    (["--sim-imu-hang", "-1"], "slam_odom_profile = twin\n", "usage:"),                  # a time before the start
+])
+def test_roverslam_refuses_the_hanging_imu_bus_outside_the_twin(tmp_path, args, conf, says):
+    """--sim-imu-hang (pi/slam/sim_imu_bus.hpp, tests/test_imu_bus_hang.py) replaces the IMU with a simulated hub: never on the rover's profile."""
+    c = tmp_path / "rover.conf"
+    c.write_text(conf)
+    env = dict(os.environ, ROVER_CONF=str(c))
+    p = subprocess.run([str(ROVERSLAM), "--no-record", "--seconds", "1", *args], env=env, capture_output=True, text=True, timeout=30)
+    assert p.returncode == 2, p.stderr
+    assert says in p.stderr, p.stderr
