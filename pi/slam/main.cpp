@@ -437,6 +437,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   }
   // Go home (rover-bot#149)
   o->explore_cfg.return_home = conf.at("slam_explore_return_home") == "1";
+  o->explore_cfg.match_look.enabled = conf.at("slam_explore_match_look") == "1";  // the match look (rover-bot#45 Next 2)
   o->explore_cfg.return_home_s = std::stod(conf.at("slam_home_return_s"));
   o->explore_cfg.home_stage_m = std::stod(conf.at("slam_home_stage_mm")) / 1000.0;  // 0: the mount's, set where the geometry is known (below)
   o->explore_cfg.home_near_m = std::stod(conf.at("slam_home_near_mm")) / 1000.0;

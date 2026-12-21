@@ -294,6 +294,12 @@ Odometry drifts. A pose graph over the stations is corrected by:
   with the estimate's own placement of the station by more than the leg's uncertainty allows (its
   heading, or its place off the claimed direction) is refused (`station_match.hpp`
   `odometry_disagrees`): in repeated texture a wrong motion fits the pictures as well as the true one.
+  Two stations are matched only when their keyframes look the same way (no pair whose views are over 15 degrees apart has been
+  accepted), and a station faces the leg that brought it. The **match look** (`explorer.hpp` `MatchLookConfig`,
+  `slam_explore_match_look`, off by default) is a second sweep for that: after a station's sweep, when an earlier station within
+  0.8 m looked another way, the rover turns in place to that station's heading and sweeps again, so the new station's keyframes
+  look where the earlier one's did. At most one look in three stations
+  ([2026-12-21-station-overlap.md](2026-12-21-station-overlap.md)).
 - **Sweep fit.** A station's arcs are fitted to the map built so far. Weak alone, useful to
   refuse a wrong keyframe match.
 - **Landmarks.** Things recognised with a known size give range and bearing. A tag (the lab's

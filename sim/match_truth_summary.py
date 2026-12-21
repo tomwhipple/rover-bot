@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The summary of the station matcher's truth table (docs/2026-12-07-match-truth.md).
 
-    match_truth_summary.py TSV [TSV ...] [--by-run] [--worst N] [--odo-gate HEAD_DEG,PLACE_M,K[,HEAD_K,LEG_GAIN]]
+    match_truth_summary.py TSV [TSV ...] [--by-run] [--worst N] [--odo-gate HEAD_DEG,PLACE_M,K[,HEAD_K,LEG_GAIN]] [--bar LO,HI]
 
 Each TSV is slam-match's `--tsv` output for one recording (a row per station pair, with the twin's truth columns). Prints, over all
 the rows given: how many pairs, how many the matcher refused (and by which gate), how many it accepted (full: heading and direction
@@ -11,7 +11,10 @@ error over WRONG_DELTA_DEG, or a direction error over WRONG_ALPHA_DEG). The wron
 accept even when the heading is right: the graph uses it. --odo-gate re-judges the accepted rows of a table made before the matcher had its
 odometry gate (pi/slam/station_match.hpp odometry_disagrees, docs/2026-12-14-wrong-accepts.md) with that gate: a row it refuses becomes a refusal.
 HEAD_K and LEG_GAIN are the heading's own (odo_head_k, odo_head_leg_gain, docs/2026-12-15-remaining-accepts.md); without them the heading uses K
-and a gain of 1, the gate's first form. Tables without the odo_sd_h_leg / odo_sd_p_leg columns get no leg sd (the strictest form). Standard library only.
+and a gain of 1, the gate's first form. Tables without the odo_sd_h_leg / odo_sd_p_leg columns get no leg sd (the strictest form).
+--bar LO,HI prints #45's bar for the pairs whose true camera baseline is LO to HI m (Next 3: 0.3,1.5): accepted, wrong, heading (and direction)
+within 2 claimed sd, and those pairs by how far the two stations truly faced apart (pairs, accepted, median raw matches), which is what the match
+look changes (docs/2026-12-21-station-overlap.md). Standard library only.
 """
 import argparse
 import collections
@@ -126,6 +129,40 @@ def summarise(rows, title, worst):
                 fnum(r["err_delta"]), fnum(r["true_alpha"]), r["est_alpha"], r["err_alpha"]))
 
 
+TURN_BINS = ((0.0, 20.0), (20.0, 60.0), (60.0, 120.0), (120.0, 180.1))
+
+
+def bar_numbers(rows, lo, hi):
+    """#45's bar over the rows whose true camera baseline is in [lo, hi) m: a dict of pairs, accepted, wrong, heading and direction within 2
+    claimed sd (counts and of how many), and per bin of |true heading change| (TURN_BINS, degrees) pairs, accepted and the median raw matches."""
+    band = [r for r in rows if lo <= fnum(r["true_len"]) < hi]
+    acc = [r for r in band if r["verdict"] in ("full", "heading")]
+    full = [r for r in acc if r["verdict"] == "full"]
+    out: Any = {"pairs": len(band), "accepted": len(acc), "wrong": sum(1 for r in acc if wrong(r)),
+           "head_2sd": sum(1 for r in acc if abs(fnum(r["err_delta_sd"])) <= 2.0), "full": len(full),
+           "dir_2sd": sum(1 for r in full if abs(fnum(r["err_alpha_sd"])) <= 2.0), "turns": []}
+    for a, b in TURN_BINS:
+        rs = [r for r in band if a <= abs(fnum(r["true_delta"])) < b]
+        raws = sorted(fnum(r["raw"]) for r in rs)
+        out["turns"].append({"lo": a, "hi": b, "pairs": len(rs), "accepted": sum(1 for r in rs if r["verdict"] in ("full", "heading")),
+                             "median_raw": raws[len(raws) // 2] if raws else math.nan})
+    return out
+
+
+def print_bar(rows, lo, hi, title):
+    b = bar_numbers(rows, lo, hi)
+
+    def pct(n, d):
+        return "%.0f %%" % (100.0 * n / d) if d else "n/a"
+
+    print("== the bar (#45 Next 3) at %.1f to %.1f m, %s: pairs %d, accepted %d, WRONG %d; heading within 2 claimed sd %d of %d (%s); direction within 2 sd %d of %d (%s) ==" % (
+        lo, hi, title, b["pairs"], b["accepted"], b["wrong"], b["head_2sd"], b["accepted"], pct(b["head_2sd"], b["accepted"]), b["dir_2sd"], b["full"],
+        pct(b["dir_2sd"], b["full"])))
+    for t in b["turns"]:
+        print("    stations facing %3.0f to %3.0f deg apart: pairs %4d, accepted %3d, median raw matches %s" % (
+            t["lo"], min(t["hi"], 180.0), t["pairs"], t["accepted"], "-" if math.isnan(t["median_raw"]) else "%.0f" % t["median_raw"]))
+
+
 def keyframe_pans(paths):
     """The keyframes' stamped pan against the true pan (the `.kf` file beside each table), when there is one."""
     errs = []
@@ -149,6 +186,7 @@ def main():
     ap.add_argument("--worst", type=int, default=6, help="list this many of the worst wrong accepts (default 6)")
     ap.add_argument("--odo-gate", metavar="HEAD_DEG,PLACE_M,K[,HEAD_K,LEG_GAIN]",
                     help="re-judge the accepted rows with the matcher's odometry gate (its defaults: 4.5,0.4,3,2,2.5; the first form: 8,0.4,3)")
+    ap.add_argument("--bar", metavar="LO,HI", help="also #45's bar for the pairs LO to HI m apart (true camera baseline; Next 3's: 0.3,1.5), and per world")
     args = ap.parse_args()
     rows = read(args.tsv)
     if args.odo_gate:
@@ -168,6 +206,11 @@ def main():
         groups.setdefault(key, []).append(r)
     for k, v in groups.items():
         summarise(v, k, 0)
+    if args.bar:
+        lo, hi = (float(v) for v in args.bar.split(","))
+        print_bar(rows, lo, hi, "all %d tables" % len(args.tsv))
+        for k, v in groups.items():
+            print_bar(v, lo, hi, k)
     if args.accepted:
         print("== every accepted pair ==")
         print("  %-16s %-5s %-7s %8s %9s %5s %8s %8s %5s %5s %5s %5s %5s %6s %6s %5s %s" % (

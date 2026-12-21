@@ -1637,7 +1637,111 @@ void unknown_start_patch_test() {
   }
 }
 
+// The match look (explorer.hpp choose_match_look, ExploreConfig::match_look; rover-bot#45 Next 2): the rule on places made up by hand, then a room run
+// with it on (looks are made, each turns to an earlier near station's heading, never two in a row, the room is still explored and no wall touched)
+// and off (no look, no line about one).
+void match_look_test() {
+  const double pi = 3.14159265358979323846;
+  auto deg = [&](double d) { return d * pi / 180.0; };
+  MatchLookConfig c;
+  c.enabled = true;
+  auto place = [&](double x, double y, double h_deg, double half) {
+    LookPlace p;
+    p.x = x;
+    p.y = y;
+    p.heading = deg(h_deg);
+    p.half_deg = half;
+    return p;
+  };
+  {  // wide sweeps (+-70: keyframes +-60): only a station facing more than 135 degrees away looks elsewhere
+    std::vector<LookPlace> v = {place(1.5, 1.0, 180, 70), place(2.5, 2.5, 0, 70), place(2.6, 2.4, 0, 70), place(1.0, 1.0, 0, 70)};
+    check(choose_match_look(v.data(), v.size(), c) == 0, "match look: the station 0.5 m away facing the other way is looked back at");
+    v[0].heading = deg(130);
+    check(choose_match_look(v.data(), v.size(), c) == -1, "match look: 130 degrees apart, the +-60 keyframes overlap: no look");
+    for (LookPlace& p : v) p.half_deg = 30;  // the time-of-flight sweep's +-30 (keyframes +-20): 130 degrees apart is 90 between keyframes
+    check(choose_match_look(v.data(), v.size(), c) == 0, "match look: 130 degrees apart with +-30 sweeps: looked back at");
+    v[0].heading = deg(50);
+    check(choose_match_look(v.data(), v.size(), c) == -1, "match look: 50 degrees apart with +-30 sweeps: overlapping (10 degrees), no look");
+    v[0].heading = deg(180);
+    v[0].x = 1.9;
+    check(choose_match_look(v.data(), v.size(), c) == -1, "match look: 0.9 m away: past max_m, no look");
+    v[0].x = 1.5;
+    c.enabled = false;
+    check(choose_match_look(v.data(), v.size(), c) == -1, "match look: off: never");
+    c.enabled = true;
+  }
+  {  // the stations just before this one are not looked back at; of several, the nearest
+    std::vector<LookPlace> v = {place(1.6, 1.0, 180, 30), place(1.3, 1.0, 170, 30), place(1.2, 1.1, 90, 30), place(1.1, 1.0, 100, 30), place(1.0, 1.0, 0, 30)};
+    check(choose_match_look(v.data(), v.size(), c) == 1, "match look: the nearer of two, the two stations before this one skipped");
+    c.skip_recent = 4;
+    check(choose_match_look(v.data(), v.size(), c) == -1, "match look: skip_recent 4 leaves nothing");
+    c.skip_recent = 2;
+  }
+  {  // one keyframe each (sweeps under +-20): 20 degrees apart is over 15 between keyframes, but a turn of 20 makes no new station
+    std::vector<LookPlace> v = {place(1.4, 1.0, 20, 15), place(2.5, 2.5, 0, 15), place(2.6, 2.4, 0, 15), place(1.0, 1.0, 0, 15)};
+    check(choose_match_look(v.data(), v.size(), c) == -1, "match look: a turn under min_turn_deg is not made");
+    v[0].heading = deg(40);
+    check(choose_match_look(v.data(), v.size(), c) == 0, "match look: a turn of 40 degrees is");
+  }
+  for (const bool on : {true, false}) {
+    Run r;
+    r.cfg.max_run_s = 600;
+    r.cfg.max_path_m = 60;
+    r.cfg.sweep_half_deg = 30;  // the time-of-flight sensor's sweep: the stations look a narrow way, so near ones often do not overlap
+    r.cfg.match_look.enabled = on;
+    r.start();
+    struct St {
+      double x, y, h;
+      bool look;
+    };
+    std::vector<St> st;
+    std::uint64_t looks_seen = 0;
+    bool next_is_look = false, chained = false, aimed = true;
+    Explorer::Phase prev = r.ex->phase();
+    const std::int64_t end = r.now + static_cast<std::int64_t>(600e9);
+    int n = 0;
+    while (!r.ex->ended() && r.now < end) {
+      r.tick(n++);
+      if (r.ex->stats().match_looks > looks_seen) {
+        looks_seen = r.ex->stats().match_looks;
+        if (!st.empty() && st.back().look) chained = true;
+        next_is_look = true;
+      }
+      const Explorer::Phase ph = r.ex->phase();
+      if (ph == Explorer::Phase::kSweep && prev != Explorer::Phase::kSweep) {
+        St s{r.plant.x, r.plant.y, r.plant.th, next_is_look};
+        if (next_is_look) {  // an earlier station near here faced this way (the look turns at least 35 degrees from the one it follows)
+          bool found = false;
+          for (std::size_t k = 0; k + 1 < st.size(); ++k) {
+            const St& o = st[k];
+            if (std::hypot(o.x - s.x, o.y - s.y) <= 0.85 && std::fabs(std::remainder(o.h - s.h, 2 * pi)) < deg(8)) found = true;
+          }
+          if (!found) aimed = false;
+        }
+        next_is_look = false;
+        st.push_back(s);
+      }
+      prev = ph;
+    }
+    std::printf("  match look %s: %s after %.0f s; stations %llu, looks %llu, path %.1f m, revealed %d cells\n", on ? "on" : "off", r.ex->reason(), r.sim_s,
+                static_cast<unsigned long long>(r.ex->stats().stations), static_cast<unsigned long long>(r.ex->stats().match_looks), r.plant.path, r.world.revealed);
+    check(r.ex->ended() && r.ex->explored(), on ? "match look on: the room is still explored" : "match look off: the room is explored");
+    check(!r.plant.touched_wall, "match look: no wall touched", r.plant.min_wall_gap, 0);
+    if (on) {
+      check(r.ex->stats().match_looks >= 2, "match look on: looks were made", static_cast<double>(r.ex->stats().match_looks), 2);
+      check(r.sink.logged("match look: turning"), "match look on: and said so");
+      check(aimed, "match look on: each look faced an earlier near station's heading");
+      check(!chained, "match look on: never a look right after a look");
+      check(r.ex->stats().match_looks * 3 <= r.ex->stats().stations + 2, "match look on: at most one look in three stations",
+            static_cast<double>(r.ex->stats().match_looks), static_cast<double>(r.ex->stats().stations + 2) / 3);
+    } else {
+      check(r.ex->stats().match_looks == 0 && !r.sink.logged("match look"), "match look off: no look");
+    }
+  }
+}
+
 int main() {
+  match_look_test();
   unknown_start_patch_test();
   merge_leg_test();
   protocol_tests();
