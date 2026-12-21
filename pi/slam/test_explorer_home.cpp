@@ -244,6 +244,10 @@ struct Run {
   // its wheels hold for stall_s while the reported pose goes on at the speed it would have driven (the pose's travel, none of the body's). 0: none.
   double stall_at_m = 0, stall_s = 0, stall_t = 0;
   bool stall_done = false;
+  // A false stall late on the final leg (the review of PR #276): once the body is bump_at_m from the marker on a final leg, each single find reads the range
+  // bump_m long until the explorer counts a stall on the leg; then bump_after finds more are told true and the finds stop (the visible part's end). 0: none.
+  double bump_at_m = 0, bump_m = 0;
+  int bump_after = 1, bump_left = -1;
   bool rep_on() const { return odo_scale != 1.0 || stall_at_m > 0; }
   double rx() const { return rep_on() ? rep_x : plant.x; }
   double ry() const { return rep_on() ? rep_y : plant.y; }
@@ -316,7 +320,7 @@ struct Run {
     const double dx = mk_x - plant.x, dy = mk_y - plant.y;
     const double d = std::hypot(dx, dy);
     const double off = std::fabs(std::atan2(std::sin(std::atan2(dy, dx) - plant.th), std::cos(std::atan2(dy, dx) - plant.th)));
-    if (glimpses && d >= 0.62 && d <= 1.8 && off <= 30.0 * kPi / 180.0) {  // a single find, sharp or not
+    if (glimpses && bump_left != 0 && d >= 0.62 && d <= 1.8 && off <= 30.0 * kPi / 180.0) {  // a single find, sharp or not
       HomeSighting g;
       g.valid = true;
       g.t_ns = now;
@@ -326,7 +330,15 @@ struct Run {
       g.left_m = -std::sin(plant.th) * dx + std::cos(plant.th) * dy;
       g.sigma_m = 0.05;
       g.n = 1;
+      if (bump_left > 0) {
+        --bump_left;
+      } else if (bump_m > 0 && ex->stats().home_final_legs >= 1 && d <= bump_at_m) {  // the range read long, until the stall is counted
+        g.fwd_m *= (d + bump_m) / d;
+        g.left_m *= (d + bump_m) / d;
+      }
+      const std::uint64_t stalls = ex->stats().home_leg_stalls;
       ex->on_home_glimpse(now, g);
+      if (bump_m > 0 && bump_left < 0 && ex->stats().home_leg_stalls > stalls) bump_left = bump_after;
     }
     if (still_only && (std::fabs(plant.last_v) > 0.02 || std::fabs(plant.last_w) > 0.05)) return;  // the agreement needs sharp frames
     if (d < 0.62 || d > 1.3 || off > 35.0 * kPi / 180.0) return;
@@ -756,6 +768,34 @@ void home_stall_test() {
         chk.ex->stats().home_park_off_m, 0.15);
 }
 
+// A false stall late on the final leg (the review of PR #276): the pose reads its travel 1.5 times short, the finds have learnt that scale, and late on the leg
+// the finds read the range 0.3 m long until the stall check fires; one true find follows and then the visible part ends. The stall goes back to the scale
+// measured over the travel the check had passed (x1.5), not the run's (1: no fixes' scale here), so the blind part is driven on it and the park, on the
+// marker, is not called off it. (Going back to the run's scale, as PR #276 did, ended the body 0.31 m past the marker and the park's check read 0.22 m off.)
+void home_late_stall_test() {
+  Run r;
+  home_cfg(&r);
+  r.odo_scale = 1.5;
+  r.glimpses = true;
+  r.plant.x = 1.0;  // home_scale_run's start
+  r.plant.y = 1.5;
+  r.cfg.home_scale_min_m = 0;  // (the fixes' scale off: the run's scale is 1, the leg's is the finds')
+  r.bump_at_m = 0.9;  // (from 0.9 m the check fires at 0.8 to 0.7 m, after a stretch has passed with the scale learnt)
+  r.bump_m = 0.3;
+  r.start();
+  r.run(600);
+  report("home, x1.5 pose, servoed, a false stall late on the final leg", r);
+  const ExploreStats& st = r.ex->stats();
+  std::printf("  stalls %llu, leg scale x%.2f, pose off the leg's end on the marker %.2f m, truth %.2f m from the marker\n", static_cast<unsigned long long>(st.home_leg_stalls),
+              st.home_leg_scale, st.home_park_off_m, r.dist_to(r.mk_x, r.mk_y));
+  check(r.ex->ended() && r.ex->home_parked() && r.ex->home_seen(), "late stall: parked, seen");
+  check(st.home_leg_stalls == 1 && r.bump_left == 0, "late stall: one stall on the final leg, then the finds ended", static_cast<double>(st.home_leg_stalls), 1);
+  check(st.home_leg_scale > 1.3 && st.home_leg_scale < 1.7, "late stall: the leg keeps the scale the finds had learnt", st.home_leg_scale, 1.5);
+  check(r.dist_to(r.mk_x, r.mk_y) <= 0.15, "late stall: on the marker", r.dist_to(r.mk_x, r.mk_y), 0.15);
+  check(st.home_park_off_m < 0.15 && std::strstr(r.ex->reason(), "parked on the marker") != nullptr, "late stall: and said so (the park's check on the kept scale)",
+        st.home_park_off_m, 0.15);
+}
+
 // The rover stands 0.45 m from the marker (inside the camera's blind strip: nothing is seen from here) and every frame within 1.3 m of the tape says "no floor": the
 // legs to the staging pose are not "blocked ahead" (home_nofloor_near_m); with the exemption off they are, and it ends 0.4 m from home.
 void home_near_nofloor_run(Run* r, double near_m) {
@@ -1181,6 +1221,7 @@ int main() {
   home_unexplained_sonar_test();
   home_scale_test();
   home_stall_test();
+  home_late_stall_test();
   home_near_nofloor_test();
   home_real_map_test();
   home_no_way_test();

@@ -20,11 +20,11 @@ From the trace (`leg.py gh 05-fix#0`), the final leg began 0.77 m from the marke
 
 ## Changes
 
-1. **A stall is not a scale** (`home_servo_stall_share`, 0.3; 0 = the servo as before). For each `home_servo_min_m` (0.15 m) of the pose's travel on the final
+1. **A stall is not a scale** (`home_servo_stall_share`, 0.3; 0 = no stall check, a low ratio clamped as before; change 2's restart length holds either way). For each `home_servo_min_m` (0.15 m) of the pose's travel on the final
    leg, the marker's range must close by at least 0.3 of that travel: half of the lowest believable scale, `home_scale_lo` 0.6, with the other half left for
    the glimpses' scatter. If it closes less, the travel was a stall. The stall is counted (`home_leg_stalls`, run.txt `home_run_leg_stalls`) and logged
-   ("the marker's range closed X m over Y m of the pose's travel: a stall, not a scale"). The leg's scale goes back to the one the leg began with and is
-   measured again from that find. The leg's end still follows the latest range (it was right all along: the range is the true distance left). With the
+   ("the marker's range closed X m over Y m of the pose's travel: a stall, not a scale"). The leg's scale goes back to the last one measured over travel that passed
+   the check (the one the leg began with, until a stretch passes) and is measured again from that find. The leg's end still follows the latest range (it was right all along: the range is the true distance left). With the
    guard on, a ratio under `home_scale_lo` is not learnt at all; before, it was clamped to `home_scale_lo`.
 2. **The stall is handled by the leg, not by a stop.** The rover keeps driving the leg, with the held scale, to the end the range sets. A stop and a fresh
    sighting at that distance (about 0.65 to 0.8 m) would stand at the near edge of where the agreeing finds come from, and the leg's end is already right.
@@ -51,8 +51,15 @@ on during the hold.
 | setting | stalls | leg scale | truth to the marker | end |
 |---|---|---|---|---|
 | guard and check (the defaults) | 2 | x1.00 | 0.04 m | "parked, but the pose is 0.39 m from where it would be on the marker ... NOT known to be on it, error 0.40 m" |
-| neither (the code before) | 0 | x0.60 | 0.40 m past | "parked on the marker, error 0.08 m" |
+| neither (guard and check off; the restart length of change 2 still on) | 0 | x0.60 | 0.40 m past | "parked on the marker, error 0.08 m" |
 | check alone | 0 | x0.60 | 0.40 m past | "parked on the marker" (the gap is what the wrong scale explains) |
+
+**Fix after review (PR #276's review, same day).** The stall first went back to the scale the leg began with (the run's). A stall late on the leg, after
+the finds had learnt the scale, then left the blind part and the park's check on the run's scale. `home_late_stall_test`: a pose 1.5 times short, the
+finds' scale learnt, then from 0.9 m the finds read 0.3 m long until the check fires (a false stall), one true find, and no more. Going back to the run's
+scale (x1.00), the body ended 0.31 m past the marker and the end said "NOT known to be on it" (0.22 m). Going back to the last scale measured over travel
+that passed the check (x1.62), it ended 0.09 m from the marker, "parked on the marker", 0.03 m off the leg's point. `home_servo_stall_share = 0` turns off
+the check only: the restart length of change 2 is not part of it (the config comment said otherwise).
 
 In `home_scale_test`, a pose that reads 1.5 times short (servo and fixes' scale) is no stall and still "parked on the marker" (gap under 0.08 m).
 

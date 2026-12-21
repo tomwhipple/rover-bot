@@ -1740,8 +1740,55 @@ void match_look_test() {
   }
 }
 
+// A match look whose turn cannot reach its heading (the review of PR #277): each time the pivot is cut, the body is knocked 25 degrees back from where it
+// was going, so every try settles short. The look is dropped without counting an aborted leg (no leg was driven: aborted_in_row is what it was), the
+// station made there is no look, and the run goes on and explores the room. (It was abandon_leg: an aborted leg toward "no leg could be driven", and the
+// station after it entered as a look.)
+void match_look_turn_fails_test() {
+  const double pi = 3.14159265358979323846;
+  Run r;
+  r.cfg.max_run_s = 600;
+  r.cfg.max_path_m = 60;
+  r.cfg.sweep_half_deg = 30;
+  r.cfg.match_look.enabled = true;
+  r.start();
+  int aborted0 = -1, kicks = 0;
+  bool failed = false, after_ok = false, station_seen = false;
+  double prev_ang = 0;
+  const std::int64_t end = r.now + static_cast<std::int64_t>(600e9);
+  int n = 0;
+  while (!r.ex->ended() && r.now < end) {
+    r.tick(n++);
+    if (aborted0 < 0 && r.ex->stats().match_looks == 1) aborted0 = r.ex->aborted_in_row();  // the first look's turn has begun
+    if (aborted0 >= 0 && !failed) {
+      if (r.ex->phase() == Explorer::Phase::kTurn && prev_ang != 0 && r.plant.cmd_ang == 0) {  // the pivot was cut: knocked back
+        r.plant.th -= (prev_ang > 0 ? 1.0 : -1.0) * 25.0 * pi / 180.0;
+        ++kicks;
+      }
+      if (r.sink.logged("match look's turn did not reach its heading")) {
+        failed = true;
+        after_ok = r.ex->aborted_in_row() == aborted0;
+      }
+    }
+    if (failed && !station_seen && r.ex->phase() == Explorer::Phase::kSweep) {
+      station_seen = true;
+      check(!r.ex->last_place_look(), "match look, turn fails: the station made there is no look");
+    }
+    prev_ang = r.plant.cmd_ang;
+  }
+  std::printf("  match look, turn fails: %s after %.0f s; looks %llu, pivot stalls %llu, kicks %d, stations %llu\n", r.ex->reason(), r.sim_s,
+              static_cast<unsigned long long>(r.ex->stats().match_looks), static_cast<unsigned long long>(r.ex->stats().pivot_stalls), kicks,
+              static_cast<unsigned long long>(r.ex->stats().stations));
+  check(failed && r.ex->stats().pivot_stalls >= 1, "match look, turn fails: the look's turn did not reach its heading, and said so");
+  check(after_ok, "match look, turn fails: no aborted leg counted");
+  check(station_seen, "match look, turn fails: a station followed");
+  check(r.ex->ended() && r.ex->explored(), "match look, turn fails: the room is still explored");
+  check(!r.plant.touched_wall, "match look, turn fails: no wall touched", r.plant.min_wall_gap, 0);
+}
+
 int main() {
   match_look_test();
+  match_look_turn_fails_test();
   unknown_start_patch_test();
   merge_leg_test();
   protocol_tests();
