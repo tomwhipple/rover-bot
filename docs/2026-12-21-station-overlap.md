@@ -6,8 +6,10 @@ keyframes look over 15 degrees apart, the rover turns in place to that station's
 earlier one looked, which is the one condition every accepted pair so far has met. It is built as **the match look** (`pi/slam/explorer.hpp`
 `MatchLookConfig`, `choose_match_look`), **off by default** (`slam_explore_match_look = 0`), so the rover and the twin run as before until the twin
 says it pays. Host tests show the rule, the looks in a simulated room run, the new candidate pair being produced and accepted by the real matcher on a
-synthetic room, and wrong pairs still refused by the existing checks. **No twin was run** for this record; section 6 has the evaluation for a daytime run.
+synthetic room, and wrong pairs still refused by the existing checks. Section 6 is the evaluation, and section 7 its twin batch.
 The expected gain is modest: even facing the same way, the twin's pairs at 0.3 to 1.5 m are accepted about 3 % of the time (section 1).
+**The twin batch (section 7) does not meet the bar**: accepted pairs at 0.3 to 1.5 m 23 -> 30 (1.30 times, the bar is 1.5), and only 2 of the 16
+pairs a look aimed at were accepted. It did no harm. The look stays off.
 
 ## 1. What stops the matcher, in numbers
 
@@ -157,3 +159,89 @@ grep -c "match look: turning" $T/on-*/seed*/run/roverslam.log
 
 If it fails, the record gets the table and the look stays off. The next candidate is then the views, as a lighter node (docs/slam.md "With a run and
 without one"), judged against the same table.
+
+## 7. The twin batch (2026-12-21, main `146235d`, rover-bot#45 Next 2)
+
+The commands of section 6, run as written, on main `146235d`: `lab_home` and `doorway_home`, seeds 1 to 5, the look off and on, two twins at a time
+under `sim-slot` (keyframe ports 8091 and 8092). Every run was matched offline with `slam-match --all --truth`. Wrong = heading over 5 degrees or
+direction over 20 degrees off the twin's truth. All 20 runs finished. Each ended with the room explored or at the time limit.
+
+A seed does not give the same drive off and on. The first look changes the path, so the pairs after it are different pairs. The comparison is of totals.
+
+**The bar, at 0.3 to 1.5 m (true camera baseline):**
+
+| world | look | pairs | accepted | wrong | heading within 2 sd | direction within 2 sd |
+|---|---|---|---|---|---|---|
+| lab_home | off | 658 | 14 | 0 | 14 of 14 (100 %) | 14 of 14 |
+| lab_home | on | 638 | 21 | 1 | 21 of 21 (100 %) | 20 of 20 |
+| doorway_home | off | 357 | 9 | 2 | 8 of 9 (89 %) | 6 of 9 |
+| doorway_home | on | 430 | 9 | 1 | 8 of 9 (89 %) | 6 of 8 |
+| both | off | 1015 | 23 | 2 | 22 of 23 (96 %) | 20 of 23 (87 %) |
+| both | on | 1068 | 30 | 2 | 29 of 30 (97 %) | 26 of 28 (93 %) |
+
+**All pairs, any baseline:** accepted 68 off, 72 on. Wrong 4 and 4 (lab_home 1 -> 3, doorway_home 3 -> 1). Heading within 2 claimed sd 67 of 68 and
+71 of 72 (99 % both). The worst heading error was 4.8 degrees off and 5.2 on (`on-lab_home-3` 3-13, 1.25 m). The other 7 wrong accepts are directions
+24 to 39 degrees off.
+
+**The map and the runs** (`sim/map_accuracy.py summary`, mean of 10 runs):
+
+| | off | on |
+|---|---|---|
+| true surface in reach mapped % | 29 (lab 23.5, doorway 33.5) | 33 (lab 30.3, doorway 36.2) |
+| station pose error mean mm | 281 | 246 |
+| map aligned median / p95 mm | 58 / 268 | 53 / 211 |
+| path m, pivots | 11.0, 34 | 10.6, 31 |
+| heading turned in pivots (sum, deg) | 85 | 99 |
+| runs with a contact | 3 (lab_home 1 and 4, doorway_home 5) | 0 |
+| runs with a stuck | 1 (doorway_home 2) | 0 |
+
+**The looks.** `grep -c "match look: turning"`:
+
+| seed | 1 | 2 | 3 | 4 | 5 | total |
+|---|---|---|---|---|---|---|
+| lab_home | 4 | 0 | 6 | 3 | 2 | 15 |
+| doorway_home | 1 | 2 | 1 | 0 | 2 | 6 |
+
+21 looks in 10 runs, none in two of them. With the twin's +-70 degree sweeps a look needs two near stations facing over 135 degrees apart (section 3), and
+that is not common. In the recordings, 13 stations stand within 0.25 m of the station before them and face over 130 degrees from it (by truth).
+Those are taken as the looks that left a station in the recording, 13 of the 21. The test is not exact: the off runs have 2 such stations. A run's
+recording holds fewer stations than its explorer counts (245 of 358 off, 247 of 328 on).
+
+**What the looks' own pairs did.** Each of those 13 stations against the earlier stations within 0.9 m facing within 25 degrees of it (truth): 16 pairs.
+
+| | pairs | accepted | too few matches | inliers in a narrow band | near-planar | repeated structure |
+|---|---|---|---|---|---|---|
+| lab_home | 9 | 1 | 5 | 2 | 1 | 0 |
+| doorway_home | 7 | 1 | 1 | 2 | 1 | 2 |
+
+Both accepted pairs are right. lab_home's refused pairs mostly had 2 to 13 raw matches: the plain carpet again. Five of doorway_home's had 153 to 298 raw
+matches and 50 to 101 inliers. They were refused by the geometry checks, not for lack of matches: the two stations look at the same wall.
+
+Of the 30 accepted pairs at 0.3 to 1.5 m with the look on, 3 have a look's station in them. The rest of the gain is in other pairs. One run,
+`lab_home` seed 1, went from 3 to 13 without a look's pair among them. Without that seed the look gives 20 -> 17.
+
+**Against the bar** (section 6):
+
+* (a) accepted at 0.3 to 1.5 m, on at least 1.5 times off: 30 against 23, **1.30 times. Not met.** lab_home alone is 1.50 (21 against 14),
+  doorway_home 1.00 (9 against 9).
+* (b) wrong accepts no more than off's: 2 against 2 in the band, 4 against 4 overall. **Met** on the totals. Per world lab_home is worse (band 0 -> 1,
+  overall 1 -> 3) and doorway_home better (2 -> 1, 3 -> 1).
+* (c) headings within 2 claimed sd at least 90 % and not below off's: 97 % against 96 % in the band, 99 % against 99 % overall. **Met.**
+* (d) surface mapped within 3 points of off's: 33 against 29 %. No on run ended stuck, lost or with a contact; three off runs had a contact and one a stuck.
+  **Met.**
+
+**Reading.** The look does no harm on the twin: wrong accepts, the claimed sd, the map and the run endings are all as good with it on or better. But it does
+not give the matcher what it lacks. It fires about twice a run, and 2 of the 16 pairs it aims at are accepted. On the plain carpet the aimed pair has too
+few features. In doorway_home it has plenty, and the pair is refused as one plane, as a narrow band of the image, or as repeated structure: from 0.3 to
+0.8 m, facing the same wall, that is what the two views share. The 23 -> 30 is mostly seed spread, not the looks. The bar is not met, and the look
+stays off. The twin's benchmark keeps `slam_explore_match_look = 0`.
+
+**Next.**
+* The doorway_home pairs refused by the geometry checks (5 pairs with 50 to 101 inliers, in `tables/on-doorway_home-*.tsv`) are worth a look one by one.
+  If those checks are too strict for two views of one wall, loosening them is a cheaper lever than more views. It must keep the wrong accepts at the bar.
+* The views as a lighter graph node (section 6) remain the next candidate, judged on the same table.
+* 5 seeds a world cannot separate a change of 10 to 30 % from the seed spread (one seed moved lab_home by 10 pairs). A finer judgement needs more seeds.
+
+Tables (the tsv of every run with its keyframe pan check, the brief's two `--bar` summaries, the map_accuracy summaries, `analysis.md` with the per run
+table), the scripts and the logs: `~/rover-data/analysis/2026-12-21-station-overlap/batch/`. Each run's `roverslam.log`, `result.json`,
+`map_accuracy.json`, `slam.conf` and `truth.csv` are in its `runs/` there. The recordings were left in the batch's temporary directory, `/tmp/45-look.OX20BX`.
