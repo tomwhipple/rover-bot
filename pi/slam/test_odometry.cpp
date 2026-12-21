@@ -1931,7 +1931,119 @@ void test_pose_fix_costs_nothing_to_allocate() {
   check(g_allocs == 0, "apply_fix allocates nothing", static_cast<double>(g_allocs), 0);
 }
 
+// A stall the camera's rest does not show (rover-bot#149, docs/2026-12-21-final-leg-stall.md): the twin's body stood 4.4 s on a final leg, shaking on
+// the spot, its wheels driven. The front end never said "nothing moved" and the gyro read the shake, so no fit counted as rest; the sonar's range-rate
+// (no closing) and the floor's fits (about none) were used as forward measurements and took the gains to the bottom of their band. Here: the twin's
+// profile (the gain rules on), free driving first, then the plant held for 4 s with (0) the sonar alone on an unchanging range every frame, (1) the
+// floor's fits reading 0 to 2 mm a frame with the gyro reading a shake of 0.006 rad a frame each way, (2) the sonar alone in bursts of two frames two
+// seconds apart (the twin's held body). With OdomConfig::gain_stall_share they stay; as the filter was, they fall (the twin's runs: 0.098 to 0.060).
+double stall_gain_drop(int mode, double share, bool sonar_gains) {
+  OdomConfig c = OdomConfig::twin();
+  c.gain_stall_share = share;
+  c.sonar_gains = sonar_gains;
+  Rig r(c);
+  r.p.gl = r.p.gr = c.gain0;
+  r.use_gyro = true;
+  r.use_camera = mode == 1;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(3.0, 90, 90);
+  const double g0 = 0.5 * (r.out.gain_l + r.out.gain_r);
+  r.p.stuck = true;
+  int held = 0, n = 0;
+  for (int i = 0; i < 60; ++i) {
+    OdomIn in = r.input(90, 90);
+    double fwd, left, turn;
+    r.p.run(r.dt, 90, 90, &fwd, &left, &turn);
+    in.gyro_valid = true;
+    in.gyro_turn_rad = (i % 2 == 0 ? 1.0 : -1.0) * 0.006;
+    if (mode == 0 || mode == 2) {
+      in.range_valid = mode == 0 || i % 30 >= 24;  // (2: the reading steady for a few frames, then used for two)
+      in.range_prev_m = in.range_m = 1.5;
+    } else {
+      in.have_prev = true;
+      in.floor_valid = true;
+      in.floor_fwd_m = 0.002 * r.rng.u();
+      in.floor_turn_rad = in.gyro_turn_rad;
+      in.floor_inliers = 60;
+      in.floor_quality = 0.9;
+      in.far_valid = true;
+      in.far_turn_rad = in.gyro_turn_rad;
+    }
+    r.t += static_cast<std::int64_t>(r.dt * 1e9);
+    in.t_ns = r.t;
+    r.f.step(in, &r.out);
+    ++n;
+    if (r.f.gain_stall_hold()) ++held;
+  }
+  const double g1 = 0.5 * (r.out.gain_l + r.out.gain_r);
+  // let go: the body drives again and the camera sees it (the floor's fits): the hold ends
+  r.p.stuck = false;
+  r.use_camera = true;
+  r.drive(2.0, 90, 90);
+  if (share > 0) check(!r.f.gain_stall_hold(), "the hold ends when the body is seen moving again", 1, 0);
+  static const char* const kModes[] = {"sonar every frame", "shaking fits", "sonar in bursts"};
+  std::printf("  stall, %s, gain_stall_share %.1f, sonar_gains %d: gains %.4f -> %.4f (%.0f %%), held in %d of %d frames; STUCK %s\n", kModes[mode],
+              share, static_cast<int>(sonar_gains), g0, g1, 100.0 * (g1 - g0) / g0, held, n, (r.out.flags & kFlagStuck) ? "yes" : "no");
+  if (share > 0 && mode != 2) check(held >= n - 12, "the stall's frames hold the gains (after the window fills)", held, n);
+  return (g1 - g0) / g0;
+}
+// Free driving at a surface, the camera off: the sonar alone, its reading in whole centimetres. The plant's wheels at `scale` of the prior's.
+double sonar_learnt_gain(double scale) {
+  OdomConfig c = OdomConfig::twin();
+  Rig r(c);
+  r.p.gl = r.p.gr = scale * c.gain0;
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  double range = 3.0;
+  for (int i = 0; i < 150; ++i) {
+    OdomIn in = r.input(90, 90);
+    double fwd, left, turn;
+    r.p.run(r.dt, 90, 90, &fwd, &left, &turn);
+    in.gyro_valid = true;
+    in.gyro_turn_rad = turn;
+    in.range_valid = true;
+    in.range_prev_m = std::round(range * 100) / 100;
+    range -= fwd;
+    in.range_m = std::round(range * 100) / 100;
+    r.t += static_cast<std::int64_t>(r.dt * 1e9);
+    in.t_ns = r.t;
+    r.f.step(in, &r.out);
+  }
+  return 0.5 * (r.out.gain_l + r.out.gain_r);
+}
+void test_a_stall_the_camera_does_not_call_rest_does_not_teach_the_gains() {
+  for (int mode = 0; mode < 3; ++mode) {
+    const double on = stall_gain_drop(mode, 0.3, true), off = stall_gain_drop(mode, 0.0, true);
+    check(std::fabs(on) < 0.05, "a stall does not teach the gains zero grip (gain_stall_share)", on, 0);
+    check(off < -0.2, "(the filter as it was does: the twin's runs)", off, -0.2);
+  }
+  // the sonar's gains off altogether: it teaches them nothing
+  check(std::fabs(stall_gain_drop(0, 0.0, false)) < 0.05, "sonar_gains false: the sonar does not teach the gains", 0, 0);
+  // driving at a surface, the sonar used frame after frame still teaches them (the twin's gains had no other teacher while exploring)
+  const OdomConfig tc = OdomConfig::twin();
+  const double slow = sonar_learnt_gain(0.7);
+  std::printf("  the sonar alone, the plant at 0.7 of the prior: gains %.4f (the prior %.4f)\n", slow, tc.gain0);
+  check(slow < 0.85 * tc.gain0, "the sonar driving at a surface teaches the gains", slow, 0.7 * tc.gain0);
+  // and free driving with good fits never holds them: the plant's wheels at 0.6 of the prior's (inside the band) are learnt
+  OdomConfig c = OdomConfig::twin();
+  Rig r(c);
+  r.p.gl = r.p.gr = 0.6 * c.gain0;
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  int held = 0;
+  for (int i = 0; i < 150; ++i) {
+    r.frame(90, 90);
+    if (i >= 15 && r.f.gain_stall_hold()) ++held;  // (the first second: the start, which the model's target leads and nothing learns from)
+  }
+  check(held == 0, "a slow floor inside the band is not a stall", held, 0);
+  check(r.out.gain_l < 0.75 * c.gain0, "and its gains are learnt", r.out.gain_l, 0.6 * c.gain0);
+}
+
 int main() {
+  test_a_stall_the_camera_does_not_call_rest_does_not_teach_the_gains();
   test_a_gyro_spike_is_dropped();
   test_a_gyro_gap_in_a_pivot_takes_the_best_witness();
   test_no_gyro_the_far_field_carries_the_heading();

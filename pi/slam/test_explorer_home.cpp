@@ -796,6 +796,35 @@ void home_late_stall_test() {
         st.home_park_off_m, 0.15);
 }
 
+// The stall's tail (rover-bot#149, the twin's held runs of 2026-12-21, docs/2026-12-21-final-leg-stall.md): the wheels hold from 0.95 m on the final
+// leg, long enough for the stall check to fire and short enough that the body is still held for a while after it. Measured from the stall's find, the
+// rest of the stall (the pose going on, the range not closing) went into the next scale: a hold of 3.25 s learnt x0.77, the body ended 0.16 m past the
+// marker, and the park's check, on that scale, said "parked on the marker" (0.13 m off); 4.75 s (two stalls): x0.77, 0.16 m past. Measured from where
+// the range begins to close again, the leg keeps the pose's own scale (1 here) and ends on the marker, "NOT known to be on it".
+void home_stall_tail_test() {
+  for (const double hold_s : {3.25, 4.75}) {
+    Run r;
+    home_cfg(&r);
+    r.glimpses = true;
+    r.plant.x = 1.0;  // home_scale_run's start
+    r.plant.y = 1.5;
+    r.stall_at_m = 0.95;
+    r.stall_s = hold_s;
+    r.start();
+    r.run(600);
+    report("home, the wheels hold on the final leg past the stall check", r);
+    const ExploreStats& st = r.ex->stats();
+    std::printf("  hold %.2f s: stalls %llu, leg scale x%.2f, truth %.2f m from the marker (%+.2f m along x), pose off the leg's end on the marker %.2f m\n", hold_s,
+                static_cast<unsigned long long>(st.home_leg_stalls), st.home_leg_scale, r.dist_to(r.mk_x, r.mk_y), r.plant.x - r.mk_x, st.home_park_off_m);
+    check(r.stall_done && r.ex->ended() && r.ex->home_parked() && r.ex->home_seen(), "stall tail: held and let go on the final leg, parked, seen");
+    check(st.home_leg_stalls >= 1, "stall tail: the stall counted", static_cast<double>(st.home_leg_stalls), 1);
+    check(std::fabs(st.home_leg_scale - 1.0) < 0.1, "stall tail: the rest of the stall is no part of the scale", st.home_leg_scale, 1.0);
+    check(r.plant.x - r.mk_x < 0.08 && r.dist_to(r.mk_x, r.mk_y) <= 0.1, "stall tail: not past the triangle", r.plant.x - r.mk_x, 0.08);
+    check(std::strstr(r.ex->reason(), "parked on the marker") == nullptr && std::strstr(r.ex->reason(), "NOT known to be on it") != nullptr,
+          "stall tail: the end does not say parked on the marker");
+  }
+}
+
 // The rover stands 0.45 m from the marker (inside the camera's blind strip: nothing is seen from here) and every frame within 1.3 m of the tape says "no floor": the
 // legs to the staging pose are not "blocked ahead" (home_nofloor_near_m); with the exemption off they are, and it ends 0.4 m from home.
 void home_near_nofloor_run(Run* r, double near_m) {
@@ -1222,6 +1251,7 @@ int main() {
   home_scale_test();
   home_stall_test();
   home_late_stall_test();
+  home_stall_tail_test();
   home_near_nofloor_test();
   home_real_map_test();
   home_no_way_test();

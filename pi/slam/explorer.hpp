@@ -1013,9 +1013,21 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         final_scale_ = good_scale_;
         servo_a0_ = a;
         servo_r0_ = r;
+        servo_slide_ = true;
       }
       stall_a_ = a;
       stall_r_ = r;
+    }
+    // After a stall the scale is measured from where the range begins to close again: while it closes by less than home_servo_stall_share of the pose's
+    // travel since the find the measure begins at, that find moves on to this one. (Measured from the stall's find, the rest of the stall, the body still
+    // held, went into the next scale: the twin's held run of 2026-12-21 learnt x0.66 over 0.16 m of which 0.05 m was the stall's, and ended 0.33 m past.)
+    if (guard && !stalled && servo_slide_) {
+      if (servo_r0_ - r < cfg_.home_servo_stall_share * (a - servo_a0_)) {
+        servo_a0_ = a;
+        servo_r0_ = r;
+      } else {
+        servo_slide_ = false;
+      }
     }
     const double sa = a - servo_a0_;  // the pose's travel the scale is measured over (since the leg began, or since the last stall)
     if (!stalled && sa >= cfg_.home_servo_min_m && servo_r0_ - r > 0.5 * cfg_.home_servo_min_m) {
@@ -2652,6 +2664,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     stall_a_ = 0;
     stall_r_ = d;
     servo_len_ = 0;
+    servo_slide_ = false;
     stalls0_ = stats_.home_leg_stalls;
     park_check_ = true;
     final_sx_ = pose_.x;
@@ -4656,6 +4669,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // ... the scale a stall goes back to (the one it began with, then the last measured over travel the stall check passed), the pose's travel at which
   // the scale's measure began (0, or the last stall), the travel and range of the last stretch looked at for a stall (home_servo_stall_share), and the leg's length as the servo last set it (0: not yet)
   double good_scale_ = 1.0, servo_a0_ = 0, stall_a_ = 0, stall_r_ = 0, servo_len_ = 0;
+  bool servo_slide_ = false;  // after a stall: the scale's measure begins at the latest find until the range closes again (final_servo)
   // ... where it began and the marker it aimed at (the park's check: home_park_off_m), and the stalls counted before it
   double final_sx_ = 0, final_sy_ = 0, final_mx_ = 0, final_my_ = 0;
   std::uint64_t stalls0_ = 0;
