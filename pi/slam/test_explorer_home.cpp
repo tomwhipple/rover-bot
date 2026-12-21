@@ -8,7 +8,8 @@
 // go home with the marker where the map says; with the marker 1.2 m from where the map says (found by pivoting, the staging pose planned from the
 // sighting); never found (parks at the map's origin and says the marker was not seen); a staging pose that cannot be reached (the nearest on the
 // ring); no known way home; a foot in the way on the final leg (it stops 8 cm short, tries again, ends); the triangle's own tape (not a foot on the
-// final leg, a foot when the exemption is off); the run that goes home after exploring (slam_explore_return_home), and the ends that must not.
+// final leg, a foot when the exemption is off); the run that goes home after exploring (slam_explore_return_home), and the ends that must not; a stall
+// on the final leg (the wheels hold, the pose goes on: no scale learnt from it, and no "parked on the marker" with the pose off: docs/2026-12-21-final-leg-stall.md).
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -78,6 +79,9 @@ struct Plant {
   std::uint32_t flags = 0;
   double blocked_s = 0, path = 0, min_pole_gap = 1e9;
   bool touched = false;
+  // The wheels held (Run::stall_at_m): the body does not move, and what it would have driven is the pose's phantom travel (ph_x, ph_y, taken by the Run)
+  bool held = false;
+  double free_v = 0, ph_x = 0, ph_y = 0;
 
   static double seg_dist(double px, double py, const Seg& s) {
     const double dx = s.x1 - s.x0, dy = s.y1 - s.y0;
@@ -129,7 +133,15 @@ struct Plant {
     const double d = cmd_pan - pan, m = 62.5 * dt;
     pan += std::fabs(d) <= m ? d : (d > 0 ? m : -m);
     double v = (vl + vr) / 2;
-    const double w = (vr - vl) / track;
+    double w = (vr - vl) / track;
+    free_v = 0;
+    if (held) {
+      free_v = v;
+      ph_x += v * std::cos(th) * dt;
+      ph_y += v * std::sin(th) * dt;
+      v = 0;
+      w = 0;
+    }
     const double nx = x + v * std::cos(th) * dt, ny = y + v * std::sin(th) * dt;
     const bool blocked = v > 0 && wall_gap(nx, ny) < 0;
     if (blocked) {
@@ -228,8 +240,13 @@ struct Run {
   double rep_x = 0, rep_y = 0, last_tx = 0, last_ty = 0, still_s = 0;
   bool rep_init = false;
   int fixes = 0;
-  double rx() const { return odo_scale == 1.0 ? plant.x : rep_x; }
-  double ry() const { return odo_scale == 1.0 ? plant.y : rep_y; }
+  // A stall on the final leg (docs/2026-12-21-final-leg-stall.md, the twin of 2026-12-20): once the body is stall_at_m from the marker on a final leg, driving,
+  // its wheels hold for stall_s while the reported pose goes on at the speed it would have driven (the pose's travel, none of the body's). 0: none.
+  double stall_at_m = 0, stall_s = 0, stall_t = 0;
+  bool stall_done = false;
+  bool rep_on() const { return odo_scale != 1.0 || stall_at_m > 0; }
+  double rx() const { return rep_on() ? rep_x : plant.x; }
+  double ry() const { return rep_on() ? rep_y : plant.y; }
 
   Run() {
     cfg.box_x0 = -0.2;
@@ -330,7 +347,7 @@ struct Run {
   void tick() {
     sink.now = now;
     const int n = tick_no++;
-    if (odo_scale != 1.0) {
+    if (rep_on()) {
       if (!rep_init) {
         rep_x = plant.x;
         rep_y = plant.y;
@@ -338,10 +355,23 @@ struct Run {
         last_ty = plant.y;
         rep_init = true;
       }
-      rep_x += (plant.x - last_tx) / odo_scale;
-      rep_y += (plant.y - last_ty) / odo_scale;
+      rep_x += (plant.x - last_tx) / odo_scale + plant.ph_x;
+      rep_y += (plant.y - last_ty) / odo_scale + plant.ph_y;
+      plant.ph_x = plant.ph_y = 0;
       last_tx = plant.x;
       last_ty = plant.y;
+    }
+    if (stall_at_m > 0 && !stall_done) {
+      if (!plant.held && ex->stats().home_final_legs >= 1 && plant.cmd_lin > 0.2 && dist_to(mk_x, mk_y) <= stall_at_m) plant.held = true;
+      if (plant.held) {
+        stall_t += kTick / 1e9;
+        if (stall_t >= stall_s) {
+          plant.held = false;
+          stall_done = true;
+        }
+      }
+    }
+    if (odo_scale != 1.0) {
       const bool still = std::fabs(plant.last_v) < 0.02 && std::fabs(plant.last_w) < 0.05;
       still_s = still ? still_s + kTick / 1e9 : 0;
       const double dm = std::hypot(mk_x - plant.x, mk_y - plant.y);
@@ -362,7 +392,7 @@ struct Run {
       p.x = rx();
       p.y = ry();
       p.heading = plant.th;
-      p.v = plant.last_v;
+      p.v = plant.held ? plant.free_v : plant.last_v;  // (a held body's pose goes on)
       p.w = plant.last_w;
       p.gain_l = plant.gain;
       p.gain_r = plant.gain;
@@ -662,10 +692,68 @@ void home_scale_test() {
   check(sv.ex->stats().home_servo_updates >= 1 && sv.ex->stats().home_leg_scale > 1.3 && sv.ex->stats().home_leg_scale < 1.7, "servo: the leg's scale from the finds",
         sv.ex->stats().home_leg_scale, 1.5);
   check(sv.dist_to(sv.mk_x, sv.mk_y) <= 0.15, "servo: on the marker", sv.dist_to(sv.mk_x, sv.mk_y), 0.15);
+  // (the pose short of the marker by the scale's share of the leg is what the scale says, not a park off the marker; nor is a pose that reads short a stall)
+  check(std::strstr(sv.ex->reason(), "parked on the marker") != nullptr && sv.ex->stats().home_park_off_m < 0.08, "servo: the scale's gap is not a park off the marker",
+        sv.ex->stats().home_park_off_m, 0.08);
+  check(sv.ex->stats().home_leg_stalls == 0, "servo: a pose that reads short is no stall", static_cast<double>(sv.ex->stats().home_leg_stalls), 0);
+  check(std::strstr(on.ex->reason(), "parked on the marker") != nullptr, "scale: the fixes' scale's gap is not a park off the marker", on.ex->stats().home_park_off_m, 0);
   Run one;
   home_scale_run(&one, 1.0, true, true);
   check(std::fabs(one.ex->stats().home_scale - 1.0) < 0.01, "scale: a true pose keeps 1", one.ex->stats().home_scale, 1.0);
   check(one.dist_to(one.mk_x, one.mk_y) <= 0.15, "servo: a true pose, on the marker", one.dist_to(one.mk_x, one.mk_y), 0.15);
+  check(one.ex->stats().home_leg_stalls == 0 && std::strstr(one.ex->reason(), "parked on the marker") != nullptr, "servo: a true pose, no stall, on the marker",
+        static_cast<double>(one.ex->stats().home_leg_stalls), 0);
+}
+
+// The twin's stall of 2026-12-20 (rover-bot#149, docs/2026-12-21-final-leg-stall.md): on the final leg the wheels hold for 4 s while the pose goes on (about 0.35 m),
+// with the finds of the marker going on. The guard: the stall is seen and counted, the leg's scale stays the pose's (1 here: the pose is true but for the
+// stall), the leg's end follows the marker's range, so the body ends on the marker; the pose, which went on, is 0.3 m or more from where the leg would end
+// on it, so the end does not say "parked on the marker". Without the guard the range closing after the stall over all that travel was taken for the pose's
+// scale (the floor, x0.6): the leg grew and the body drove past the triangle; with the park's check off too it said "parked on the marker".
+void home_stall_run(Run* r, double share, double off_m) {
+  home_cfg(r);
+  r->glimpses = true;
+  r->plant.x = 1.0;  // 1.2 m from the marker, facing it (home_scale_run's start: the glimpses from 1.8 m of the default start are not this test's)
+  r->plant.y = 1.5;
+  r->stall_at_m = 0.80;
+  r->stall_s = 4.0;
+  r->cfg.home_servo_stall_share = share;
+  r->cfg.home_park_off_m = off_m;
+  r->start();
+  r->run(600);
+}
+void home_stall_test() {
+  Run g;
+  home_stall_run(&g, 0.3, 0.15);
+  report("home, the wheels hold 4 s on the final leg, the pose goes on", g);
+  const ExploreStats& st = g.ex->stats();
+  std::printf("  stalls %llu, leg scale x%.2f, pose off the leg's end on the marker %.2f m, truth %.2f m from the marker\n", static_cast<unsigned long long>(st.home_leg_stalls),
+              st.home_leg_scale, st.home_park_off_m, g.dist_to(g.mk_x, g.mk_y));
+  check(g.stall_done, "stall: the wheels held and let go on the final leg");
+  check(g.ex->ended() && g.ex->home_parked() && g.ex->home_seen(), "stall: parked, seen");
+  check(st.home_leg_stalls >= 1 && g.sink.logged("a stall, not a scale"), "stall: seen on the final leg and named in the log", static_cast<double>(st.home_leg_stalls), 1);
+  check(std::fabs(st.home_leg_scale - 1.0) < 0.15, "stall: no scale learnt from it", st.home_leg_scale, 1.0);
+  check(g.dist_to(g.mk_x, g.mk_y) <= 0.15, "stall: the leg's end followed the range, on the marker", g.dist_to(g.mk_x, g.mk_y), 0.15);
+  check(st.home_park_off_m > 0.2, "stall: the pose went on, off where the leg would end", st.home_park_off_m, 0.2);
+  check(std::strstr(g.ex->reason(), "parked on the marker") == nullptr && std::strstr(g.ex->reason(), "NOT known to be on it") != nullptr,
+        "stall: the end does not say parked on the marker");
+  check(st.home_park_err_m >= st.home_park_off_m, "stall: the park error includes the pose's gap", st.home_park_err_m, st.home_park_off_m);
+  // without the guard and the park's check: the twin's run
+  Run old;
+  home_stall_run(&old, 0, 0);
+  report("home, the same stall, no guard, no park check", old);
+  std::printf("  stalls %llu, leg scale x%.2f, truth %.2f m from the marker\n", static_cast<unsigned long long>(old.ex->stats().home_leg_stalls), old.ex->stats().home_leg_scale,
+              old.dist_to(old.mk_x, old.mk_y));
+  check(old.ex->stats().home_leg_scale < 0.8, "no guard: the stall was taken for a scale", old.ex->stats().home_leg_scale, 0.8);
+  check(old.dist_to(old.mk_x, old.mk_y) > g.dist_to(g.mk_x, g.mk_y) + 0.15, "no guard: the leg grew, past the triangle", old.dist_to(old.mk_x, old.mk_y), g.dist_to(g.mk_x, g.mk_y));
+  check(std::strstr(old.ex->reason(), "parked on the marker") != nullptr, "no guard, no check: it said parked on the marker");
+  // the park's check needs the guard: a stall taken for a scale is what that scale explains (the pose went past the marker by what the wrong scale says it
+  // should), so the check alone does not see it. Both are on by default.
+  Run chk;
+  home_stall_run(&chk, 0, 0.15);
+  report("home, the same stall, no guard, the park's check on", chk);
+  check(chk.ex->stats().home_park_off_m < 0.15 && chk.dist_to(chk.mk_x, chk.mk_y) > 0.3, "park check alone: a stall taken for a scale is not seen by it",
+        chk.ex->stats().home_park_off_m, 0.15);
 }
 
 // The rover stands 0.45 m from the marker (inside the camera's blind strip: nothing is seen from here) and every frame within 1.3 m of the tape says "no floor": the
@@ -1092,6 +1180,7 @@ int main() {
   home_wall_sonar_test();
   home_unexplained_sonar_test();
   home_scale_test();
+  home_stall_test();
   home_near_nofloor_test();
   home_real_map_test();
   home_no_way_test();

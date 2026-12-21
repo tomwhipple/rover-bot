@@ -285,6 +285,9 @@ class Report:
             if "scale" in hk:
                 self.p("  the pose's scale (true travel over the pose's): from the fixes x%s (%s stretches), the final leg x%s (%s updates from the marker's own range)" %
                        (hk.get("scale", "?"), hk.get("scale_stretches", "?"), hk.get("leg_scale", "?"), hk.get("servo_updates", "?")))
+            if "leg_stalls" in hk:
+                self.p("  final leg: %s stalls (the marker's range not closing as the pose travelled); at the park the pose %s m from where the leg would end "
+                       "on the marker" % (hk.get("leg_stalls", "?"), hk.get("park_off_m", "?")))
         if self.run.get("end_text"):
             self.p("  ended: %s" % self.run["end_text"])
         start = 0

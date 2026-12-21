@@ -1099,6 +1099,8 @@ class ExploreService : private ExploreSink {
         re.home_servo_updates = hs.home_servo_updates;
         re.home_scale = hs.home_scale;
         re.home_leg_scale = hs.home_leg_scale;
+        re.home_leg_stalls = hs.home_leg_stalls;
+        re.home_park_off_m = hs.home_park_off_m;
         re.home_retrace_legs = hs.home_retrace_legs;
         re.home_retrace_fallbacks = hs.home_retrace_fallbacks;
         re.home_retrace_bounds_ignored = hs.home_retrace_bounds_ignored;
