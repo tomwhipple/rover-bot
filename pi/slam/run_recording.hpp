@@ -749,6 +749,8 @@ class RunRecorder : public RunObserver {
       put("home_run_servo_updates", n(e.home_servo_updates));
       put("home_run_scale", num(e.home_scale));
       put("home_run_leg_scale", num(e.home_leg_scale));
+      put("home_run_leg_stalls", n(e.home_leg_stalls));
+      put("home_run_park_off_m", num(e.home_park_off_m));
       put("home_run_retrace_legs", n(e.home_retrace_legs));
       put("home_run_retrace_fallbacks", n(e.home_retrace_fallbacks));
       put("home_run_retrace_bounds_ignored", n(e.home_retrace_bounds_ignored));

@@ -58,6 +58,10 @@ struct RunEnd {
   double home_retrace_path_m = 0;
   double home_approach_s = 0, home_search_s = 0, home_final_s = 0, home_park_err_m = 0, home_stage_bearing_deg = 0;
   double home_scale = 1.0, home_leg_scale = 1.0;  // the pose's scale from the fixes of the run, and of the final leg (docs/2026-12-11-park-error.md)
+  // Stalls seen on the final leg (the range not closing as the pose travelled), and at the park the pose's distance from where the leg would end on the marker
+  // (docs/2026-12-21-final-leg-stall.md)
+  std::uint64_t home_leg_stalls = 0;
+  double home_park_off_m = 0;
 };
 
 // What else keeps files in a run's directory and counters for its run.txt (the home marker: home_service.hpp), on the map thread like the run itself.
