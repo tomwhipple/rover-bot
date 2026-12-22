@@ -426,10 +426,11 @@ def test_drive_trim(rig_factory, trim):
         (v,) = fake.wait_received("V", since=t)
         left, right, _ = (int(x) for x in v.split()[1:])
         assert (left, right) == trimmed(expected_wheels(lin, ang, 150), trim)
-    # State reports what was sent: the trimmed values.
+    # State reports what was sent: the trimmed values. A State published before roverd handled this Intent still
+    # carries the previous one's wheels, so wait for the one that says it has (last_intent_seq).
     t = time.monotonic()
     bus.intent("console", linear=1.0, angular=0.0)
-    state = bus.wait("state", lambda s: actuator(s, "left_wheel").commanded != 0, since=t)
+    state = bus.wait("state", lambda s: s.last_intent_seq == bus._seq["cmd/intent"], since=t)
     want = trimmed((150, 150), trim)
     assert (actuator(state, "left_wheel").commanded, actuator(state, "right_wheel").commanded) == want
 
