@@ -17,6 +17,7 @@
 //                  restore counts its own; a run with no station adds no mount
 //   hint           an old-mast map that says no station's mount, the settings on the new head: its stations stamped after 2026-12-14 are the new
 //                  head's (and only then), and the keeper writes it
+//   loaded cameras the camera a loaded map's keyframes are answered with on the bus (loaded_keyframes.hpp): each station's own head's
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -30,6 +31,7 @@
 #include <vector>
 
 #include "live_correction.hpp"
+#include "loaded_keyframes.hpp"
 #include "recording_mount.hpp"
 #include "station_keeper.hpp"
 
@@ -453,6 +455,48 @@ void new_head_hint() {
   remove_tree(root);
 }
 
+// The camera each keyframe of a loaded map is answered with (loaded_keyframes.hpp): the settings' for a station of the settings' head (calibrated
+// or not), its own head's for another, none for a mount the map does not tell.
+void loaded_cameras() {
+  rover_conf::Conf conf = rover_conf::defaults();
+  apply_mount_lines(&conf, calibrated());
+  RevisionInfo r = base_info();
+  r.mount = old_mast_lines();
+  r.stations[1].mount_id = mount_id_for(&r, new_head());
+  r.stations[2].mount_id = kMountUnknown;
+  for (std::uint32_t k = 0; k < 4; ++k) {
+    KeyframeRow kf;
+    kf.id = 100 + k;
+    kf.station_id = k < 3 ? 10 + k : 0xFFFFFFFFu;  // (the last: a single view)
+    kf.pan_deg = 90;
+    kf.x = k;
+    kf.capture_wall_ns = 5000 + k;
+    r.keyframes.push_back(kf);
+  }
+  LoadedKeyframes l = loaded_keyframes(r, conf);
+  check(l.keyframes.size() == 4 && l.cameras.size() == 1, "loaded: every keyframe, and one other camera", static_cast<double>(l.cameras.size()), 1);
+  if (l.keyframes.size() == 4 && l.cameras.size() == 1) {
+    check(l.keyframes[0].camera == 1 && std::fabs(l.cameras[0].mount_height_m - 0.165f) < 1e-6 && std::fabs(l.cameras[0].mount_x_m - 0.130f) < 1e-6,
+          "loaded: the old mast's station says the old mast's camera", l.cameras[0].mount_height_m, 0.165);
+    check(l.keyframes[1].camera == 0, "loaded: the settings' head, calibrated since: the settings' camera", l.keyframes[1].camera, 0);
+    check(l.keyframes[2].camera == kNoCamera, "loaded: a mount the map does not tell: no camera", l.keyframes[2].camera, kNoCamera);
+    check(l.keyframes[3].camera == kNoCamera, "loaded: a single view on a map of more heads than one: no camera", l.keyframes[3].camera, kNoCamera);
+    check(l.keyframes[1].id == 101 && l.keyframes[1].station_id == 11 && l.keyframes[1].x == 1 && l.keyframes[1].capture_wall_ns == 5001 &&
+              std::fabs(l.keyframes[1].pan_rad - 1.5707964f) < 1e-6, "loaded: the row's own numbers");
+  }
+  r.stations[1].mount_id = r.stations[2].mount_id = 0;
+  r.other_mounts.clear();
+  r.mount.clear();
+  r.saved_wall_ns = kNewHeadFromWallNs - 5;  // (a map saved before the head, with no mount lines: the old mast's)
+  l = loaded_keyframes(r, conf);
+  check(l.cameras.size() == 1 && l.keyframes[2].camera == 1 && l.keyframes[3].camera == 1, "loaded: an old map of one head: the old mast's camera, the single view's too");
+  r.mount = new_head();
+  l = loaded_keyframes(r, conf);
+  check(l.cameras.empty() && l.keyframes[0].camera == 0 && l.keyframes[3].camera == 0, "loaded: a map of the settings' head: the run's camera");
+  const CameraMsg own = camera_msg(conf, core_config_from(conf));
+  check(own.width == 648 && own.height == 486 && own.cx == 324 && own.cy == 243 && own.fx > 0, "the run's camera from the settings");
+}
+
 }  // namespace
 
 int main() {
@@ -461,6 +505,7 @@ int main() {
   continue_on_another_mount();
   calibration_change();
   new_head_hint();
+  loaded_cameras();
   if (failures != 0) {
     std::fprintf(stderr, "test_station_mounts: %d failure(s)\n", failures);
     return 1;

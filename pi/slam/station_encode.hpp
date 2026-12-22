@@ -185,6 +185,7 @@ struct KeyframeMsg {
   float x = 0, y = 0, yaw = 0;   // the robot in the map frame at the exposure
   float pan_rad = 0;             // counter-clockwise, 0 = ahead
   std::uint64_t capture_ns = 0;  // UTC, the exposure start
+  bool have_camera = true;       // false: the camera is not known, and the message carries none
   CameraMsg camera;
   const char* url = "";
   std::uint64_t map_revision = 0;
@@ -207,18 +208,20 @@ inline std::size_t encode_keyframe(const KeyframeMsg& k, unsigned char* buf, std
   w.float_field(kKfPan, k.pan_rad);
   w.varint_field(kKfCapture, k.capture_ns);
   w.varint_field(kKfClock, map_wire::kTimeBaseUtc);
-  m = w.begin(kKfCamera);
-  w.string_field(kCmName, k.camera.name, std::strlen(k.camera.name));
-  w.varint_field(kCmWidth, k.camera.width);
-  w.varint_field(kCmHeight, k.camera.height);
-  w.float_field(kCmFx, k.camera.fx);
-  w.float_field(kCmFy, k.camera.fy);
-  w.float_field(kCmCx, k.camera.cx);
-  w.float_field(kCmCy, k.camera.cy);
-  w.float_field(kCmMountX, k.camera.mount_x_m);
-  w.float_field(kCmMountH, k.camera.mount_height_m);
-  w.float_field(kCmMountPitch, k.camera.mount_pitch_rad);
-  w.end(m);
+  if (k.have_camera) {
+    m = w.begin(kKfCamera);
+    w.string_field(kCmName, k.camera.name, std::strlen(k.camera.name));
+    w.varint_field(kCmWidth, k.camera.width);
+    w.varint_field(kCmHeight, k.camera.height);
+    w.float_field(kCmFx, k.camera.fx);
+    w.float_field(kCmFy, k.camera.fy);
+    w.float_field(kCmCx, k.camera.cx);
+    w.float_field(kCmCy, k.camera.cy);
+    w.float_field(kCmMountX, k.camera.mount_x_m);
+    w.float_field(kCmMountH, k.camera.mount_height_m);
+    w.float_field(kCmMountPitch, k.camera.mount_pitch_rad);
+    w.end(m);
+  }
   std::size_t url_len = std::strlen(k.url);
   if (url_len > kMaxUrlBytes) url_len = kMaxUrlBytes;
   w.string_field(kKfUrl, k.url, url_len);

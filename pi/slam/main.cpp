@@ -45,6 +45,7 @@
 #include "sensor_presence.hpp"
 #include "sim_imu_bus.hpp"
 #include "keyframe_http.hpp"
+#include "loaded_keyframes.hpp"
 #include "map_dir.hpp"
 #include "map_files.hpp"
 #include "odom_csv.hpp"
@@ -1917,16 +1918,7 @@ int main(int argc, char** argv) {
       CameraViewPublisher cam_view_pub;  // (the rover's camera is "mast" in Info.cameras)
       std::unique_ptr<StationPublisher> stn_pub;
       if (keep_on && slam.keep_msgs() != nullptr) {
-        CameraMsg cam;
-        cam.width = static_cast<std::uint32_t>(std::stoi(conf.at("stream_width")));
-        cam.height = static_cast<std::uint32_t>(std::stoi(conf.at("stream_height")));
-        cam.fx = cam.fy = static_cast<float>(std::stod(conf.at("slam_cam_focal_px")));
-        cam.cx = 0.5f * static_cast<float>(cam.width);
-        cam.cy = 0.5f * static_cast<float>(cam.height);
-        cam.mount_x_m = static_cast<float>(std::stod(conf.at("slam_cam_ahead_mm")) / 1000.0);
-        cam.mount_height_m = static_cast<float>(parts.core.camera.height_m);
-        cam.mount_pitch_rad = static_cast<float>(parts.core.camera.tilt_deg * kPi / 180.0);
-        stn_pub.reset(new StationPublisher(o.map_id, url_base, cam));
+        stn_pub.reset(new StationPublisher(o.map_id, url_base, camera_msg(core_conf, parts.core)));
         if (have_loaded) {
           std::vector<StationMsg> ms;
           for (const StationRow& r : loaded.info.stations) {
@@ -1942,9 +1934,12 @@ int main(int argc, char** argv) {
             m.var_y = static_cast<float>(r.cov[4]);
             ms.push_back(m);
           }
-          stn_pub->load(ms, loaded.info.map_revision);
+          LoadedKeyframes lk = loaded_keyframes(loaded.info, core_conf);
+          stn_pub->load(ms, loaded.info.map_revision, std::move(lk.keyframes), std::move(lk.cameras));
         }
       }
+      std::optional<zenoh::Query> kf_query;  // the query on map/keyframe being answered, a few keyframes a pass, and how far it is
+      std::size_t kf_query_next = 0;
       bool synced = robo::bus::clock_synced();
       std::int64_t synced_at = boot_ns();
       for (;;) {
@@ -1996,6 +1991,16 @@ int main(int argc, char** argv) {
         if (stn_pub) {
           stn_pub->poll(*slam.keep_msgs(), [&](const unsigned char* d, std::size_t n) { return bus.put_stations(d, n); },
                         [&](const unsigned char* d, std::size_t n) { return bus.put_keyframe(d, n); }, synced, now, wall_ns());
+          if (!kf_query) {
+            kf_query = bus.take_keyframe_query();
+            kf_query_next = 0;
+            const std::string req = kf_query ? ZenohBus::query_payload(*kf_query) : std::string();
+            // (with no HTTP endpoint the pictures' URLs would point at nothing: not answered)
+            if (!http || !stn_pub->asks_for_this_map(reinterpret_cast<const unsigned char*>(req.data()), req.size())) kf_query.reset();
+          }
+          if (kf_query && stn_pub->answer_keyframes(&kf_query_next, kAnswerKeyframesPerPass,
+                                                    [&](const unsigned char* d, std::size_t n) { return ZenohBus::reply_map(*kf_query, d, n); }, synced, wall_ns()))
+            kf_query.reset();
         }
         if (pose_on) {
           pose.drain([&](FrameResult* r) { return slam.pop_pose(r); },
@@ -2007,6 +2012,7 @@ int main(int argc, char** argv) {
         if (stopping) break;
         sleep_for_ns(5000000);
       }
+      kf_query.reset();  // (an answer cut off by the stop ends here: the asker has what was sent)
       pose_stats = pose.stats();
       if (cam_view_pub.stats().published > 0) {
         const CameraViewStats& cv = cam_view_pub.stats();
@@ -2418,6 +2424,8 @@ int main(int argc, char** argv) {
   if (stn_pub_ran) {
     kv.emplace_back("station_graph_messages", std::to_string(stn_pub_stats.graph_messages));
     kv.emplace_back("keyframe_messages", std::to_string(stn_pub_stats.keyframes));
+    kv.emplace_back("keyframe_queries_answered", std::to_string(stn_pub_stats.answers));
+    kv.emplace_back("keyframes_answered", std::to_string(stn_pub_stats.answered_keyframes));
   }
   if (recording) {
     // bytes_written counts what the recording holds before these closing lines; they are a few KB.

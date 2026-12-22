@@ -926,7 +926,13 @@ Additive messages in robo-control's schema, none of them specific to this rover:
   30 s, in parts of 150 stations.
 - `robot/<id>/map/keyframe`: a keyframe exists: its id, pose, pan, capture time and where to
   fetch the JPEG (HTTP, like the cameras; images do not travel on the bus). *Built (2026-12-06):* five a station, the
-  JPEG served by `roverslam` itself on port 8081 (`GET /keyframes/<id>.jpg`, nothing else).
+  JPEG served by `roverslam` itself on port 8081 (`GET /keyframes/<id>.jpg`, nothing else). A keyframe is announced once, when it is
+  taken; the keyframes of a map that was loaded, continued or joined are not announced again (a recorder would log them as new, and the
+  director would take old views for the newest). A query on the same key (a `MapRequest`; `map_id` empty or the map the rover is on, any
+  other is not answered) gets every keyframe of the map, one `Keyframe` a reply, 8 per pass of the bus thread (600 in about 0.4 s). In a
+  reply `pose` is where the keyframe's station stands now, after the corrections, and `camera` is that of the head the station was taken
+  with (none when the map does not tell). `StationPublisher::answer_keyframes`, `loaded_keyframes.hpp`; `test_station_publish`,
+  `test_station_mounts` and, on the twin, `test_stations_bus.py` test it (#164).
 - `robot/<id>/map/objects`: labelled objects with positions, from the labeller.
 - `robot/<id>/rec/events`, `rec/frames`, `rec/table/<name>`, `rec/run`: the run's record, so that the lab's session holds what the
   recording directory holds (robo-control `docs/recording.md`, "A run's record from the robot", and `docs/interfaces.md` §15; #163).
