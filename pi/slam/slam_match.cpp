@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "corrector.hpp"
 #include "map_feed.hpp"
 #include "replay.hpp"
 #include "station_feed.hpp"
@@ -69,6 +70,64 @@ void count_at_truth(const StationMatchParams& mp, const PairMatch& pm, double de
   *rms_mrad = *n > 0 ? 1000.0 * std::sqrt(ss / *n) : 0.0;
 }
 
+// --rays: one pair as the geometry saw it (the format is in the usage text).
+void write_rays(std::FILE* f, const std::string& run, const StationRec& a, const StationRec& b, std::size_t i, std::size_t j, const StationMatchParams& mp, const PairMatch& pm,
+                const twin::TruePair& tp, double odo_delta, double odo_dx, double odo_dy, double leg_var_h, double leg_var_p) {
+  std::fprintf(f, "P\t%s\t%zu\t%zu\t%.6f\t%.6f\t%.5f\t%.6f\t%.5f\t%.5f\t%.4e\t%.4e\t%d\t%zu\t%s\n", run.c_str(), i, j, tp.delta, tp.cam_alpha, tp.cam_len, odo_delta, odo_dx,
+               odo_dy, leg_var_h, leg_var_p, pm.ok ? 1 : 0, pm.origin.size(), pm.why);
+  for (std::size_t k = 0; k < pm.origin.size(); ++k) {
+    const PairMatch::Origin& o = pm.origin[k];
+    const PixelMatch& px = pm.pix[k];
+    const KeyframeFeat& ka = a.kf[static_cast<std::size_t>(o.ka)];
+    const KeyframeFeat& kb = b.kf[static_cast<std::size_t>(o.kb)];
+    const geom::Ray ra = keyframe_ray(mp, keyframe_cam(mp, ka), ka, static_cast<double>(px.ua), static_cast<double>(px.va));
+    const geom::Ray rb = keyframe_ray(mp, keyframe_cam(mp, kb), kb, static_cast<double>(px.ub), static_cast<double>(px.vb));
+    const int d = hamming256(&ka.desc[static_cast<std::size_t>(o.ia) * 32], &kb.desc[static_cast<std::size_t>(o.ib) * 32]);
+    std::fprintf(f, "%d\t%d\t%.1f\t%.1f\t%.1f\t%.1f\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%d\t%d\n", o.ka, o.kb, static_cast<double>(px.ua), static_cast<double>(px.va),
+                 static_cast<double>(px.ub), static_cast<double>(px.vb), ra.x, ra.y, ra.z, rb.x, rb.y, rb.z, d, k < pm.tv.inlier.size() && pm.tv.inlier[k] ? 1 : 0);
+  }
+}
+
+// --graph: the recording's stations given to the corrector in order (corrector.hpp, the shipped settings with this run's matcher), and how far each
+// station then is from the truth, against the estimate alone; both in the first station's frame. One line for the recording.
+void graph_against_truth(const std::vector<Named>& st, const std::vector<twin::TruthRow>& truth, const StationMatchParams& mp, const std::string& name) {
+  if (st.size() < 2) return;
+  CorrectorConfig cfg;
+  cfg.match = mp;
+  cfg.solve.head_ahead_m = mp.sweep.head_ahead_m;
+  Corrector corr(cfg);
+  int edges = 0;
+  for (std::size_t s = 0; s < st.size(); ++s) {
+    const StationRec& r = st[s].cs.rec;
+    double leg[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};  // the growth of the filter's covariance, in the axes of the station before
+    if (s > 0) {
+      const StationRec& a = st[s - 1].cs.rec;
+      const double c = std::cos(a.heading), n = std::sin(a.heading);
+      const double xx = r.cov[0] - a.cov[0], xy = r.cov[1] - a.cov[1], yy = r.cov[4] - a.cov[4];
+      leg[0] = std::max(0.0, c * c * xx + 2 * c * n * xy + n * n * yy);
+      leg[4] = std::max(0.0, n * n * xx - 2 * c * n * xy + c * c * yy);
+      leg[8] = std::max(0.0, r.cov[8] - a.cov[8]);
+    }
+    edges += corr.add_station(r, Pose2{r.x, r.y, r.heading}, s > 0 ? leg : nullptr).edges_added;
+  }
+  double sum[2] = {0, 0}, sq_h[2] = {0, 0}, last[2] = {0, 0};
+  const Pose2 t0{truth[0].x, truth[0].y, truth[0].yaw};
+  for (std::size_t s = 1; s < st.size(); ++s) {
+    const Pose2 t = between(t0, Pose2{truth[s].x, truth[s].y, truth[s].yaw});
+    for (int k = 0; k < 2; ++k) {
+      const int i = static_cast<int>(s);
+      const Pose2 e = k == 0 ? between(corr.odom_pose_of(0), corr.odom_pose_of(i)) : between(corr.map_pose_of(0), corr.map_pose_of(i));
+      last[k] = std::hypot(e.x - t.x, e.y - t.y);
+      sum[k] += last[k];
+      const double h = deg(geom::wrap(e.h - t.h));
+      sq_h[k] += h * h;
+    }
+  }
+  const double n = static_cast<double>(st.size() - 1);
+  std::printf("graph\t%s\tstations %zu\tedges %d\tplace mean m: estimate %.4f graph %.4f\tlast: %.4f %.4f\theading rms deg: %.3f %.3f\n", name.c_str(), st.size(), edges, sum[0] / n, sum[1] / n,
+              last[0], last[1], std::sqrt(sq_h[0] / n), std::sqrt(sq_h[1] / n));
+}
+
 const char* kUsage =
     "usage: slam-match [--conf FILE] [--pictures DIR] [--picture-pairs N] [--bench] [--all] REC_DIR...\n"
     "  --pictures DIR       write side-by-side keyframe pictures with the inlier matches for the best N and the N most doubtful pairs\n"
@@ -81,9 +140,14 @@ const char* kUsage =
     "  --truth CSV          the twin's truth log of the (single) recording: every pair's row also gets the true relative pose\n"
     "  --tsv FILE           write one row per station pair (all of them) to FILE, with the truth columns when --truth is given;\n"
     "                       FILE.kf gets one row per keyframe with its pan against the true pan (needs --truth)\n"
+    "  --rays               (with --tsv and --truth) FILE.rays gets every pair the geometry judged with its pooled matches as rays: a line\n"
+    "                       'P run i j true_delta true_alpha true_len odo_delta odo_dx odo_dy leg_var_h leg_var_p ok n why' (radians, m), then n lines\n"
+    "                       'kf_a kf_b u_a v_a u_b v_b ax ay az bx by bz hamming inlier'; numbers only, to try another geometry without the pictures\n"
+    "  --graph              (with --truth, one recording) the stations through the corrector's graph in order: their error against the truth's\n"
     "  --knob NAME=VALUE    (repeat) a matcher parameter for this run: min_leverage, self_twin_factor, self_twin_slack, inlier_rad, max_dist, ratio,\n"
     "                       min_az_span_deg, min_inliers, min_inlier_cells, max_sd_delta_deg, sd_floor_delta_deg, sd_floor_alpha_deg,\n"
-    "                       odo_gate (0: off), odo_head_floor_deg, odo_head_k, odo_head_leg_gain, odo_place_floor_m, odo_k\n"
+    "                       odo_gate (0: off), odo_head_floor_deg, odo_head_k, odo_head_leg_gain, odo_place_floor_m, odo_k,\n"
+    "                       planar_share, second_share (99: that check off)\n"
     "  --true-pans          (with --truth) stamp every keyframe with the head's true pan at its frame: separates the pan's share of the errors\n"
     "  --scan I:J           the sonar comparison of stations I and J (indices in the order printed, from 0) at every length, at the matcher's heading and\n"
     "                       direction; --scan-delta D / --scan-alpha A (degrees) put others in\n"
@@ -177,7 +241,7 @@ int main(int argc, char** argv) {
   double att_pitch = 0, att_roll = 0;
   std::string truth_path, tsv_path, label;
   std::vector<std::pair<int, int>> want_pairs;
-  bool selfcheck = false, true_pans = false, scan_alpha_set = false, scan_delta_set = false;
+  bool selfcheck = false, true_pans = false, dump_rays = false, graph = false, scan_alpha_set = false, scan_delta_set = false;
   double scan_alpha_deg = 0, scan_delta_deg = 0;
   std::vector<std::pair<int, int>> scan_pairs;
   std::vector<std::pair<std::string, double>> knobs;
@@ -230,6 +294,14 @@ int main(int argc, char** argv) {
     }
     if (a == "--true-pans") {
       true_pans = true;
+      continue;
+    }
+    if (a == "--graph") {
+      graph = true;
+      continue;
+    }
+    if (a == "--rays") {
+      dump_rays = true;
       continue;
     }
     if (a == "--pair" && i + 1 < argc) {  // I:J, station numbers of the (single) recording: its two best keyframe pairs drawn into --pictures
@@ -305,6 +377,8 @@ int main(int argc, char** argv) {
     else if (k == "min_iterations") mp.two_view.min_iterations = static_cast<int>(v);
     else if (k == "min_inlier_cells") mp.min_inlier_cells = static_cast<int>(v);
     else if (k == "max_sd_delta_deg") mp.two_view.max_sd_delta_deg = v;
+    else if (k == "planar_share") mp.two_view.planar_share = v;
+    else if (k == "second_share") mp.two_view.second_share = v;
     else if (k == "sd_floor_delta_deg") mp.two_view.sd_floor_delta_deg = v;
     else if (k == "sd_floor_alpha_deg") mp.two_view.sd_floor_alpha_deg = v;
     else if (k == "max_dist") mp.desc.max_dist = static_cast<int>(v);
@@ -418,6 +492,7 @@ int main(int argc, char** argv) {
   }
   std::FILE* tsv = nullptr;
   std::FILE* kftsv = nullptr;
+  std::FILE* rays_out = nullptr;
   std::vector<twin::TruthRow> st_truth(all_st.size());
   if (have_truth)
     for (std::size_t i = 0; i < all_st.size(); ++i)  // the body is at rest from t_stop to t_end: the middle
@@ -437,6 +512,13 @@ int main(int argc, char** argv) {
                "sonar_conclusive\tsonar_viol\tsonar_violated\tsonar_judged\tsonar_len\tsonar_peak\tsonar_supported\ttruth_inl\ttruth_rms_mrad\tcells\t"
                "odo_sd_h_leg\todo_sd_p_leg\n",
                tsv);
+    if (have_truth && dump_rays) {
+      rays_out = std::fopen((tsv_path + ".rays").c_str(), "w");
+      if (rays_out == nullptr) {
+        std::fprintf(stderr, "slam-match: cannot write %s.rays\n", tsv_path.c_str());
+        return 1;
+      }
+    }
     if (have_truth) {
       kftsv = std::fopen((tsv_path + ".kf").c_str(), "w");
       if (kftsv != nullptr) std::fputs("run\tstation\tkf\tt_s\tstamped_pan\ttrue_pan\terr_pan\n", kftsv);
@@ -524,6 +606,8 @@ int main(int argc, char** argv) {
         double vh = 0, vp = 0;  // the leg's variance the odometry gate allows for (station_match.hpp odometry_disagrees)
         leg_variance(A.cs.rec, B.cs.rec, &vh, &vp);
         std::fprintf(tsv, "%.2f\t%.3f\n", deg(std::sqrt(vh)), std::sqrt(vp));
+        if (rays_out != nullptr && have_truth && pm.unique_matches >= mp.two_view.min_matches)
+          write_rays(rays_out, label.empty() ? A.rec : label, A.cs.rec, B.cs.rec, i, j, mp, pm, tp, odo_delta, odx, ody, vh, vp);
       }
       if (same && (all || pm.raw_matches >= 12)) {
         const SweepVerdict at_odo = check_pose(A.cs.rec.sweep, B.cs.rec.sweep, odo_delta, odx, ody, mp.sweep);
@@ -534,6 +618,8 @@ int main(int argc, char** argv) {
     }
   }
   if (tsv != nullptr) std::fclose(tsv);
+  if (rays_out != nullptr) std::fclose(rays_out);
+  if (graph && have_truth && recs.size() == 1) graph_against_truth(all_st, st_truth, mp, label.empty() ? recs[0] : label);
   for (const std::pair<int, int>& sp : scan_pairs) {  // --scan I:J: the sonar comparison at every length, at the matcher's heading (and direction), and at the given one
     if (sp.first < 0 || sp.second < 0 || static_cast<std::size_t>(sp.first) >= all_st.size() || static_cast<std::size_t>(sp.second) >= all_st.size()) continue;
     const Row* row = nullptr;

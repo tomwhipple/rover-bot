@@ -307,7 +307,9 @@ Odometry drifts. A pose graph over the stations is corrected by:
   `slam_explore_match_look`, off by default) is a second sweep for that: after a station's sweep, when an earlier station within
   0.8 m looked another way, the rover turns in place to that station's heading and sweeps again, so the new station's keyframes
   look where the earlier one's did. At most one look in three stations
-  ([2026-12-21-station-overlap.md](2026-12-21-station-overlap.md)).
+  ([2026-12-21-station-overlap.md](2026-12-21-station-overlap.md)). Two views of one wall are often refused by the geometry checks. The checks stay as they
+  are: where the wall's texture repeats, the matches do not hold the direction of the move, and taking such pairs for their heading alone did not bring the
+  graph nearer the truth ([2026-12-22-aimed-pairs.md](2026-12-22-aimed-pairs.md)).
 - **Sweep fit.** A station's arcs are fitted to the map built so far. Weak alone, useful to
   refuse a wrong keyframe match.
 - **Landmarks.** Things recognised with a known size give range and bearing. A tag (the lab's
