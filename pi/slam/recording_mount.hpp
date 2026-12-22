@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -96,13 +97,8 @@ inline std::string apply_recording_mount(rover_conf::Conf* conf, const std::stri
 }
 
 // The FLOOR SCALE a recording was made with, in thousandths (slam_floor_scale_permille), from its meta.txt's geometry line ("frontend_geometry=...; floor
-// scale x0.73, ..."; slam_config.hpp scale_text says nothing when it is 1), or 0 when the text does not say: no geometry line, or no mount lines (a
-// recording of before them is replayed through the old mast's camera, which may not be the one its scale was fitted for).
-// The scale is not a mount key: a replay that asks "what would today's settings make of this recording" wants the settings' own. A replay that is held
-// against a truth wants the run's: the doorway world of the twin is driven at 730 and lab_home at 1000, and replaying both at the real rover's default of 1150 made every
-// leg of the first 1.4 times too long (docs/2026-12-22-graph-gain.md).
-inline int recording_floor_scale_permille(const std::string& meta_text) {
-  if (mount_from_meta_text(meta_text).empty()) return 0;
+// scale x0.73, ..."; slam_config.hpp scale_text says nothing when it is 1, and rounds to hundredths), or 0 when the text does not say.
+inline int written_floor_scale_permille(const std::string& meta_text) {
   const std::string key = "frontend_geometry=", say = "floor scale x";
   std::size_t at = meta_text.compare(0, key.size(), key) == 0 ? 0 : meta_text.find("\n" + key);
   if (at == std::string::npos) return 0;
@@ -114,16 +110,95 @@ inline int recording_floor_scale_permille(const std::string& meta_text) {
   return v >= 0.3 && v <= 3.0 ? static_cast<int>(std::lround(v * 1000.0)) : 0;  // (the setting's own range, rover_conf.hpp)
 }
 
-// Puts it into conf, for a recording's directory. Returns what was put there, 0 when the recording does not say or ROVER_MOUNT=conf (as above).
-inline int apply_recording_floor_scale(rover_conf::Conf* conf, const std::string& dir) {
-  const char* env = std::getenv("ROVER_MOUNT");
-  if (env != nullptr && std::string(env) == "conf") return 0;
+// The same, but 0 also with no mount lines: a recording of before them is replayed through the old mast's camera, which may not be the one its scale was
+// fitted for.
+inline int recording_floor_scale_permille(const std::string& meta_text) {
+  return mount_from_meta_text(meta_text).empty() ? 0 : written_floor_scale_permille(meta_text);
+}
+
+// Whether a meta.txt says the run was the twin's: roverslam's gyro was a simulated one (summary.hpp), or its IMU the simulated hub (main.cpp).
+inline bool recording_simulated(const std::string& meta_text) {
+  return meta_text.find("(a simulated gyro)") != std::string::npos || meta_text.find("imu_dev=the twin's simulated hub") != std::string::npos;
+}
+
+// WHICH FLOOR SCALE A REPLAY USES. The scale is not a mount key, because a replay asks one of two questions. "What would today's settings make of this
+// recording" (a refit on the real rover's recordings) wants the settings' scale. "How far is this from the truth" wants the run's: the twin's doorway world
+// is driven at 730 and its lab worlds at 1000, and at the real rover's 1150 every leg of the first came out 1.4 times too long
+// (docs/2026-12-22-graph-gain.md section 2). So:
+//   the recording's   when the replay is held against a truth (the tool was given one, or the run's truth.csv stands beside the recording) or the recording
+//                     says it was simulated
+//   the settings'     otherwise; also when the recording does not say its scale, or its mount is not the one in use (none written, ROVER_MOUNT=conf)
+// ROVER_FLOOR_SCALE=recording or =settings in the environment forces either; a tool's own --set of the key comes over both.
+struct FloorScaleChoice {
+  bool ok = true;      // false: ROVER_FLOOR_SCALE asks for what cannot be done (say why, and stop)
+  int permille = 0;    // what is in conf now
+  bool from_recording = false;
+  std::string why;     // one line for stderr
+  std::string warning;  // the recording and the settings differ: another line, else empty
+};
+
+// The settings' key the front end reads (slam_config.hpp core_config_from): the twin's odometry profile has one of its own.
+inline const char* floor_scale_key(const rover_conf::Conf& conf) {
+  const auto it = conf.find("slam_odom_profile");
+  return it != conf.end() && it->second == "twin" ? "slam_twin_floor_scale_permille" : "slam_floor_scale_permille";
+}
+
+// The rule, on text. force: ROVER_FLOOR_SCALE's value ("" when not set); conf_mount: ROVER_MOUNT=conf. Puts the choice into conf.
+inline FloorScaleChoice choose_floor_scale(rover_conf::Conf* conf, const std::string& meta_text, bool has_truth, const std::string& force, bool conf_mount) {
+  FloorScaleChoice c;
+  const char* key = floor_scale_key(*conf);
+  const int settings = std::stoi(conf->at(key));
+  const int written = written_floor_scale_permille(meta_text);
+  const bool own_mount = !conf_mount && recording_floor_scale_permille(meta_text) > 0;
+  const bool simulated = recording_simulated(meta_text);
+  c.permille = settings;
+  if (!force.empty() && force != "recording" && force != "settings") {
+    c.ok = false;
+    c.why = "ROVER_FLOOR_SCALE is recording or settings, not '" + force + "'";
+    return c;
+  }
+  if (force == "recording" && written == 0) {
+    c.ok = false;
+    c.why = "ROVER_FLOOR_SCALE=recording, but the recording's meta.txt does not say its floor scale";
+    return c;
+  }
+  std::string reason;
+  if (!force.empty()) {
+    c.from_recording = force == "recording";
+    reason = "ROVER_FLOOR_SCALE";
+  } else if (!has_truth && !simulated) {
+    reason = "neither simulated nor held against a truth";
+  } else {
+    c.from_recording = own_mount;
+    reason = has_truth ? "held against a truth" : "simulated";
+    if (written == 0) reason += ", but the recording does not say its scale";
+    else if (!own_mount) reason += conf_mount ? ", but ROVER_MOUNT=conf" : ", but the recording does not say its mount";
+  }
+  const bool differ = written > 0 && std::abs(written - settings) > 5;  // (meta.txt has hundredths: within them the settings' own figure is the exact one)
+  if (c.from_recording && differ) {
+    c.permille = written;
+    (*conf)[key] = std::to_string(written);
+  }
+  c.why = std::to_string(c.permille) + (c.from_recording ? " (the recording's: " : " (the settings': ") + reason + ")";
+  if (differ)
+    c.warning = "the recording was made with " + std::to_string(written) + ", the settings say " + std::to_string(settings) + "; ROVER_FLOOR_SCALE=" +
+                (c.from_recording ? "settings" : "recording") + " uses the other";
+  return c;
+}
+
+// The rule for a recording's directory, said on stderr. false: stop. The tools that replay the front end (slam-replay, slam-match) call it after
+// apply_recording_mount; the tools that take the live filter's poses from odom.csv do not use the scale, and slam-match-real takes no pose at all.
+inline bool apply_recording_floor_scale(rover_conf::Conf* conf, const std::string& dir, bool truth_given, const char* tool) {
   std::string text;
   std::ifstream in(dir + "/meta.txt");
   if (in) text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-  const int permille = recording_floor_scale_permille(text);
-  if (permille > 0) (*conf)["slam_floor_scale_permille"] = std::to_string(permille);
-  return permille;
+  const char* force = std::getenv("ROVER_FLOOR_SCALE");
+  const char* mount = std::getenv("ROVER_MOUNT");
+  const bool has_truth = truth_given || std::ifstream(dir + "/../truth.csv").good();
+  const FloorScaleChoice c = choose_floor_scale(conf, text, has_truth, force == nullptr ? "" : force, mount != nullptr && std::string(mount) == "conf");
+  std::fprintf(stderr, "%s: floor scale: %s\n", tool, c.why.c_str());
+  if (!c.warning.empty()) std::fprintf(stderr, "%s: WARNING: floor scale: %s\n", tool, c.warning.c_str());
+  return c.ok;
 }
 
 // A SAVED MAP's mount (rover-bot#164): the keyframes' features are pixels, and the matcher makes rays of them through the mount, so a map is matched

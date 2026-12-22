@@ -371,10 +371,6 @@ int main(int argc, char** argv) {
   if (!conf_path.empty()) setenv("ROVER_CONF", conf_path.c_str(), 1);
   rover_conf::Conf conf = rover_conf::read("slam-match");
   std::fprintf(stderr, "slam-match: mount: %s\n", rover::slam::apply_recording_mount(&conf, recs[0]).c_str());  // the first recording's own (an old one: the old mast's)
-  {  // and the floor scale it was driven with: with another one every leg of the estimate is too long or too short by the ratio
-    const int fs = apply_recording_floor_scale(&conf, recs[0]);
-    std::fprintf(stderr, "slam-match: floor scale: %s (%s)\n", conf.at("slam_floor_scale_permille").c_str(), fs > 0 ? "recording" : "settings");
-  }
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
   TjDecoder tj;
 #endif
@@ -439,7 +435,9 @@ int main(int argc, char** argv) {
   std::vector<Named> all_st;
   for (const std::string& dir : recs) {
     ReplayOptions opt;
-    opt.core = core_config_from(conf);
+    rover_conf::Conf rec_conf = conf;  // each recording at its own floor scale, or all at the settings' (recording_mount.hpp)
+    if (!rover::slam::apply_recording_floor_scale(&rec_conf, dir, !truth_path.empty(), "slam-match")) return 2;
+    opt.core = core_config_from(rec_conf);
     opt.threads = std::stoi(conf.at("slam_cv_threads"));
     opt.decoder = dec;
     StationConfig sc;

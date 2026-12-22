@@ -475,7 +475,8 @@ slam-rehearse: $(ROVERSLAM_BIN) $(ROVERD_BIN) rover-core-lib $(_roverd_py)/robo_
 	  nice -n 10 $(PY) sim/explore_run.py $(REHEARSE_RUN) $(REHEARSE_OUT)/seed$(REHEARSE_SEED) --seed $(REHEARSE_SEED) --sim-limit $(REHEARSE_SECONDS) $(if $(REHEARSE_ARGS),-- $(REHEARSE_ARGS))
 
 # slam-replay: runs the library over a recording the way roverslam would (docs/slam.md "Building it
-# without the rover"): make slam-replay REC=name ARGS="--csv out.csv".
+# without the rover"): make slam-replay REC=name ARGS="--csv out.csv". A twin's recording is replayed at its own floor scale, a real one at the settings'
+# (ROVER_FLOOR_SCALE=recording or =settings forces either: pi/slam/recording_mount.hpp).
 slam-replay: $(ROVERSLAM_BIN) ## replay a recording (REC=<id>|last from the lab's sessions, slam-fetch's copy or a hand recording's name only as a fallback that says so; or DIR=path) through the front end: ARGS="--csv out.csv --summary out.txt"; needs `make opencv`
 	@test -n "$(_slam_cv)" || { echo "slam-replay: needs OpenCV 5.1.0 (make opencv)"; exit 1; }
 	@d='$(DIR)'; \

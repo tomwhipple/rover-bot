@@ -46,7 +46,14 @@ The scale also touches the matcher's odometry gate and the length range of its s
 | look on | 74 / 4 | 69 / 4 | 31 / 2 | 28 / 2 |
 | held out | 196 / 18 | 197 / 21 | 52 / 5 | 53 / 9 |
 
-No earlier verdict is overturned by these counts, but the studies behind them were not run again. `slam-replay` and the other replay tools still take the settings' scale.
+No earlier verdict is overturned by these counts, but the studies behind them were not run again.
+
+**Every tool that replays the camera front end now decides this in one way** (`choose_floor_scale`, `pi/slam/recording_mount.hpp`): `slam-replay` and `slam-match` use the recording's
+scale when the recording is held against a truth (`--truth`, or the run's `truth.csv` beside it) or says it was simulated, and the settings' otherwise, so a refit on real recordings
+still asks what today's settings make of them. They print which one was used and why, and warn when the two differ. `ROVER_FLOOR_SCALE=recording` or `=settings` forces either, and
+`--set` in `slam-replay` comes over both. `slam-landmarks`, `slam-live`, `slam-home-fix` and `slam-home-marker` take the live filter's poses from `odom.csv`, and `slam-match-real`
+takes no pose from the replay, so the scale does not enter there. On the first doorway_home recording (seed 1, look off; true path 10.60 m) `slam-replay` gives a path of
+15.43 m and ends 0.84 m off at 1150, and 10.36 m and 0.07 m off at the run's 730 (the live filter: 10.29 m).
 
 ## 3. The experiments
 

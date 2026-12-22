@@ -5,6 +5,7 @@
 //     pitch down), about 0.56 m on the old mast and 0.30 m on the new head.
 //   * meta.txt carries the effective mount, a replay reads a recording with its own, and a recording with no mount lines is an old-mast recording.
 //   * pi/mounts/mast-2026-12-06.conf says what rover_conf.hpp's old_mast_values() says.
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cmath>
@@ -164,6 +165,62 @@ void write_file(const std::string& path, const std::string& text) {
   o << text;
 }
 
+// Which floor scale a replay uses: the recording's when it is held against a truth or simulated, else the settings' (recording_mount.hpp).
+void test_floor_scale_choice(const std::string& mounts, const std::string& geometry) {
+  const std::string key = "slam_floor_scale_permille", sim = "imu=no (a simulated gyro)\n";
+  const std::string real73 = mounts + geometry + "; floor scale x0.73, fitted\n", twin73 = real73 + sim;
+  const rover_conf::Conf d = rover_conf::defaults();  // 1150
+  const auto run = [&](const std::string& meta, bool truth, const std::string& force, bool conf_mount, int want, bool from_recording, bool warns, const char* what) {
+    rover_conf::Conf c = d;
+    const FloorScaleChoice r = choose_floor_scale(&c, meta, truth, force, conf_mount);
+    check(r.ok && r.permille == want && c.at(key) == std::to_string(want) && r.from_recording == from_recording && r.warning.empty() != warns, what, r.permille, want);
+  };
+  run(real73, false, "", false, 1150, false, true, "a real recording: the settings', and a warning that they differ");
+  run(real73, true, "", false, 730, true, true, "... held against a truth: its own");
+  run(twin73, false, "", false, 730, true, true, "a simulated recording: its own");
+  run(mounts + geometry + "\nimu_dev=the twin's simulated hub\n", false, "", false, 1000, true, true, "... by its simulated IMU, driven at 1");
+  run(mounts + geometry + "; floor scale x1.15, fitted\n", false, "", false, 1150, false, false, "a real recording at the settings' scale: no warning");
+  run(twin73, true, "settings", false, 1150, false, true, "forced to the settings'");
+  run(real73, false, "recording", false, 730, true, true, "forced to the recording's");
+  run(twin73, true, "", true, 1150, false, true, "ROVER_MOUNT=conf: the scale goes with the mount");
+  run(twin73, true, "recording", true, 730, true, true, "... unless it is forced");
+  run(geometry + "; floor scale x0.73, fitted\n" + sim, true, "", false, 1150, false, true, "simulated before the mount lines: the settings', with the warning");
+  run(sim, true, "", false, 1150, false, false, "simulated and no scale said: the settings'");
+  run("", false, "", false, 1150, false, false, "no meta.txt");
+  {  // meta.txt has hundredths: a setting within them is the exact one
+    rover_conf::Conf c = d;
+    c[key] = "734";
+    check(choose_floor_scale(&c, twin73, true, "", false).permille == 734 && c.at(key) == "734", "734 written as x0.73 stays 734");
+  }
+  {  // the twin's odometry profile reads a key of its own
+    rover_conf::Conf c = d;
+    c["slam_odom_profile"] = "twin";
+    choose_floor_scale(&c, twin73, true, "", false);
+    check(c.at("slam_twin_floor_scale_permille") == "730" && c.at(key) == "1150" && std::fabs(core_config_from(c).camera.floor_scale - 0.73) < 1e-9, "the twin profile's key");
+  }
+  {
+    rover_conf::Conf c = d;
+    check(!choose_floor_scale(&c, twin73, true, "own", false).ok, "ROVER_FLOOR_SCALE with another word stops");
+    check(!choose_floor_scale(&c, sim, true, "recording", false).ok, "... and so does asking for a scale the recording does not say");
+    check(c.at(key) == "1150", "with the settings untouched");
+  }
+  {  // from a directory: the run's truth.csv beside the recording
+    const std::string dir = tmp_dir(), rec = dir + "/rec";
+    ::mkdir(rec.c_str(), 0755);
+    write_file(rec + "/meta.txt", real73);
+    rover_conf::Conf c = d;
+    check(apply_recording_floor_scale(&c, rec, false, "test") && c.at(key) == "1150", "a directory with no truth beside it");
+    check(apply_recording_floor_scale(&c, rec, true, "test") && c.at(key) == "730", "... and a truth given");
+    write_file(dir + "/truth.csv", "boot_ns,sim_t,x,y,yaw\n");
+    c = d;
+    check(apply_recording_floor_scale(&c, rec + "/", false, "test") && c.at(key) == "730", "truth.csv beside the recording");
+    ::unlink((rec + "/meta.txt").c_str());
+    ::unlink((dir + "/truth.csv").c_str());
+    ::rmdir(rec.c_str());
+    ::rmdir(dir.c_str());
+  }
+}
+
 void test_recording_mount() {
   const rover_conf::Conf d = rover_conf::defaults();
   // what roverslam writes: every mount key, "mount_" and the key
@@ -212,6 +269,7 @@ void test_recording_mount() {
     check(recording_floor_scale_permille(meta) == 0, "no geometry line");
     check(recording_floor_scale_permille("format=1\n" + g + "; floor scale x2.10, fitted\n") == 0, "no mount lines: its scale was fitted for another camera");
     check(recording_floor_scale_permille(meta + g + "; floor scale x9.00, fitted\n") == 0, "a scale no setting may have");
+    test_floor_scale_choice(meta, g);
   }
   // from a directory: a meta.txt with, one without, none at all
   {

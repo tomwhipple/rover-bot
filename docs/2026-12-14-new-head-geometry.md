@@ -124,7 +124,8 @@ sees, which is the same reading the old mast had at 1.04 m. That is a prediction
 `roverslam` writes `mount_<key>=value` lines into `meta.txt` (the 15 mount keys, camera and sensor). The replay tools (`slam-replay`, `slam-match`,
 `slam-match-real`, `slam-home-fix`, `slam-home-marker`, `slam-landmarks`, `slam-live`) call `apply_recording_mount`: the recording's own lines, or the old
 mast's file for a recording that has none (made before this change); `ROVER_MOUNT=conf` makes them use the conf given instead (the twin tools use it: their
-conf is the mount). Tests: `test_mount_geometry` (the meta lines with and without mount lines, and from a directory; the mast file equals the code's old values).
+conf is the mount). The floor scale is chosen beside it (`choose_floor_scale`: the recording's for a simulated run or one with a truth, else the
+settings'; `ROVER_FLOOR_SCALE=recording` or `=settings` forces either). Tests: `test_mount_geometry` (the meta lines with and without mount lines, and from a directory; the mast file equals the code's old values).
 Tests that replay real recordings or assume the old mast's numbers are pinned to it (`defaults_old_mast()`).
 
 ## The twin
