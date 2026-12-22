@@ -106,7 +106,8 @@ constexpr std::uint32_t kTofYieldMs = 1;
 class PiImuBus {
  public:
   void sleep_until(std::int64_t t_ns) { sleep_until_boot(t_ns); }
-  void simulate(std::int64_t hang_at_ns) { sim_.reset(new rover::slam::SimImuBus(hang_at_ns)); }
+  void simulate() { sim_.reset(new rover::slam::SimImuBus); }
+  void hang_at(std::int64_t t_ns) { sim_->hang_at(t_ns); }  // (after simulate())
   bool open(const char* dev, int address) { return sim_ ? true : i2c_.open(dev, address); }
   rover::bno08x::ReadResult read_packet(std::uint8_t* buf, std::size_t cap) { return sim_ ? sim_->read_packet(buf, cap) : i2c_.read_packet(buf, cap); }
   bool write_packet(const std::uint8_t* pkt, std::size_t len) { return sim_ ? sim_->write_packet(pkt, len) : i2c_.write_packet(pkt, len); }
@@ -196,7 +197,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   // Refused unless the odometry profile is the twin's (slam_odom_profile = twin) and there is no real IMU.
   std::string sim_sensors;
   std::string sim_tof;     // TWIN ONLY: the twin's time-of-flight frames (--sim-tof, rover-bot#143)
-  double sim_imu_hang_s = -1;  // TWIN ONLY: --sim-imu-hang S: the IMU is a simulated hub whose bus blocks for ever S s after the start (-1: off; sim_imu_bus.hpp)
+  double sim_imu_hang_s = -1;  // TWIN ONLY: --sim-imu-hang S: the IMU is a simulated hub whose bus blocks for ever S s after the first run begins (-1: off; sim_imu_bus.hpp)
   bool tof = false;        // the time-of-flight sensor beside the camera (rover_conf::range_sensor_is_tof)
   bool tof_flip_cols = true, tof_flip_rows = false;  // slam_tof_flip_cols / _rows: the sensor's orientation on this mount (tof_frame.hpp orient_tof)
   bool require_imu = false;  // slam_require_imu: an IMU that is configured and silent refuses a run (default: the run goes ahead, declared "no gyro")
@@ -335,8 +336,8 @@ const char* const kUsage =
     "  --sim-tof FILE      TWIN ONLY: the twin's time-of-flight frames from FILE (sim/rover_twin.py --sim-tof); with --range-sensor tof or\n"
     "                      auto they are the sensor's (tof_stop.hpp: the stop for what it sees; the camera's rules stay in force)\n"
     "  --sim-imu-hang S    TWIN ONLY, a test of a hung I2C bus: the IMU is a simulated hub (no device is opened) that answers until S seconds\n"
-    "                      after the start, then every call on its bus blocks for ever, as with its clock line held low (0: from the\n"
-    "                      first call). Needs slam_odom_profile = twin and the IMU on, not with --sim-sensors\n"
+    "                      after the first run begins, then every call on its bus blocks for ever, as with its clock line held low (no run:\n"
+    "                      never). Needs slam_odom_profile = twin and the IMU on, not with --sim-sensors\n"
     "  --sim-true-pose     TWIN ONLY, with --sim-sensors: the pose is the twin's true pose, not the filter's\n"
     "  --rehearse-real-profile  TWIN ONLY, with --sim-sensors and --no-imu: run the simulated sensors with the REAL rover's odometry\n"
     "                      constants (slam_odom_profile = rover, the default; refused with twin), to rehearse the real filter in closed\n"
@@ -903,9 +904,9 @@ int main(int argc, char** argv) {
   bool imu_bus_hung = false;
   const bool sim_imu = o.imu && o.sim_imu_hang_s >= 0;
   if (sim_imu) {  // TWIN ONLY (refused otherwise above): a simulated hub, no device, no device lock
-    imu_bus_owner->simulate(boot_ns() + static_cast<std::int64_t>(o.sim_imu_hang_s * 1e9));
+    imu_bus_owner->simulate();  // (its hang is set in the main loop, once a run began)
     o.imu_dev = "the twin's simulated hub";
-    std::fprintf(stderr, "roverslam: TWIN: the IMU is a simulated hub whose bus hangs for ever %.1f s after the start (--sim-imu-hang)\n", o.sim_imu_hang_s);
+    std::fprintf(stderr, "roverslam: TWIN: the IMU is a simulated hub whose bus hangs for ever %.1f s after the first run begins (--sim-imu-hang)\n", o.sim_imu_hang_s);
   }
   if (o.imu) {
     // "Present" is the device ANSWERING, not its node opening: the open is made on a helper thread with a deadline (a hung bus must not hang the
@@ -2135,9 +2136,15 @@ int main(int argc, char** argv) {
   std::uint64_t last_frames = 0;
   bool bus_required_and_failed = false;
   bool restart_for_new_map = false;
+  bool sim_hang_due = sim_imu && imu != nullptr;  // TWIN ONLY: --sim-imu-hang counts from the first run's beginning
   while (g_signal == 0) {
     const std::int64_t now = boot_ns();
     if (t_end != 0 && now >= t_end) break;
+    if (sim_hang_due && slam.explore() != nullptr && !slam.explore()->quiescent()) {
+      sim_hang_due = false;
+      imu->hang_at(now + static_cast<std::int64_t>(o.sim_imu_hang_s * 1e9));
+      std::fprintf(stderr, "roverslam: TWIN: a run began: the simulated IMU's bus hangs in %.1f s\n", o.sim_imu_hang_s);
+    }
     if (o.require_bus && bus_failed.load()) {
       std::fprintf(stderr, "roverslam: the bus session could not be opened (%s); exiting for the service manager to restart\n",
                    bus_error.c_str());

@@ -1,6 +1,6 @@
 // pi/slam/sim_imu_bus.hpp: TWIN ONLY. The IMU's bus for `roverslam --sim-imu-hang S` (rover-bot#240 gap 1, proved end to end): a simulated BNO085
-// (pi/imu/sim_hub.hpp's SimHub, on the boot clock) that answers like the real hub until S seconds after it was made, and from then on every call on the
-// bus blocks for ever, as a read on an I2C bus whose clock line is held low did on the bench (2026-12-14: minutes, not killable).
+// (pi/imu/sim_hub.hpp's SimHub, on the boot clock) that answers like the real hub until the time hang_at() sets (main: S seconds after the first run began, not after the
+// process did, whose start takes longer on a loaded machine), and from then on every call on the bus blocks for ever, as a read on an I2C bus whose clock line is held low did on the bench (2026-12-14: minutes, not killable).
 //
 // It is a Bus for bno08x::Bno08x and for probe_imu (read_packet, write_packet, now_ns, sleep_until on the boot clock). One caller at a time, as with
 // LinuxI2c: the start's probe, then the IMU thread. A call that blocks never returns: like a bus object whose call hung, this one must never be
@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <thread>
 
 #include "../imu/bno08x.hpp"
@@ -26,8 +27,7 @@ namespace slam {
 
 class SimImuBus {
  public:
-  // hang_at_ns: the boot-clock time from which every call blocks (0 or earlier: from the first call, as a bus held low before the start).
-  explicit SimImuBus(std::int64_t hang_at_ns) : hang_at_ns_(hang_at_ns), hub_() {}  // (hub_(): value-initialised, its queues zeroed)
+  SimImuBus() : hub_() {}  // (hub_(): value-initialised, its queues zeroed)
   SimImuBus(const SimImuBus&) = delete;
   SimImuBus& operator=(const SimImuBus&) = delete;
 
@@ -45,6 +45,8 @@ class SimImuBus {
   }
   void sleep_until(std::int64_t t_ns) { sleep_until_boot(t_ns); }
 
+  // The boot-clock time from which every call blocks (any thread; never, until it is set).
+  void hang_at(std::int64_t t_ns) { hang_at_ns_.store(t_ns); }
   // Calls that are blocked now (each one for ever).
   int blocked() const { return blocked_.load(); }
 
@@ -55,14 +57,14 @@ class SimImuBus {
     if (t > hub_.now) hub_.now = t;
   }
   void enter() {
-    if (boot_ns() >= hang_at_ns_) {
+    if (boot_ns() >= hang_at_ns_.load()) {
       blocked_.fetch_add(1);
       for (;;) std::this_thread::sleep_for(std::chrono::hours(1));  // the line is held low: the call never returns
     }
     sync();
   }
 
-  const std::int64_t hang_at_ns_;
+  std::atomic<std::int64_t> hang_at_ns_{std::numeric_limits<std::int64_t>::max()};
   bno08x::sim::SimHub hub_;
   std::atomic<int> blocked_{0};
 };

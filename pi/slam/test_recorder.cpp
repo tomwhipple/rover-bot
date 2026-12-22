@@ -1105,13 +1105,16 @@ void sim_imu_bus_test() {
   cfg.game_rotation_us = cfg.gyro_us = cfg.accel_us = 10000;
   cfg.poll_ns = 4000000;
   {
-    auto* bus = new SimImuBus(boot_ns() + 3000000000);  // (leaked: a helper may be inside it if the probe did not answer in time)
+    auto* bus = new SimImuBus;  // (leaked: a helper may be inside it if the probe did not answer in time)
     g_sim_bus = bus;
-    check(probe_imu(bus, cfg, 1500000000, 2500000000) == ProbeResult::kAnswered, "before its hang time the simulated hub answers the probe");
+    check(probe_imu(bus, cfg, 1500000000, 2500000000) == ProbeResult::kAnswered, "with no hang time set the simulated hub answers the probe");
     check(bus->blocked() == 0, "and nothing blocked");
+    bus->hang_at(boot_ns() + 3000000000);
+    check(probe_imu(bus, cfg, 1500000000, 2500000000) == ProbeResult::kAnswered, "and before the time that is set");
   }
   {
-    auto* bus = new SimImuBus(boot_ns());  // (leaked on purpose: the probe's helper is blocked inside it for ever)
+    auto* bus = new SimImuBus;  // (leaked on purpose: the probe's helper is blocked inside it for ever)
+    bus->hang_at(boot_ns());
     g_sim_bus_hung = bus;
     const std::int64_t t0 = boot_ns();
     check(probe_imu(bus, cfg, 300000000, 600000000) == ProbeResult::kHung, "after it, the bus hangs: the probe is kHung at its deadline");
