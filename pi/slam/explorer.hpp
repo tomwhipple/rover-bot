@@ -1408,14 +1408,18 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool robot_fit() const { return !status_.no_link && !status_.low_pack && status_.mode_drivable(); }
 
   void wait_ready(std::int64_t now) {
+    // Held under the explorer's own id: the run before this one released control and the ControlState that says so has not come yet. It is waited
+    // for (nothing is taken until nobody holds it); any other holder ends the run.
+    const bool own = have_cs_ && std::strcmp(cs_.holder_id, cfg_.controller_id) == 0;
     if (have_cs_) {
-      if (cs_.holder_id[0] != '\0') {
+      if (own ? !cs_.stopped && elapsed_s(now) > cfg_.ready_wait_s : cs_.holder_id[0] != '\0') {
         char b[96];
         std::snprintf(b, sizeof b, "control is held by %s: it is never taken from a holder", cs_.holder_id);
         return end_now(b);
       }
       if (cs_.stopped) return end_now("a Stop is latched: it is not cleared by an explorer");
     }
+    if (own) return;
     if (have_cs_ && state_fresh(now) && robot_fit() && pose_fresh(now) && !(pose_.flags & kFlagLost)) {
       stop_event_ = false;
       sink_->take();

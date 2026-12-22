@@ -48,7 +48,7 @@ A start request is first checked against what the bus said last, and refused (th
 | `REFUSAL_BAD_LIMITS` | a box under 0.5 m, over 40 m or not holding the robot; time limit over 3600 s; speed cap outside 0.03 to 0.5 m/s |
 | `REFUSAL_ROBOT_UNFIT` | no ControlState yet, no fresh State (0.5 s), no link, low pack, not IDLE/MOVING, no fresh pose (0.4 s) |
 | `REFUSAL_STOP_LATCHED` | `ControlState.stopped` (checked before the holder: the controller that was driving keeps its lease for a few seconds) |
-| `REFUSAL_CONTROL_HELD` | someone holds control (a person, or any controller), named in the text |
+| `REFUSAL_CONTROL_HELD` | someone else holds control (a person, or any other controller), named in the text. The explorer's own lease from the run that just ended is waited out instead (2026-12-22) |
 | `REFUSAL_POSE_LOST` | the pose has the LOST flag |
 | `REFUSAL_MAP_UNVERIFIED` | the map was continued (`--continue-map`) and nothing has confirmed where the rover is (see "unsure" below) |
 | `REFUSAL_ALREADY_EXPLORING` | a run is on (the run goes on; only the answer says no) |

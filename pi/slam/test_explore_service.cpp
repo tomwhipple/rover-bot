@@ -802,6 +802,51 @@ void test_stop_request_releases() {
   check(!r.st().reply_accepted && std::strcmp(r.st().reply_text, "not exploring") == 0, "stop when not exploring: not accepted");
 }
 
+// A start sent right after a run ended, before the ControlState that says the run released control (2026-12-22: GO_HOME was refused as "held by
+// roverslam-explore"): it is accepted, and control is taken only once nobody holds it.
+void test_a_start_before_our_own_release_is_heard() {
+  for (const std::uint32_t kind : {mw::kCmdExplore, mw::kCmdGoHome}) {
+    Rig r(false, false, true, true);
+    r.holder = r.parts.config.controller_id;
+    ready(r);
+    r.command(kind);
+    r.run(0.5);
+    check(r.st().reply_accepted && r.st().state != mw::kStateEnded && r.n.take == 0, "our own lease not yet released: accepted, nothing taken while it is held");
+    r.holder = "";
+    r.run(0.1, true);
+    check(r.n.take == 1 && r.st().state != mw::kStateEnded, "released: control is taken");
+  }
+  {  // someone else takes it first: never taken from them
+    Rig r;
+    r.holder = r.parts.config.controller_id;
+    ready(r);
+    r.command(mw::kCmdExplore);
+    r.run(0.2);
+    r.holder = "pad";
+    r.run(0.2, true);
+    check(r.st().state == mw::kStateEnded && r.st().refusal == mw::kRefControlHeld && std::strstr(r.st().end_text, "pad") != nullptr && r.n.take == 0,
+          "a person took control meanwhile: refused, no Take");
+  }
+  {  // it is never released: the run gives up after ready_wait_s
+    Rig r;
+    r.holder = r.parts.config.controller_id;
+    ready(r);
+    r.command(mw::kCmdExplore);
+    r.run(r.parts.config.ready_wait_s + 0.5);
+    check(r.st().state == mw::kStateEnded && r.st().refusal == mw::kRefControlHeld && r.n.take == 0, "never released: refused after ready_wait_s, no Take");
+  }
+  {  // a Stop latched over our own lease
+    Rig r;
+    r.holder = r.parts.config.controller_id;
+    ready(r);
+    r.command(mw::kCmdExplore);
+    r.run(0.2);
+    r.stopped = true;
+    r.run(0.2, true);
+    check(r.st().state == mw::kStateEnded && r.n.take == 0, "a Stop meanwhile ends it, no Take");
+  }
+}
+
 void test_a_holder_appearing_during_the_take() {
   Rig r;
   ready(r);
@@ -2028,6 +2073,7 @@ int main() {
   test_default_box();
   test_run_and_a_persons_take();
   test_stop_request_releases();
+  test_a_start_before_our_own_release_is_heard();
   test_a_holder_appearing_during_the_take();
   test_save_and_new_map();
   test_a_request_acts_once();

@@ -1005,7 +1005,8 @@ class ExploreService : private ExploreSink {
     if (!have_cs_) return refuse_start(c, map_wire::kRefRobotUnfit, "no ControlState from the robot yet");
     // (a latched Stop first: the controller that was driving when it came still holds its lease for a few seconds)
     if (cs_.stopped) return refuse_start(c, map_wire::kRefStopLatched, "a Stop is latched: a person clears it by taking control");
-    if (cs_.holder_id[0] != '\0') {
+    // (held under our own id with no run on: the run that just ended released it, and the ControlState that says so is on its way: the explorer waits for it)
+    if (cs_.holder_id[0] != '\0' && std::strcmp(cs_.holder_id, parts_.config.controller_id) != 0) {
       std::snprintf(b, sizeof b, "control is held by %s: it is never taken from a holder", cs_.holder_id);
       return refuse_start(c, map_wire::kRefControlHeld, b);
     }
