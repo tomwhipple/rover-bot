@@ -76,8 +76,13 @@ struct FakeActions : MapActions {
   int carried_loads = 0;  // load_map_carried (JOIN_AND_CONTINUE): the map and the pose the next start would take
   std::string carried_name;
   CarriedPose carried;
+  bool carried_load_fails = false;  // the load marker cannot be written
   bool load_map_carried(const char* name, const CarriedPose& p, std::string* why, bool* no_such) override {
     *no_such = false;
+    if (carried_load_fails) {
+      *why = "the marker could not be written";
+      return false;
+    }
     for (const std::string& n : names)
       if (n == name) {
         ++carried_loads;
@@ -1689,6 +1694,29 @@ void test_join_and_continue() {
     check(!r.st().reply_accepted && std::strstr(r.st().reply_text, "moved 0.20 m") != nullptr && !r.st().join.continued && r.st().join.joined,
           ("continue, moved: not continued: " + std::string(r.st().reply_text)).c_str());
     check(r.actions.carried_loads == 0 && !r.svc->restart_requested() && !std::strcmp(r.st().saved_maps[0], "join-hall-map-test"), "continue, moved: nothing loaded, the join listed");
+    check(r.st().reply_refusal == mw::kRefNotContinued, "continue, moved: NOT_CONTINUED, not NONE");
+  }
+  // the other ways a join that held is not gone on with once it is done: the same code, the reason in the text, the joined map reported and listed
+  for (const char* way : {"no fresh pose", "the mapper is busy", "the marker could not be written"}) {
+    Rig r;
+    ready(r);
+    carried_verdict(r);
+    r.actions.join_go = false;
+    r.join_continue("hall");
+    r.run(0.1);
+    if (!std::strcmp(way, "no fresh pose")) {
+      r.pose_on = false;
+      r.run(r.parts.config.pose_stale_s + 0.2);
+    } else if (!std::strcmp(way, "the mapper is busy")) {
+      r.svc->request_end();
+    } else {
+      r.actions.carried_load_fails = true;
+    }
+    r.actions.join_go = true;
+    check(r.until_joined() && !r.st().reply_accepted && r.st().reply_refusal == mw::kRefNotContinued && std::strstr(r.st().reply_text, way) != nullptr,
+          (std::string("continue, ") + way + ": NOT_CONTINUED: " + r.st().reply_text).c_str());
+    check(r.st().join.joined && !r.st().join.continued && !std::strcmp(r.st().saved_maps[0], "join-hall-map-test") && !r.svc->restart_requested(),
+          (std::string("continue, ") + way + ": the joined map is reported saved, no restart").c_str());
   }
   {  // the pose lost while the join ran
     Rig r;
@@ -1700,7 +1728,9 @@ void test_join_and_continue() {
     r.pose_flags = kFlagLost;
     r.run(0.1);
     r.actions.join_go = true;
-    check(r.until_joined() && !r.st().reply_accepted && r.st().reply_refusal == mw::kRefPoseLost && r.actions.carried_loads == 0, "continue: a pose lost during the join");
+    check(r.until_joined() && !r.st().reply_accepted && r.st().reply_refusal == mw::kRefNotContinued && std::strstr(r.st().reply_text, "pose was lost") != nullptr &&
+              r.st().join.joined && r.actions.carried_loads == 0,
+          "continue: a pose lost during the join: NOT_CONTINUED (POSE_LOST is the refusal before anything is saved)");
   }
   {  // a join with no pose to carry, and a refused join
     Rig r;
@@ -1710,17 +1740,22 @@ void test_join_and_continue() {
     r.join_continue("hall");
     r.run(0.1);
     check(r.until_joined() && !r.st().reply_accepted && std::strstr(r.st().reply_text, "no pose") != nullptr && r.actions.carried_loads == 0, "continue: no pose to carry");
+    check(r.st().reply_refusal == mw::kRefNotContinued && r.st().join.joined, "continue: no pose to carry: NOT_CONTINUED, the joined map saved");
+    r.join_continue("hall", "", "dry", true);
+    r.run(0.1);
+    check(r.until_joined() && !r.st().reply_accepted && r.st().reply_refusal == mw::kRefNotContinued && r.st().join.dry_run && r.st().join.joined,
+          "continue, dry: a join that would hold and would not be gone on with: NOT_CONTINUED too");
     carried_verdict(r);
     r.actions.verdict.carried_own = false;
     r.join_continue("hall", "", "own");
     r.run(0.1);
-    check(r.until_joined() && !r.st().reply_accepted && std::strstr(r.st().reply_text, "no rest record") != nullptr && r.actions.carried_loads == 0,
+    check(r.until_joined() && !r.st().reply_accepted && r.st().reply_refusal == mw::kRefNotContinued && std::strstr(r.st().reply_text, "no rest record") != nullptr && r.actions.carried_loads == 0,
           ("continue: B's own sd unknown: " + std::string(r.st().reply_text)).c_str());
     carried_verdict(r);
     r.actions.verdict.carried_sd_m = 0.8;
     r.join_continue("hall", "", "wide");
     r.run(0.1);
-    check(r.until_joined() && !r.st().reply_accepted && std::strstr(r.st().reply_text, "too large") != nullptr && r.actions.carried_loads == 0,
+    check(r.until_joined() && !r.st().reply_accepted && r.st().reply_refusal == mw::kRefNotContinued && std::strstr(r.st().reply_text, "too large") != nullptr && r.actions.carried_loads == 0,
           ("continue: a carried sd too wide: " + std::string(r.st().reply_text)).c_str());
     carried_verdict(r);
     r.actions.verdict.joined = false;
