@@ -546,6 +546,10 @@ struct OdomOut {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::uint32_t flags = 0, events = 0, used = 0, gated = 0;
   bool driven = false;
   bool imu_stuck = false;   // the STUCK flag was raised by the IMU's witness (and is held by it)
+  bool gain_stall = false;  // the gains were held on this frame by the stall window (OdomConfig::gain_stall_share)
+  bool gain_open = false;   // and but for that window this frame could have taught them (a straight drive that has settled, no other hold)
+  int stall_n = 0;          // the window: its frames, the motor model's travel over them and the forward measurements', m (at the frame's start)
+  double stall_model_m = 0, stall_meas_m = 0;
   double ds_speed = 0;      // the drive's own camera speed, m/s (drive_scale.hpp; 0 when the switch is off or the drive has none yet)
   double ds_quality = 0;    // its quality figure, 0 to 1 (the ring's fill times how far under the error limit it is)
   bool ds_good = false;     // the drive's speed is good enough to be used
@@ -598,6 +602,9 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     fwd_meas_m_ = 0;
     stall_hold_ = false;
     stall_judged_ = false;
+    gain_open_ = false;
+    stall_n_ = 0;
+    stall_model_m_ = stall_meas_m_ = 0;
     for (int i = 0; i < kAgree; ++i) agree_fit_[i] = agree_model_[i] = 0, agree_ok_[i] = false;
     agree_head_ = n_agree_ = 0;
     agree_motion_ = false;
@@ -777,6 +784,7 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const bool was_held = stall_hold_;
     stall_hold_ = driven_ && stall_window_held(was_held, &stall_judged_);
     if (stall_hold_ && !was_held) stall_window_restore();
+    gain_open_ = learn_ok_ && !hold_;
     hold_ = hold_ || stall_hold_;
     fwd_meas_m_ = 0;
     fwd_meas_n_ = 0;
@@ -1455,8 +1463,10 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
   // The measurements' travel over the window, along the model's, under gain_stall_share of it (under 1.5 times that to stay held).
   // *judged: the window holds enough of the model's travel to say (gain_stall_min_m; always, with the window off).
-  bool stall_window_held(bool was_held, bool* judged) const {
+  bool stall_window_held(bool was_held, bool* judged) {
     *judged = cfg_.gain_stall_share <= 0;
+    stall_n_ = 0;
+    stall_model_m_ = stall_meas_m_ = 0;
     if (cfg_.gain_stall_share <= 0) return false;
     const StallEntry* oldest = nullptr;
     const int n = stall_window(&oldest);
@@ -1466,6 +1476,9 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
       model += std::fabs(e.model_m);
       meas += (e.model_m >= 0 ? 1.0 : -1.0) * e.meas_m;
     }
+    stall_n_ = n;
+    stall_model_m_ = model;
+    stall_meas_m_ = meas;
     if (n == 0) return false;
     if (model < cfg_.gain_stall_min_m) return was_held;  // (too little to say: as it was)
     *judged = true;
@@ -1760,6 +1773,11 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     o->imu_rms = in.imu_valid ? in.imu_rms : 0.0;
     o->imu_quiet_s = imu_quiet_s_;
     o->imu_stuck = imu_stuck_ && (flags_ & kFlagStuck) != 0;
+    o->gain_stall = stall_hold_;
+    o->gain_open = gain_open_;
+    o->stall_n = stall_n_;
+    o->stall_model_m = stall_model_m_;
+    o->stall_meas_m = stall_meas_m_;
     o->flags = flags_;
     o->events = events_;
     o->used = used_;
@@ -1813,6 +1831,9 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int stall_head_ = 0, n_stall_ = 0, fwd_meas_n_ = 0;
   double fwd_meas_m_ = 0, pre_gl_ = 0, pre_gr_ = 0, pre_db_ = 0;
   bool stall_hold_ = false;
+  bool gain_open_ = false;  // (reported: OdomOut::gain_open, stall_*)
+  int stall_n_ = 0;
+  double stall_model_m_ = 0, stall_meas_m_ = 0;
   bool stall_judged_ = false;  // the window had enough of the model's travel to say, at this frame's start (the sonar teaches the gains only then)
   static constexpr int kLoose = 6;
   double loose_fwd_[kLoose] = {0, 0, 0, 0, 0, 0}, loose_dt_[kLoose] = {0, 0, 0, 0, 0, 0};  // the last kLoose frames' fits (ring)

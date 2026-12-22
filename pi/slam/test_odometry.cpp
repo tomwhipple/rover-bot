@@ -2001,7 +2001,7 @@ double stall_gain_drop(int mode, double share, bool sonar_gains) {
   r.drive(3.0, 90, 90);
   const double g0 = 0.5 * (r.out.gain_l + r.out.gain_r);
   r.p.stuck = true;
-  int held = 0, n = 0;
+  int held = 0, n = 0, misreported = 0;
   for (int i = 0; i < 60; ++i) {
     OdomIn in = r.input(90, 90);
     double fwd, left, turn;
@@ -2026,7 +2026,10 @@ double stall_gain_drop(int mode, double share, bool sonar_gains) {
     r.f.step(in, &r.out);
     ++n;
     if (r.f.gain_stall_hold()) ++held;
+    if (r.out.gain_stall != r.f.gain_stall_hold()) ++misreported;  // (what `slam-replay --stall` writes)
+    if (r.out.gain_stall && r.out.stall_model_m >= c.gain_stall_min_m && r.out.stall_meas_m >= 1.5 * share * r.out.stall_model_m) ++misreported;
   }
+  check(misreported == 0, "the reported stall window is the one that held the gains", misreported, 0);
   const double g1 = 0.5 * (r.out.gain_l + r.out.gain_r);
   // let go: the body drives again and the camera sees it (the floor's fits): the hold ends
   r.p.stuck = false;
