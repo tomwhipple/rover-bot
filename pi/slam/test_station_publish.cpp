@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "spsc_ring.hpp"
@@ -199,6 +200,179 @@ void behaviour() {
   check(e.sigma >= 0.01f, "sigma has a floor of 1 cm", e.sigma, 0.01);
 }
 
+// The fields of a Keyframe a check needs, read back from its bytes.
+struct Got {
+  std::uint32_t id = 0, station = 0;
+  float x = 0, y = 0, yaw = 0, height = 0;
+  std::uint64_t seq = 0, revision = 0;
+  bool camera = false;
+  std::string map_id, url;
+};
+
+float read_f32(const unsigned char* p) {
+  float f = 0;
+  std::memcpy(&f, p, sizeof f);
+  return f;
+}
+
+// The varints and floats of one message, through `field(number, wire type, value, data, size)`.
+template <class F>
+bool walk(const unsigned char* p, const unsigned char* end, F&& field) {
+  const auto varint = [&](std::uint64_t* v) {
+    *v = 0;
+    for (int shift = 0; p < end && shift < 64; shift += 7) {
+      const unsigned char c = *p++;
+      *v |= static_cast<std::uint64_t>(c & 0x7f) << shift;
+      if ((c & 0x80) == 0) return true;
+    }
+    return false;
+  };
+  while (p < end) {
+    std::uint64_t tag = 0, v = 0;
+    if (!varint(&tag)) return false;
+    const unsigned wire = static_cast<unsigned>(tag & 7);
+    const unsigned char* d = p;
+    if (wire == 0) {
+      if (!varint(&v)) return false;
+    } else if (wire == 5) {
+      if (end - p < 4) return false;
+      p += 4;
+    } else if (wire == 1) {
+      if (end - p < 8) return false;
+      p += 8;
+    } else if (wire == 2) {
+      if (!varint(&v) || static_cast<std::uint64_t>(end - p) < v) return false;
+      d = p;
+      p += v;
+    } else {
+      return false;
+    }
+    field(static_cast<unsigned>(tag >> 3), wire, v, d);
+  }
+  return true;
+}
+
+Got read_keyframe(const std::vector<unsigned char>& b) {
+  Got g;
+  const bool ok = walk(b.data(), b.data() + b.size(), [&](unsigned f, unsigned, std::uint64_t v, const unsigned char* d) {
+    if (f == station_wire::kKfHeader) walk(d, d + v, [&](unsigned hf, unsigned, std::uint64_t hv, const unsigned char*) { if (hf == map_wire::kHdrSeq) g.seq = hv; });
+    if (f == station_wire::kKfMapId) g.map_id.assign(reinterpret_cast<const char*>(d), v);
+    if (f == station_wire::kKfId) g.id = static_cast<std::uint32_t>(v);
+    if (f == station_wire::kKfStation) g.station = static_cast<std::uint32_t>(v);
+    if (f == station_wire::kKfRevision) g.revision = v;
+    if (f == station_wire::kKfUrl) g.url.assign(reinterpret_cast<const char*>(d), v);
+    if (f == station_wire::kKfPose)
+      walk(d, d + v, [&](unsigned pf, unsigned, std::uint64_t, const unsigned char* pd) { (pf == 1 ? g.x : pf == 2 ? g.y : g.yaw) = read_f32(pd); });
+    if (f == station_wire::kKfCamera) {
+      g.camera = true;
+      walk(d, d + v, [&](unsigned cf, unsigned, std::uint64_t, const unsigned char* cd) { if (cf == station_wire::kCmMountH) g.height = read_f32(cd); });
+    }
+  });
+  check(ok, "an answered keyframe reads back");
+  return g;
+}
+
+// A query on map/keyframe: every keyframe of the map, the loaded ones and this run's, each at the pose it has now; and nothing announced for it.
+void answers() {
+  SpscRing<KeepMsg> ring(64);
+  CameraMsg cam, old_cam;
+  cam.mount_height_m = 0.119f;
+  old_cam.mount_height_m = 0.165f;
+  StationPublisher pub("map-joined", "http://rover.local:8081", cam);
+  Puts puts;
+  const auto put_st = [&](const unsigned char* d, std::size_t n) { puts.stations.emplace_back(d, d + n); return true; };
+  const auto put_kf = [&](const unsigned char* d, std::size_t n) { puts.keyframes.emplace_back(d, d + n); return true; };
+  std::vector<StationMsg> st;
+  std::vector<HeldKeyframe> held;
+  for (std::uint32_t i = 0; i < 4; ++i) {
+    st.push_back(make_station(i, static_cast<float>(i), 1, 0.25f, 5));
+    for (std::uint32_t k = 0; k < 5; ++k) {
+      HeldKeyframe h;
+      h.id = i * 5 + k;
+      h.station_id = i;
+      h.x = 50;  // (the pose at the time: the station has been corrected since)
+      h.camera = i == 0 ? 1 : i == 1 ? kNoCamera : 0;
+      held.push_back(h);
+    }
+  }
+  HeldKeyframe view;  // a single view: no station of the table
+  view.id = 20;
+  view.station_id = 0xFFFFFFFFu;
+  view.x = 7;
+  view.y = 8;
+  held.push_back(view);
+  pub.load(st, 40, held, {old_cam});
+  const std::int64_t s = 1000000000LL;
+  pub.poll(ring, put_st, put_kf, true, 1 * s, 5 * s);
+  check(puts.stations.size() == 1 && puts.keyframes.empty(), "a loaded map: its graph is sent, no keyframe is announced", static_cast<double>(puts.keyframes.size()), 0);
+
+  const auto request = [](const char* map_id, const char* saved) {
+    std::vector<unsigned char> b;
+    for (const auto& fv : {std::make_pair(2, map_id), std::make_pair(4, saved)}) {
+      if (*fv.second == '\0') continue;
+      b.push_back(static_cast<unsigned char>(fv.first << 3 | 2));
+      b.push_back(static_cast<unsigned char>(std::strlen(fv.second)));
+      b.insert(b.end(), fv.second, fv.second + std::strlen(fv.second));
+    }
+    return b;
+  };
+  const auto asks = [&](const std::vector<unsigned char>& b) { return pub.asks_for_this_map(b.data(), b.size()); };
+  check(asks(request("", "")) && asks(request("map-joined", "")), "asked for the map it is on, by name or not: answered");
+  check(!asks(request("map-other", "")) && !asks(request("map-join", "")) && !asks(request("map-joined-2", "")) && !asks(request(std::string(120, 'm').c_str(), "")),
+        "asked for another map: not answered (its ids are other pictures)");
+  check(!asks(request("", "lab")), "asked for a saved map by name: not answered");
+  check(!asks({0xff, 0xff, 0xff}), "not a MapRequest: not answered");
+
+  // the answer, 8 a pass; a correction and a new station come between two passes
+  std::vector<std::vector<unsigned char>> out;
+  const auto reply = [&](const unsigned char* d, std::size_t n) { out.emplace_back(d, d + n); return true; };
+  std::size_t next = 0;
+  check(!pub.answer_keyframes(&next, kAnswerKeyframesPerPass, reply, true, 6 * s) && out.size() == kAnswerKeyframesPerPass, "a pass sends 8 and says there is more",
+        static_cast<double>(out.size()), static_cast<double>(kAnswerKeyframesPerPass));
+  KeepMsg* m = ring.claim();
+  m->kind = KeepMsg::kPose;
+  m->kf_station = 3;
+  m->x = 9;
+  m->y = 10;
+  m->yaw = 0.5f;
+  ring.publish();
+  m = ring.claim();
+  m->kind = KeepMsg::kCommit;
+  m->map_revision = 41;
+  ring.publish();
+  m = ring.claim();
+  *m = KeepMsg();
+  m->kind = KeepMsg::kKeyframe;
+  m->map_revision = 42;
+  m->kf_id = 21;
+  m->kf_station = 4;
+  ring.publish();
+  pub.poll(ring, put_st, put_kf, true, 2 * s, 7 * s);
+  while (!pub.answer_keyframes(&next, kAnswerKeyframesPerPass, reply, true, 7 * s)) {
+  }
+  check(out.size() == 22 && pub.stats().answers == 1 && pub.stats().answered_keyframes == 22, "every keyframe once, the new one too", static_cast<double>(out.size()), 22);
+  for (std::size_t i = 0; i < out.size(); ++i) {
+    const Got g = read_keyframe(out[i]);
+    check(g.id == i && g.map_id == "map-joined" && g.url == "http://rover.local:8081/keyframes/" + std::to_string(i) + ".jpg", "the answer's ids and URLs", g.id, static_cast<double>(i));
+    if (g.station < 3) check(g.x == static_cast<float>(g.station) && g.y == 1 && g.yaw == 0.25f, "a station's keyframe is where its station is", g.x, g.station);
+    if (g.station == 3) check(g.x == 9 && g.y == 10 && g.yaw == 0.5f, "after a correction, where the station is now", g.x, 9);
+    if (i == 20) check(g.x == 7 && g.y == 8, "a single view: its own pose", g.x, 7);
+    if (g.station == 0) check(g.camera && g.height == 0.165f, "another head's keyframe says that head's camera", g.height, 0.165);
+    if (g.station == 1) check(!g.camera, "a camera not known: none is said");
+    if (g.station > 1) check(g.camera && g.height == 0.119f, "the run's own camera", g.height, 0.119);
+    check(g.revision == (i < kAnswerKeyframesPerPass ? 40u : 41u), "the revision of the poses", static_cast<double>(g.revision), 41);
+  }
+  // the announcements are as they were: the new keyframe once, first in its count (an answer makes no gap in it)
+  check(puts.keyframes.size() == 1 && read_keyframe(puts.keyframes[0]).seq == 1 && read_keyframe(puts.keyframes[0]).id == 21, "the answer announced nothing and took no number");
+
+  // an asker that has gone ends the answer; a map with no keyframe has an empty one
+  next = 0;
+  check(pub.answer_keyframes(&next, kAnswerKeyframesPerPass, [](const unsigned char*, std::size_t) { return false; }, true, 8 * s) && next == 1, "a refused reply ends the answer");
+  StationPublisher none("map-new", "http://h:1", cam);
+  next = 0;
+  check(none.answer_keyframes(&next, kAnswerKeyframesPerPass, reply, true, 8 * s) && out.size() == 22, "no keyframes: an empty answer");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -207,6 +381,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   behaviour();
+  answers();
   if (failures != 0) {
     std::fprintf(stderr, "test_station_publish: %d failed\n", failures);
     return 1;

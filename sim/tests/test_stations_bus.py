@@ -352,6 +352,15 @@ def test_kill_restart_new_map(tools, tmp_path):
                 from robo import bus as robo_bus
                 got = tap.bus.request_all(robo_bus.map_tiles_key(ROBOT), pb.MapRequest(), pb.MapTiles, 5.0)
                 seen[-1]["answer"] = [(m.map_id, m.revision, bool(m.full), len(m.tiles)) for m in got]
+                # the loaded map's keyframes: never announced again, all of them for the asking (rover-bot#164), and only of the map it is on
+                key = robo_bus.map_keyframe_key(ROBOT)
+                kfs = tap.bus.request_all(key, pb.MapRequest(map_id=map_dirs[0].name), pb.Keyframe, 5.0)
+                pictures = {}
+                for k in kfs[:3] + kfs[-3:]:
+                    with urllib.request.urlopen(k.image_url, timeout=10) as r:
+                        pictures[k.id] = r.read() == (map_dirs[0] / "objects" / ("kf-%06d.jpg" % k.id)).read_bytes()
+                seen[-1].update(keyframes=kfs, pictures=pictures,
+                                other_map=tap.bus.request_all(key, pb.MapRequest(map_id="map-other"), pb.Keyframe, 5.0))
             while time.monotonic() - t0 < 54:
                 time.sleep(0.05)
             # a start with --new-map beside the saved map: the old one must stay as it is
@@ -408,6 +417,19 @@ def test_kill_restart_new_map(tools, tmp_path):
         ans = seen[n - 1]["answer"]
         assert ans and all(a[0] == map_id and a[2] for a in ans), "restart %d: the answer to a map query was %s" % (n, ans)
         assert max(a[1] for a in ans) >= saved_rev and sum(a[3] for a in ans) >= 1, "restart %d: the answer %s, saved revision %d" % (n, ans, saved_rev)
+        # and a query on map/keyframe with every keyframe of the saved map, each at its station's pose, with the picture its URL says
+        if seen[n - 1]["newest"]:
+            rows = {int(r[0]): int(r[1]) for r in seen[n - 1]["newest"]["keyframes"]}
+            where = {int(r[0]): (float(r[1]), float(r[2]), float(r[3])) for r in seen[n - 1]["newest"]["stations"]}
+            asked = {k.id: k for k in seen[n - 1]["keyframes"]}
+            assert len(asked) == len(seen[n - 1]["keyframes"]) and set(rows) <= set(asked), "restart %d: asked for the keyframes, got %s of %s" % (n, sorted(asked), sorted(rows))
+            for kid, sid in rows.items():
+                k = asked[kid]
+                assert k.map_id == map_id and k.station_id == sid and k.capture_ns > 0 and k.image_url.endswith("/keyframes/%d.jpg" % kid), k
+                assert all(abs(a - b) < 1e-4 for a, b in zip((k.pose.x_m, k.pose.y_m, k.pose.yaw_rad), where[sid])), (k, where[sid])
+                assert abs(k.camera.mount_height_m - 0.267) < 1e-4 and k.camera.fx > 0, k.camera
+            assert seen[n - 1]["pictures"] and all(seen[n - 1]["pictures"].values()) or not rows, seen[n - 1]["pictures"]
+        assert seen[n - 1]["other_map"] == [], "restart %d: a query for another map was answered" % n
         # its own first messages, when this client's subscription was in time, say the same (not asserted: the bus may drop them)
         st_later = [m for _, m in tap.stations[s_i:] if m.map_id == map_id]
         if st_later:
@@ -415,6 +437,10 @@ def test_kill_restart_new_map(tools, tmp_path):
         flagged = [p for _, p in tap.poses[p_i:] if "MAP_UNVERIFIED" in p.flags]
         assert flagged, "no pose after restart %d carries MAP_UNVERIFIED" % n
         assert all(p.map_id == map_id for _, p in tap.poses[p_i:])
+    # no keyframe was announced twice: what a restart loads, and what it answers, is not published
+    told = [m.id for _, m in tap.keyframes]
+    assert len(told) == len(set(told)), "announced twice: %s" % sorted(k for k in set(told) if told.count(k) > 1)
+    assert any(len(s["keyframes"]) > 0 for s in seen), "no restart had a saved keyframe to answer with"
     # the saved map at the end: stations kept growing across the restarts (ids never reused), every revision whole
     revs = revisions(map_dir)
     final = read_manifest(map_dir / ("rev-%09d" % revs[-1]) / "manifest")
