@@ -4,8 +4,8 @@ On the bench the IMU breakout failed with its clock line held low, a read on the
 roverslam at the end of TimeoutStopSec (30 s) with the map and the recording unsaved. The fix (rover-bot#248) gives the bus threads a bounded join
 (slam_bus_join_ms, 4 s) and leaves a stuck one behind; pi/slam/test_recorder.cpp proves the library's half. This is the whole service's: roverslam
 started the way the Pi's unit starts it, on the simulated twin, with `--sim-imu-hang` (pi/slam/sim_imu_bus.hpp): its IMU is a simulated hub that
-answers, then from HANG_S seconds after the start every call on its bus blocks for ever. A run is started from the console's side (a MapCommand),
-the gyro goes quiet under it, and roverslam is stopped as systemd stops it (SIGTERM) with the run on. Then:
+answers, then from HANG_S seconds after the run began every call on its bus blocks for ever (however late a loaded machine lets the run begin).
+A run is started from the console's side (a MapCommand), the gyro goes quiet under it, and roverslam is stopped as systemd stops it (SIGTERM) with the run on. Then:
 
   * it exits, with status 0, within STOP_BOUND_S of the signal (well inside systemd's 30 s), and not before the join deadline (the thread was stuck);
   * it says it left the IMU's thread behind, and the summary says so (bus_threads_abandoned = 1, imu = FAILED: its bus hung);
@@ -40,7 +40,7 @@ ROVERD = pathlib.Path(os.environ.get("ROVERD_BIN", REPO / "build/roverd/roverd")
 ROVERSLAM = pathlib.Path(os.environ.get("ROVERSLAM_BIN", REPO / "build/roverslam/roverslam"))
 CORE_LIB = pathlib.Path(os.environ.get("ROVER_CORE_LIB", REPO / "build/librover_core.so"))
 
-HANG_S = 12.0        # the hub answers this long after roverslam starts (the probe and the IMU thread's start take under 1 s of it)
+HANG_S = 5.0         # the hub answers this long after the run began
 JOIN_S = 4.0         # slam_bus_join_ms's default: the stop waits this long for the bus threads
 STOP_BOUND_S = 15.0  # the stop must end within this of the SIGTERM: half of the unit's TimeoutStopSec (pi/roverslam.service)
 SYSTEMD_STOP_S = 30.0
@@ -61,15 +61,15 @@ def stat(log, name):
 
 
 def gyro_states(client):
-    """(boot_ns, state, reason) of the gyro in every MapStatus so far."""
+    """(a run was on, state, reason) of the gyro in every MapStatus so far."""
     pb = client.pb
     with client.lock:
         rows = list(client.statuses)
     out = []
-    for t, s in rows:
+    for _, s in rows:
         for x in s.sensors:
             if x.kind == pb.SENSOR_GYRO:
-                out.append((t, x.state, x.reason))
+                out.append((s.explore_state == pb.EXPLORE_EXPLORING, x.state, x.reason))
     return out
 
 
@@ -107,8 +107,10 @@ def result(tmp_path_factory):
         c = ch.client
         ch.wait(lambda: c.control.present() and c.holder() is not None and c.last_pose() is not None, 60,
                 "the mapper's status, the control state and a pose")
+        ch.wait(lambda: any(st == pb.SENSOR_PRESENT for _, st, _ in gyro_states(c)), 30, "the gyro present on MapStatus")
         lim = console_run.limits_for(pb, start, time_limit_s=600.0, speed_cap=0.2)
-        cmd = c.control.explore(lim)
+        # (asked again while it is unfit: the test has heard a ControlState, the mapper may still wait for its first, "no ControlState from the robot yet")
+        cmd = console_run.explore_when_fit(ch, lim)
         ch.wait(lambda: c.reply(cmd) is not None, 15, "the answer to the start of the run")
         res["answer"] = c.reply(cmd)
         ch.wait(lambda: c.status.explore_state == pb.EXPLORE_EXPLORING, 30, "exploring")
@@ -125,7 +127,7 @@ def result(tmp_path_factory):
         except subprocess.TimeoutExpired:
             res["code"] = None  # (ch.close kills it)
         res["stop_s"] = time.monotonic() - t0
-        print("roverslam ended %.1f s after SIGTERM (code %s; the run started %.1f s after roverslam did, its bus hung at %.0f s)" % (res["stop_s"], res["code"], res["started_s"], HANG_S))
+        print("roverslam ended %.1f s after SIGTERM (code %s; the run started %.1f s after roverslam did, its bus hung %.0f s into it)" % (res["stop_s"], res["code"], res["started_s"], HANG_S))
         res["t_sig"] = t_sig
         res["log"] = (root / "chain" / "roverslam.log").read_text(errors="replace")
     finally:
@@ -139,8 +141,8 @@ def test_the_imu_answered_before_the_hang(result):
     assert "imu on: answered" in result["log"], result["log"][-3000:]
     assert "TWIN: the IMU is a simulated hub" in result["log"]
     import robo_v1_pb2 as pb
-    states = [st for _, st, _ in result["gyro"]]
-    assert pb.SENSOR_PRESENT in states, ("the gyro was never present on MapStatus: the run did not start before the hang", result["gyro"])
+    in_run = [st for on, st, _ in result["gyro"] if on]
+    assert pb.SENSOR_PRESENT in in_run, ("the gyro was never present on MapStatus with the run on: the run did not start before the hang", result["gyro"])
     ok, refusal, text = result["answer"]
     assert ok, (refusal, text)
 

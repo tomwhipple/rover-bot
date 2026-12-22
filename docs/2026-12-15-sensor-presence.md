@@ -44,9 +44,11 @@ reports is `kAnswered`, a device that opens and says nothing is `kSilent` after 
 
 **End to end, on the twin** (`sim/tests/test_imu_bus_hang.py`, in `make sim-test`, about 20 s). `roverslam --sim-imu-hang S` (TWIN ONLY: refused unless
 `slam_odom_profile = twin`, with the IMU on and without `--sim-sensors`) makes the IMU a simulated BNO085 (`pi/imu/sim_hub.hpp` on the boot clock, `pi/slam/sim_imu_bus.hpp`)
-that answers like the real hub until S seconds after the start, after which every call on its bus blocks for ever. No device is opened and no device lock is taken. The
-test starts the chain (twin, `roverd --simulated`, roverslam as the unit starts it, with a recording directory and a maps directory), starts a run by MapCommand, lets the bus
-hang 12 s in, waits until `MapStatus.sensors` shows the gyro `FAILED` ("last report ... ago"; it was `PRESENT` before), then sends SIGTERM with the run still on. roverslam
+that answers like the real hub until S seconds after the first run begins (not after the process starts: on a loaded machine the run can begin later than any fixed time),
+after which every call on its bus blocks for ever. No device is opened and no device lock is taken. The
+test starts the chain (twin, `roverd --simulated`, roverslam as the unit starts it, with a recording directory and a maps directory), starts a run by MapCommand once the gyro
+is `PRESENT` (asked again while the mapper answers `ROBOT_UNFIT`: it may not have heard its first `ControlState`, sent every 0.5 s, when the test has), lets the bus
+hang 5 s into the run, waits until `MapStatus.sensors` shows the gyro `FAILED` ("last report ... ago"; it was `PRESENT` before), then sends SIGTERM with the run still on. roverslam
 exits 0 about 5.3 s later: the 4 s join deadline plus the drain, well inside the unit's 30 s. It says that it left the IMU thread behind and that it ends without unwinding.
 The newest map revision is written after the signal and marked clean, the run's recording is closed (`run.txt` `state=ended`, `end_reason=shutdown`), and the summary says
 `bus_threads_abandoned = 1` and `imu = FAILED: its bus hung ...`. (The test found that the summary said `yes: answering` for a gyro that answered and then went
