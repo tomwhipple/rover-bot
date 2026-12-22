@@ -195,6 +195,8 @@ seconds of driving.
   forward fit, the sonar's range-rate) read under 0.3 of the motor model's travel over their last six frames (within 1.5 s), the gains do not
   learn, and what those frames taught is undone when it is seen; the hold ends when they read over 0.45 of it (`gain_stall_share`,
   [2026-12-21-final-leg-stall.md](2026-12-21-final-leg-stall.md)). A grip inside the gains' band never reads under 0.48 of the model.
+  On the real floor it also fires on some slow creeps, with no material effect on the pose
+  ([2026-12-22-stall-window-real.md](2026-12-22-stall-window-real.md)); `slam-replay --stall FILE` writes it frame by frame.
 - **Slip:** the wheels are driven harder than the motion seen explains, short of stuck. The
   uncertainty is raised and the surface cell is marked.
 

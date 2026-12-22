@@ -114,6 +114,21 @@ class OdomCsvSink : public ResultSink {
   std::FILE* f_;
 };
 
+// Writes the odometry's stall window (OdomConfig::gain_stall_share) as a CSV row a frame: whether it held the gains, whether the frame could have taught
+// them but for it, the window's frames, and the motor model's and the measurements' travel over them (docs/2026-12-22-stall-window-real.md).
+class StallCsvSink : public ResultSink {
+ public:
+  explicit StallCsvSink(std::FILE* f) : f_(f) { std::fputs("t_ns,index,hold,open,n,model_mm,meas_mm\n", f_); }
+  void on_result(const FrameResult& r) override {
+    const OdomOut& o = r.odom;
+    std::fprintf(f_, "%lld,%llu,%d,%d,%d,%.2f,%.2f\n", static_cast<long long>(r.t_ns), static_cast<unsigned long long>(r.index), o.gain_stall ? 1 : 0,
+                 o.gain_open ? 1 : 0, o.stall_n, o.stall_model_m * 1000.0, o.stall_meas_m * 1000.0);
+  }
+
+ private:
+  std::FILE* f_;
+};
+
 // Keeps the results.
 class VectorSink : public ResultSink {
  public:

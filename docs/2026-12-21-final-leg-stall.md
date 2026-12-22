@@ -129,5 +129,5 @@ origin by the pose and ended 0.27 and 0.34 m past; main's free batch had that en
 - The marker-not-seen end parks by the pose alone and can end 0.3 m past the triangle (with or without a hold); it does not claim the marker.
 - A leg whose scale was measured before a stall keeps it for the blind part; the pose's scale on the twin moves along a leg by itself (0.8 to 1.4).
 - On the real rover the sonar is gone (2026-12-07) and the time-of-flight sensor is no forward measurement, so rule 5 changes nothing there; rule 4
-  acts on the floor's fits, whose real scatter (up to 25 mm a frame on the carpet) the six-frame window has not been checked against on recordings
-  beyond the gate's real clips.
+  acts on the floor's fits, whose real scatter is up to 25 mm a frame on the carpet. It was checked against the real floor's recordings the next day, and so
+  was the stall in the blind part ([2026-12-22-stall-window-real.md](2026-12-22-stall-window-real.md)).

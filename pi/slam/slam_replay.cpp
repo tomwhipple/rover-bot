@@ -60,7 +60,10 @@ const char* const kUsage =
     "                  fwd_min_quality, fwd_max_rms_px, fwd_max_turn_rad, fwd_min_inliers, fwd_strong_inliers, stuck_min_inliers, the prior gain0,\n"
     "                  and the switches gyro_first, gyro_first_fuse, gain_turn_diff_only, gap_witness, fwd_after_left_refusal, drive_scale as 0 or 1;\n"
     "                  the drive's own camera speed, drive_scale.hpp: ds_min_inliers, ds_min_quality, ds_max_rms_px, ds_ring, ds_min_frames, ds_hampel, ds_max_rel_se,\n"
-    "                  ds_sigma_rel, ds_min_speed, ds_idle_s); may repeat\n"
+    "                  ds_sigma_rel, ds_min_speed, ds_idle_s; the stall window that holds the gains: gain_stall_share (0: off), gain_stall_window_s,\n"
+    "                  gain_stall_min_m, gain_stall_frames); may repeat\n"
+    "  --stall FILE    the stall window, a row a frame: whether it held the gains, whether the frame could have taught them but for it, its frames, and\n"
+    "                  the motor model's and the measurements' travel over them (docs/2026-12-22-stall-window-real.md)\n"
     "  --decoder NAME  tj (libturbojpeg) or libjpeg, whichever this build has (default: tj, else libjpeg)\n"
     "  --map OUT       make the sonar map (pi/slam/mapper.hpp) at the filter's pose and write it to the directory OUT:\n"
     "                  tiles/ (one file per tile, see map_files.hpp), map.txt, map.png and path.png (one pixel a cell),\n"
@@ -153,6 +156,9 @@ bool set_odom_param(rover::slam::OdomConfig* c, const std::string& kv) {
       {"ds_idle_s", &c->drive_scale.idle_s},
       {"imu_rest_lock_s", &c->imu_rest_lock_s},
       {"rest_lock_s", &c->rest_lock_s},
+      {"gain_stall_share", &c->gain_stall_share},
+      {"gain_stall_window_s", &c->gain_stall_window_s},
+      {"gain_stall_min_m", &c->gain_stall_min_m},
   };
   if (k == "fwd_min_inliers" || k == "fwd_strong_inliers" || k == "stuck_min_inliers") {
     (k == "fwd_min_inliers" ? c->fwd_min_inliers : k == "fwd_strong_inliers" ? c->fwd_strong_inliers : c->stuck_min_inliers) = static_cast<int>(d);
@@ -164,6 +170,10 @@ bool set_odom_param(rover::slam::OdomConfig* c, const std::string& kv) {
   }
   if (k == "drive_scale") {
     c->drive_scale.enabled = d != 0.0;
+    return true;
+  }
+  if (k == "gain_stall_frames") {
+    c->gain_stall_frames = static_cast<int>(d);
     return true;
   }
   if (k == "stuck_agree_frames") {
@@ -319,7 +329,7 @@ int main(int argc, char** argv) {
   }
   std::string dir = argv[1], csv, odom_csv, summary, conf_path, decoder_name, map_dir, truth_path, world_path;
   bool true_pose = false, stations_on = false, keyframes_on = false, floor_on = false;
-  std::string floor_overlay_dir, range_csv, probe_path, dump_path, seam_path, seam_dump_path;
+  std::string stall_csv, floor_overlay_dir, range_csv,probe_path, dump_path, seam_path, seam_dump_path;
   double probe_from = 0, probe_to = 0;
   int dump_every = 1;
   int floor_every = 1;
@@ -348,6 +358,13 @@ int main(int argc, char** argv) {
         return 2;
       }
       (a == "--csv" ? csv : a == "--odom" ? odom_csv : a == "--summary" ? summary : a == "--conf" ? conf_path : decoder_name) = v;
+    } else if (a == "--stall") {
+      v = val();
+      if (v == nullptr || *v == '\0') {
+        std::fputs(kUsage, stderr);
+        return 2;
+      }
+      stall_csv = v;
     } else if (a == "--set") {
       v = val();
       const std::string kv = v != nullptr ? v : "";
@@ -539,7 +556,18 @@ int main(int argc, char** argv) {
   }
   std::unique_ptr<OdomCsvSink> odom_sink;
   if (odom_file != nullptr) odom_sink = std::make_unique<OdomCsvSink>(odom_file);
-  TeeSink tee(csv_sink.get(), odom_sink.get());
+  std::FILE* stall_file = nullptr;
+  if (!stall_csv.empty()) {
+    stall_file = std::fopen(stall_csv.c_str(), "w");
+    if (stall_file == nullptr) {
+      std::perror(stall_csv.c_str());
+      return 1;
+    }
+  }
+  std::unique_ptr<StallCsvSink> stall_sink;
+  if (stall_file != nullptr) stall_sink = std::make_unique<StallCsvSink>(stall_file);
+  TeeSink tee_odom(odom_sink.get(), stall_sink.get());
+  TeeSink tee(csv_sink.get(), &tee_odom);
 
   // The sonar map (mapper.hpp), when asked for: it takes the filter's pose from the results and every State.
   std::unique_ptr<Mapper> mapper;
@@ -715,6 +743,7 @@ int main(int argc, char** argv) {
   if (stations) stations->finish();
   if (csv_file != nullptr && csv_file != stdout) std::fclose(csv_file);
   if (odom_file != nullptr && odom_file != stdout) std::fclose(odom_file);
+  if (stall_file != nullptr) std::fclose(stall_file);
   if (!r.ok) {
     std::fprintf(stderr, "slam-replay: %s\n", r.error.c_str());
     return 1;
