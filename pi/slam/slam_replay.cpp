@@ -51,6 +51,8 @@ const char* const kUsage =
     "  --no-imu        drop the recording's IMU samples and restarts: the library runs in the declared no-gyro mode (rover-bot#240)\n"
     "  --time          add the stage times (microseconds) to the CSV and the cost to the summary\n"
     "  --from S --to S replay only this part, seconds from the recording's first item\n"
+    "                  (the camera's mount is the recording's own, ROVER_MOUNT=conf: the settings'. The floor scale is the recording's own when it was\n"
+    "                  simulated or has a truth, else the settings'; ROVER_FLOOR_SCALE=recording or =settings forces either, --set comes over both)\n"
     "  --set KEY=VALUE a setting of /etc/rover.conf for this run (e.g. slam_pan_lag_ms=40, slam_gyro_sign=-1); may repeat\n"
     "  --param K=V     a front-end parameter (FrontEndParams in front_end.hpp: corner_min_eig, fb_px, still_px,\n"
     "                  ransac_tol_px, min_kept, floor_gap_px, far_gap_px, the cell sizes, lk_levels, lk_window); may repeat\n"
@@ -501,6 +503,13 @@ int main(int argc, char** argv) {
     }
     conf[kv.first] = kv.second;  // not range-checked: a tool for trying values (the file is checked when read)
   }
+  const char* scale_key = rover::slam::floor_scale_key(conf);  // (after --set: it may name the odometry profile)
+  bool scale_set = false;
+  for (const auto& kv : overrides) scale_set = scale_set || kv.first == scale_key;
+  if (scale_set)
+    std::fprintf(stderr, "slam-replay: floor scale: %s (--set)\n", conf.at(scale_key).c_str());
+  else if (!rover::slam::apply_recording_floor_scale(&conf, dir, !truth_path.empty(), "slam-replay"))
+    return 2;
 
   ReplayOptions opt;
   opt.core = core_config_from(conf);
