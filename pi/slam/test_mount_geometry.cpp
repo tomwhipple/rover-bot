@@ -203,6 +203,16 @@ void test_recording_mount() {
     near(g.stop_m(), 0.62, 1e-9, "and every derived number is as it was");
     near(g.pitch_down_deg, -4.7, 0.15, "4.7 degrees up");
   }
+  // the floor scale the run was driven with: said by the geometry line, 1000 when that line says none, 0 (keep the settings') when there is no telling
+  {
+    const std::string g = "frontend_geometry=focal 632.0 px at 648 wide, height 0.267 m, tilt 0.0 deg down, calibrated";
+    check(recording_floor_scale_permille(meta + g + "; floor scale x0.73, fitted to taped drives 2026-12-07 (+-0.2)\nx=1\n") == 730, "a scale of 0.73");
+    check(recording_floor_scale_permille(g + "; floor scale x1.15, fitted\n" + meta) == 1150, "... on the first line");
+    check(recording_floor_scale_permille(meta + g + "\nnote=floor scale x0.73\n") == 1000, "a geometry line that names no scale: 1, whatever another line says");
+    check(recording_floor_scale_permille(meta) == 0, "no geometry line");
+    check(recording_floor_scale_permille("format=1\n" + g + "; floor scale x2.10, fitted\n") == 0, "no mount lines: its scale was fitted for another camera");
+    check(recording_floor_scale_permille(meta + g + "; floor scale x9.00, fitted\n") == 0, "a scale no setting may have");
+  }
   // from a directory: a meta.txt with, one without, none at all
   {
     const std::string dir = tmp_dir();

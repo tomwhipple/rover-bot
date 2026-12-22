@@ -11,6 +11,7 @@
 #ifndef ROVER_SLAM_RECORDING_MOUNT_HPP
 #define ROVER_SLAM_RECORDING_MOUNT_HPP
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -92,6 +93,37 @@ inline std::string apply_recording_mount(rover_conf::Conf* conf, const std::stri
   std::ifstream in(dir + "/meta.txt");
   if (in) text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
   return apply_mount_text(conf, text);
+}
+
+// The FLOOR SCALE a recording was made with, in thousandths (slam_floor_scale_permille), from its meta.txt's geometry line ("frontend_geometry=...; floor
+// scale x0.73, ..."; slam_config.hpp scale_text says nothing when it is 1), or 0 when the text does not say: no geometry line, or no mount lines (a
+// recording of before them is replayed through the old mast's camera, which may not be the one its scale was fitted for).
+// The scale is not a mount key: a replay that asks "what would today's settings make of this recording" wants the settings' own. A replay that is held
+// against a truth wants the run's: the doorway world of the twin is driven at 730 and lab_home at 1000, and replaying both at the real rover's default of 1150 made every
+// leg of the first 1.4 times too long (docs/2026-12-22-graph-gain.md).
+inline int recording_floor_scale_permille(const std::string& meta_text) {
+  if (mount_from_meta_text(meta_text).empty()) return 0;
+  const std::string key = "frontend_geometry=", say = "floor scale x";
+  std::size_t at = meta_text.compare(0, key.size(), key) == 0 ? 0 : meta_text.find("\n" + key);
+  if (at == std::string::npos) return 0;
+  if (meta_text[at] == '\n') ++at;
+  const std::string line = meta_text.substr(at, meta_text.find('\n', at) - at);
+  const std::size_t k = line.find(say);
+  if (k == std::string::npos) return 1000;
+  const double v = std::strtod(line.c_str() + k + say.size(), nullptr);
+  return v >= 0.3 && v <= 3.0 ? static_cast<int>(std::lround(v * 1000.0)) : 0;  // (the setting's own range, rover_conf.hpp)
+}
+
+// Puts it into conf, for a recording's directory. Returns what was put there, 0 when the recording does not say or ROVER_MOUNT=conf (as above).
+inline int apply_recording_floor_scale(rover_conf::Conf* conf, const std::string& dir) {
+  const char* env = std::getenv("ROVER_MOUNT");
+  if (env != nullptr && std::string(env) == "conf") return 0;
+  std::string text;
+  std::ifstream in(dir + "/meta.txt");
+  if (in) text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  const int permille = recording_floor_scale_permille(text);
+  if (permille > 0) (*conf)["slam_floor_scale_permille"] = std::to_string(permille);
+  return permille;
 }
 
 // A SAVED MAP's mount (rover-bot#164): the keyframes' features are pixels, and the matcher makes rays of them through the mount, so a map is matched
