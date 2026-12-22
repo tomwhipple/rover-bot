@@ -70,7 +70,8 @@ What roverslam's map service does (`explore_service.hpp join_and_continue_reques
 4. When the join holds, B's save left a rest record (without it the pose's own sd is not known), the carried sd is at most 0.5 m and 20 degrees,
    and the filter's pose is fresh, still within 3 cm and 2 degrees of the pose at B's save, standing and not LOST, it writes the load marker with
    the carried pose and restarts. The marker names the joined map by the id the join wrote. The answer is accepted only when it goes on (or, with a
-   dry run, would go on). A join that holds otherwise is saved, listed and not gone on with, and `reply_text` says why.
+   dry run, would go on). A join that holds otherwise is saved, listed and not gone on with: the answer is `NOT_CONTINUED`
+   (17) whatever the reason, and `reply_text` says which.
 
 The marker (`map_dir.hpp parse_start_load`, `.start-load`): line 1 is the map id, as before. Line 2 is now one of
 

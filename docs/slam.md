@@ -842,7 +842,7 @@ join: ..."). An older roverslam reads the line as a plain load, unverified. The 
 * for A being B, or for the joined map's name being B's.
 
 A dry run saves B, computes the join and says where the rover would be. A join that holds while the rover moved or lost its pose, or whose
-carried pose fails the checks of step 3, is saved and listed, and is not gone on with; the answer is refused and says why. Only an answer that goes on (or, dry, would) is accepted.
+carried pose fails the checks of step 3, is saved and listed, and is not gone on with; the answer is refused as `REFUSAL_NOT_CONTINUED`, whatever the reason, and says why. Only an answer that goes on (or, dry, would) is accepted.
 
 ## On the bus
 

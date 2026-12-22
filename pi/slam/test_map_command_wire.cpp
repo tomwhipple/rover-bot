@@ -754,6 +754,12 @@ void emit_join() {
     j.carried_sd_heading_rad = 0.04f;
     const std::size_t nc = mw::encode_map_status(s, st, buf, sizeof buf);
     std::printf("sc %s\n", hex(buf, nc).c_str());
+    // ... and one whose join held but that is not gone on with (NOT_CONTINUED): "sn"
+    s.reply_accepted = false;
+    s.reply_refusal = mw::kRefNotContinued;
+    j.continued = false;
+    const std::size_t nn = mw::encode_map_status(s, st, buf, sizeof buf);
+    std::printf("sn %s\n", hex(buf, nn).c_str());
   }
   // the widest status, with a full join report and a reply of 400, still fits
   mw::StatusOut s;

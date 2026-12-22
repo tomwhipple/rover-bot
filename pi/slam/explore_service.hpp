@@ -763,12 +763,13 @@ class ExploreService : private ExploreSink {
   // The verdict of a JOIN_AND_CONTINUE: the mapper goes on with the joined map, the rover's pose carried (the load marker says it, and the next start
   // takes it as verified by the join), unless the join was refused, was a dry run, gave no pose to carry, or the rover moved or lost its pose while it
   // was computed (the pose at B's save is the one carried; State's motion is not looked at: the filter's pose is, as CONFIRM_POSE looks at it). The
-  // answer is accepted only when it goes on (or, with a dry run, would): the joined map stays saved either way.
+  // answer is accepted only when it goes on (or, with a dry run, would): the joined map stays saved either way. A join that held and is not gone on
+  // with is NOT_CONTINUED whatever the reason (the text says which), so the code alone tells it from a refusal that left no joined map.
   void finish_continue(const JoinVerdict& v, std::string text) {
     const map_wire::CommandIn& c = join_cmd_;
     map_wire::StatusOut::JoinOut& j = status_.join;
     bool ok = v.joined;
-    std::uint32_t refusal = v.joined ? map_wire::kRefNone : v.refusal;
+    const std::uint32_t refusal = v.joined ? map_wire::kRefNotContinued : v.refusal;  // (when it is not ok)
     if (v.joined && !c.dry_run) describe_saved_maps();
     if (v.joined && !v.has_carried) {
       ok = false;
@@ -791,7 +792,6 @@ class ExploreService : private ExploreSink {
       bool no_such = false;
       if (lost || !have_pose_ || !pose_in_map_.valid) {
         ok = false;
-        refusal = map_wire::kRefPoseLost;
         text += "; not continued: the pose was lost while the join was computed";
       } else if (static_cast<double>(last_now_ - pose_rx_) / 1e9 > parts_.config.pose_stale_s) {
         ok = false;
@@ -802,7 +802,6 @@ class ExploreService : private ExploreSink {
         text += b;
       } else if (running_ || restart_flag_.load(std::memory_order_acquire) || end_requested_.load(std::memory_order_acquire)) {
         ok = false;
-        refusal = map_wire::kRefBusy;
         text += "; not continued: the mapper is busy";
       } else {
         CarriedPose p;
@@ -825,7 +824,6 @@ class ExploreService : private ExploreSink {
         }
       }
     }
-    if (!ok && !v.joined) refusal = v.refusal;
     std::fprintf(stderr, "roverslam: continue '%s' from here (this map as '%s'): %s%s\n", c.join_a, join_ask_b_.c_str(), ok ? "" : "NOT CONTINUED: ", text.c_str());
     answer(c, ok, ok ? map_wire::kRefNone : refusal, text.c_str());
   }

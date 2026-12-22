@@ -42,7 +42,8 @@ constexpr std::uint32_t kRefNone = 0, kRefControlHeld = 1, kRefStopLatched = 2, 
                         kRefAlreadyExploring = 6, kRefBadLimits = 7, kRefBadName = 8, kRefNoMapStore = 9, kRefNotSupported = 10,
                         kRefBusy = 11, kRefControlNotGranted = 12, kRefBadOffLimits = 13, kRefNoSuchMap = 14,
                         kRefJoinRefused = 15,  // a join's evidence is too thin or disagrees (rover-bot#164): reply_text has the numbers
-                        kRefBadAlignment = 16;  // a join's alignment by the operator is not finite or out of range
+                        kRefBadAlignment = 16,  // a join's alignment by the operator is not finite or out of range
+                        kRefNotContinued = 17;  // a continue's join held (the joined map is saved, a dry run's would be) but was not gone on with: reply_text says why
 
 constexpr std::size_t kMaxNameChars = 64;  // a map's name: 1 to 64 characters (the console's rule; the service counts UTF-8 characters)
 constexpr std::size_t kMaxName = 256;      // ... and so many bytes at most (4 per character)

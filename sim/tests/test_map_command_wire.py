@@ -506,6 +506,20 @@ def test_the_join_report_carries_the_rovers_pose_for_continue():
     assert got.join.carried_x_m == 1.25 and got.join.continued
 
 
+@pytest.mark.skipif(not hasattr(pb, "REFUSAL_NOT_CONTINUED"), reason="robo-control without REFUSAL_NOT_CONTINUED (rover-bot#164): "
+                    "ROBO_CONTROL_DIR must have that schema")
+def test_a_join_held_and_not_gone_on_with_is_not_continued():
+    """A JOIN_AND_CONTINUE whose joined map is saved and not gone on with: the code C++ answers is the library's."""
+    out = subprocess.run([str(BIN), "--emit-join"], check=True, capture_output=True, text=True, timeout=60).stdout
+    rows = [line.split()[1] for line in out.splitlines() if line.startswith("sn ")]
+    assert len(rows) == 1
+    got = pb.MapStatus.FromString(bytes.fromhex(rows[0]))
+    want = pb.MapStatus.FromString(bytes.fromhex([line.split()[1] for line in out.splitlines() if line.startswith("sc ")][0]))
+    want.reply_accepted, want.reply_refusal, want.join.continued = False, pb.REFUSAL_NOT_CONTINUED, False
+    assert got == want and bytes.fromhex(rows[0]) == want.SerializeToString(deterministic=True)
+    assert got.join.joined and not got.reply_accepted
+
+
 @needs_align
 def test_the_join_report_carries_the_alignment_and_how_far_b_ended_from_it():
     """MapJoinReport 25 to 32: the C++ bytes are the library's."""
