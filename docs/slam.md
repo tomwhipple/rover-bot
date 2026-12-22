@@ -309,7 +309,9 @@ Odometry drifts. A pose graph over the stations is corrected by:
   look where the earlier one's did. At most one look in three stations
   ([2026-12-21-station-overlap.md](2026-12-21-station-overlap.md)). Two views of one wall are often refused by the geometry checks. The checks stay as they
   are: where the wall's texture repeats, the matches do not hold the direction of the move, and taking such pairs for their heading alone did not bring the
-  graph nearer the truth ([2026-12-22-aimed-pairs.md](2026-12-22-aimed-pairs.md)).
+  graph nearer the truth ([2026-12-22-aimed-pairs.md](2026-12-22-aimed-pairs.md)). A pair gives heading and direction, not length, and most of the
+  stations' place error is the length of the drives: on the twin even perfect pairs of this kind would take under a tenth off it
+  ([2026-12-22-graph-gain.md](2026-12-22-graph-gain.md)).
 - **Sweep fit.** A station's arcs are fitted to the map built so far. Weak alone, useful to
   refuse a wrong keyframe match.
 - **Landmarks.** Things recognised with a known size give range and bearing. A tag (the lab's

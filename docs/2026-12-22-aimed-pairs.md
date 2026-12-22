@@ -8,6 +8,9 @@ more accepted pairs on recordings not used to choose it (17 of them at 0.3 to 1.
 home-map runs it added a wrong accept (4 to 5) and left the triangle further off in three of five runs, and on the twin the corrected graph was no nearer the
 truth. **The matcher is not changed.**
 
+**Correction, the same day** ([2026-12-22-graph-gain.md](2026-12-22-graph-gain.md)): the twin recordings were replayed here with the wrong floor scale (1150, not the runs' 730 and 1000), so
+the estimate's place errors in section 5 are too large (0.285 m, not 0.484 m, over the 48) and the pair counts move by a few. The studies below were not run again.
+
 Everything here is offline: no twin was run and no picture was opened.
 
 ## 1. Data and tools
