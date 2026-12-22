@@ -2,7 +2,7 @@
 
 The lab world with the home triangle on its floor (sim/worlds/lab_2026_12_07_home_mid.xml), roverslam started with the home marker on, so the
 map BEGINS ON THE MARKER (its manifest says "home 1"). A console's side (robo-control's MapControl, no window) starts an exploring run. After
-60 simulated seconds of the run a SECOND console, a bus client that was not there until now, connects and
+60 simulated seconds of the run, and once it has driven a metre, a SECOND console, a bus client that was not there until now, connects and
 
   1. asks for the trail (a query on robot/<id>/map/trail, as the map tiles are asked for): what it gets, put through the console's own MapModel,
      is a path whose length is within 15 % of the path the first console drew from the poses it was sent all along (thinned to 5 cm apart), and
@@ -11,7 +11,7 @@ map BEGINS ON THE MARKER (its manifest says "home 1"). A console's side (robo-co
   2. hears the mapper's status: `home_map` is set (the map began at home) and `home_fixes` is a number;
   3. is then sent the trail without asking, within the publisher's period (10 s), and it is newer than the answer.
 
-Then the run ends on its time limit, GO_HOME is sent, and while the approach or the search is for a staging pose the status carries it:
+Then the console stops the run, GO_HOME is sent, and while the approach or the search is for a staging pose the status carries it:
 `home_stage_valid` with a point 0.7 to 1.0 m from the marker (docs/2026-12-10-go-home.md); the run is stopped by the console and the status says
 no staging pose after it. The exploring run before it is not repeatable (the twin runs in real time), so the bounds are the ones the task gives and
 no more. About five minutes on the CPU. Skipped, saying why, when roverslam is built without OpenCV or robo-control lacks MapTrail.
@@ -41,10 +41,16 @@ ROVERSLAM = pathlib.Path(os.environ.get("ROVERSLAM_BIN", REPO / "build/roverslam
 CORE_LIB = pathlib.Path(os.environ.get("ROVER_CORE_LIB", REPO / "build/librover_core.so"))
 
 WORLD = "lab_2026_12_07_home_mid"
-LATE_AFTER_S = 60.0          # simulated seconds into the run when the second console connects
+LATE_AFTER_S = 60.0          # simulated seconds into the run when the second console connects, or later: once the run has driven MIN_DRIVEN_M
+RUN_S = 100.0                # simulated seconds of exploring before the console stops the run
+RUN_LIMIT_S = 180.0          # the run's own time limit: how long it may take to drive MIN_DRIVEN_M
 LENGTH_TOLERANCE = 0.15
 JUMP_M = 0.25                # the trail's own definition of a corrected estimate (Trail's jump_m, pi/slam/trail.hpp): a step over it is not a move
-MIN_DRIVEN_M = 1.0           # (truth; the exploring run is not repeatable: 1.4 to 2.5 m in 60 s in the runs made for this test) a run that drove less than this says nothing about a length
+# A run that drove less than this (truth) says nothing about a length. How long it takes is the explorer's luck, not this test's subject: it stands
+# 8 to 14 s at every station to sweep and turn, so 60 s hold four stations and two or three legs, and a camera stop or a look at a frontier from where
+# it stands takes a leg away (new head: 1.25 to 1.52 m in 60 s in six runs of 2026-12-21 and 22, 0.37 m in a seventh). So the late console waits for it.
+MIN_DRIVEN_M = 1.0
+MIN_DRAWN_SHARE = 0.6        # ... of which the first console drew at least this share (the estimate falls short of the truth)
 
 
 def _path_length(points) -> float:
@@ -143,12 +149,20 @@ def _run(tmp_path_factory, mount_config):
                 early_poses.append((time.clock_gettime_ns(time.CLOCK_BOOTTIME), m.map_pose.x_m, m.map_pose.y_m, m.map_pose.yaw_rad))
         c.bus.subscribe(robo_bus.pose_key(console_run.ROBOT), on_early_pose)
         # 1. an exploring run; 60 simulated seconds into it, a console that was not there joins
-        lim = console_run.limits_for(pb, start, time_limit_s=100.0, speed_cap=0.2)
+        lim = console_run.limits_for(pb, start, time_limit_s=RUN_LIMIT_S, speed_cap=0.2)
         cmd = console_run.explore_when_fit(ch, lim)
         ch.wait(lambda: c.reply(cmd) is not None, 30, "the answer to the start")
         ch.wait(lambda: c.status.explore_state == pb.EXPLORE_EXPLORING, 60, "exploring")
         t0 = ch.sim_t()
         ch.wait(lambda: ch.sim_t() >= t0 + LATE_AFTER_S, 300, "60 simulated seconds of the run")
+
+        def driven_enough():
+            truth = explore_run.read_truth(ch.out / "truth.csv")
+            return (_path_length(list(zip(truth["x"], truth["y"]))) > MIN_DRIVEN_M
+                    and _thinned_length(early_poses, time.clock_gettime_ns(time.CLOCK_BOOTTIME)) > MIN_DRIVEN_M * MIN_DRAWN_SHARE)
+        # ... and the run has driven far enough for the check of the length (a run that ends before it has is judged as it is: too short)
+        ch.wait(lambda: driven_enough() or c.status.explore_state == pb.EXPLORE_ENDED, 300, "%.1f m driven, or the end of the run" % MIN_DRIVEN_M)
+        res["late_after_s"] = ch.sim_t() - t0
         late = robo_bus.Bus(connect=list(ch.endpoints), scouting=False, listen=[])
         late_status: list = []
         late_pushes: list = []
@@ -201,8 +215,11 @@ def _run(tmp_path_factory, mount_config):
             time.sleep(0.2)
         with lock:
             res["pushes"] = [m for _, m in late_pushes]
-        # 2. the run ends on its time limit, and GO_HOME: the staging pose in the status
-        ch.wait(lambda: c.status.explore_state == pb.EXPLORE_ENDED, 400, "the exploring run's end on its time limit")
+        # 2. the console stops the run, not before RUN_S, and GO_HOME: the staging pose in the status
+        ch.wait(lambda: ch.sim_t() >= t0 + RUN_S or c.status.explore_state == pb.EXPLORE_ENDED, 300, "the exploring run's %.0f s" % RUN_S)
+        if c.status.explore_state == pb.EXPLORE_EXPLORING:
+            c.control.stop_exploring()
+        ch.wait(lambda: c.status.explore_state == pb.EXPLORE_ENDED, 60, "the exploring run's end")
         ch.wait(lambda: c.holder() is not None and not c.holder()[1], 30, "control released")
         # A rover that stands within 2 m of the marker looks at it from where it is and drives straight at it: no staging pose is chosen. The
         # exploring run is not repeatable, so up to three tries (another exploring run each time) for a go-home run that needs one.
@@ -257,8 +274,8 @@ def test_a_console_that_joins_late_gets_a_trail_as_long_as_the_distance_driven(r
     # for this test; the truth log shows the body's centre moving while it turns, which the pose estimate does not follow: the cause was not
     # investigated here), so against the truth the ratio is only held above a half, and it is printed.
     ref = result["pose_thinned_len"]
-    assert result["truth_len"] > MIN_DRIVEN_M, "the run drove only %.2f m in 60 s: it says nothing about a length" % result["truth_len"]
-    assert ref > MIN_DRIVEN_M * 0.6, "the console that was there all along drew only %.2f m" % ref
+    assert result["truth_len"] > MIN_DRIVEN_M, "the run drove only %.2f m in %.0f s: it says nothing about a length" % (result["truth_len"], result["late_after_s"])
+    assert ref > MIN_DRIVEN_M * MIN_DRAWN_SHARE, "the console that was there all along drew only %.2f m" % ref
     assert abs(got / ref - 1.0) <= LENGTH_TOLERANCE, "the trail is %.2f m, the poses the other console drew %.2f m (thinned to 5 cm)" % (got, ref)
     assert 0.5 <= ratio <= 1.0 + LENGTH_TOLERANCE, (got, result["truth_len"], ratio)
     # the model's own copy of it is the same path
