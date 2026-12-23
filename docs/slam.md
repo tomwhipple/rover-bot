@@ -288,7 +288,7 @@ was labelled. Now (`pi/slam/view_keyframe.hpp`, `hand_drive.hpp`, `Keeper::on_vi
   station's keyframes are, with the station id 0xFFFFFFFF, so the labeller and the keyframe mirror take it. No stop rule acts on a person's driving.
 - A view is **not a station**: it has no descriptors (so no landmark matching) and no node in the pose graph. A single view cannot give the
   wide baseline matching needs, and a node made from one would pull the graph. A stop with a wide head sweep, by the person or not, makes a
-  normal station as ever. Follow-up: a lighter "view" node, matched but with a weak weight.
+  normal station as ever. Matching the views as graph nodes was tried by replay and is not worth it ([2026-12-23-place-floor.md](2026-12-23-place-floor.md)).
 - Settings: `slam_view_keyframes` (0 turns it off), `slam_view_d_mm`, `slam_view_deg`, `slam_view_gap_ms`. Cost: 37 ns per State and pose on mira
   (`test_view_keyframe --bench`); a view's JPEG write and a commit at most every 10 s run on the map thread, no per-frame allocation.
 
@@ -351,6 +351,10 @@ alone told them from right ones; their placement against the estimate's did. Wit
 27 of 105 to 3 of 79 (76 of 78 right ones kept, the table re-judged), a second twin corpus's from 17 of 46 to 8 of 37 (all 29 right ones kept). The rest
 are heading errors of 5 to 8 degrees and directions under 0.2 m. Not at the bar; corrections stay off:
 [2026-12-14-wrong-accepts.md](2026-12-14-wrong-accepts.md).*
+
+*Status 2026-12-23 (#45): the gate's place floor is 0.2 m (`odo_place_floor_m`; it was 0.4, which let any direction through between stations closer than that).
+On 38 held-out twin recordings wrong accepts go from 16 of 234 to 11 of 229, all 218 right ones kept; the real runs are unchanged. Of the 11
+left, 4 are headings over 5 degrees off and 7 directions, 5 of them between stations under 0.25 m apart: [2026-12-23-place-floor.md](2026-12-23-place-floor.md).*
 
 *Status 2026-12-15 (#45 Next 0): the heading errors of 5 to 8 degrees sat on legs the estimate knew well; the gate's heading test now scales the filter's
 leg sd by 2.5 (it is that much too small) and drops its floor to 4.5 degrees and its k to 2 (`odo_head_floor_deg`, `odo_head_k`, `odo_head_leg_gain`).

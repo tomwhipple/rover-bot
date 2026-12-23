@@ -233,6 +233,7 @@ int main(int argc, char** argv) {
   rule.max_path_m = 1.0;   // the rule used for the tables (docs/2026-12-10-landmark-matching-real.md): within 1 m of path of a sighting, or between two sightings
   rule.interp_gap_m = 4.0; // at most 4 m of path apart
   double rate = 3.0;
+  double place_floor = StationMatchParams().odo_place_floor_m;
   double leg_rad_per_leg = CorrectorConfig().odo_rad_per_leg, leg_rad_per_rad = CorrectorConfig().odo_rad_per_rad;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -246,12 +247,13 @@ int main(int argc, char** argv) {
     else if (a == "--rate") rate = std::atof(val());
     else if (a == "--all-pairs") all_pairs = true;
     else if (a == "--no-odo-gate") odo_gate = false;  // the matcher without its odometry gate (station_match.hpp odometry_disagrees): the table before it
+    else if (a == "--odo-place-floor") place_floor = std::atof(val());  // the gate's place floor (station_match.hpp odo_place_floor_m), to try another
     else if (a == "--interp") rule.interp_gap_m = std::atof(val());
     else if (a == "--leg-rad-per-leg") leg_rad_per_leg = std::atof(val());  // what a leg's heading costs the graph (corrector.hpp), to try another
     else if (a == "--leg-rad-per-rad") leg_rad_per_rad = std::atof(val());
     else if (!a.empty() && a[0] != '-') dirs.push_back(a);
     else {
-      std::fputs("usage: slam-landmarks DIR [DIR ...] [--conf FILE] [--what truth,triangle] [--out DIR] [--threads N<=4] [--max-path M] [--pose-fix on] [--no-odo-gate] [--leg-rad-per-leg R] [--leg-rad-per-rad R]\n", stderr);
+      std::fputs("usage: slam-landmarks DIR [DIR ...] [--conf FILE] [--what truth,triangle] [--out DIR] [--threads N<=4] [--max-path M] [--pose-fix on] [--no-odo-gate] [--odo-place-floor M] [--leg-rad-per-leg R] [--leg-rad-per-rad R]\n", stderr);
       return 2;
     }
   }
@@ -285,6 +287,7 @@ int main(int argc, char** argv) {
   const MapConfig mapc = map_config_from(core);
   CorrectorConfig cc;
   cc.match.odo_gate = odo_gate;
+  cc.match.odo_place_floor_m = place_floor;
   cc.odo_rad_per_leg = leg_rad_per_leg;
   cc.odo_rad_per_rad = leg_rad_per_rad;
   corrector_config_from(core, mapc, pan_tau_ms, &cc);

@@ -1699,6 +1699,13 @@ void mounts() {
   check(odometry_disagrees(tv, gc.corr.match, 0.0, 0.0, 0.0, 0.0, 0.0)[0] == 'h', "mounts: the within-map gate would refuse it");
   tv.delta = rad(9.5);
   check(odometry_disagrees(tv, join_gate_params(gc), 0.0, 0.0, 0.0, 0.0, 0.0)[0] == 'h', "mounts: the join's gate refuses 9.5 degrees at 2 sd");
+  // The place: the join's own floor is 0.4 m, the within-map gate's 0.2 (docs/2026-12-23-place-floor.md).
+  tv.delta = 0.0;
+  tv.translation = true;
+  tv.alpha = 0.0;
+  check(odometry_disagrees(tv, join_gate_params(gc), 0.0, 1.0, 0.3, 0.0, 0.0)[0] == '\0', "mounts: the join's gate allows 0.3 m off the claimed direction");
+  check(odometry_disagrees(tv, gc.corr.match, 0.0, 1.0, 0.3, 0.0, 0.0)[0] == 'd', "mounts: the within-map gate would refuse it for the place");
+  check(odometry_disagrees(tv, join_gate_params(gc), 0.0, 1.0, 0.5, 0.0, 0.0)[0] == 'd', "mounts: the join's gate refuses 0.5 m off");
 }
 
 int main() {
