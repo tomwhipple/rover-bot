@@ -30,6 +30,8 @@ sys.path.insert(0, str(SIM))
 if sys.platform != "linux":
     pytest.skip("roverslam is a Linux program: its tests run on Linux", allow_module_level=True)
 
+import starved  # noqa: E402
+
 pytestmark = pytest.mark.xdist_group("slam_live")
 
 ROVERD = pathlib.Path(os.environ.get("ROVERD_BIN", REPO / "build/roverd/roverd"))
@@ -39,6 +41,7 @@ CORE_LIB = pathlib.Path(os.environ.get("ROVER_CORE_LIB", REPO / "build/librover_
 WORLD = "lab_2026_12_07_home_mid"
 POSITION_BOUND_M = 0.40
 HEADING_BOUND_DEG = 20.0
+WHAT = "go home, old head"
 
 
 def _good(res: dict) -> bool:
@@ -51,10 +54,11 @@ def _good(res: dict) -> bool:
 def result(tmp_path_factory):
     # The exploring run before it is not repeatable (the twin's threads run in real time, and the gate runs eight tests at once), and a run that wedges
     # itself against the wall before going home says nothing about going home: one more try, and the checks judge the better of the two.
-    first = _run_once(tmp_path_factory)
+    # (Neither of the two is a run that was starved of the CPU: starved.measured makes such a run again, and says so.)
+    first = starved.measured(lambda n: _run_once(tmp_path_factory), WHAT)
     if _good(first):
         return first
-    second = _run_once(tmp_path_factory)
+    second = starved.measured(lambda n: _run_once(tmp_path_factory), WHAT + ", second try")
     return second if _good(second) else first
 
 
@@ -93,7 +97,7 @@ def _run_once(tmp_path_factory):
                 "the mapper's status, the control state and a pose")
         # 1. explore for a short time
         lim = console_run.limits_for(pb, start, time_limit_s=100.0, speed_cap=0.2)
-        cmd = c.control.explore(lim)
+        cmd = console_run.explore_when_fit(ch, lim)  # (the mapper may not have heard its first ControlState yet)
         ch.wait(lambda: c.reply(cmd) is not None, 30, "the answer to the start")
         res["explore_answer"] = c.reply(cmd)
         ch.wait(lambda: c.status.explore_state == pb.EXPLORE_EXPLORING, 60, "exploring")

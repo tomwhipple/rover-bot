@@ -41,6 +41,7 @@ SIM = HERE.parent
 REPO = SIM.parent
 sys.path.insert(0, str(SIM))
 import slam_drive  # noqa: E402
+import starved  # noqa: E402
 
 if sys.platform != "linux":
     pytest.skip("roverslam is a Linux program (boot clock, flock): its tests run on Linux", allow_module_level=True)
@@ -206,7 +207,7 @@ def odom_rows(run):
 
 
 def test_line_pose_on_the_bus(tools, tmp_path):
-    run = Run("line_bare", tmp_path, service=False)
+    run = starved.measured(lambda n: Run("line_bare", starved.directory(tmp_path, n), service=False), "pose on the bus, line_bare")
     print("\nline_bare: " + run.report())
     check_message_basics(run)
     assert run.path_m > 1.4, "the drive was %.2f m" % run.path_m
@@ -236,7 +237,7 @@ def test_line_pose_on_the_bus(tools, tmp_path):
 
 
 def test_stuck_reaches_the_bus_in_service_mode(tools, tmp_path):
-    run = Run("kerb", tmp_path, service=True)
+    run = starved.measured(lambda n: Run("kerb", starved.directory(tmp_path, n), service=True), "pose on the bus, kerb")
     print("\nkerb (as the service runs): " + run.report())
     check_message_basics(run)
     assert not (run.out / "rec").exists(), "the service run recorded"

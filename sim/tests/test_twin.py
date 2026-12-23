@@ -54,7 +54,8 @@ def frame(payload):
 class Twin:
     def __init__(self, lib, tmp_path, *extra, render=False, env=None):
         self.pose_file = tmp_path / "pose.json"
-        cmd = [sys.executable, str(TWIN), "--lib", lib, "--dump-pose-file", str(self.pose_file), *extra]
+        self.pose_log = tmp_path / "poses.jsonl"  # every dump, whatever the host does (PoseLog)
+        cmd = [sys.executable, str(TWIN), "--lib", lib, "--dump-pose-file", str(self.pose_file), "--pose-log", str(self.pose_log), *extra]
         if not render:
             # No camera, so no frames to stamp: let the twin make up all the simulated time a busy machine made it
             # miss, so that the test's limits, in simulated seconds (sim_s), are the rover's and not the host's.
@@ -190,28 +191,34 @@ def parse_t(payload):
 
 
 class PoseLog(threading.Thread):
-    """Every distinct pose dump of a twin, in sim-time order, read as the twin writes them."""
+    """Every pose of a twin from now on, one per --pose-period of its simulated time, from the log it writes as it steps (--pose-log). Not the
+    pose file's: a twin that makes up missed time on a busy host rewrote that once for the whole burst, and a reader that is late misses
+    dumps, so an edge read off them moved with the host's load (the bin's window, 0.3 degrees past its bound)."""
 
     def __init__(self, twin):
         super().__init__(daemon=True)
-        self.twin = twin
         self.poses = []
         self.alive = True
+        self.log = open(twin.pose_log)
+        self.log.seek(0, os.SEEK_END)
+        self.rest = ""
         self.start()
+
+    def read(self):
+        lines = (self.rest + self.log.read()).split("\n")
+        self.rest = lines.pop()  # (a line still being written)
+        self.poses.extend(json.loads(ln) for ln in lines)
 
     def run(self):
         while self.alive:
-            try:
-                p = self.twin.pose()
-            except (OSError, ValueError):
-                p = None
-            if p is not None and (not self.poses or p["t"] != self.poses[-1]["t"]):
-                self.poses.append(p)
+            self.read()
             time.sleep(0.005)
 
     def stop(self):
         self.alive = False
         self.join()
+        self.read()
+        self.log.close()
         return self.poses
 
 
@@ -400,9 +407,11 @@ def test_slows_and_creeps_into_the_wall_allows_reverse(make_twin, level):
     assert p2["x"] < p["x"] - 0.1
 
     # the cap scales both wheels by one factor: the larger wheel gets the cap, the other follows
-    n1 = len(twin.lines)
+    n1, seq1 = len(twin.lines), twin.seq
     twin.drive_for(pwm_max, int(0.8 * pwm_max), 0.5)
-    capped = [t for t in twin.t_lines(n1) if (t["left"] or t["right"]) and cap(t["cm"]) < pwm_max]
+    # (the state lines that answer these commands, by the sequence number the firmware echoes: on a busy host a line of the reverse drive
+    # before them can arrive after n1 was read)
+    capped = [t for t in twin.t_lines(n1) if t["seq"] > seq1 and (t["left"] or t["right"]) and cap(t["cm"]) < pwm_max]
     assert capped
     for t in capped:
         c = cap(t["cm"])

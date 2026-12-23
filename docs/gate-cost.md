@@ -57,6 +57,40 @@ Per-test durations: `PYTEST_ADDOPTS=--durations=30 make sim-test`.
 A whole gate, alone: 888 CPU-seconds over about 4 minutes (under 1 core on average), about 15 cores for the minute of the compiles,
 6.5 GB at the peak.
 
+## The gate under load (2026-12-23)
+
+Five gates in one night failed in sim-test, each with other tests, on commits that passed when the machine was quiet. Two causes, neither in the
+rover's software:
+
+- **The real-time tests ran at the lowest priority on the machine.** `tools/prepush.sh` runs sim-test at nice 0 and the compiles at nice 10, but the lab
+  server is a Pop!_OS desktop, whose `system76-scheduler` puts every process named `make`, `cmake`, `g++`, ... at nice 19 and SCHED_IDLE (a new one within
+  a second, one started by `nice` at its next round, up to a minute later). What such a make starts from then on inherits it, and nobody without a
+  privilege can go back up. sim-test's make first built its test binaries, so the pytest it started after them, and with it every twin, roverd and
+  roverslam, was at nice 19, below the gate's own compiles and every other job. Now the recipes of sim-test and roverd-test are one shell that make
+  starts at once, the builds are a make of their own under it, and the log says `sim-test: runs at nice 0, SCHED_OTHER` or warns
+  (`tools/say_priority.sh`).
+- **Some tests read the host's timing as the rover's.** `test_twin.py` read the pan's sweep off a file that a twin catching up rewrites once per burst; it
+  now reads a log the twin writes as it steps (`--pose-log`), and picks the answers to a command by the sequence number the firmware echoes. The two
+  go-home tests asked for a run before the mapper had heard its first ControlState; they now ask again on that one refusal, as the others did.
+
+What is left is a run that really is short of the CPU: the chain runs on the wall clock, so nothing slows it down without changing what is measured. The
+kernel counts how long each thread waited for a CPU, and `sim/starved.py` samples that over a live run (`starved.txt` in the run's directory). A run over
+its limits is made once more, whatever it came to, with a warning in pytest's summary that has the numbers; the second is judged as it is. A run that was
+not starved is judged as before, so nothing else is ever tried again. On a gate at nice 19 but with cores free no thread waited more than 0.11 s in a
+window of 0.5 s; the limits are 0.4 s once, or over 0.1 s in a twentieth of the windows.
+
+Measured with the eight affected test files, 8 workers, confined to 6 CPUs that 5 busy loops at nice 0 shared:
+
+| run | twins' priority | result | wall (s) |
+|---|---|---|---|
+| before 1 | (not sampled) | 5 failed, 12 errors, 24 passed | 415 |
+| before 2 | nice 19 | 2 failed, 8 errors, 31 passed | 490 |
+| after 1 | nice 0 | 41 passed; all 9 live runs starved and made twice | 437 |
+| after 2 | nice 0 | 41 passed; all 9 live runs starved and made twice | 519 |
+
+That is a harder place than the gate's own (32 CPUs). The second runs there were as short of the CPU as the first and passed: at nice 0 the chain
+bears far more than the limits, which are set low on purpose (a run made again costs minutes, a wrong answer costs the night's trust).
+
 ## Slots (decided by the owner of the wrappers, 2026-12-11)
 
 Three full gates at once by day and two from 21:45 to 07:00, not pinned to CPUs. Numbers it rests on: the average gate is under 1 core,
