@@ -17,6 +17,7 @@
 #ifndef ROVER_SLAM_START_RULE_HPP
 #define ROVER_SLAM_START_RULE_HPP
 
+#include <cmath>
 #include <string>
 
 namespace rover {
@@ -95,9 +96,16 @@ struct StartPlace {
   double sd_pos_m = 0, sd_heading_rad = 0;
 };
 
+// The saved last pose, as the manifest has it (map_dir.hpp RevisionInfo): the sds are 0 in a manifest that does not say them.
+struct LastPose {
+  bool have = false;
+  double x = 0, y = 0, heading = 0, sd_m = 0, sd_rad = 0;
+};
+
 // The operator's word: the map's origin, 5 cm and 5 degrees; a join's: its pose and sd; otherwise the saved last pose (when the manifest has
-// one), with the power cut's sd on a start that was not a clean shutdown (`plan`, a verified start's; a load's plan is empty).
-inline StartPlace place_start(const StartWord& w, bool have_last, double last_x, double last_y, double last_heading, const StartPlan& plan) {
+// one) with the sd the instance before ended with (a restart finds nothing out: a pose saved UNCERTAIN or LOST starts UNCERTAIN or LOST, until a
+// fix or a person's word), and the power cut's sd on top on a start that was not a clean shutdown (`plan`, a verified start's; a load's is empty).
+inline StartPlace place_start(const StartWord& w, const LastPose& last, const StartPlan& plan) {
   StartPlace p;
   if (w.at_home) {
     p.sd_pos_m = kAtHomeSdPosM;
@@ -112,14 +120,16 @@ inline StartPlace place_start(const StartWord& w, bool have_last, double last_x,
     p.sd_heading_rad = w.sd_rad;
     return p;
   }
-  if (have_last) {
-    p.x = last_x;
-    p.y = last_y;
-    p.heading = last_heading;
+  if (last.have) {
+    p.x = last.x;
+    p.y = last.y;
+    p.heading = last.heading;
+    p.sd_pos_m = last.sd_m;
+    p.sd_heading_rad = last.sd_rad;
   }
   if (plan.after_cut) {
-    p.sd_pos_m = plan.sd_pos_m;
-    p.sd_heading_rad = plan.sd_heading_rad;
+    p.sd_pos_m = std::hypot(p.sd_pos_m, plan.sd_pos_m);
+    p.sd_heading_rad = std::hypot(p.sd_heading_rad, plan.sd_heading_rad);
   }
   return p;
 }

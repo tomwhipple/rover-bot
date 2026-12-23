@@ -164,6 +164,9 @@ bool commit(MapDir* md, RevisionInfo* info, const TileGrid& g, std::uint64_t seq
   info->last_x = 1.5;
   info->last_y = -2.5;
   info->last_heading = 0.75;
+  info->have_last_sd = true;
+  info->last_sd_m = 0.51;
+  info->last_sd_rad = 0.125;
   info->boot_id = "boot-abc";
   info->cell_m = g.cell_m();
   std::vector<MapStore::TileRef> refs;
@@ -198,6 +201,7 @@ void round_trip_and_fallbacks() {
     });
   check(same, "every cell and tile revision comes back");
   check(lm.info.have_last_pose && lm.info.last_x == 1.5 && lm.info.last_y == -2.5 && lm.info.last_heading == 0.75 && lm.info.boot_id == "boot-abc", "last pose and boot id");
+  check(lm.info.have_last_sd && lm.info.last_sd_m == 0.51 && lm.info.last_sd_rad == 0.125, "the last pose's sd", lm.info.last_sd_m, 0.51);
   check(lm.stations.size() == 3 && lm.stations[2]->n_sweep == 102 && lm.stations[2]->sweep[5].pan_deg == static_cast<float>(-70.0 + 1.4 * 5) &&
             lm.stations[2]->keyframe_ids[1] == 21 && std::fabs(lm.stations[1]->cov[4] - 0.005) < 1e-12,
         "the station objects come back with their sweeps");
@@ -485,6 +489,16 @@ void floors_and_layers() {
       std::vector<unsigned char> ob2(ot2.begin(), ot2.end());
       RevisionInfo op;
       check(parse_manifest(ob2, &op, &why) && !op.home_marker, "a manifest without the line is a map with no home");
+      old.have_last_pose = true;
+      old.have_last_sd = false;
+      const std::string st = MapDir::manifest_text(old);
+      const std::vector<unsigned char> sb(st.begin(), st.end());
+      check(parse_manifest(sb, &op, &why) && op.have_last_pose && !op.have_last_sd && op.last_sd_m == 0 && op.last_sd_rad == 0, "a manifest without the last pose's sd says none");
+      old.have_last_sd = true;
+      old.last_sd_m = -1;
+      const std::string wt = MapDir::manifest_text(old);
+      const std::vector<unsigned char> wb(wt.begin(), wt.end());
+      check(parse_manifest(wb, &op, &why) && op.have_last_pose && !op.have_last_sd, "... and one that makes no sense is not taken");
     }
     const std::string orphan = "rovermap 1\nmap_id m\nseq 1\noffrect 1 0.0000 0.0000 1.0000 1.0000\nend\n";
     char crc[32];

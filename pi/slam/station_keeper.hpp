@@ -1048,6 +1048,10 @@ class Keeper : public StationHandler {
       info_.last_x = last_pose.x;
       info_.last_y = last_pose.y;
       info_.last_heading = last_pose.heading;
+      const double var_p = std::max(last_pose.cov[0], last_pose.cov[4]), var_h = last_pose.cov[8];
+      info_.have_last_sd = std::isfinite(var_p) && std::isfinite(var_h);
+      info_.last_sd_m = info_.have_last_sd ? std::sqrt(std::max(var_p, 0.0)) : 0.0;  // (what a start that goes on with this map starts the filter with)
+      info_.last_sd_rad = info_.have_last_sd ? std::sqrt(std::max(var_h, 0.0)) : 0.0;
     }
     // The surface and stuck layers, and the breakaway floors (docs/2026-12-07-surfaces-and-breakaway.md).
     std::vector<MapStore::TileRef> surf_refs, stuck_refs;
