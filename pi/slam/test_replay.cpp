@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "replay.hpp"
@@ -43,11 +44,12 @@ struct Out {
   std::string csv;
 };
 
-Out run(GreyDecoder* dec, int threads) {
+Out run(GreyDecoder* dec, int threads, const std::vector<std::pair<std::int64_t, std::int64_t>>& cuts = {}) {
   Out o;
   ReplayOptions opt;
   opt.decoder = dec;
   opt.threads = threads;
+  opt.gyro_cuts = cuts;
   VectorSink keep;
   // The CSV goes to a temporary file so that its bytes can be compared.
   std::FILE* f = std::tmpfile();
@@ -133,6 +135,23 @@ int main() {
   check(a.csv == b.csv && !a.csv.empty(), "two replays give identical CSV bytes");
   const Out c = run(&dec, 1);
   check(a.csv == c.csv, "one OpenCV thread gives the same CSV bytes as two");
+
+  // A hole cut into the IMU (ReplayOptions::gyro_cuts): its frames have no gyro, the ones well clear of it have it as before, nothing else moves.
+  const std::int64_t c0 = a.frames[15].t_ns, c1 = c0 + 300000000;
+  const Out g = run(&dec, 2, {{c0, c1}});
+  check(g.frames.size() == a.frames.size(), "a gyro cut leaves the frames alone", static_cast<double>(g.frames.size()), static_cast<double>(a.frames.size()));
+  int inside = 0, inside_gyro = 0, clear_changed = 0;
+  for (std::size_t i = 1; i < a.frames.size() && i < g.frames.size(); ++i) {
+    const std::int64_t t = a.frames[i].t_ns;
+    if (t > c0 + 100000000 && t <= c1) {
+      ++inside;
+      if (g.frames[i].gyro_valid) ++inside_gyro;
+    } else if ((t <= c0 || t > c1 + 200000000) && g.frames[i].gyro_valid != a.frames[i].gyro_valid) {
+      ++clear_changed;
+    }
+  }
+  check(inside >= 2 && inside_gyro == 0, "no frame in the cut has a gyro", inside_gyro, 0);
+  check(clear_changed == 0, "and the frames clear of it have theirs", clear_changed, 0);
 
   if (failures != 0) {
     std::fprintf(stderr, "test_replay: %d failures\n", failures);

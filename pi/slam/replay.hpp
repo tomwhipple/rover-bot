@@ -11,6 +11,7 @@
 
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../vision/recording.hpp"
@@ -33,6 +34,8 @@ class FrameTap {
   virtual void on_frame(std::int64_t t_ns, const unsigned char* jpeg, std::size_t n, const unsigned char* grey, int w, int h) = 0;
 };
 
+constexpr std::int64_t kCutNoticeNs = 180000000;  // the gyro was silent 0.17 to 0.18 s before the reader noticed (docs/2026-12-09-heading-across-gyro-gaps.md)
+
 struct ReplayOptions {
   TofTap* tof_tap = nullptr;        // not owned
   FrameTap* frame_tap = nullptr;    // the keyframe probe (keyframe_probe.hpp); not owned
@@ -43,6 +46,9 @@ struct ReplayOptions {
   GreyDecoder* decoder = nullptr;   // required
   double from_s = 0, to_s = 0;      // replay only this part of the recording, seconds from its first item (0 = to the end)
   bool drop_imu = false;            // the IMU's samples and restarts never reach the library: a run in the declared no-gyro mode (#240)
+  // Holes cut into the recording's IMU (rover-bot#226): its samples from .first to before .second (boot ns, in order) never reach the library, which is told
+  // of a restart kCutNoticeNs into each, as the reader tells of the hub's. With a gyro that was there, the replay without the cuts is the truth.
+  std::vector<std::pair<std::int64_t, std::int64_t>> gyro_cuts;
   StateTap* state_tap = nullptr;    // gets every State that parses (the mapper's feed); not owned
   AttitudeTrack* attitude = nullptr; // gets every accelerometer sample (the keyframes' pitch and roll); not owned
 };
@@ -53,6 +59,7 @@ struct ReplayResult {
   Report report;
   std::uint64_t frames_read = 0, decode_failures = 0;
   std::uint64_t imu_read = 0, bus_read = 0, truncated = 0;
+  std::uint64_t imu_cut = 0;  // samples left out by ReplayOptions::gyro_cuts
   std::int64_t first_ns = 0, last_ns = 0;
   int width = 0, height = 0;
 };
@@ -179,6 +186,8 @@ inline ReplayResult replay_recording(const std::string& dir, const ReplayOptions
   bool first = true;
   std::int64_t t_first = 0;
   std::uint64_t index = 0;
+  std::size_t cut = 0;  // the gyro cut that comes next or is open, and whether the library was told of its restart
+  bool cut_told = false;
   while (rd.next(it)) {
     if (first) {
       t_first = it.boot_ns;
@@ -225,6 +234,21 @@ inline ReplayResult replay_recording(const std::string& dir, const ReplayOptions
       }
       case kEvImu: {
         if (opt.drop_imu) break;
+        while (cut < opt.gyro_cuts.size() && it.boot_ns >= opt.gyro_cuts[cut].second) {
+          ++cut;
+          cut_told = false;
+        }
+        if (cut < opt.gyro_cuts.size() && it.boot_ns >= opt.gyro_cuts[cut].first) {
+          if (!cut_told && it.boot_ns >= opt.gyro_cuts[cut].first + kCutNoticeNs) {
+            ImuRestartIn in;
+            in.t_ns = it.boot_ns;
+            in.cause = 2;
+            core.on_imu_restart(in);
+            cut_told = true;
+          }
+          ++res.imu_cut;
+          break;
+        }
         ImuMsg m;
         if (!decode_imu(it.boot_ns, it.data, it.size, &m)) break;
         ImuIn in;

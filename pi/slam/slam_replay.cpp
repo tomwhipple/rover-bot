@@ -49,6 +49,7 @@ const char* const kUsage =
     "  --threads N     OpenCV's threads (default slam_cv_threads, 2); the results do not depend on it\n"
     "  --no-despike    keep the gyro samples that jump by more than a body can (the filter before 2026-12-09; gyro_despike.hpp)\n"
     "  --no-imu        drop the recording's IMU samples and restarts: the library runs in the declared no-gyro mode (rover-bot#240)\n"
+    "  --gyro-cut FILE cut holes into the recording's IMU: a line a hole, \"FROM TO\" in boot ns, in order (rover-bot#226, tools/gyro_gap_study.py)\n"
     "  --time          add the stage times (microseconds) to the CSV and the cost to the summary\n"
     "  --from S --to S replay only this part, seconds from the recording's first item\n"
     "                  (the camera's mount is the recording's own, ROVER_MOUNT=conf: the settings'. The floor scale is the recording's own when it was\n"
@@ -339,6 +340,7 @@ int main(int argc, char** argv) {
   bool timing = false;
   bool despike = true;
   bool drop_imu = false;
+  std::vector<std::pair<std::int64_t, std::int64_t>> gyro_cuts;
   rover::slam::FrontEndParams front;
   std::vector<std::pair<std::string, std::string>> overrides;
   int threads = -1;
@@ -351,6 +353,25 @@ int main(int argc, char** argv) {
       despike = false;
     } else if (a == "--no-imu") {
       drop_imu = true;
+    } else if (a == "--gyro-cut") {
+      v = val();
+      std::FILE* f = v != nullptr ? std::fopen(v, "r") : nullptr;
+      if (f == nullptr) {
+        std::fprintf(stderr, "slam-replay: --gyro-cut: cannot read %s\n", v != nullptr ? v : "(no file)");
+        return 2;
+      }
+      long long c0 = 0, c1 = 0;
+      int got = 0;
+      bool ok = true;
+      while (ok && (got = std::fscanf(f, "%lld %lld", &c0, &c1)) == 2) {
+        ok = c1 > c0 && (gyro_cuts.empty() || c0 >= gyro_cuts.back().second);
+        gyro_cuts.emplace_back(c0, c1);
+      }
+      std::fclose(f);
+      if (!ok || got != EOF) {
+        std::fprintf(stderr, "slam-replay: --gyro-cut: %s: each line is \"FROM TO\" in boot ns, in order, none overlapping\n", v);
+        return 2;
+      }
     } else if (a == "--time") {
       timing = true;
     } else if (a == "--csv" || a == "--odom" || a == "--summary" || a == "--conf" || a == "--decoder") {
@@ -524,6 +545,7 @@ int main(int argc, char** argv) {
   opt.timing = timing;
   opt.from_s = from_s;
   opt.drop_imu = drop_imu;
+  opt.gyro_cuts = gyro_cuts;
   opt.to_s = to_s;
 
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
