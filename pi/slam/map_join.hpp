@@ -138,6 +138,7 @@ struct JoinConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): one pe
   // to 10.9 degrees from it (231 matches of 6 joined pairs), on the twin the right ones up to 10.4 to 13.2 degrees from the truth and the wrong ones
   // left out all over 8.5 (docs/2026-12-14-join-maps.md section 8).
   double gate_head_floor_deg = 8.0, gate_head_k = 3.0;
+  double gate_place_floor_m = 0.4;  // ... and of its place test (the joined estimate is not as good as a run's own)
   // The matcher looks through the mount each map was made with (recording_mount.hpp saved_map_mount): the keyframes' features are pixels, made
   // rays through the mount, and the sweep's head offset is the mount's (rover-bot#164: the old mast's maps read through the new head's settings
   // lost up to 37 % of their accepted matches). corr_for_mount gives the settings for a mount; settings_mount is the settings' own (a map saved
@@ -256,12 +257,13 @@ inline bool open_join_side(const std::string& root, const std::string& id, const
 }
 
 // The matcher's placement gate as the join applies it against the joined estimate: the corrector's, with the heading test's first form
-// (JoinConfig gate_head_floor_deg, gate_head_k; the leg's sd is not used: there is no filter's leg between two maps).
+// (JoinConfig gate_head_floor_deg, gate_head_k) and its own place floor (gate_place_floor_m; the leg's sd is not used: there is no filter's leg between two maps).
 inline StationMatchParams join_gate_params(const JoinConfig& cfg) {
   StationMatchParams p = cfg.corr.match;
   p.odo_head_floor_deg = cfg.gate_head_floor_deg;
   p.odo_head_k = cfg.gate_head_k;
   p.odo_head_leg_gain = 1.0;
+  p.odo_place_floor_m = cfg.gate_place_floor_m;
   return p;
 }
 

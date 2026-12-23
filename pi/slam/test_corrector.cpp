@@ -274,7 +274,7 @@ int match_look_tests() {
     check(!m1.ok && std::strcmp(m1.why, "heading disagrees with the estimate's") == 0, "a look whose heading disagrees with the estimate's is refused");
     std::printf("  wrong heading: %s\n", m1.why);
     // (2) repeated texture: B3's pictures look as if taken at F (0.4 m north of where the rover is), the estimate (right) has it at T. The match
-    // claims F's direction from A, which misses T by over the 0.4 m floor: refused for the place.
+    // claims F's direction from A, which misses T by over the 0.2 m floor: refused for the place.
     const Pose2 pf{1.4, 1.6, 0.0}, pt{1.5, 1.0, 0.0};
     const StationRec B3 = sweep_at(world, pf, 3, mp, pans);
     const PairMatch m2 = pair_at(A, B3, mp, between(pa, pt));

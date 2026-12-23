@@ -219,7 +219,9 @@ struct StationMatchParams {
   double odo_head_floor_deg = 4.5;   // no pair is refused for disagreeing by less (a right pair's heading error reached 4.4 degrees)
   double odo_head_k = 2.0;
   double odo_head_leg_gain = 2.5;    // the filter's leg heading sd, scaled to the estimate's true heading error on the twin
-  double odo_place_floor_m = 0.4;    // how far the estimate's place for b may lie off the claimed direction (its ray from a)
+  // The place's floor (docs/2026-12-23-place-floor.md): 0.4 m let any direction at all through between stations closer than that. At the run's own floor
+  // scale the estimate of legs under 1 m stays within max(0.2 m, 3 sd) of the true direction's ray on the twin, so 0.2 m costs no right pair there.
+  double odo_place_floor_m = 0.2;    // how far the estimate's place for b may lie off the claimed direction (its ray from a)
   double odo_k = 3.0;                // the place's
 };
 
