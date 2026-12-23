@@ -96,7 +96,7 @@
 // path: stop talking, back off (100 ms doubling to 5 s, with no bus traffic while it waits), then
 // start again, the second and later attempts with a soft reset (executable channel, command 1).
 // What it cannot recover from without the RST pin: a sensor that holds SDA or SCL low (the kernel's
-// transfer fails with a timeout or EIO for every address on the bus, the clock chip's too: the
+// transfer fails for every address on the bus, on the software bus after 0.8 s of busy-waiting: the
 // only cure is to power the sensor off, or to clock SCL by hand, which this code will not do on a
 // bus the kernel's RTC driver uses); a sensor whose firmware has hung so that it no longer answers
 // even the soft reset (the driver goes on retrying every 5 s and says so in its state and counters,
@@ -547,6 +547,24 @@ inline std::int64_t boot_ns() {
   return static_cast<std::int64_t>(ts.tv_sec) * 1000000000 + ts.tv_nsec;
 }
 
+// A failed write this long after it began did not fail on a busy hub's NACKs (a few milliseconds each): the bus is
+// held. On the software bus a transfer on a clock line held low comes back, with ENXIO, after eight clock-stretch
+// timeouts of 100 ms (docs/2026-12-15-sensor-presence.md, "The clock-stretch timeout").
+constexpr std::int64_t kBusHeldNs = 100000000;
+
+// A write to a hub that may be busy: `transfer` (true: written) up to 20 times, `pause` (1 ms) after each failure;
+// but no other try once kBusHeldNs have passed, or one packet on a held bus would take 20 transfers of 0.8 s.
+template <class Transfer, class Now, class Pause>
+bool write_with_retries(Transfer&& transfer, Now&& now_ns, Pause&& pause) {
+  const std::int64_t t0 = now_ns();
+  for (int attempt = 0; attempt < 20; ++attempt) {
+    if (transfer()) return true;
+    if (now_ns() - t0 >= kBusHeldNs) return false;
+    pause();
+  }
+  return false;
+}
+
 // The sensor on /dev/i2c-N at one address, through the kernel's i2c-dev. Every method is a few
 // read() or write() calls of at most one packet each. It counts what the bus did: transactions,
 // bytes, the time the syscalls took (the bus time, as the kernel's driver blocks until the
@@ -625,15 +643,13 @@ class LinuxI2c {
     return r;
   }
 
-  // Writes one packet. The hub NACKs while it is busy: retried every millisecond for up to 20 ms.
+  // Writes one packet. The hub NACKs while it is busy: retried every millisecond, up to 20 times (write_with_retries).
   bool write_packet(const std::uint8_t* pkt, std::size_t len) {
-    for (int attempt = 0; attempt < 20; ++attempt) {
-      if (transfer(false, const_cast<std::uint8_t*>(pkt), len)) return true;
-      if (last_errno_ == EINTR) continue;
-      timespec ts{0, 1000000};
-      nanosleep(&ts, nullptr);
-    }
-    return false;
+    return write_with_retries([&] { return transfer(false, const_cast<std::uint8_t*>(pkt), len); }, [] { return boot_ns(); },
+                              [] {
+                                timespec ts{0, 1000000};
+                                nanosleep(&ts, nullptr);
+                              });
   }
 
   // Counters since open (or reset_counters()).
@@ -829,7 +845,8 @@ class Bno08x {
   }
 
   // Turns every report the hub can send here off (best effort: three tries each) and stops the
-  // driver. True if the hub accepted every command.
+  // driver. True if the hub accepted every command. A write that fails after kBusHeldNs is a bus that is
+  // held, not a busy hub: nothing more is tried (the twelve tries on such a bus took over three minutes).
   bool shutdown() {
     bool ok = true;
     // All four, whatever this run enabled: a previous run may have left another one on.
@@ -837,7 +854,14 @@ class Bno08x {
                                  kReportGravity};
     for (const std::uint8_t id : ids) {
       bool sent = false;
-      for (int t = 0; t < 3 && !sent; ++t) sent = send_set_feature(id, 0);
+      for (int t = 0; t < 3 && !sent; ++t) {
+        const std::int64_t t0 = bus_.now_ns();
+        sent = send_set_feature(id, 0);
+        if (!sent && bus_.now_ns() - t0 >= kBusHeldNs) {
+          state_ = State::kStopped;
+          return false;
+        }
+      }
       ok = ok && sent;
     }
     state_ = State::kStopped;
