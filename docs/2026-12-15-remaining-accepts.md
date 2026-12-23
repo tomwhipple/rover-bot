@@ -143,7 +143,8 @@ same drives.
 * **Heading accepts alone:** within 2 claimed sd 87 % -> 93 % (90 of 103 -> 89 of 96 pairs), worst error 8.9 -> 8.7 degrees, rms 2.65 -> 2.04 degrees.
   doorway_home's worst heading error fell from 8.9 to 6.8 degrees; lab_home's worst, 8.7 degrees on `lab_home-4` 19-24, was accepted by both.
 * **What is left**, 13 wrong accepts: of the 6 the summary lists, 3 are heading errors over 5 degrees (5.4 to 8.7), and the other 3 are directions 25 to 99 degrees
-  off on pairs whose heading is within 5 degrees. Full pairs' direction: 47 of 60 within 2 claimed sd, worst 124 degrees. The other 7 were not looked at one by one (they are in the tsv files).
+  off on pairs whose heading is within 5 degrees. Full pairs' direction: 47 of 60 within 2 claimed sd, worst 124 degrees. The other 7 were looked at one by one in
+  [2026-12-23-place-floor.md](2026-12-23-place-floor.md).
 * **Against #224's 6 of 60** (doorway_home 4 of 25, lab_home 2 of 35 with the gate on): these 10 runs give more wrong accepts with the gate on,
   8 of 56 and 5 of 40, so the plain carpet twin has more wrong pairs than #224's 5-seed count showed. The count is small and the drives differ; read it as
   "the new test is not worse and removes some", not as a rate.

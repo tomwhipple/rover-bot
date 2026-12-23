@@ -314,12 +314,24 @@ void test_odometry_gate() {
   }
   // the place: 0.8 m off the claimed direction (its ray along +x)
   check(std::strcmp(odometry_disagrees(tv, p, 30.0 * r, 1.0, 0.8, 0.0, 0.0), "direction misses the estimate's place") == 0, "b 0.8 m off the claimed ray: disagrees");
-  check(odometry_disagrees(tv, p, 30.0 * r, 1.0, 0.3, 0.0, 0.0)[0] == '\0', "0.3 m off the ray: within the 0.4 m floor");
+  check(odometry_disagrees(tv, p, 30.0 * r, 1.0, 0.19, 0.0, 0.0)[0] == '\0', "0.19 m off the ray: within the 0.2 m floor");
+  check(odometry_disagrees(tv, p, 30.0 * r, 1.0, 0.21, 0.0, 0.0)[0] != '\0', "0.21 m off the ray, the leg certain: disagrees");
   check(odometry_disagrees(tv, p, 30.0 * r, 1.0, 0.8, 0.3 * 0.3, 0.0)[0] != '\0', "the heading's leg variance does not widen the place");
   check(odometry_disagrees(tv, p, 30.0 * r, 1.0, 0.8, 0.0, 0.3 * 0.3)[0] == '\0', "a leg of 0.3 m sd allows 0.9 m");
   // behind a: the distance from a itself, however close to the ray's line
   check(odometry_disagrees(tv, p, 30.0 * r, -0.5, 0.0, 0.0, 0.0)[0] != '\0', "b 0.5 m behind a, the claimed direction ahead: disagrees");
-  check(odometry_disagrees(tv, p, 30.0 * r, -0.3, 0.0, 0.0, 0.0)[0] == '\0', "0.3 m behind: within the floor");
+  check(odometry_disagrees(tv, p, 30.0 * r, -0.15, 0.0, 0.0, 0.0)[0] == '\0', "0.15 m behind: within the floor");
+  // The wrong accepts the 0.4 m floor let through (docs/2026-12-23-place-floor.md), by the twin's own numbers: stations 0.21 m apart, the claimed
+  // direction 127 degrees from the estimate's (acc-doorway_home-5 19-20), and 0.38 m apart, 97 degrees (acc-doorway_home-2 10-11).
+  check(odometry_disagrees(tv, p, 30.0 * r, 0.208 * std::cos(127.0 * r), 0.208 * std::sin(127.0 * r), 0.0, 0.049 * 0.049)[0] != '\0', "0.21 m apart, the direction 127 degrees off: disagrees");
+  check(odometry_disagrees(tv, p, 30.0 * r, 0.376 * std::cos(97.0 * r), 0.376 * std::sin(97.0 * r), 0.0, 0.056 * 0.056)[0] != '\0', "0.38 m apart, the direction 97 degrees off: disagrees");
+  // a right pair the leg's sd keeps (acc-lab_home-1 5-15: the estimate 0.36 m off the true ray, the leg's sd 0.22 m)
+  check(odometry_disagrees(tv, p, 30.0 * r, 0.388 * std::cos(68.0 * r), 0.388 * std::sin(68.0 * r), 0.0, 0.224 * 0.224)[0] == '\0', "0.36 m off the ray on a leg of 0.22 m sd: agrees");
+  {
+    StationMatchParams old = p;
+    old.odo_place_floor_m = 0.4;
+    check(odometry_disagrees(tv, old, 30.0 * r, 0.376 * std::cos(97.0 * r), 0.376 * std::sin(97.0 * r), 0.0, 0.056 * 0.056)[0] == '\0', "the 0.4 m floor let 97 degrees through");
+  }
   // a heading-only claim: no place to check
   tv.translation = false;
   check(odometry_disagrees(tv, p, 30.0 * r, -2.0, 2.0, 0.0, 0.0)[0] == '\0', "no direction claimed: only the heading is checked");
