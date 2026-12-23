@@ -53,6 +53,7 @@ sys.path.insert(0, str(SIM))
 sys.path.insert(0, str(HERE))
 import ports  # noqa: E402
 import slam_drive  # noqa: E402
+import starved  # noqa: E402
 from test_stations_bus import read_keyframe_object  # noqa: E402
 
 if sys.platform != "linux":
@@ -279,6 +280,11 @@ def twin_camera(world):
                 pitch=-math.asin(float(fwd[2])), pan_axis_ahead=float(d.xpos[m.body("pan").id][0] - body[0]))
 
 
+# Two views of the twin are one within this: half a pixel's bearing (0.09 degrees a pixel), and what moves no floor point nearer than 0.6 m by a pixel.
+SAME_VIEW_DEG = 0.045
+SAME_VIEW_M = 0.0005
+
+
 def read_truth(path):
     rows = {}
     for line in pathlib.Path(path).read_text().splitlines()[1:]:
@@ -287,8 +293,8 @@ def read_truth(path):
     return rows
 
 
-def test_the_labeller_follows_roverslams_keyframes_on_the_twin(tools, tmp_path):
-    from robo.labeller import reply
+def _labelled_drive(tmp_path):
+    """The drive with the labeller beside it: (stub, rig, the drive, the maps' directory, the number of keyframes, the labeller's last status)."""
     from robo.testing import labeller_bench as bench
 
     stub = OllamaStub(bench)
@@ -318,6 +324,13 @@ def test_the_labeller_follows_roverslams_keyframes_on_the_twin(tools, tmp_path):
     finally:
         rig.close()
         stub.close()
+    return stub, rig, drive, maps, n_kf, status
+
+
+def test_the_labeller_follows_roverslams_keyframes_on_the_twin(tools, tmp_path):
+    from robo.labeller import reply
+
+    stub, rig, drive, maps, n_kf, status = starved.measured(lambda n: _labelled_drive(starved.directory(tmp_path, n)), "the labeller on the twin")
     out = drive["out"]
     log = (out / "roverslam.log").read_text()
     assert drive["slam_exit"] == 0, log[-3000:]
@@ -332,10 +345,20 @@ def test_the_labeller_follows_roverslams_keyframes_on_the_twin(tools, tmp_path):
         assert counts.get(bad, 0) == 0, (bad, counts)
     assert status["state"] == "idle" and not status["last_error"], status
     map_dir = maps / next(iter({m.map_id for m in rig.keyframes}))
-    saved = {hashlib.sha256((map_dir / "objects" / ("kf-%06d.jpg" % k)).read_bytes()).hexdigest(): k for k in kfs}
-    assert len(saved) == n_kf, "two keyframes have the same picture"
-    assert sorted(stub.images) == sorted(saved), "the stub was not sent each keyframe's saved JPEG exactly once"
-    assert [saved[h] for h in stub.images] == sorted(kfs), "the keyframes were not asked in order"
+    truth = read_truth(out / "truth.csv")
+    saved = {k: hashlib.sha256((map_dir / "objects" / ("kf-%06d.jpg" % k)).read_bytes()).hexdigest() for k in sorted(kfs)}
+    taken = {k: read_keyframe_object(map_dir / "objects" / ("kf-%06d.rvkf" % k))["boot_ns"] for k in saved}
+    assert len(set(taken.values())) == n_kf, "two keyframes are the same frame: %s" % taken
+    # Two keyframes have the same picture only when the twin rendered the same view twice: the simulated camera has no noise, so a rover that
+    # stands still with its head where it was gives the same JPEG, byte for byte (rover-bot#183: 23 pictures of 24, on a quiet machine too).
+    for k in saved:
+        for j in saved:
+            if j < k and saved[j] == saved[k]:
+                a, b = truth[taken[j]], truth[taken[k]]
+                assert math.hypot(a["x"] - b["x"], a["y"] - b["y"]) < SAME_VIEW_M and abs(math.degrees(a["yaw"] - b["yaw"])) < SAME_VIEW_DEG \
+                    and abs(a["pan_deg"] - b["pan_deg"]) < SAME_VIEW_DEG, "keyframes %d and %d have the same picture from two places: %s, %s" % (j, k, a, b)
+    assert sorted(stub.images) == sorted(saved.values()), "the stub was not sent each keyframe's saved JPEG exactly once"
+    assert stub.images == list(saved.values()), "the keyframes were not asked in order"
     assert log_value(log, "http_served") == str(n_kf) and log_value(log, "http_not_found") == "0", "roverslam served %s requests for %d keyframes" % (log_value(log, "http_served"), n_kf)
     assert stub.unloads == [{"model": "qwen3.5:ctx96k", "keep_alive": 0}], "the labeller frees its own model on exit"
 
@@ -357,7 +380,6 @@ def test_the_labeller_follows_roverslams_keyframes_on_the_twin(tools, tmp_path):
     # --- the geometry
     sc = slam_drive.SCENARIOS[SCENARIO]
     x0, y0, yaw0 = sc["start"][0], sc["start"][1], math.radians(sc["start"][2])
-    truth = read_truth(out / "truth.csv")
     twin = twin_camera(sc["world"])
     replies = {k: reply.parse_reply(stub.replies[i % len(stub.replies)]["content"]) for i, k in enumerate(sorted(kfs))}
     report = []

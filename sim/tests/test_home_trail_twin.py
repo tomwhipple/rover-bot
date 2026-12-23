@@ -34,6 +34,8 @@ sys.path.insert(0, str(SIM))
 if sys.platform != "linux":
     pytest.skip("roverslam is a Linux program: its tests run on Linux", allow_module_level=True)
 
+import starved  # noqa: E402
+
 pytestmark = pytest.mark.xdist_group("slam_live")
 
 ROVERD = pathlib.Path(os.environ.get("ROVERD_BIN", REPO / "build/roverd/roverd"))
@@ -104,7 +106,7 @@ def _old_mast_config(slam_drive):
 
 @pytest.fixture(scope="module")
 def result(tmp_path_factory):
-    return _run(tmp_path_factory, _old_mast_config)
+    return starved.measured(lambda n: _run(tmp_path_factory, _old_mast_config), "home trail, old mast")
 
 
 def _run(tmp_path_factory, mount_config):

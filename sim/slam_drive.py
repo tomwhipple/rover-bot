@@ -40,6 +40,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(HERE))
 import ports  # noqa: E402
+import starved  # noqa: E402
 
 PWM_MAX = 150  # the firmware's (roverd: linear 1.0 is 150)
 
@@ -457,7 +458,8 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
     twin_cmd += list(twin_extra)
     if "pan_kp" in sc:
         twin_cmd += ["--pan-kp", str(sc["pan_kp"])]
-    procs = []
+    procs: "list[typing.Any]" = []
+    watch = None
     try:
         twin, twin_log = start(twin_cmd, env, out / "twin.log", stdout=subprocess.PIPE)
         procs.append(twin)
@@ -515,6 +517,7 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
         rig.ctl = ctl  # a `during` thread may move the rover while roverslam is down (the script has ended by then)
         rig.launch(list(slam_args))
         slam = rig.current
+        watch = starved.Watch(procs, out)
         time.sleep(1.0)
         t0 = time.monotonic()
         helper = None
@@ -529,6 +532,7 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
             helper.join(timeout=120)
         if before_stop is not None:
             before_stop()
+        watch.stop()
         slam = rig.current
         slam.send_signal(signal.SIGTERM)
         try:
@@ -543,6 +547,8 @@ def run_scenario(scenario, outdir, *, roverd, roverslam, lib, jpeg_quality=80, j
             print("%s: %.1f s, end pose x %.3f y %.3f yaw %.1f" % (scenario, elapsed, end["x"], end["y"], end["yaw_deg"]))
         return {"out": out, "ns": ns, "end": end, "slam_exit": slam.returncode, "rig": rig}
     finally:
+        if watch is not None:
+            watch.stop()
         for p in reversed(procs):
             if p.poll() is None:
                 p.send_signal(signal.SIGTERM)

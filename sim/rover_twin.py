@@ -532,6 +532,9 @@ def main():
     ap.add_argument("--dump-pose-file", help="JSON state file, rewritten every --pose-period of sim time")
     ap.add_argument("--pose-period", type=float, default=POSE_PERIOD_S, metavar="S",
                     help="seconds of sim time between pose dumps (default: %(default)s)")
+    ap.add_argument("--pose-log", metavar="PATH",
+                    help="write every pose dump as a line of JSON as well: complete whatever the host does, where --dump-pose-file only ever "
+                         "holds the newest")
     ap.add_argument("--lib", help="firmware core host library")
     ap.add_argument("--model", default=str(HERE / "rover.xml"))
     ap.add_argument("--world", metavar="NAME", help="a world of sim/worlds/ (e.g. home), in place of --model")
@@ -901,6 +904,8 @@ def main():
             nearest = min(h[0] for h in hits.values())
         return int(round(nearest * 100))
 
+    pose_log = open(args.pose_log, "w", buffering=1) if args.pose_log else None
+
     def dump(t_sim):
         q = data.qpos
         w, qx, qy, qz = q[qa + 3:qa + 7]
@@ -909,6 +914,8 @@ def main():
                  "pan_deg": math.degrees(q[qadr["pan"]]), "range_cm": range_cm,
                  "left_pwm": left.value, "right_pwm": right.value, "pan_cmd": pan.value,
                  "wheel_l": float(data.qvel[vadr["wheel_l"]]), "wheel_r": float(data.qvel[vadr["wheel_r"]])}
+        if pose_log is not None:
+            pose_log.write(json.dumps(state) + "\n")
         if args.dump_pose_file:
             tmp = args.dump_pose_file + ".tmp"
             with open(tmp, "w") as f:
@@ -960,6 +967,10 @@ def main():
                 data.ctrl[act_pan] = math.radians(max(-90, min(pan.value, 90))) + pan_off
                 mujoco.mj_step(model, data)
                 sim_t += STEP_S
+                # (between two steps, so that a twin that makes up missed time in a burst leaves no dump out)
+                if (args.dump_pose_file or pose_log is not None or bus_pub is not None) and sim_t >= next_dump:
+                    next_dump = sim_t + args.pose_period
+                    dump(sim_t)
                 if tof is not None and sim_t >= tof.next_t:
                     tof.step(sim_t, time.clock_gettime_ns(time.CLOCK_BOOTTIME) - int((target - sim_t) * 1e9))
                 if sensors is not None and sim_t >= sensors.next_t:
@@ -1016,9 +1027,6 @@ def main():
                                 math.degrees(data.qpos[qadr["pan"]]), left.value, right.value))
                             if pitch_f is not None:  # the body's pitch, nose down positive: minus the elevation of its forward axis
                                 pitch_f.write("%d,%.4f\n" % (boot_ns, -math.degrees(math.asin(max(-1.0, min(1.0, 2 * (qx * qz - w * qy)))))))
-            if (args.dump_pose_file or bus_pub is not None) and sim_t >= next_dump:
-                next_dump = sim_t + args.pose_period
-                dump(sim_t)
             time.sleep(0.001)
     finally:
         stop.set()
@@ -1029,6 +1037,8 @@ def main():
         core.rc_host_free(rc)
         if truth_f is not None:
             truth_f.close()
+        if pose_log is not None:
+            pose_log.close()
         if sensors is not None:
             sensors.close()
         if tof is not None:

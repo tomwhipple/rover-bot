@@ -35,6 +35,7 @@ sys.path.insert(0, str(HERE))
 import explore_run  # noqa: E402
 import ports  # noqa: E402
 import slam_drive  # noqa: E402
+import starved  # noqa: E402
 
 ROBOT = explore_run.ROBOT
 
@@ -141,7 +142,8 @@ class Chain:
         self.out = pathlib.Path(out)
         self.out.mkdir(parents=True, exist_ok=False)
         self.world, self.start = world, start
-        self.procs = []
+        self.procs: "list[typing.Any]" = []
+        self.watch: "starved.Watch | None" = None
         self.client: typing.Any = None
         self.slam: typing.Any = None
         ns = "console" + uuid.uuid4().hex[:8]
@@ -198,6 +200,7 @@ class Chain:
             args += list(slam_extra)
             self.slam, _ = slam_drive.start(args, slam_env, self.out / "roverslam.log")
             self.procs.append(self.slam)
+            self.watch = starved.Watch(self.procs, self.out)
         except BaseException:
             self.close()
             raise
@@ -238,6 +241,8 @@ class Chain:
         self.wait(lambda: explore_run.driving_in_leg(explore_run.read_truth_tail(truth_path)), timeout, what + ": the truth log shows a leg being driven")
 
     def close(self):
+        if self.watch is not None:
+            self.watch.stop()
         if self.client is not None:
             self.client.close()
             self.client = None

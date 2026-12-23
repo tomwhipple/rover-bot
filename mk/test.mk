@@ -12,15 +12,21 @@
 PYTEST_WORKERS ?= $(shell n=$$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4); w=$$((n / 4)); [ $$w -ge 4 ] || w=4; [ $$w -le 8 ] || w=8; echo $$w)
 PYTEST_PAR = $(if $(filter 0,$(PYTEST_WORKERS)),-p no:xdist,-n $(PYTEST_WORKERS) --dist loadgroup)
 
-# $(call run_pytest,<env assignments>,<pytest arguments>)
+# $(call run_pytest,<make target that builds what the tests need>,<env assignments>,<pytest arguments>)
+# One shell from the first line on, the builds in a make under it: on the lab server a make is soon at the lowest priority and everything it starts
+# after that is too (tools/say_priority.sh), so a pytest started after the builds ran the real-time twin at nice 19, below the gate's own compiles.
+# (_submake, not MAKE in the recipe, so that `make -n` does not run it.)
+_submake = $(MAKE)
 define run_pytest
-	@par='$(PYTEST_PAR)'; \
+	@$(_submake) --no-print-directory $(1) || exit $$?; \
+	sh tools/say_priority.sh $@; \
+	par='$(PYTEST_PAR)'; \
 	if [ '$(PYTEST_WORKERS)' != 0 ] && ! $(PY) -c 'import xdist' 2>/dev/null; then \
 	  echo "WARNING: pytest-xdist is not installed for $(PY); running in one process" >&2; \
 	  par=''; \
 	fi; \
-	echo "$(PY) -m pytest -q $$par $(2)"; \
-	$(1) $(PY) -m pytest -q -p no:cacheprovider $$par $(2)
+	echo "$(PY) -m pytest -q $$par $(3)"; \
+	$(2) $(PY) -m pytest -q -p no:cacheprovider $$par $(3)
 endef
 
 test: host sim-test roverd-test roverslam-test slam-cv-test pi-test opencv-test ## every test that runs on this machine: host, sim-test, roverd-test, roverslam-test, slam-cv-test, pi-test, opencv-test (skipped until `make opencv`)
@@ -34,8 +40,10 @@ host: $(CORE_BUILD)/.host.ok ## the firmware core's host test, under ASan/UBSan
 _sim_pose_deps = $(if $(ON_LINUX),$(ROVERD_BIN) $(ROVERSLAM_BIN) $(ROVERSLAM_BUILD)/.replay.stamp build/slam-info build/test/test_pose_encode build/test/test_camera_view build/test/test_map_publish build/test/test_explore_wire build/test/test_map_command_wire build/test/test_trail_wire build/test/test_station_publish build/test/test_rec_publish)
 # SIM_TESTS picks what sim-test runs (pytest arguments: a file, a node id, -k expr); the default is every test.
 SIM_TESTS ?= sim/tests
-sim-test: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(_sim_pose_deps) ## the simulated twin's tests, in parallel workers (ROVER_CORE_LIB=path picks another firmware library; the generated robo_v1_pb2 is for the twin's pose on the bus); includes roverslam's pose on the bus against the twin's truth
-	$(call run_pytest,PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)):$(abspath sim/tests) PYTHONDONTWRITEBYTECODE=1 ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)),-p slam_live_split $(SIM_TESTS))
+.PHONY: _sim_test_built _roverd_test_built
+_sim_test_built: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(_sim_pose_deps)
+sim-test: ## the simulated twin's tests, in parallel workers (ROVER_CORE_LIB=path picks another firmware library; the generated robo_v1_pb2 is for the twin's pose on the bus); includes roverslam's pose on the bus against the twin's truth
+	$(call run_pytest,_sim_test_built,PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)):$(abspath sim/tests) PYTHONDONTWRITEBYTECODE=1 ROVERD_BIN=$(abspath $(ROVERD_BIN)) ROVERSLAM_BIN=$(abspath $(ROVERSLAM_BIN)),-p slam_live_split $(SIM_TESTS))
 
 # One host test of pi/slam by name, built and run: `make run-test T=test_explorer_home` (what rover-gate runs when a single test is wanted).
 .PHONY: run-test
@@ -106,9 +114,10 @@ LAYERS_OUT ?= build/layers-continued
 layers-continued: rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(ROVERD_BIN) $(ROVERSLAM_BIN) ## a continued map on the twin: two runs, the layers and floors restored, a picture (opt-in; LAYERS_OUT=dir)
 	PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 $(PY) sim/layers_continue.py $(LAYERS_OUT)
 
-roverd-test: _roverd_units $(_roverd_py)/robo_v1_pb2.py ## build roverd and run its unit tests, then its bus tests in parallel workers
+_roverd_test_built: _roverd_units $(_roverd_py)/robo_v1_pb2.py
 	$(ROVERD_BUILD)/roverd_units
-	$(call run_pytest,ROVERD_BIN=$(abspath $(ROVERD_BIN)) PYTHONPATH=$(abspath $(_roverd_py)) PYTHONDONTWRITEBYTECODE=1,pi/roverd/tests)
+roverd-test: ## build roverd and run its unit tests, then its bus tests in parallel workers
+	$(call run_pytest,_roverd_test_built,ROVERD_BIN=$(abspath $(ROVERD_BIN)) PYTHONPATH=$(abspath $(_roverd_py)) PYTHONDONTWRITEBYTECODE=1,pi/roverd/tests)
 
 # The MJPEG reader's host test (pi/vision/mjpeg_reader.hpp), built and run with the same flags as
 # build/test/test_capture_stamps.

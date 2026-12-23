@@ -45,6 +45,7 @@ SIM = HERE.parent
 REPO = SIM.parent
 sys.path.insert(0, str(SIM))
 import slam_drive  # noqa: E402
+import starved  # noqa: E402
 
 if sys.platform != "linux":
     pytest.skip("roverslam is a Linux program (boot clock, flock): its tests run on Linux", allow_module_level=True)
@@ -404,7 +405,7 @@ def report(run, sets, gaps, ff):
 @pytest.mark.parametrize("scenario", ["tour_a", "tour_b"])
 def test_map_on_the_bus(tools, tmp_path, scenario):
     capture = os.environ.get("MAP_BUS_CAPTURE_DIR")
-    run = Run(scenario, tmp_path, capture=capture)
+    run = starved.measured(lambda n: Run(scenario, starved.directory(tmp_path, n), capture=capture), "map on the bus, " + scenario)
     assert run.drive["slam_exit"] == 0, run.log[-3000:]
     sets, gaps, ff = check_schema_rules(run)
     report(run, sets, gaps, ff)

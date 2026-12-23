@@ -19,6 +19,7 @@ sys.path.insert(0, str(HERE))
 if sys.platform != "linux":
     pytest.skip("roverslam is a Linux program: its tests run on Linux", allow_module_level=True)
 
+import starved  # noqa: E402
 import test_home_trail_twin as old  # noqa: E402
 from test_home_trail_twin import (  # noqa: E402,F401  (collected here, with this module's `result`)
     test_a_console_that_joins_late_gets_a_trail_as_long_as_the_distance_driven,
@@ -39,7 +40,7 @@ def _new_head_config(slam_drive):
 
 @pytest.fixture(scope="module")
 def result(tmp_path_factory):
-    return old._run(tmp_path_factory, _new_head_config)
+    return starved.measured(lambda n: old._run(tmp_path_factory, _new_head_config), "home trail, new head")
 
 
 def test_go_home_says_where_the_staging_pose_is(result):

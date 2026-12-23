@@ -55,6 +55,9 @@ front end's flow.
 
 `--dump-pose-file` rewrites a JSON file (pose, pan, range, the applied PWM, wheel speeds) every 0.1 s
 of sim time, or every `--pose-period`.
+`--pose-log PATH` keeps every one of them as a line of JSON: nothing is missing
+when a busy host makes the twin catch up in a burst. `starved.py` tells whether a live run was short of the CPU
+(docs/gate-cost.md, "The gate under load").
 The tests use the firmware library if it is built, else a test double in `tests/stub/`.
 
 ## Worlds
