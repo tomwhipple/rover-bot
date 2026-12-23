@@ -194,7 +194,8 @@ seconds of driving.
 - **A stall STUCK does not see:** the body held on the spot but shaking, so no fit reads rest. While the forward measurements used (the floor's
   forward fit, the sonar's range-rate) read under 0.3 of the motor model's travel over their last six frames (within 1.5 s), the gains do not
   learn, and what those frames taught is undone when it is seen; the hold ends when they read over 0.45 of it (`gain_stall_share`,
-  [2026-12-21-final-leg-stall.md](2026-12-21-final-leg-stall.md)). A grip inside the gains' band never reads under 0.48 of the model.
+  [2026-12-21-final-leg-stall.md](2026-12-21-final-leg-stall.md); 0.3 against 0.2 on the twin's held legs:
+  [2026-12-23-stall-share-and-leg-gain.md](2026-12-23-stall-share-and-leg-gain.md)). A grip inside the gains' band never reads under 0.48 of the model.
   On the real floor it also fires on some slow creeps, with no material effect on the pose
   ([2026-12-22-stall-window-real.md](2026-12-22-stall-window-real.md)); `slam-replay --stall FILE` writes it frame by frame.
 - **Slip:** the wheels are driven harder than the motion seen explains, short of stuck. The
@@ -362,7 +363,8 @@ left, 4 are headings over 5 degrees off and 7 directions, 5 of them between stat
 *Status 2026-12-15 (#45 Next 0): the heading errors of 5 to 8 degrees sat on legs the estimate knew well; the gate's heading test now scales the filter's
 leg sd by 2.5 (it read that much too small; part of that was the twin's gyro: [2026-12-23-filter-sd.md](2026-12-23-filter-sd.md)) and drops its floor to 4.5 degrees and its k to 2 (`odo_head_floor_deg`, `odo_head_k`, `odo_head_leg_gain`).
 Over the 16 twin recordings with truth that are left, wrong accepts 9 of 54 to 4 of 49, all 45 right ones kept. Directions under 0.1 m are already
-ignored by the corrector; none changed: [2026-12-15-remaining-accepts.md](2026-12-15-remaining-accepts.md).*
+ignored by the corrector; none changed: [2026-12-15-remaining-accepts.md](2026-12-15-remaining-accepts.md). On 390 twin recordings from after
+2026-12-17, 1.5 in place of 2.5 refuses 1 wrong pair and 5 right ones: [2026-12-23-stall-share-and-leg-gain.md](2026-12-23-stall-share-and-leg-gain.md).*
 
 *Status 2026-12-10 (#45, real baselines and real drift): the five home-map runs (75 m, the pose 0.13 to 1.76 m off the triangle) are the first real
 truth at real baselines. Of 780 station pairs the matcher accepted 50, all with views under 15 degrees apart; at 0.3 to 1.5 m 21 of 473 (none at
