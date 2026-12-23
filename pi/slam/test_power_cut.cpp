@@ -108,19 +108,28 @@ void the_plan() {
 void the_start_place() {
   StartPlan clean;
   StartWord none;
-  StartPlace p = place_start(none, true, 1.5, -0.5, 0.3, clean);
+  const LastPose last{true, 1.5, -0.5, 0.3, 0.0, 0.0};  // (a manifest from before the sd was saved)
+  StartPlace p = place_start(none, last, clean);
   check(p.x == 1.5 && p.y == -0.5 && p.heading == 0.3 && p.sd_pos_m == 0 && p.sd_heading_rad == 0, "a clean start: the saved pose, no start sd");
   StartFacts f;
   f.map_id = "map-a";
   f.have_rest = true;  // (not clean)
   const StartPlan cut = plan_verified_start(f);
-  p = place_start(none, true, 1.5, -0.5, 0.3, cut);
+  p = place_start(none, last, cut);
   check(p.x == 1.5 && p.sd_pos_m == kCutSdPosM && p.sd_heading_rad == kCutSdHeadingRad, "after a power cut: the saved pose, the cut's sd for the filter", p.sd_pos_m, kCutSdPosM);
-  p = place_start(none, false, 1.5, -0.5, 0.3, clean);
+  p = place_start(none, LastPose(), clean);
   check(p.x == 0 && p.y == 0 && p.heading == 0, "no saved pose: the origin");
+  // The sd the instance before ended with is the start's (it was 0.01 m whatever that was: rover-bot#42), after a power cut under the cut's.
+  const LastPose drifted{true, 1.5, -0.5, 0.3, 0.51, 0.1};
+  p = place_start(none, drifted, clean);
+  check(p.x == 1.5 && p.sd_pos_m == 0.51 && p.sd_heading_rad == 0.1, "a clean start: the saved pose with its saved sd", p.sd_pos_m, 0.51);
+  p = place_start(none, drifted, cut);
+  check(p.sd_pos_m == std::hypot(0.51, kCutSdPosM) && p.sd_heading_rad == std::hypot(0.1, kCutSdHeadingRad), "after a power cut: both", p.sd_pos_m, 0.52);
   StartWord home;
   home.at_home = true;
-  p = place_start(home, true, 1.5, -0.5, 0.3, cut);
+  p = place_start(home, drifted, clean);
+  check(p.sd_pos_m == kAtHomeSdPosM && p.sd_heading_rad == kAtHomeSdHeadingRad, "load --at-home: the operator's word replaces the saved sd", p.sd_pos_m, kAtHomeSdPosM);
+  p = place_start(home, last, cut);
   check(p.x == 0 && p.y == 0 && p.heading == 0 && p.sd_pos_m == kAtHomeSdPosM && p.sd_heading_rad == kAtHomeSdHeadingRad, "load --at-home: the origin, a hand placement's sd");
   StartWord join;
   join.carried = true;
@@ -129,7 +138,7 @@ void the_start_place() {
   join.heading = 1.4;
   join.sd_m = 0.28;
   join.sd_rad = 0.05;
-  p = place_start(join, true, 1.5, -0.5, 0.3, clean);
+  p = place_start(join, last, clean);
   check(p.x == 0.72 && p.y == 0.5 && p.heading == 1.4 && p.sd_pos_m == 0.28 && p.sd_heading_rad == 0.05, "a join's carried pose: its place and its sd", p.sd_pos_m, 0.28);
   // the shutdown stats' map_start: a carried start is verified from the start (it was labelled "continued (MAP_UNVERIFIED)" before)
   check(map_start_label(false, none, false) == "new", "a new map");
@@ -278,6 +287,7 @@ void the_saves(const std::string& root) {
   Rig r(root, "map-cut", "boot-1");
   std::string err;
   check(r.keeper->start(nullptr, &err), "the keeper opens its directory");
+  r.pose.cov[0] = 0.09, r.pose.cov[4] = 0.16, r.pose.cov[8] = 0.01;  // sd 0.3 and 0.4 m, 0.1 rad
   bool busy = false;
   r.keeper->set_busy([&busy]() { return busy; });
   r.run_to(2 * kS, true);
@@ -323,6 +333,8 @@ void the_saves(const std::string& root) {
   std::string why;
   check(load_map(root, "map-cut", 64, &lm, &why), "the map loads after the cut");
   check(!lm.info.clean, "its newest revision is not a clean one");
+  check(lm.info.have_last_sd && std::fabs(lm.info.last_sd_m - 0.4) < 1e-9 && std::fabs(lm.info.last_sd_rad - 0.1) < 1e-9,
+        "it says how well its last pose was known: the filter's sd (the larger axis, the heading)", lm.info.last_sd_m, 0.4);
   RestRecord rec;
   std::vector<unsigned char> jpeg;
   why.clear();

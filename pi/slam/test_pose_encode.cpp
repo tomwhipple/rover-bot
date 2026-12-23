@@ -388,7 +388,7 @@ void test_carried_start_sd_is_published() {
   w.heading = 80.0 * 3.14159265358979323846 / 180.0;
   w.sd_m = 0.22;
   w.sd_rad = 2.9 * 3.14159265358979323846 / 180.0;
-  const StartPlace sp = place_start(w, true, 3.0, -1.0, 0.4, StartPlan());
+  const StartPlace sp = place_start(w, LastPose{true, 3.0, -1.0, 0.4, 0.5, 0.2}, StartPlan());
   check(sp.x == w.x && sp.y == w.y && sp.heading == w.heading && sp.sd_pos_m == w.sd_m && sp.sd_heading_rad == w.sd_rad, "the join's pose and sd, not the saved one");
   FrameOrigin o;
   o.on = true;
