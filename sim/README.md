@@ -199,3 +199,12 @@ shaken with the gyro's vibration (`--camera-shake`). The default `plain` is the 
 `sim/join_truth.py` (docs/2026-12-14-join-twin.md): `slam-join` on pairs of these runs' saved maps, scored against the twin's truth (stations, B's origin, walls, every match).
 `make floor-gate-sweep` (docs/2026-12-14-floor-fit-gate.md): the taped legs and benchmark runs replayed with the filter's gate on the floor fit changed and scored against the
 tape and the truth; sim/floor_gate_study.py tabulates what the gate refuses against each frame's true motion.
+
+## Wall thickness
+
+`wall_thickness.py` measures how thick the camera's floor layer draws walls and the doorway's frame, on which side, and how much of it each cause makes (the lens's place, the boundary's
+range, the cells, the bottom row, far marks, the pose). It replays recordings that exist (`truth.csv`, `slam.conf`, the recording) with `slam-replay --map --camera-only`; it runs no simulator.
+The record: docs/2026-12-23-frame-thickness.md.
+
+    cmake --build build/roverslam --target slam-replay
+    python sim/wall_thickness.py --replay build/roverslam/slam-replay --out build/wall-thickness RUN_DIR...
