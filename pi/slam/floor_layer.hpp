@@ -65,7 +65,10 @@ struct FloorConfig {
   bool enabled = false;
   CameraConfig camera;             // the lens' height and tilt: the follower's geometry (#39)
   FloorParams follower;
-  double camera_ahead_m = 0.0;     // the lens ahead of the head's axis, along the pan direction (not measured: 0)
+  // The lens ahead of the head's axis, along the pan direction. 0 although the pan mount says 27 mm (slam_mount_lens_ahead_mm; the old mast 50): every cell is
+  // drawn that much nearer than the picture says. Set alone it makes cells of the walls free, because the foot is read late and drawn a cell deep behind its
+  // row: correct the three together (docs/2026-12-23-frame-thickness.md).
+  double camera_ahead_m = 0.0;
   double period_s = 0.25;          // the follower runs at most this often (the producer's rule; the layer keeps what it is given)
   double tilt_sigma_deg = 1.0;     // the tilt's uncertainty (rover-bot#39: "level by eye")
   double lens_height_m = 0.119;    // used for sigma(x); the camera model's height when the layer is made (the mapper sets it)

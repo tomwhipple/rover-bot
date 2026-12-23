@@ -26,6 +26,7 @@
 #include "floor_range_study.hpp"
 #include "floor_replay.hpp"
 #include "floor_seam_log.hpp"
+#include "mount_geometry.hpp"
 #include "seam_dump.hpp"
 #include "station_feed.hpp"
 #include "keyframe_probe.hpp"  // (after map_feed.hpp: map_score.hpp declares its own kPi, which must come before camera_model.hpp's)
@@ -78,6 +79,9 @@ const char* const kUsage =
     "  --floor         with --map: the camera's floor as well (pi/slam/floor_layer.hpp): learned from the frames, followed up the image, put in\n"
     "                  the map beside the sonar's; the published map is the fusion, the sonar's own and the camera's are written to OUT/sonar and\n"
     "                  OUT/camera\n"
+    "  --camera-only   with --map: the camera is the only range sensor, as roverslam runs it on the rover (slam_range_sensor = none): --floor with the\n"
+    "                  service's settings (declared start, exposure compensation, 10 frames a second, the far floor held) and the State's range ignored;\n"
+    "                  --floor-param comes over them\n"
     "  --floor-overlay DIR  with --floor: a picture (the frame with each band's followed floor and foot drawn) of every --floor-every N-th (default 1)\n"
     "                  frame the camera layer dealt with, and DIR/floor.log with what became of every one\n"
     "  --range-csv FILE  with --floor: what the camera's floor says as distances, per frame and band, for the level and for the set camera\n"
@@ -331,7 +335,7 @@ int main(int argc, char** argv) {
     return argc < 2 ? 2 : 0;
   }
   std::string dir = argv[1], csv, odom_csv, summary, conf_path, decoder_name, map_dir, truth_path, world_path;
-  bool true_pose = false, stations_on = false, keyframes_on = false, floor_on = false;
+  bool true_pose = false, stations_on = false, keyframes_on = false, floor_on = false, camera_only = false;
   std::string stall_csv, floor_overlay_dir, range_csv, probe_path, dump_path, seam_path, seam_dump_path;
   double probe_from = 0, probe_to = 0;
   int dump_every = 1;
@@ -405,6 +409,8 @@ int main(int argc, char** argv) {
       keyframes_on = true;
     } else if (a == "--floor") {
       floor_on = true;
+    } else if (a == "--camera-only") {
+      camera_only = floor_on = true;
     } else if (a == "--floor-overlay") {
       v = val();
       if (v == nullptr || *v == '\0') {
@@ -535,6 +541,7 @@ int main(int argc, char** argv) {
   ReplayOptions opt;
   opt.core = core_config_from(conf);
   opt.core.gyro_despike = despike;
+  if (camera_only) opt.core.use_state_range = false;
   for (const std::string& kv : odom_params) set_odom_param(&opt.core.odom, kv);  // (validated above)
   // the settings' corner thresholds (slam_corner_min_eig_milli, slam_floor_corner_min_eig_milli), then the --param ones over them
   if (opt.core.corner_min_eig > 0.0) front.corner_min_eig = opt.core.corner_min_eig;
@@ -612,6 +619,15 @@ int main(int argc, char** argv) {
     if (floor_on) {
       mc.floor.enabled = true;
       mc.floor.camera = opt.core.camera;
+      if (camera_only) {  // main.cpp's settings with slam_range_sensor = none
+        follow_mount(MountGeometry::from(opt.core.camera, std::stoi(conf.at("stream_width")) / 2, std::stoi(conf.at("stream_height")) / 2), &mc.floor);
+        mc.floor.sonar_certifies = false;
+        mc.floor.start_frames = 3;
+        mc.floor.follower.expose_pct = 45;
+        mc.floor.period_s = 0.1;
+        mc.floor.far_confirm_m = 0.75;
+        mc.floor.declare_strip = true;
+      }
       for (const std::string& kv : floor_params) set_floor_param(&mc.floor, kv);
     }
     mapper = std::make_unique<Mapper>(mc);
