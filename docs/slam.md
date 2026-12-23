@@ -353,7 +353,7 @@ are heading errors of 5 to 8 degrees and directions under 0.2 m. Not at the bar;
 [2026-12-14-wrong-accepts.md](2026-12-14-wrong-accepts.md).*
 
 *Status 2026-12-15 (#45 Next 0): the heading errors of 5 to 8 degrees sat on legs the estimate knew well; the gate's heading test now scales the filter's
-leg sd by 2.5 (it is that much too small) and drops its floor to 4.5 degrees and its k to 2 (`odo_head_floor_deg`, `odo_head_k`, `odo_head_leg_gain`).
+leg sd by 2.5 (it read that much too small; part of that was the twin's gyro: [2026-12-23-filter-sd.md](2026-12-23-filter-sd.md)) and drops its floor to 4.5 degrees and its k to 2 (`odo_head_floor_deg`, `odo_head_k`, `odo_head_leg_gain`).
 Over the 16 twin recordings with truth that are left, wrong accepts 9 of 54 to 4 of 49, all 45 right ones kept. Directions under 0.1 m are already
 ignored by the corrector; none changed: [2026-12-15-remaining-accepts.md](2026-12-15-remaining-accepts.md).*
 
@@ -674,8 +674,8 @@ frame does not move them.
 
    | newest revision | rest record for it | map begun on the marker, `slam_home_marker = fix` | the start |
    |---|---|---|---|
-   | clean | yes | either | continued provisionally, the view check decides (below) |
-   | not clean (power cut, kill) | yes | either | the same, the filter's pose starting at sd 0.10 m and 3 degrees; the Pi rebooted, so the tight bound |
+   | clean | yes | either | continued provisionally with the saved pose and its sd, the view check decides (below) |
+   | not clean (power cut, kill) | yes | either | the same, 0.10 m and 3 degrees added to the pose's sd; the Pi rebooted, so the tight bound |
    | either | no | yes | continued provisionally; only the home marker (below) can place it |
    | clean | no | no | NEW map: "cannot be checked against the rover's view: ..." |
    | not clean | no | no | NEW map, saying which check could not be made (no saved view for the newest revision and why; not begun on the marker, or its fix off) |
@@ -740,8 +740,9 @@ map saved before the rest record existed has none and is continued unverified on
 the home marker facing along its centre line. The pose is then the map's origin with `(0.05 m, 0.05 m, 5 degrees)` standard deviations (a
 hand placement), verified by that word, logged with who sent it. It applies only to a map begun on the home marker.
 
-*The start's sd (rover-bot#164).* A start that places the rover with an uncertainty, `load --at-home` (5 cm, 5 degrees), a join's carried pose
-(below, *Continuing map A from here*) and a saved pose after a power cut (0.10 m, 3 degrees), begins the filter's pose covariance at that sd
+*The start's sd (rover-bot#164, #42).* A continued map's start begins the filter's pose covariance at the sd the instance before ended with (the
+manifest's `last_pose_sd`; a manifest without the line: 0). After a power cut 0.10 m and 3 degrees come on top; `load --at-home` (5 cm, 5 degrees) and a
+join's carried pose (below, *Continuing map A from here*) have their own instead. So a pose saved UNCERTAIN or LOST starts so
 (`start_rule.hpp place_start`, `OdomConfig::start_sd_*`), round in x and y. The frame it places (`frame_origin.hpp`, the filter's origin in the
 map's) is exact and carries no sd of its own. So the PoseEstimate's covariance carries the sd from the first frame, the explorer reads it
 (`ExplorePose::sd_m`, a park's error when the marker is not seen), UNCERTAIN (0.5 m or 0.25 rad) is read off it, the stations, rest records and

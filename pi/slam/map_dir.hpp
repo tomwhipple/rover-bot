@@ -123,6 +123,8 @@ struct RevisionInfo {
   bool clean = false;              // written at a clean shutdown
   bool have_last_pose = false;
   double last_x = 0, last_y = 0, last_heading = 0;  // where the rover was when this was saved (map frame)
+  bool have_last_sd = false;                        // and how well that was known: false in a manifest from before 2026-12-23
+  double last_sd_m = 0, last_sd_rad = 0;            // (the position's larger axis; the heading)
   std::string map_id, boot_id;     // boot_id: the kernel's id of the boot the save was made in ("" when unknown)
   float cell_m = 0.05f;
   std::uint32_t tile_count = 0;
@@ -615,6 +617,7 @@ class MapDir {
     if (r.has_floors) add("floors %.9g %.9g %.9g %.9g\n", static_cast<double>(r.floors[0]), static_cast<double>(r.floors[1]), static_cast<double>(r.floors[2]), static_cast<double>(r.floors[3]));
     if (r.surface_tiles > 0 || r.stuck_tiles > 0) add("layers %u %u\n", static_cast<unsigned>(r.surface_tiles), static_cast<unsigned>(r.stuck_tiles));
     if (r.have_last_pose) add("last_pose %.17g %.17g %.17g\n", r.last_x, r.last_y, r.last_heading);
+    if (r.have_last_pose && r.have_last_sd) add("last_pose_sd %.17g %.17g\n", r.last_sd_m, r.last_sd_rad);
     if (r.has_home) add("home %d\n", r.home_marker ? 1 : 0);
     if (r.has_floor_model) add("floor_model %u %08x\n", static_cast<unsigned>(r.floor_model_bytes), static_cast<unsigned>(r.floor_model_crc));
     for (const auto& kv : r.mount) add("mount %.63s %.63s\n", kv.first.c_str(), kv.second.c_str());
@@ -803,6 +806,9 @@ inline bool parse_manifest(const std::vector<unsigned char>& bytes, RevisionInfo
       r.off_limits_text += std::string(s + 1) + "\n";
     } else if (k == "last_pose") {
       r.have_last_pose = std::sscanf(s, "%lf %lf %lf", &r.last_x, &r.last_y, &r.last_heading) == 3;
+    } else if (k == "last_pose_sd") {
+      r.have_last_sd = std::sscanf(s, "%lf %lf", &r.last_sd_m, &r.last_sd_rad) == 2 && std::isfinite(r.last_sd_m) && std::isfinite(r.last_sd_rad) &&
+                       r.last_sd_m >= 0 && r.last_sd_rad >= 0;
     } else if (k == "station") {
       StationRow st;
       unsigned id = 0, nk = 0;

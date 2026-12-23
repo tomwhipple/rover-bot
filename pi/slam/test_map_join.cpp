@@ -1279,6 +1279,8 @@ void service_carry() {
   check(v.joined && v.rest_carried && !v.has_carried, ("carry: a plain join carries B's rest record, and no pose is asked for: " + v.text).c_str());
   LoadedMap J;
   check(load_map(p.root, v.result_id, 1024, &J, &err) && J.info.have_last_pose, "carry: the joined map loads with a last pose");
+  check(J.info.have_last_sd && J.info.last_sd_m >= 0.03 - 1e-9 && J.info.last_sd_m >= v.t_sd_m && J.info.last_sd_rad >= v.t_sd_heading - 1e-9,
+        "carry: with an sd: B's own and the transform's", J.info.last_sd_m, v.t_sd_m);
   RestRecord rec;
   std::vector<unsigned char> jpeg;
   std::string why;

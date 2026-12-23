@@ -1264,7 +1264,7 @@ int main(int argc, char** argv) {
       if (have_loaded) {
         o.map_id = loaded.info.map_id;
         // The operator says the rover is on the home marker: the map's origin, heading along +x, placed by hand. A join carried the rover's pose
-        // into this map (JOIN_AND_CONTINUE): there, with the sd the join gave. Otherwise the saved pose, its sd raised when the map was not closed
+        // into this map (JOIN_AND_CONTINUE): there, with the sd the join gave. Otherwise the saved pose with its saved sd, raised when the map was not closed
         // cleanly (the rover may have been nudged while it was off). The sd is the filter's start covariance, not the frame's (start_rule.hpp place_start).
         start_word.at_home = at_home;
         start_word.carried = by_join.carried;
@@ -1273,7 +1273,14 @@ int main(int argc, char** argv) {
         start_word.heading = by_join.heading;
         start_word.sd_m = by_join.sd_m;
         start_word.sd_rad = by_join.sd_rad;
-        start_place = place_start(start_word, loaded.info.have_last_pose, loaded.info.last_x, loaded.info.last_y, loaded.info.last_heading, start_plan);
+        LastPose last;
+        last.have = loaded.info.have_last_pose;
+        last.x = loaded.info.last_x;
+        last.y = loaded.info.last_y;
+        last.heading = loaded.info.last_heading;
+        last.sd_m = loaded.info.have_last_sd ? loaded.info.last_sd_m : 0.0;  // (a manifest from before the sd was saved: 0, as those starts were)
+        last.sd_rad = loaded.info.have_last_sd ? loaded.info.last_sd_rad : 0.0;
+        start_place = place_start(start_word, last, start_plan);
         origin.on = true;
         origin.x = start_place.x;
         origin.y = start_place.y;
@@ -1355,7 +1362,7 @@ int main(int argc, char** argv) {
   parts.keep.loaded = have_loaded ? &loaded : nullptr;
   parts.keep.origin = origin;
   // How well the start knows that place is the filter's start covariance (odometry.hpp OdomConfig::start_sd_*): the pose published, the explorer
-  // and the fixes see it, and the fixes bring it down. 0 on a new map, and on a continued map placed exactly (a clean shutdown's saved pose).
+  // and the fixes see it, and the fixes bring it down. 0 on a new map; the sd the last instance ended with on a continued one.
   parts.core.odom.start_sd_pos_m = have_loaded ? start_place.sd_pos_m : 0.0;
   parts.core.odom.start_sd_heading_rad = have_loaded ? start_place.sd_heading_rad : 0.0;
   parts.keep.keeper.root = keep_on ? o.maps_dir : std::string();

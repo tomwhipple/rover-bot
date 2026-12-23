@@ -2193,6 +2193,18 @@ inline JoinResult join_maps(const JoinSide& A, const JoinSide& B, const JoinTran
       info.last_x = res.last.x;
       info.last_y = res.last.y;
       info.last_heading = res.last.h;
+      // Its sd: what its own map says of it (the manifest's, else the rest record's), and, carried out of B, the transform's at that distance.
+      const RevisionInfo& li = (res.last_from_b ? B : A).map.info;
+      double vp = li.have_last_sd ? li.last_sd_m * li.last_sd_m : res.has_last_var ? std::max({res.last_var[0], res.last_var[1], 0.0}) : 0.0;
+      double vh = li.have_last_sd ? li.last_sd_rad * li.last_sd_rad : res.has_last_var ? std::max(res.last_var[2], 0.0) : 0.0;
+      if (res.last_from_b) {
+        const double tvh = std::max(T.cov[8], 0.0);
+        vp += std::max({T.cov[0], T.cov[4], 0.0}) + res.last_lever_m * res.last_lever_m * tvh;
+        vh += tvh;
+      }
+      info.have_last_sd = true;
+      info.last_sd_m = std::sqrt(vp);
+      info.last_sd_rad = std::sqrt(vh);
     }
     const RevisionInfo& n = M.map.info;
     const RevisionInfo& o = (b_newer ? A : B).map.info;
