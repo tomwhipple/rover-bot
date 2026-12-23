@@ -33,7 +33,8 @@ past() { [ "$(date +%s)" -ge "$1" ]; }
 # With --metadata FILE it writes each frame's record there just after the frame, as rpicam-vid's txt
 # format does, with a SensorTimestamp 30 ms before the frame was written, on the clock rovercam maps
 # from (CLOCK_BOOTTIME, CLOCK_MONOTONIC where there is none). Files beside bin/ change it: no-metadata
-# (its --help lists no --metadata-format), no-records (it writes no records).
+# (its --help lists no --metadata-format), no-records (it writes no records), hold (it runs on but gives
+# no frame while the file is there: a camera that hangs).
 cat > "$t/bin/rpicam-vid" <<'EOS'
 #!/usr/bin/env python3
 import os, sys, time
@@ -51,6 +52,8 @@ clock = getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)
 meta = open(args[args.index("--metadata") + 1], "w") if "--metadata" in args else None
 out, i = sys.stdout.buffer, 0
 while True:
+    while flag("hold"):
+        time.sleep(0.02)
     i = (i + 1) % 10
     sensor = time.clock_gettime_ns(clock) - 30_000_000
     out.write(b"\xff\xd8" + str(i).encode() + b"\xff\xd9junk")
@@ -221,6 +224,27 @@ for q in "from=abc" "from=12&stream=x" "from=" "from=-3"; do
   code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/mast.mjpg?$q" 2>/dev/null || true)
   [ "$code" = 400 ] || fail "?$q: HTTP $code, not 400"
 done
+
+# A camera that hangs: a reader that connects then is not given the frame rovercam already has, it gets no
+# frame at all until the camera gives a new one (roverslam's stream; rover-bot#240). A snap says 503 the same way:
+# the first 503 also says the frames under way when the camera stopped are in.
+touch "$t/hold"
+end=$(($(date +%s) + DEADLINE_S))
+until [ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/snap.jpg" 2>/dev/null || true)" = 503 ]; do
+  past "$end" && fail "a hung camera: /snap.jpg still answers with a frame after ${DEADLINE_S} s"
+  sleep 0.2
+done
+curl -s -N -m "$DEADLINE_S" -D "$t/hung.head" -o "$t/hung" "http://127.0.0.1:$port/mast.mjpg" || true
+grep -q ' 200 ' "$t/hung.head" || fail "a hung camera: the stream was refused"
+[ ! -s "$t/hung" ] || fail "a hung camera: a new reader is sent a frame rovercam already had"
+curl -s -N -m 1 -D "$t/hung.head" -o /dev/null "http://127.0.0.1:$port/mast.mjpg?from=$ahead&stream=$sid" || true
+next=$(head_value X-First-Seq "$t/hung")
+[ -n "$next" ] || fail "a hung camera: no X-First-Seq"
+rm "$t/hold"
+read_parts 5 "$t/again"
+# (each frame newer than the one before; on a busy machine this stream leaves some out, as it should)
+part_seqs "$t/again" | awk -v n="$next" '$1 < n { exit 1 } { n = $1 + 1 }' ||
+  fail "a camera that goes on: a frame from before the hang (before $next), or one again: $(part_seqs "$t/again" | cut -d' ' -f1 | tr '\n' ' ')"
 
 # rover snap takes its frame from the running stream.
 end=$(($(date +%s) + DEADLINE_S))
