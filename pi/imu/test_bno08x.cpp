@@ -3,6 +3,7 @@
 // Q-point conversions, no allocation while parsing, and the driver's bring-up and recovery state
 // machine on a fake bus (including the failures seen on the real bus: bit flips, an all-ones packet,
 // a sensor that restarts by itself, one that stops answering).
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1248,9 +1249,63 @@ void test_sim_quiet_hub_is_reset_at_once() {
   check(p.max_gap < 1200 * kMs, "quiet hub: the gap is its silence plus a recovery of about a second", p.max_gap / kMs, 1200);
 }
 
+// A bus whose clock line is held low (rover-bot#240): the kernel gives up on each transfer after 0.8 s (eight clock-stretch timeouts of
+// 100 ms on the software bus). It writes with LinuxI2c's own retry rule.
+struct HeldBus {
+  std::int64_t now = 0;
+  int transfers = 0;
+  bool transfer() {
+    now += 800 * kMs;
+    ++transfers;
+    return false;
+  }
+  std::int64_t now_ns() { return now; }
+  ReadResult read_packet(std::uint8_t*, std::size_t) {
+    transfer();
+    ReadResult r;
+    r.time_ns = now;
+    r.status = IoStatus::kError;
+    return r;
+  }
+  bool write_packet(const std::uint8_t*, std::size_t) {
+    return write_with_retries([&] { return transfer(); }, [&] { return now; }, [&] { now += kMs; });
+  }
+};
+
+void test_held_bus() {
+  HeldBus bus;
+  check(!bus.write_packet(nullptr, 0) && bus.transfers == 1, "held bus: a packet is tried once, not twenty times", bus.transfers, 1);
+  Config cfg;
+  Bno08x<HeldBus> drv(bus, cfg);
+  const auto none = [](const Event&, std::int64_t) {};
+  std::int64_t longest = 0;
+  while (bus.now < 60 * kSec) {
+    const std::int64_t t0 = bus.now;
+    const std::int64_t next = drv.step(none);
+    longest = std::max(longest, bus.now - t0);
+    if (next > bus.now) bus.now = next;
+  }
+  check(longest <= 1700 * kMs, "held bus: no step of the driver over two transfers (a stop waits 4 s for it)", longest / kMs, 1700);
+  const std::int64_t t0 = bus.now;
+  check(!drv.shutdown(), "held bus: the shutdown says the reports were not switched off");
+  check(bus.now - t0 <= 900 * kMs, "held bus: and gives up after one transfer", (bus.now - t0) / kMs, 900);
+
+  // A hub that is only busy NACKs at once: it still gets its twenty tries, and one that comes back in time is written.
+  std::int64_t now = 0;
+  int tries = 0;
+  const auto clock = [&] { return now; };
+  const auto pause = [&] { now += kMs; };
+  bool written = write_with_retries([&] { now += 300000; ++tries; return false; }, clock, pause);
+  check(!written && tries == 20, "busy hub: twenty tries", tries, 20);
+  tries = 0;
+  written = write_with_retries([&] { now += 300000; ++tries; return tries == 15; }, clock, pause);
+  check(written && tries == 15, "busy hub: written once it answers", tries, 15);
+}
+
 }  // namespace
 
 int main() {
+  test_held_bus();
   test_sim_replay_pivot_capture();
   test_sim_deaf_hub_cycles_and_recovers();
   test_sim_worst_case_recovery();

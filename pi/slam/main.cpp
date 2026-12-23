@@ -1600,7 +1600,7 @@ int main(int argc, char** argv) {
       case ProbeResult::kAnswered: imu_status = "on: answered"; break;
       case ProbeResult::kSilent: imu_status = "absent: no report in 3 s (the device opened, nothing answered)"; break;
       case ProbeResult::kHung:
-        imu_status = "absent: bus not answering (the IMU's start did not return in 5 s)";
+        imu_status = "absent: bus not answering (a line held low? the IMU's start took 0.5 s or more a transaction, or did not return in 5 s)";
         g_abandoned_bus = imu_bus_owner.release();  // (leaked: a helper thread is left in the kernel with it)
         imu_bus_hung = true;
         imu = nullptr;

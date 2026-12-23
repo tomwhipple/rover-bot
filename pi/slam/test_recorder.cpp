@@ -1066,6 +1066,24 @@ class SilentImuBus {
   bool write_packet(const std::uint8_t*, std::size_t) { return true; }
 };
 
+// A bus whose clock line is held low: every transaction comes back, failed, after 0.6 s (0.8 s on the rover).
+class HeldImuBus {
+ public:
+  std::int64_t now_ns() { return boot_ns(); }
+  void sleep_until(std::int64_t t) { sleep_until_boot(t); }
+  rover::bno08x::ReadResult read_packet(std::uint8_t*, std::size_t) {
+    usleep(600000);
+    rover::bno08x::ReadResult r;
+    r.time_ns = boot_ns();
+    r.status = rover::bno08x::IoStatus::kError;
+    return r;
+  }
+  bool write_packet(const std::uint8_t*, std::size_t) {
+    usleep(600000);
+    return false;
+  }
+};
+
 // "Present" is the device ANSWERING (imu_probe.hpp): a bus that answers, one that is silent, one that never returns (the helper is left behind).
 void imu_probe_test() {
   std::printf("the IMU probe: answered, silent, hung\n");
@@ -1081,6 +1099,10 @@ void imu_probe_test() {
     const std::int64_t t0 = boot_ns();
     check(probe_imu(&bus, cfg, 300000000, 3000000000) == ProbeResult::kSilent, "a device that opens and says nothing is silent");
     check(boot_ns() - t0 < 1500000000, "and the probe took about its listening time", (boot_ns() - t0) / 1000000, 300);
+  }
+  {
+    HeldImuBus bus;
+    check(probe_imu(&bus, cfg, 1000000000, 10000000000) == ProbeResult::kHung, "a bus that takes 0.6 s to fail each transaction is hung, before the deadline");
   }
   {
     auto* bus = new HangingImuBus;  // (leaked: the helper is still inside it)

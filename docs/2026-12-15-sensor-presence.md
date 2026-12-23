@@ -10,7 +10,7 @@ This record has one section per pull request. PR 1 (gaps 1, 2, 3 and 8) bites to
 ### Gap 1: a hung I2C bus must not hang the stop (and the start)
 
 **What was wrong (the audit was right).** `Slam::stop()` joined the IMU thread and the time-of-flight reader's thread *before* the core, the map and the recorder
-drained, and a read on a bus whose line is held low blocks in the kernel for ever (the bench: minutes, not killable). systemd then killed the service after 30 s
+drained, and a read on a bus whose line is held low blocks in the kernel for ever (the bench: minutes, not killable; read from source since: it returns, see "The clock-stretch timeout" at the end). systemd then killed the service after 30 s
 (`TimeoutStopSec`), and the last map save and the recording's close were lost. The start had the same exposure: the `open()` of the device was made on the main thread.
 
 **The fix.**
@@ -380,7 +380,7 @@ Host tests only; nothing here has run on the rover.
 ### Gap 7: a camera frame that is not live is not used
 
 **What was wrong (the audit was right).** `Slam::frame_main` took every part of rovercam's stream as a new frame: the same frame served twice (a reconnect is served the newest frame rovercam
-has, which roverslam may already have had) was recorded, decoded and given to the core a second time, and a frame captured long before it arrived was processed as the present. Nothing flagged either.
+has, which roverslam may already have had: not so, see the last section) was recorded, decoded and given to the core a second time, and a frame captured long before it arrived was processed as the present. Nothing flagged either.
 
 **The fix.** `CameraFrameGate` (sensor_presence.hpp), on the frame thread, before anything else: a frame that is not newer than the last one taken (the same `X-Frame-Seq` or an older one in the
 same `X-Stream-Id`, or a sensor time not after the last) is **repeated**; a newer one whose sensor time is more than `Parts::camera_stale_ns` (1 s) before its arrival is **stale**. Neither is recorded,
@@ -448,4 +448,67 @@ nothing on the bus while held, absent with the reason, tried again and read once
 
 ## What was left (PR 3)
 
-The twin option that blocks the IMU's bus reads (gap 1 end to end) is not added. Whether rovercam can re-serve stale frames is still not determined: the counts in `meta.txt` will say so on the rover.
+The twin option that blocks the IMU's bus reads (gap 1 end to end) is not added. Whether rovercam can re-serve stale frames: it cannot, see the last section.
+
+## The open questions of #240, read from source (2026-12-23)
+
+Three of the four "not determined" points of the audit can be settled without the rover. Read: the Pi's kernel source, `rovercam` and the firmware; counted: the real recordings
+of 2026-12-09 to 12-12 (their time stamps and `State` events only, no picture opened). Nothing here ran on the rover. The fourth, whether a real floor loses its pose
+without a gyro as the twin does, still needs the floor.
+
+### The clock-stretch timeout: it returns, after 0.8 s of busy-waiting per transaction
+
+The Pi runs kernel 6.18 (docs/2026-12-04-slam-measurements.md); `rpi-6.12.y` and `rpi-6.18.y` are the same in every point below.
+
+* `pi/board-imu.sh` loads the `i2c-gpio` overlay with the bus, the two pins and the 2 us delay. [The overlay](https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.18.y/arch/arm/boot/dts/overlays/i2c-gpio-overlay.dts)
+  has no timeout parameter and sets none, so [the driver](https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.18.y/drivers/i2c/busses/i2c-gpio.c) takes its default, `HZ / 10`: **100 ms**.
+* [`sclhi()`](https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.18.y/drivers/i2c/algos/i2c-algo-bit.c) waits for the clock line in a loop (`cpu_relax()`: no sleep, no look at signals) and
+  **returns** `-ETIMEDOUT` when the 100 ms are over.
+* With the clock held low from the start, one transaction (a read or a write of any length) meets it **eight times**: the address byte is tried four times (`retries = 3`), each try but the last
+  followed by a stop condition, and one more stop at the end. So it takes about **0.8 s, spins a core all that time, and fails with `ENXIO`**. The I2C core does not repeat it (only for `EAGAIN`).
+  A line that goes low in the middle of a transaction costs two timeouts, 0.2 s.
+* The other line, SDA held low, has no timeout: every bit reads as 0 and the transaction runs at its normal speed.
+
+So no single call blocks for ever, and a signal (`SIGKILL` too) takes effect within about 0.8 s. **The minutes seen on the bench are most likely our own retries** (this is worked out, not reproduced):
+`write_packet` tried a write 20 times, for a hub that is busy for some milliseconds, which is 16 s on a held bus; the driver's shutdown makes up to 12 such writes, **over three minutes**, after the
+stop was asked for, and `imu_dump` ends through that shutdown. An address scan of the 112 addresses of a held bus takes 90 s by itself.
+
+**The fix.** `write_with_retries` (`pi/imu/bno08x.hpp`) makes no other try once 100 ms have passed (`kBusHeldNs`; twenty NACKs of a busy hub take under 30 ms), and `shutdown()` gives up at the first
+write that failed that slowly. On a held bus a step of the driver is then at most two transactions, 1.6 s, and the shutdown one, 0.8 s: together under `stop()`'s 4 s, so the IMU thread should be joined
+and no longer left behind. The bounds of gap 1 stay as they are, for a call that really does not return. The start's probe says `absent: bus not answering` as before: a sensor that gave nothing and on
+whose bus a step took 0.5 s or more is `kHung` (`imu_probe.hpp` `kHeldStepNs`), so that the service does not go on spinning a core in the kernel for a bus that is held.
+
+**The tests.** `test_bno08x` `test_held_bus` (a bus on which each transaction fails after 0.8 s: one try a packet, no step over 1.7 s, the shutdown within 0.9 s; a hub that is only busy still gets its
+twenty tries, and is written when it answers at the fifteenth); `test_recorder` `imu_probe_test` (a bus that takes 0.6 s to fail each transaction is `kHung`).
+
+### `rovercam` cannot serve a frame again; a frame can be old only by waiting on its way
+
+* Each frame gets its number once, when it is pushed into the ring (`frame_ring.hpp`), and roverslam's request (`/mast.mjpg`, no `?from=`) is served by `wait_newest(seen)`, where `seen` is the newest
+  frame **at the moment of the request** and then the last one sent. So no frame comes twice on a connection, and a new connection starts with a frame that did not exist when it was made. **This
+  corrects gap 7 above**, which says that a reconnect is served the newest frame `rovercam` has. A camera that hangs gives no frame at all: the response ends after 5 s, `/snap.jpg` says 503. Only `?from=`
+  (the lab's recorder) reads older frames, which is what it is for.
+* What can happen is a delay: a frame that waits in the socket because roverslam is behind keeps its `X-Sensor-Boot-Ns` and is judged stale by the gate; a frame that reached `rovercam` itself
+  over 2 s late has no sensor time and passes the gate unjudged (as said in gap 7).
+* **On the rover neither has happened.** The 92 recordings of 2026-12-09 to 12-12 (made before the gate, so with nothing left out) hold 286,960 frames: age on arrival median 33 ms, 99.9 % under 42 ms,
+  **at most 55 ms**; none without a sensor time, none not newer than the one before.
+
+**The test.** `pi/test_rovercam.sh`: the stand-in camera hangs; a reader that connects then is sent no frame, a snap gets 503, and when the camera goes on the next reader starts at a frame from after the hang.
+
+### The removed Ping: 999, or an echo that never was; nothing in the firmware knows that it is gone
+
+The firmware (`rover.ino` `servicePing`) goes on triggering D10 every 60 ms and listens for up to 25 ms with the pin an input without a pull-up. What it can report:
+
+| On the pin in the 25 ms | `T` range |
+|---|---|
+| no edge, or a rise with no fall | 999 (no echo) |
+| a rise and a fall under 0.1 ms apart | 0 ("blinded") |
+| a rise and a fall further apart | the time over 58 us: 2 to about 431 cm |
+
+So never above 999, and between 432 and 998 nothing. With no sensor to hold the pin it floats, and the pan servo's pulse is on the next pin, D9: the source says that this
+pulse coupled into the wire (it is why the pin is held low outside the window). Every window of 25 ms has a servo pulse (every 20 ms) in it, so a coupled one would read as its width, about 25 cm with the head centred.
+**On the rover it does not happen**: of the 380,806 `State`s in the same 92 recordings, all after the Ping burned, 380,804 say no echo and two (2026-12-10) say 335 cm. The recordings do not say whether
+the dead sensor was still plugged in, and there is none yet from the new head (2026-12-14), whose wiring is different: look at `range` in the first one.
+
+**What a false reading would do.** `roverslam` ignores it (gap 6). `roverd` would show it as a valid range, and the firmware would limit the forward speed (under 80 cm down to the creep at 10 cm, flag
+`SLOWED`), never stop. No change is made: the readings are right as they are, and turning the Ping off in the firmware needs a flash. The slow-down and the 999 are covered by the firmware's host tests
+(`test_drive_into_range` and the caps); the pin's timing is in the sketch, which has no host test.
