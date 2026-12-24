@@ -505,6 +505,14 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // The one predicate for "this leg can be driven on this map" (corridor_blocked with leg_rules; the leg maker and the abandon check both ask it): the rover's
   // own footprint at the start is the body radius plus this, and in a go-home run the triangle's own cells are those within home_tri_m of the marker.
   double leg_foot_extra_m = 0.05;
+  // The leg predicate's clearance beside the body (rover-bot#149 Next 7, docs/2026-12-24-gains-and-corridor.md Q2; slam_explore_corridor_margin_mm). 0 (the
+  // default): as before, three lines at -r, 0 and +r (r = plan.body_radius_m), and nothing within r + leg_foot_extra_m of the start looked at. Above 0, with
+  // the leg rules: lines across the whole width +-(r + this), no farther apart than a map cell, and samples along the leg no farther apart than one; not
+  // looked at are only the body's own place where it stands: the points within r of the start, the map cells and marks the body overlaps there, and the
+  // first 3 cm of the leg (abreast of the body: the leg drives away from what is there). So a rover already touching an obstacle is not refused every
+  // leg (a leg away from it is driven), while a post beside the corridor ahead is looked at. And home_final asks the same check of the final leg before
+  // it begins it. With it on, leg_foot_extra_m is not used.
+  double corridor_margin_m = 0;
   double home_tri_m = 0.35;
   double home_already_m = 0.15;  // a go-home run that begins with the pose this near the origin (the marker under the body) is already home; 0: off
   bool leg_one_predicate = true;  // false: the behaviour before rover-bot#149's loop fix (the abandon check's rules apart from the leg maker's; for the host tests that show the loop)
@@ -1151,6 +1159,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double home_place_x() const { return marker_x(); }
   double home_place_y() const { return marker_y(); }
   const ExploreStats& stats() const { return stats_; }
+  // The map's own check of a leg of `length` from (x, y) to `hdg` (the one the leg maker and the abandon check ask: leg_refused), for host tests.
+  bool map_refuses_leg(const TileGrid& grid, double x, double y, double hdg, double length, bool final_leg = false, double final_scale = 1.0) const {
+    return leg_refused(grid, x, y, hdg, length, final_leg, final_scale, nullptr, nullptr);
+  }
   // The frontiers the last plan found (0 before the first plan: stats().plans says whether there was one).
   int frontiers() const { return planner_ ? planner_->frontiers() : 0; }
   double elapsed_s(std::int64_t now) const { return started_ ? static_cast<double>(now - t_start_) / 1e9 : 0; }
@@ -2267,8 +2279,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     switch (hp_) {
       case HomePhase::kApproach: return home_approach(now, grid);
-      case HomePhase::kSearch: return home_search(now);
-      case HomePhase::kFinal: return home_final(now);
+      case HomePhase::kSearch: return home_search(now, grid);
+      case HomePhase::kFinal: return home_final(now, grid);
       case HomePhase::kBlindPark: return home_blind_park(now, grid);
       case HomePhase::kParked: return begin_finish(now, "parked");
     }
@@ -2586,7 +2598,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
   // SEARCH: standing, the head has swept; the triangle's finds agree (a sighting) or the body pivots a step and the head sweeps again; bounded.
-  void home_search(std::int64_t now) {
+  void home_search(std::int64_t now, const TileGrid& grid) {
     if (sight_ok(now)) {
       if (sight_seen_t_ == 0) sight_seen_t_ = now;
       if (since(now, sight_seen_t_) < cfg_.home_stand_s) return;  // stand a moment: a home fix needs the rover still 0.5 s, and moves the pose
@@ -2595,7 +2607,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       set_hp(now, HomePhase::kFinal);
       note("explore: home: the marker is seen %.2f m away (%.0f finds, spread %.0f cm)", std::hypot(sight_.x - pose_.x, sight_.y - pose_.y),
            static_cast<double>(sight_.n), sight_.spread_m * 100.0);
-      return home_final(now);
+      return home_final(now, grid);
     }
     sight_seen_t_ = 0;
     if (since(now, search_t0_) > cfg_.home_search_s || search_step_ >= cfg_.home_search_pivots) {
@@ -2623,7 +2635,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
   // FINAL: one straight leg from here to the triangle's centroid (the leg's last 0.6 m on odometry alone), then the park.
-  void home_final(std::int64_t now) {
+  void home_final(std::int64_t now, const TileGrid& grid) {
     if (!sight_ok(now)) {  // the frame moved or the finds are old: look again, standing (the next agreeing finds come in a second; a pivot here would
       // turn away from the marker and use up a search step: 2 of 12 camera-only twin runs came to "not seen" this way after a fix at the leg's start)
       set_hp(now, HomePhase::kSearch);
@@ -2655,6 +2667,19 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     final_stops_ = stats_.range_stops;
     ++final_tries_;
+    // With corridor_margin_m (0: off, as before): the map's own check of the final leg (the one the drive abandons it by) before it is begun, as the
+    // retrace and goto legs are asked. A refused final leg is what the drive's abandon of one does: counted as a try, not marked, a look again from here
+    // (abandon_leg), and after home_final_tries the run says it could not get onto the marker.
+    if (cfg_.corridor_margin_m > 0 && cfg_.leg_one_predicate) {
+      const double sc0 = stats_.home_scale;
+      double bx = 0, by = 0;
+      if (leg_refused(grid, pose_.x, pose_.y, std::atan2(my - pose_.y, mx - pose_.x), d / sc0, true, sc0, &bx, &by)) {
+        ++stats_.leg_refused;
+        say("explore: home: the map refuses the final leg of %.2f m to the marker at (%.2f, %.2f), %.2f m along: not begun (try %d of %d)", d, bx, by,
+            std::hypot(bx - pose_.x, by - pose_.y), final_tries_, cfg_.home_final_tries);
+        return abandon_leg(now);
+      }
+    }
     ++stats_.home_final_legs;
     Leg leg;
     leg.heading = std::atan2(my - pose_.y, mx - pose_.x);
@@ -3550,6 +3575,27 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return false;
   }
 
+  // The distance from (x, y) to a mark's centre segment.
+  static double nogo_seg_dist(const NoGo& g, double x, double y) {
+    const double dx = static_cast<double>(g.bx) - g.ax, dy = static_cast<double>(g.by) - g.ay;
+    const double l2 = dx * dx + dy * dy;
+    const double px = x - g.ax, py = y - g.ay;
+    const double t = l2 > 0 ? clampd((px * dx + py * dy) / l2, 0, 1) : 0;
+    return std::hypot(px - t * dx, py - t * dy);
+  }
+
+  // in_nogo, leaving out the marks a body of radius body_r at (ox, oy) overlaps where it stands (corridor_margin_m: a stop's mark at the body's front is
+  // what it may leave, as the planner's way out lets it; a mark beside the way ahead is not).
+  bool in_nogo_ahead(double x, double y, bool not_cam, double ox, double oy, double body_r) const {
+    for (std::size_t k = 0; k < n_nogo_; ++k) {
+      if (not_cam && nogo_cam_[k]) continue;
+      const NoGo& g = nogo_[k];
+      if (nogo_seg_dist(g, ox, oy) < static_cast<double>(g.r) + body_r) continue;
+      if (nogo_seg_dist(g, x, y) <= static_cast<double>(g.r)) return true;
+    }
+    return false;
+  }
+
   // The map under the rest of the leg: an occupied cell or a no-go within the body's width, up to corridor_len_m; and an off-limits
   // rectangle there too (the planner keeps a leg's cells the clearance from one: this is for a rover that has drifted toward it). A
   // rover whose body is in a rectangle is on its way out (grid_planner.hpp "a way out"): that leg is not abandoned for being there.
@@ -3563,23 +3609,35 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // that are not the camera's (a contact's, the sensor's) count; the grid's cells and the camera's marks there are the floor end being probed.
   bool corridor_blocked(const TileGrid& grid, double from_x, double from_y, double hdg, double len, bool leg_rules = false, double* bx = nullptr,
                         double* by = nullptr, double skip_s0 = 0, double skip_s1 = -1) const {
-    const double step = 0.025;
+    const double r = cfg_.plan.body_radius_m;
+    const double cell = grid.cell_m();
+    // corridor_margin_m (0: off): the whole width +-(r + margin) at a cell's spacing or finer, and only the body's own place at the start not looked at
+    const bool wide = leg_rules && cfg_.corridor_margin_m > 0;
+    constexpr double kAbreastM = 0.03;  // wide: the rows of samples nearer than this along the leg are abreast of the body where it stands
+    const double step = wide ? std::min(0.025, cell) : 0.025;
+    const double half = r + (wide ? cfg_.corridor_margin_m : 0.0);
+    const int n_lat = wide ? std::max(2, static_cast<int>(std::ceil(2.0 * half / cell - 1e-9))) + 1 : 3;  // lines across, both edges included
+    const double lat_step = 2.0 * half / static_cast<double>(n_lat - 1);
     const double ux = std::cos(hdg), uy = std::sin(hdg);
-    const double lat[3] = {-cfg_.plan.body_radius_m, 0.0, cfg_.plan.body_radius_m};
-    const bool leaving = cfg_.off_limits.near(from_x, from_y, cfg_.plan.body_radius_m);
+    const bool leaving = cfg_.off_limits.near(from_x, from_y, r);
     const int n_steps = static_cast<int>(len / step);
-    const double foot = cfg_.plan.body_radius_m + cfg_.leg_foot_extra_m;
+    const double foot = wide ? r : r + cfg_.leg_foot_extra_m;
     const bool tri = leg_rules && home_;
     const double tmx = marker_x(), tmy = marker_y();
     for (int k = 0; k <= n_steps; ++k) {
       const double s = k * step;
-      for (const double off : lat) {
+      for (int li = 0; li < n_lat; ++li) {
+        const double off = -half + li * lat_step;
         const double x = from_x + ux * s - uy * off, y = from_y + uy * s + ux * off;
         if (leg_rules && std::hypot(x - from_x, y - from_y) <= foot) continue;
+        if (wide && s < kAbreastM) continue;  // (abreast of the body where it stands: the leg drives away from it, not toward it)
         if (tri && std::hypot(x - tmx, y - tmy) <= cfg_.home_tri_m) continue;
         const int cx = TileGrid::cell_of(static_cast<float>(x), grid.cell_m()), cy = TileGrid::cell_of(static_cast<float>(y), grid.cell_m());
         const bool seam = s >= skip_s0 && s <= skip_s1;
-        if ((!seam && grid.get(cx, cy) >= cfg_.plan.occupied_min) || in_nogo(x, y, seam) || (!leaving && cfg_.off_limits.near(x, y, 0.0))) {
+        // (wide: a cell the body overlaps where it stands is what it may leave, as the planner's way out lets it; a cell beside the way ahead is not)
+        const bool own_cell = wide && body_overlaps_cell(from_x, from_y, r, cx, cy, cell);
+        const bool nogo = wide ? in_nogo_ahead(x, y, seam, from_x, from_y, r) : in_nogo(x, y, seam);
+        if ((!seam && !own_cell && grid.get(cx, cy) >= cfg_.plan.occupied_min) || nogo || (!leaving && cfg_.off_limits.near(x, y, 0.0))) {
           if (probe_active_ && leg_rules) {  // (a probe abandoned by the map: what refused it, for the record)
             char db[300];
             const bool cam_mark = in_nogo(x, y) && !in_nogo(x, y, true);
@@ -3596,6 +3654,13 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
     }
     return false;
+  }
+
+  // Whether a disc of radius r at (x, y) overlaps map cell (cx, cy) (cells are cell_m squares from the origin, TileGrid::cell_of).
+  static bool body_overlaps_cell(double x, double y, double r, int cx, int cy, double cell_m) {
+    const double x0 = cx * cell_m, y0 = cy * cell_m;
+    const double nx = clampd(x, x0, x0 + cell_m), ny = clampd(y, y0, y0 + cell_m);
+    return std::hypot(x - nx, y - ny) < r;
   }
 
   // The length of the leg's line that is looked at: the rest of the leg and 5 cm, up to corridor_len_m; a final leg's last 0.35 m is not (the

@@ -9,7 +9,9 @@
 // sighting); never found (parks at the map's origin and says the marker was not seen); a staging pose that cannot be reached (the nearest on the
 // ring); no known way home; a foot in the way on the final leg (it stops 8 cm short, tries again, ends); the triangle's own tape (not a foot on the
 // final leg, a foot when the exemption is off); the run that goes home after exploring (slam_explore_return_home), and the ends that must not; a stall
-// on the final leg (the wheels hold, the pose goes on: no scale learnt from it, and no "parked on the marker" with the pose off: docs/2026-12-21-final-leg-stall.md).
+// on the final leg (the wheels hold, the pose goes on: no scale learnt from it, and no "parked on the marker" with the pose off: docs/2026-12-21-final-leg-stall.md);
+// the leg check's clearance beside the body (corridor_margin_m: a post beside a leg, or beside the final leg, refused with it and not without; a clear way
+// still driven; a rover touching a wall still has a leg away from it).
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1180,6 +1182,105 @@ void leg_loop_test() {
   }
 }
 
+// ---- the leg check's clearance beside the body (corridor_margin_m, slam_explore_corridor_margin_mm; rover-bot#149 Next 7,
+// docs/2026-12-24-gains-and-corridor.md Q2: a chair leg 0.063 m along and 0.129 m beside a final leg's start, every cell of it occupied, refused 0 of 132 rows) ----
+
+void occupy_cell(Run* r, int cx, int cy) { r->world.grid.add(cx, cy, 30 - r->world.grid.get(cx, cy)); }
+
+// The predicate alone: the rover at (1.0, 1.5) facing +x, a leg of 1 m, cells of 5 cm (cell (cx, cy) is x 0.05 cx .. +0.05, y 0.05 cy .. +0.05).
+void corridor_margin_test() {
+  auto refuses = [](double margin_m, void (*setup)(Run*), double hdg) {
+    Run r;
+    r.cfg.mode = ExploreMode::kGoto;
+    r.cfg.goto_x = 2.4;
+    r.cfg.goto_y = 1.5;
+    r.cfg.corridor_margin_m = margin_m;
+    r.start();
+    setup(&r);
+    return r.ex->map_refuses_leg(r.world.grid, 1.0, 1.5, hdg, 1.0);
+  };
+  // The 12-20 chair leg: a post 0.05 to 0.10 m along and 0.10 to 0.15 m to the left (its nearest corner 0.112 m from the start: outside the body, inside the
+  // old rule's 0.15 m skip).
+  auto beside_start = [](Run* r) { occupy_cell(r, 21, 32); };
+  check(!refuses(0.0, beside_start, 0.0), "margin: off, a post beside the leg's start is not looked at (today's rule)");
+  check(refuses(0.04, beside_start, 0.0), "margin: 40 mm, a post beside the leg's start refuses the leg");
+  // A post 0.40 to 0.45 m along whose face is 0.15 m from the centre line (0.05 m past the body's side): inside r + 60 mm, outside r + 40 mm.
+  auto beside_ahead = [](Run* r) { occupy_cell(r, 28, 33); };
+  check(!refuses(0.0, beside_ahead, 0.0), "margin: off, a post 0.05 m past the body's side is not looked at");
+  check(!refuses(0.04, beside_ahead, 0.0), "margin: 40 mm, a post 0.05 m past the body's side is clear of r + 40 mm");
+  check(refuses(0.06, beside_ahead, 0.0), "margin: 60 mm, the same post is inside r + 60 mm and refuses the leg");
+  // A clear corridor (the walls 1 m and more away) is not refused.
+  auto none = [](Run*) {};
+  check(!refuses(0.04, none, 0.0) && !refuses(0.08, none, 0.0), "margin: a clear corridor is not refused");
+  // Already touching: a wall row at y 1.55 to 1.60 under the body's left side (the body reaches y 1.60). A leg away from it (south) is not refused: the
+  // cells the body overlaps where it stands, and what is abreast of it, are what it may leave. A leg along it (east) is: the row beside the way ahead is
+  // inside the corridor.
+  auto touching = [](Run* r) {
+    for (int cx = 12; cx <= 28; ++cx) occupy_cell(r, cx, 31);
+  };
+  check(!refuses(0.04, touching, -kPi / 2), "margin: touching a wall, the leg away from it is not refused");
+  check(refuses(0.04, touching, 0.0), "margin: touching a wall, the leg along it is refused");
+}
+
+// The final leg: at the staging pose (the search begins) a post is put in the map 0.10 m along the line to the marker and 0.15 m to its left (outside
+// the body, inside r + 60 mm). With the margin the final leg is refused before it is begun, twice, and the run ends saying it could not get onto the marker;
+// without it the leg is driven as today (the stand-in's body never meets the post: it is in the map only).
+void home_final_corridor_run(Run* r, double margin_m) {
+  home_cfg(r);
+  r->cfg.corridor_margin_m = margin_m;
+  r->start();
+  for (int i = 0; i < 200000 && !r->ex->ended() && !r->sink.logged("at the staging pose"); ++i) r->tick();
+  const double h = std::atan2(r->mk_y - r->plant.y, r->mk_x - r->plant.x);
+  const double px = r->plant.x + 0.10 * std::cos(h) - 0.15 * std::sin(h), py = r->plant.y + 0.10 * std::sin(h) + 0.15 * std::cos(h);
+  occupy_cell(r, TileGrid::cell_of(static_cast<float>(px), 0.05f), TileGrid::cell_of(static_cast<float>(py), 0.05f));
+  r->run(300);
+}
+
+void home_final_corridor_test() {
+  {
+    Run r;
+    home_final_corridor_run(&r, 0.06);
+    report("home, a post beside the final leg, margin 60 mm", r);
+    const ExploreStats& st = r.ex->stats();
+    check(r.sink.logged("at the staging pose"), "final margin: reached the staging pose");
+    check(r.sink.logged("the map refuses the final leg"), "final margin: the final leg was refused before it was begun");
+    check(st.home_final_legs == 0 && st.leg_refused >= 1, "final margin: no final leg was driven", static_cast<double>(st.home_final_legs), 0);
+    check(r.ex->ended() && !r.ex->home_parked() && std::strstr(r.ex->reason(), "no way onto the home marker") != nullptr, "final margin: it ended, saying it could not get on", 0,
+          0);
+  }
+  {
+    Run r;
+    home_final_corridor_run(&r, 0.0);
+    report("home, a post beside the final leg, margin off", r);
+    const ExploreStats& st = r.ex->stats();
+    check(!r.sink.logged("the map refuses the final leg") && st.home_final_legs >= 1, "final off: the final leg is driven as today",
+          static_cast<double>(st.home_final_legs), 1);
+    check(r.ex->ended() && r.ex->home_parked() && r.dist_to(r.mk_x, r.mk_y) <= 0.15, "final off: parked on the marker", r.dist_to(r.mk_x, r.mk_y), 0.15);
+  }
+  {  // a clear way home with the margin on: as without it
+    Run r;
+    home_cfg(&r);
+    r.cfg.corridor_margin_m = 0.06;
+    r.start();
+    r.run(600);
+    report("home, clear, margin 60 mm", r);
+    check(r.ex->ended() && r.ex->home_parked() && r.dist_to(r.mk_x, r.mk_y) <= 0.15, "clear margin: parked on the marker", r.dist_to(r.mk_x, r.mk_y), 0.15);
+    check(r.ex->stats().home_final_legs == 1 && !r.sink.logged("the map refuses the final leg"), "clear margin: one final leg, not refused",
+          static_cast<double>(r.ex->stats().home_final_legs), 1);
+  }
+  {  // and a go-to over clear floor
+    Run r;
+    r.cfg.mode = ExploreMode::kGoto;
+    r.cfg.goto_x = 2.4;
+    r.cfg.goto_y = 2.2;
+    r.cfg.corridor_margin_m = 0.06;
+    r.start();
+    r.run(600);
+    report("goto, margin 60 mm", r);
+    check(r.ex->ended() && r.ex->arrived() && r.dist_to(2.4, 2.2) <= 0.15, "goto margin: it arrived", r.dist_to(2.4, 2.2), 0.15);
+  }
+}
+
 // Go home sent with the rover standing on the marker (2026-12-12: it drove 0.8 m out to a staging pose and back): already home, nothing driven.
 void already_home_test() {
   Run r;
@@ -1264,6 +1365,8 @@ int main() {
   retrace_ring_test();
   same_leg_guard_test();
   leg_loop_test();
+  corridor_margin_test();
+  home_final_corridor_test();
   already_home_test();
   return_home_test();
   if (failures != 0) {

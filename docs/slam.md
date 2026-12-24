@@ -573,6 +573,12 @@ the run "no known way home" (it never explores to find one). Go home is that mod
   again (the rest of a stall is no part of the next scale). At the park the explorer compares the pose with where the leg's scale says it would be on the
   marker. If they are more than 0.15 m apart, the end text says "NOT known to be on it" (not "parked on the marker") and the error includes the gap
   (`home_run_leg_stalls`, `home_run_park_off_m`).
+- **the leg check's clearance** (`slam_explore_corridor_margin_mm`, default 0 = off; rover-bot#149,
+  [2026-12-24-gains-and-corridor.md](2026-12-24-gains-and-corridor.md) Q2): off, the map's check of a leg (the leg maker's and the abandon check's)
+  looks along three lines, the centre and the body's two sides, and not within the body's radius plus 5 cm of the start, so a post beside the body
+  is never looked at. Above 0 it looks across the whole width plus the margin on each side (lines and steps no farther apart than a map cell), leaves
+  out only the body's own place where it stands (within its radius, the cells and marks it overlaps, the first 3 cm abreast of it), and the final leg
+  is asked the same check before it is begun: a refused final leg counts as a try, and after the tries the run ends "no way onto the home marker".
 
 The tape is not a stop: floor-row pixels the home detector attributes to the marker are not a "foot" of the close approach (home maps only).
 `slam_explore_return_home = 1` makes an orderly end of an exploring run (time limit, explored, give-up; never stuck, hit, lost or Stop) go home before
