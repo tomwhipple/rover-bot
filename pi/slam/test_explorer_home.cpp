@@ -825,6 +825,121 @@ void home_stall_tail_test() {
   }
 }
 
+// A short hold falls across two blocks of the stall check (rover-bot#149, docs/2026-12-24-fallback-and-gains-batches.md; the twin's B legs 12#1 and 14#2): the pose
+// goes on 0.15 to 0.25 m while the wheels hold, the first block is filled out by closing travel before the hold, the second by closing travel after it, neither
+// fails, the stall is not counted, and the scale is learnt over the held travel. home_stall_sliding looks at the stretch back from every find instead. Swept over
+// where the hold begins and how long it lasts, with the switch off and on; the stand-in's pose travels about 0.085 m/s while held.
+void home_hold_run(Run* r, double at_m, double hold_s, bool sliding) {
+  home_cfg(r);
+  r->glimpses = true;
+  r->plant.x = 1.0;  // home_scale_run's start
+  r->plant.y = 1.5;
+  r->stall_at_m = at_m;
+  r->stall_s = hold_s;
+  r->cfg.home_stall_sliding = sliding;
+  r->start();
+  r->run(600);
+}
+void home_stall_sliding_test() {
+  std::printf("home_stall_sliding: short holds (switch off | on): stalls counted, leg scale, truth past the marker (m), says parked on the marker\n");
+  int off_missed = 0, held = 0;
+  for (const double at_m : {0.95, 0.90, 0.85, 0.80, 0.75, 0.70}) {
+    for (const double hold_s : {1.8, 2.2, 2.6}) {
+      Run off, on;
+      home_hold_run(&off, at_m, hold_s, false);
+      home_hold_run(&on, at_m, hold_s, true);
+      const ExploreStats& so = off.ex->stats();
+      const ExploreStats& sn = on.ex->stats();
+      const bool off_parked = std::strstr(off.ex->reason(), "parked on the marker") != nullptr;
+      const bool on_parked = std::strstr(on.ex->reason(), "parked on the marker") != nullptr;
+      std::printf("  at %.2f m, %.1f s: off stalls %llu x%.2f %+.2f m %s | on stalls %llu x%.2f %+.2f m %s\n", at_m, hold_s, static_cast<unsigned long long>(so.home_leg_stalls),
+                  so.home_leg_scale, off.plant.x - off.mk_x, off_parked ? "PARKED-ON-MARKER" : "not-said", static_cast<unsigned long long>(sn.home_leg_stalls), sn.home_leg_scale,
+                  on.plant.x - on.mk_x, on_parked ? "PARKED-ON-MARKER" : "not-said");
+      ++held;
+      if (so.home_leg_stalls == 0) ++off_missed;
+      check(on.stall_done && on.ex->ended() && on.ex->home_parked() && on.ex->home_seen(), "sliding: held and let go, parked, seen", at_m, hold_s);
+      check(sn.home_leg_stalls >= 1, "sliding: every short hold is counted", static_cast<double>(sn.home_leg_stalls), 1);
+      // (a hold of 0.15 m of the pose or so is a pose gap under the park's check, home_park_off_m 0.15: it may say "parked on the marker", and then it is)
+      check(!on_parked || on.dist_to(on.mk_x, on.mk_y) <= 0.15, "sliding: it says parked on the marker only on it", on.dist_to(on.mk_x, on.mk_y), 0.15);
+      check(on.dist_to(on.mk_x, on.mk_y) <= 0.15, "sliding: parked within 0.15 m of the marker", on.dist_to(on.mk_x, on.mk_y), 0.15);
+    }
+  }
+  std::printf("  with the switch off %d of %d short holds were not counted\n", off_missed, held);
+  // the free runs of the other tests count no stall with it on
+  for (const double scale : {1.5, 1.0}) {
+    Run r;
+    r.cfg.home_stall_sliding = true;
+    home_scale_run(&r, scale, scale != 1.5, true);
+    report("home, servoed free run, home_stall_sliding on", r);
+    check(r.ex->stats().home_leg_stalls == 0, "sliding: a free run counts no stall", static_cast<double>(r.ex->stats().home_leg_stalls), 0);
+    check(std::strstr(r.ex->reason(), "parked on the marker") != nullptr && r.dist_to(r.mk_x, r.mk_y) <= 0.15, "sliding: a free run parks on the marker",
+          r.dist_to(r.mk_x, r.mk_y), 0.15);
+  }
+  for (const double near_m : {0.0, 1.0}) {  // home_glimpse_test's and home_glimpse_approach_test's runs
+    Run r;
+    home_cfg(&r);
+    r.mk_x = 1.5;
+    r.mk_y = 2.6;
+    r.cfg.home_y = 1.3;
+    if (near_m > 0) r.cfg.home_glimpse_near_m = near_m;
+    r.cfg.home_stall_sliding = true;
+    r.glimpses = true;
+    r.still_only = true;
+    r.start();
+    r.run(700);
+    report("home, glimpses run, home_stall_sliding on", r);
+    check(r.ex->stats().home_leg_stalls == 0, "sliding: a glimpses run counts no stall", static_cast<double>(r.ex->stats().home_leg_stalls), 0);
+    check(r.ex->ended() && r.ex->home_parked() && std::strstr(r.ex->reason(), "parked on the marker") != nullptr && r.dist_to(r.mk_x, r.mk_y) <= 0.15,
+          "sliding: a glimpses run parks on the marker", r.dist_to(r.mk_x, r.mk_y), 0.15);
+  }
+  // the long and the late stalls of the other tests, with it on
+  {
+    Run g;
+    home_stall_run(&g, 0.3, 0.15);  // (the switch off, for the line below)
+    Run s;
+    home_cfg(&s);
+    s.cfg.home_stall_sliding = true;
+    s.glimpses = true;
+    s.plant.x = 1.0;
+    s.plant.y = 1.5;
+    s.stall_at_m = 0.80;
+    s.stall_s = 4.0;
+    s.cfg.home_park_off_m = 0.15;
+    s.start();
+    s.run(600);
+    report("home, the 4 s hold of home_stall_test, home_stall_sliding on", s);
+    const ExploreStats& st = s.ex->stats();
+    std::printf("  stalls %llu (off: %llu), leg scale x%.2f, truth %.2f m from the marker, %s\n", static_cast<unsigned long long>(st.home_leg_stalls),
+                static_cast<unsigned long long>(g.ex->stats().home_leg_stalls), st.home_leg_scale, s.dist_to(s.mk_x, s.mk_y), s.ex->reason());
+    check(s.stall_done && s.ex->ended() && s.ex->home_parked(), "sliding: the 4 s hold, parked");
+    // (the leg's scale is printed, not checked: the check fires a third time at the end of the hold, where the finds end before the scale is measured again)
+    check(st.home_leg_stalls >= 1, "sliding: the 4 s hold counted", static_cast<double>(st.home_leg_stalls), 1);
+    check(s.dist_to(s.mk_x, s.mk_y) <= 0.15 && std::strstr(s.ex->reason(), "parked on the marker") == nullptr, "sliding: the 4 s hold, on the marker and not said parked on it",
+          s.dist_to(s.mk_x, s.mk_y), 0.15);
+  }
+  {
+    Run r;  // home_late_stall_test's run
+    home_cfg(&r);
+    r.cfg.home_stall_sliding = true;
+    r.odo_scale = 1.5;
+    r.glimpses = true;
+    r.plant.x = 1.0;
+    r.plant.y = 1.5;
+    r.cfg.home_scale_min_m = 0;
+    r.bump_at_m = 0.9;
+    r.bump_m = 0.3;
+    r.start();
+    r.run(600);
+    report("home, the late false stall of home_late_stall_test, home_stall_sliding on", r);
+    const ExploreStats& st = r.ex->stats();
+    std::printf("  stalls %llu, leg scale x%.2f, pose off %.2f m, truth %.2f m from the marker, %s\n", static_cast<unsigned long long>(st.home_leg_stalls), st.home_leg_scale,
+                st.home_park_off_m, r.dist_to(r.mk_x, r.mk_y), r.ex->reason());
+    check(r.ex->ended() && r.ex->home_parked() && st.home_leg_stalls >= 1, "sliding: the late false stall is counted, parked", static_cast<double>(st.home_leg_stalls), 1);
+    check(st.home_leg_scale > 1.3 && st.home_leg_scale < 1.7, "sliding: the late false stall leaves the learnt scale", st.home_leg_scale, 1.5);
+    check(r.dist_to(r.mk_x, r.mk_y) <= 0.15, "sliding: the late false stall, on the marker", r.dist_to(r.mk_x, r.mk_y), 0.15);
+  }
+}
+
 // The rover stands 0.45 m from the marker (inside the camera's blind strip: nothing is seen from here) and every frame within 1.3 m of the tape says "no floor": the
 // legs to the staging pose are not "blocked ahead" (home_nofloor_near_m); with the exemption off they are, and it ends 0.4 m from home.
 void home_near_nofloor_run(Run* r, double near_m) {
@@ -1356,6 +1471,7 @@ int main() {
   home_stall_test();
   home_late_stall_test();
   home_stall_tail_test();
+  home_stall_sliding_test();
   home_near_nofloor_test();
   home_real_map_test();
   home_no_way_test();

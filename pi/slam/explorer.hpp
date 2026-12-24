@@ -66,6 +66,7 @@
 #define ROVER_SLAM_EXPLORER_HPP
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cmath>
 #include <cstdarg>
@@ -542,6 +543,12 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // scale under home_scale_lo is then never learnt (it was clamped to home_scale_lo, and the twin's leg grew from 0.77 to 1.47 m). 0: off (no stall check;
   // a ratio under home_scale_lo is clamped to it). Either way, the final leg driven again after a turn keeps the length the servo last set.
   double home_servo_stall_share = 0.3;
+  // A hold that moves the pose only a little (0.16 to 0.24 m of it) can fall across two of the stall check's blocks, each filled out by real closing travel on
+  // one side of the hold, so neither fails and the stall is not counted (rover-bot#149, docs/2026-12-24-fallback-and-gains-batches.md: the twin's B legs 12#1
+  // and 14#2 learnt a scale over the held travel and parked 0.36 m past the triangle). On: the check slides. At every find it looks at the stretch back to the
+  // latest earlier find at least home_servo_min_m of the pose's travel behind (history since the leg began or the last stall), with the same test and the
+  // same consequences. Needs home_servo_stall_share above 0. false: the blocks as before.
+  bool home_stall_sliding = false;
   // A park the pose puts farther than this from where the final leg would have ended on the marker (the leg's start plus the finds' vector to the marker
   // over the leg's scale: a leg the finds say is d long is d / scale by the pose) is not reported "parked on the marker": the end text says by how much and
   // the park error includes it (home_park_off_m). Over 42 final legs of test_go_home_twin (2026-12-20) the gap was at most 0.05 m on every leg that ran freely;
@@ -1021,9 +1028,18 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const bool guard = cfg_.home_servo_stall_share > 0;
     servo_r_ = r;
     bool stalled = false;
-    const bool checked = guard && a - stall_a_ >= cfg_.home_servo_min_m;
-    if (checked) {  // a stretch of the pose's travel since the last one: did the range close with it?
-      const double da = a - stall_a_, dr = stall_r_ - r;
+    const bool sliding = guard && cfg_.home_stall_sliding;
+    // sliding: the latest find at least home_servo_min_m of travel behind this one (-1: none yet)
+    int back = -1;
+    if (sliding) {
+      back = stall_hist_n_ - 1;
+      while (back >= 0 && a - stall_hist_[static_cast<std::size_t>(back)].first < cfg_.home_servo_min_m) --back;
+    }
+    const bool checked = sliding ? back >= 0 : guard && a - stall_a_ >= cfg_.home_servo_min_m;
+    if (checked) {  // a stretch of the pose's travel since the last one (sliding: since the find that far behind): did the range close with it?
+      const double from_a = sliding ? stall_hist_[static_cast<std::size_t>(back)].first : stall_a_;
+      const double from_r = sliding ? stall_hist_[static_cast<std::size_t>(back)].second : stall_r_;
+      const double da = a - from_a, dr = from_r - r;
       if (dr < cfg_.home_servo_stall_share * da) {
         stalled = true;
         ++stats_.home_leg_stalls;
@@ -1037,6 +1053,21 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
       stall_a_ = a;
       stall_r_ = r;
+    }
+    if (sliding) {  // the finds before the one used can no longer be needed (a stall: none of them); this find joins the history
+      std::size_t keep = 0;
+      if (checked && !stalled) keep = static_cast<std::size_t>(back);
+      if (stalled) {
+        stall_hist_n_ = 0;
+      } else if (keep > 0) {
+        for (std::size_t i = keep; i < static_cast<std::size_t>(stall_hist_n_); ++i) stall_hist_[i - keep] = stall_hist_[i];
+        stall_hist_n_ -= static_cast<int>(keep);
+      }
+      if (stall_hist_n_ >= static_cast<int>(stall_hist_.size())) {  // full: the oldest goes
+        for (std::size_t i = 1; i < stall_hist_.size(); ++i) stall_hist_[i - 1] = stall_hist_[i];
+        --stall_hist_n_;
+      }
+      stall_hist_[static_cast<std::size_t>(stall_hist_n_++)] = {a, r};
     }
     // After a stall the scale is measured from where the range begins to close again: while it closes by less than home_servo_stall_share of the pose's
     // travel since the find the measure begins at, that find moves on to this one. (Measured from the stall's find, the rest of the stall, the body still
@@ -2687,6 +2718,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     servo_a0_ = 0;
     stall_a_ = 0;
     stall_r_ = d;
+    stall_hist_[0] = {0.0, d};
+    stall_hist_n_ = 1;
     servo_len_ = 0;
     servo_slide_ = false;
     stalls0_ = stats_.home_leg_stalls;
@@ -4715,6 +4748,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // ... the scale a stall goes back to (the one it began with, then the last measured over travel the stall check passed), the pose's travel at which
   // the scale's measure began (0, or the last stall), the travel and range of the last stretch looked at for a stall (home_servo_stall_share), and the leg's length as the servo last set it (0: not yet)
   double good_scale_ = 1.0, servo_a0_ = 0, stall_a_ = 0, stall_r_ = 0, servo_len_ = 0;
+  std::array<std::pair<double, double>, 32> stall_hist_{};  // home_stall_sliding: the (travel, range) of the finds the stall check can still look back to
+  int stall_hist_n_ = 0;
   bool servo_slide_ = false;  // after a stall: the scale's measure begins at the latest find until the range closes again (final_servo)
   // ... where it began and the marker it aimed at (the park's check: home_park_off_m), and the stalls counted before it
   double final_sx_ = 0, final_sy_ = 0, final_mx_ = 0, final_my_ = 0;
