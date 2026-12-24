@@ -825,6 +825,57 @@ void home_stall_tail_test() {
   }
 }
 
+// What a stall goes back to, home_stall_fallback_m (rover-bot#149, docs/2026-12-24-held-legs-past.md; off by default until a twin batch judges it). On the
+// twin's forced holds of 2026-12-23 the scale a stall went back to had been measured over held travel (a hold beginning between two checks), or was measured
+// again after the stall over 0.15 m near the blind edge: 8 of the 10 held legs that ended past the marker. With the switch at 0.30 a stall goes back to the
+// scale measured to the last find where the range was closing (over 0.30 m of the pose's travel, else the leg's first) and keeps it. Checked here on the
+// stand-in, holds of 4.4 s beginning at 0.86 to 0.70 m from the marker: every one counted, none claimed, every park within 0.12 m (no harm where the
+// stand-in's pose is true; the stand-in does not reproduce the twin's diluted scales: the current rule's worst here is x0.87, 0.07 m past). Printed, not
+// checked: home_late_stall_test's false late stall with the switch at 0.30 (the finds' x1.5 was measured over less than 0.30 m: it goes back to the run's
+// x1, as PR #276 did), the switch's known cost for the twin batch to weigh.
+void home_stall_fallback_test() {
+  for (const double at : {0.86, 0.82, 0.78, 0.74, 0.70}) {
+    for (const double fb : {0.0, 0.30}) {
+      Run r;
+      home_cfg(&r);
+      r.glimpses = true;
+      r.plant.x = 1.0;  // home_scale_run's start
+      r.plant.y = 1.5;
+      r.stall_at_m = at;
+      r.stall_s = 4.4;
+      r.cfg.home_stall_fallback_m = fb;
+      r.start();
+      r.run(600);
+      char name[64];
+      std::snprintf(name, sizeof name, "home, hold at %.2f m, fallback %.2f", at, fb);
+      report(name, r);
+      const ExploreStats& st = r.ex->stats();
+      std::printf("  hold at %.2f m, fallback %.2f: stalls %llu, leg scale x%.2f, truth %.2f m from the marker (%+.2f m along x)\n", at, fb,
+                  static_cast<unsigned long long>(st.home_leg_stalls), st.home_leg_scale, r.dist_to(r.mk_x, r.mk_y), r.plant.x - r.mk_x);
+      if (fb == 0.0) continue;
+      check(r.stall_done && st.home_leg_stalls >= 1 && r.ex->ended() && r.ex->home_parked(), "fallback: held, counted, parked", static_cast<double>(st.home_leg_stalls), 1);
+      check(std::strstr(r.ex->reason(), "NOT known to be on it") != nullptr, "fallback: the end does not say parked on the marker");
+      check(r.sink.logged("to the last closing find, kept"), "fallback: the stall's note names the fallback");
+      check(r.dist_to(r.mk_x, r.mk_y) <= 0.12, "fallback: the park within 0.12 m", r.dist_to(r.mk_x, r.mk_y), 0.12);
+    }
+  }
+  Run late;  // home_late_stall_test's run with the switch on
+  home_cfg(&late);
+  late.odo_scale = 1.5;
+  late.glimpses = true;
+  late.plant.x = 1.0;
+  late.plant.y = 1.5;
+  late.cfg.home_scale_min_m = 0;
+  late.bump_at_m = 0.9;
+  late.bump_m = 0.3;
+  late.cfg.home_stall_fallback_m = 0.30;
+  late.start();
+  late.run(600);
+  report("home, x1.5 pose, a false stall late on the final leg, fallback 0.30", late);
+  std::printf("  late false stall, fallback 0.30 (the cost, not checked): leg scale x%.2f, truth %.2f m from the marker\n", late.ex->stats().home_leg_scale,
+              late.dist_to(late.mk_x, late.mk_y));
+}
+
 // The rover stands 0.45 m from the marker (inside the camera's blind strip: nothing is seen from here) and every frame within 1.3 m of the tape says "no floor": the
 // legs to the staging pose are not "blocked ahead" (home_nofloor_near_m); with the exemption off they are, and it ends 0.4 m from home.
 void home_near_nofloor_run(Run* r, double near_m) {
@@ -1252,6 +1303,7 @@ int main() {
   home_stall_test();
   home_late_stall_test();
   home_stall_tail_test();
+  home_stall_fallback_test();
   home_near_nofloor_test();
   home_real_map_test();
   home_no_way_test();

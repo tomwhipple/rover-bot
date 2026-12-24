@@ -536,6 +536,14 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // scale under home_scale_lo is then never learnt (it was clamped to home_scale_lo, and the twin's leg grew from 0.77 to 1.47 m). 0: off (no stall check;
   // a ratio under home_scale_lo is clamped to it). Either way, the final leg driven again after a turn keeps the length the servo last set.
   double home_servo_stall_share = 0.3;
+  // What a stall goes back to (rover-bot#149, docs/2026-12-24-held-legs-past.md). On the twin's forced holds of 2026-12-23 the scale a stall went back to had
+  // itself been measured over held travel (a hold that began between two stall checks: the ratio over the whole leg fell with each find, x0.98 to x0.63, and a
+  // stretch only partly held passed the check), and the measure after the stall, over 0.15 m near the blind edge, learnt x0.61 to x0.81 on the legs it changed.
+  // With this on (and home_servo_stall_share), a stall makes the leg's scale the one measured from the leg's start to the last find where the range was still
+  // closing (by home_scale_lo of the pose's travel since the one before), when that covers this much of the pose's travel, else the scale the leg began with;
+  // and the scale is not measured again on that leg (its end still follows the latest range). 0: off (the last scale measured over a stretch that passed the
+  // check, measured again from where the range closes after the stall).
+  double home_stall_fallback_m = 0;
   // A park the pose puts farther than this from where the final leg would have ended on the marker (the leg's start plus the finds' vector to the marker
   // over the leg's scale: a leg the finds say is d long is d / scale by the pose) is not reported "parked on the marker": the end text says by how much and
   // the park error includes it (home_park_off_m). Over 42 final legs of test_go_home_twin (2026-12-20) the gap was at most 0.05 m on every leg that ran freely;
@@ -993,13 +1001,15 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // since the leg began is the pose's scale for the blind part that follows (docs/2026-12-11-park-error.md).
   // Travel of the pose over which the range did not close is a stall, not a scale (home_servo_stall_share, docs/2026-12-21-final-leg-stall.md): it is left
   // out of the scale, which goes back to the last one measured over travel that passed the check (good_scale_: the leg's first, until a stretch passes)
-  // and is measured again from the find that showed it.
+  // and is measured again from the find that showed it; with home_stall_fallback_m, to the one measured up to the last find where the range was closing
+  // (fallback_scale_), and is not measured again on the leg.
   void final_servo(std::int64_t now, const HomeSighting& g) {
     const double r = std::hypot(g.fwd_m, g.left_m);
     const double lag = clampd(static_cast<double>(now - g.t_ns) / 1e9, 0.0, 0.5);
     const double a = std::hypot(pose_.x - leg_sx_, pose_.y - leg_sy_) - std::max(pose_.v, 0.0) * lag;  // the pose's travel at the frame
     if (a < 0.0 || r > 1.6) return;
     const bool guard = cfg_.home_servo_stall_share > 0;
+    const bool fallback = guard && cfg_.home_stall_fallback_m > 0;
     bool stalled = false;
     const bool checked = guard && a - stall_a_ >= cfg_.home_servo_min_m;
     if (checked) {  // a stretch of the pose's travel since the last one: did the range close with it?
@@ -1007,17 +1017,42 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (dr < cfg_.home_servo_stall_share * da) {
         stalled = true;
         ++stats_.home_leg_stalls;
-        note("explore: home: final leg: the marker's range closed %.2f m over %.2f m of the pose's travel: a stall, not a scale (the leg's scale held at x%.2f, "
-             "measured again from here)", dr, da, good_scale_);
-        if (std::fabs(final_scale_ - good_scale_) > 1e-9) ++stats_.home_servo_updates;
-        final_scale_ = good_scale_;
+        const double back = fallback ? fallback_scale_ : good_scale_;
+        if (fallback)
+          note("explore: home: final leg: the marker's range closed %.2f m over %.2f m of the pose's travel: a stall, not a scale (the leg's scale x%.2f, "
+               "to the last closing find, kept)", dr, da, back);
+        else
+          note("explore: home: final leg: the marker's range closed %.2f m over %.2f m of the pose's travel: a stall, not a scale (the leg's scale held at x%.2f, "
+               "measured again from here)", dr, da, back);
+        if (std::fabs(final_scale_ - back) > 1e-9) ++stats_.home_servo_updates;
+        final_scale_ = back;
         servo_a0_ = a;
         servo_r0_ = r;
         servo_slide_ = true;
+        if (fallback) leg_stalled_ = true;
       }
       stall_a_ = a;
       stall_r_ = r;
     }
+    // The end of the fallback's measure (home_stall_fallback_m): the last find where the range was closing, by home_scale_lo of the pose's travel since the
+    // last such find. Travel over which the range stood still (a hold that began between two checks) moves it on no further.
+    if (fallback && !leg_stalled_ && end_r_ - r >= cfg_.home_scale_lo * (a - end_a_)) {
+      end_a_ = a;
+      end_r_ = r;
+    }
+    if (!leg_stalled_) final_measure(a, r, guard, fallback, checked, stalled);
+    const double len = a + r / final_scale_;
+    if (len > 0.1) {
+      if (std::fabs(len - leg_len_) > 0.005) {
+        leg_len_ = len;
+        mem_.clear_s = leg_len_ + cfg_.camera.body_front_m + 0.4;
+      }
+      servo_len_ = leg_len_;  // kept for the rest of the leg (a turn again mid-leg begins the drive again with it, not the first sighting's length)
+    }
+    stats_.home_leg_scale = final_scale_;
+  }
+  // final_servo's measure of the leg's scale (not after a stall with home_stall_fallback_m: the leg keeps the fallback).
+  void final_measure(double a, double r, bool guard, bool fallback, bool checked, bool stalled) {
     // After a stall the scale is measured from where the range begins to close again: while it closes by less than home_servo_stall_share of the pose's
     // travel since the find the measure begins at, that find moves on to this one. (Measured from the stall's find, the rest of the stall, the body still
     // held, went into the next scale: the twin's held run of 2026-12-21 learnt x0.66 over 0.16 m of which 0.05 m was the stall's, and ended 0.33 m past.)
@@ -1043,16 +1078,13 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     // A stretch that passed: the scale now is measured over travel that every check passed, so a later stall goes back to it, not to the leg's first
     // (a stall late on the leg, after the finds had learnt the scale, would leave the blind part and the park's check on the run's scale).
-    if (checked && !stalled) good_scale_ = final_scale_;
-    const double len = a + r / final_scale_;
-    if (len > 0.1) {
-      if (std::fabs(len - leg_len_) > 0.005) {
-        leg_len_ = len;
-        mem_.clear_s = leg_len_ + cfg_.camera.body_front_m + 0.4;
-      }
-      servo_len_ = leg_len_;  // kept for the rest of the leg (a turn again mid-leg begins the drive again with it, not the first sighting's length)
+    if (checked && !stalled) {
+      good_scale_ = final_scale_;
+      // ... and the fallback (home_stall_fallback_m): the scale from the measure's start to the last find where the range was closing, over enough travel
+      const double se = end_a_ - servo_a0_, closed = servo_r0_ - end_r_;
+      if (fallback && se >= cfg_.home_stall_fallback_m && closed > 0.5 * cfg_.home_servo_min_m && closed / se >= cfg_.home_scale_lo)
+        fallback_scale_ = clampd(closed / se, cfg_.home_scale_lo, cfg_.home_scale_hi);
     }
-    stats_.home_leg_scale = final_scale_;
   }
 
   void on_control_state(std::int64_t now, const explore_wire::ControlStateIn& cs) {
@@ -2669,6 +2701,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     stall_r_ = d;
     servo_len_ = 0;
     servo_slide_ = false;
+    fallback_scale_ = sc;
+    end_a_ = 0;
+    end_r_ = d;
+    leg_stalled_ = false;
     stalls0_ = stats_.home_leg_stalls;
     park_check_ = true;
     final_sx_ = pose_.x;
@@ -4674,6 +4710,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // the scale's measure began (0, or the last stall), the travel and range of the last stretch looked at for a stall (home_servo_stall_share), and the leg's length as the servo last set it (0: not yet)
   double good_scale_ = 1.0, servo_a0_ = 0, stall_a_ = 0, stall_r_ = 0, servo_len_ = 0;
   bool servo_slide_ = false;  // after a stall: the scale's measure begins at the latest find until the range closes again (final_servo)
+  // home_stall_fallback_m: the scale a stall goes back to, the last find where the range was closing (the pose's travel, the range), and whether this leg has
+  // had a stall (its scale is then not measured again)
+  double fallback_scale_ = 1.0, end_a_ = 0, end_r_ = 0;
+  bool leg_stalled_ = false;
   // ... where it began and the marker it aimed at (the park's check: home_park_off_m), and the stalls counted before it
   double final_sx_ = 0, final_sy_ = 0, final_mx_ = 0, final_my_ = 0;
   std::uint64_t stalls0_ = 0;
