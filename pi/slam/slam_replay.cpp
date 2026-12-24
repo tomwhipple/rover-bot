@@ -65,7 +65,8 @@ const char* const kUsage =
     "                  and the switches gyro_first, gyro_first_fuse, gain_turn_diff_only, gap_witness, fwd_after_left_refusal, drive_scale as 0 or 1;\n"
     "                  the drive's own camera speed, drive_scale.hpp: ds_min_inliers, ds_min_quality, ds_max_rms_px, ds_ring, ds_min_frames, ds_hampel, ds_max_rel_se,\n"
     "                  ds_sigma_rel, ds_min_speed, ds_idle_s; the stall window that holds the gains: gain_stall_share (0: off), gain_stall_window_s,\n"
-    "                  gain_stall_min_m, gain_stall_frames); may repeat\n"
+    "                  gain_stall_min_m, gain_stall_frames, and the switches gain_fwd_judged and sonar_gains as 0 or 1; SLIP's expiry slip_stale_s);\n"
+    "                  may repeat\n"
     "  --stall FILE    the stall window, a row a frame: whether it held the gains, whether the frame could have taught them but for it, its frames, and\n"
     "                  the motor model's and the measurements' travel over them (docs/2026-12-22-stall-window-real.md)\n"
     "  --decoder NAME  tj (libturbojpeg) or libjpeg, whichever this build has (default: tj, else libjpeg)\n"
@@ -166,6 +167,7 @@ bool set_odom_param(rover::slam::OdomConfig* c, const std::string& kv) {
       {"gain_stall_share", &c->gain_stall_share},
       {"gain_stall_window_s", &c->gain_stall_window_s},
       {"gain_stall_min_m", &c->gain_stall_min_m},
+      {"slip_stale_s", &c->slip_stale_s},
   };
   if (k == "fwd_min_inliers" || k == "fwd_strong_inliers" || k == "stuck_min_inliers") {
     (k == "fwd_min_inliers" ? c->fwd_min_inliers : k == "fwd_strong_inliers" ? c->fwd_strong_inliers : c->stuck_min_inliers) = static_cast<int>(d);
@@ -189,6 +191,10 @@ bool set_odom_param(rover::slam::OdomConfig* c, const std::string& kv) {
   }
   if (k == "fwd_after_left_refusal") {
     c->fwd_after_left_refusal = d != 0.0;
+    return true;
+  }
+  if (k == "gain_fwd_judged" || k == "sonar_gains") {
+    (k == "gain_fwd_judged" ? c->gain_fwd_judged : c->sonar_gains) = d != 0.0;
     return true;
   }
   if (k == "gyro_first" || k == "gyro_first_fuse" || k == "gain_turn_diff_only" || k == "gap_witness" || k == "nogyro_far_primary") {

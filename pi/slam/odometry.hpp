@@ -372,6 +372,12 @@ struct OdomConfig {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double slip_ratio = 0.6;
   int slip_frames = 3;
   double slip_release_ratio = 0.8;
+  // SLIP ends only on slip_frames CONSECUTIVE driven frames whose comparable floor fit reads slip_release_ratio or more: a driven frame with no
+  // such fit starts the count again. Where the fits stop (the twin's blind part of a final leg after a hold, docs/2026-12-24-gains-and-corridor.md)
+  // SLIP set in the hold stayed set for the rest of the leg, 10 s of driving, and its process noise (slip_noise_factor) took the gains' sd from 0.03
+  // to 0.11, so that every sonar frame moved them by the step limit. With this > 0 a frame without a fit neither counts nor starts the count again,
+  // and SLIP ends once no comparable fit has come for this long (no evidence of slip is not slip). 0: as before.
+  double slip_stale_s = 0;
   double slip_min_speed = 0.05;
   double slip_settle_s = 0.5;        // the model's target must have held this long (the lag of speeding up is not slip)
   double slip_min_quality = 0.5, slip_max_rms_px = 0.45;
@@ -397,7 +403,12 @@ struct OdomConfig {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // is used frame after frame and teaches them as before. Without it (false) the twin's gains, which only the sonar taught while exploring, were
   // never learnt and their sd (and the pose's) grew to the soft limit: the pose read UNCERTAIN in most runs. false: it never teaches them.
   bool sonar_gains = true;
-  bool gap_witness = true;           // in a gyro gap the heading advances by the best witness (the camera's far-field turn, else the gyro's last rate, else the model)
+  // The floor's forward fit under the same rule as the sonar's (above): it teaches the gains only while the stall window can judge. Without it a held
+  // body's sparse fits (one in ten frames, a window of 10 to 30 mm of the model's travel against gain_stall_min_m's 40) read no motion and each moved
+  // the gains by the step limit: 0.088 to 0.061 in the twin's hold 0.2 05#0 (docs/2026-12-24-gains-and-corridor.md). Off by default: where the floor's
+  // fits are sparse while driving the gains would learn less, which only a twin batch and a floor session can judge.
+  bool gain_fwd_judged = false;
+  bool gap_witness = true;          // in a gyro gap the heading advances by the best witness (the camera's far-field turn, else the gyro's last rate, else the model)
   double gap_far_scale = 0.94;       // the far field reads 1.03 to 1.10 (mean 1.06) of the gyro's turn in the 7 real pivots round the 2026-12-09 gaps: its turn is scaled back
   double gap_max_s = 0.5;            // a gyro gap is the gyro away for up to this long after it delivered (the hub's restarts: 0.27 to 0.33 s, every one of the 17 on 2026-12-09); longer: the model, as before
   // NO GYRO (a filter that has had no gyro frame at all: an IMU that is not there, rover-bot#240): the heading advances by the far field's turn (less the head's)
@@ -585,6 +596,7 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     flags_ = 0;
     stuck_s_ = off_s_ = steady_s_ = prev_model_v_ = drive_s_ = rest_s_ = imu_rest_s_ = 0;
     moving_frames_ = slip_frames_ = slip_ok_frames_ = vision_missing_ = steady_ = 0;
+    ratio_t_ns_ = 0;
     imu_quiet_s_ = 0;
     strong_frames_ = loud_frames_ = 0;
     strong_motion_ = imu_stuck_ = false;
@@ -1368,7 +1380,10 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
       const bool comparable = steady_s_ >= cfg_.slip_settle_s && std::fabs(model_v_) > cfg_.slip_min_speed &&
                               (cfg_.slip_min_inliers <= 0 || (in.floor_inliers >= cfg_.slip_min_inliers && in.floor_quality >= cfg_.slip_min_quality &&
                                                               in.floor_rms_px <= cfg_.slip_max_rms_px));
-      if (comparable) ratio_ = meas_v_ / model_v_;
+      if (comparable) {
+        ratio_ = meas_v_ / model_v_;
+        ratio_t_ns_ = last_t_;
+      }
       // Whether the fit may speak about the forward motion at all (see OdomConfig::fwd_min_inliers).
       bool strong = true, usable = true;
       if (cfg_.fwd_min_inliers > 0) {
@@ -1382,8 +1397,8 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
       if (usable) {
         // (With the rules on a refusal is never let in after a few: the garbage that fails the gate is not a changed floor.)
-        const bool ok = update(h, in.floor_fwd_m - m.fwd - cfg_.pan_lever_fwd_m * pc, r, (strong && !cfg_.gain_rules) ? 0 : -1, true, false,
-                               nullptr, cfg_.gain_rules ? sq(cfg_.fwd_prior_sigma_max_m) : -1.0, r_pure);
+        const bool ok = update(h, in.floor_fwd_m - m.fwd - cfg_.pan_lever_fwd_m * pc, r, (strong && !cfg_.gain_rules) ? 0 : -1, true,
+                               cfg_.gain_fwd_judged && !stall_judged_, nullptr, cfg_.gain_rules ? sq(cfg_.fwd_prior_sigma_max_m) : -1.0, r_pure);
         mark(kMeasFloorFwd, ok);
         used_any = used_any || ok;
         if (ok) {
@@ -1720,8 +1735,10 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     } else {
       slip_frames_ = 0;
       const bool fine = ratio_ >= cfg_.slip_release_ratio || !driven_ || still_;
-      slip_ok_frames_ = fine ? slip_ok_frames_ + 1 : 0;
+      const bool no_fit = cfg_.slip_stale_s > 0 && ratio_ == 0;  // (slip_stale_s: a frame without a comparable fit says nothing either way)
+      if (!no_fit || fine) slip_ok_frames_ = fine ? slip_ok_frames_ + 1 : 0;
       if ((flags_ & kFlagSlip) && slip_ok_frames_ >= cfg_.slip_frames) flags_ &= ~kFlagSlip;
+      if ((flags_ & kFlagSlip) && cfg_.slip_stale_s > 0 && static_cast<double>(last_t_ - ratio_t_ns_) > cfg_.slip_stale_s * 1e9) flags_ &= ~kFlagSlip;
     }
     // VISION_LOST
     vision_missing_ = camera_used ? 0 : vision_missing_ + 1;
@@ -1807,6 +1824,7 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool driven_ = false, still_ = false, nearly_still_ = false, fit_still_ = false, hold_ = false, head_moving_ = false, turning_gyro_ = false;
   double drive_s_ = 0;                // how long the wheels have been driven without a break
   double pred_v_ = 0, model_v_ = 0, meas_v_ = 0, ratio_ = 0;
+  std::int64_t ratio_t_ns_ = 0;  // the frame of the last comparable floor fit (OdomConfig::slip_stale_s)
   double stuck_s_ = 0, off_s_ = 0, steady_s_ = 0, prev_model_v_ = 0;
   int moving_frames_ = 0, slip_frames_ = 0, slip_ok_frames_ = 0, vision_missing_ = 0, steady_ = 0;
   // The IMU's rest witness (see OdomConfig::imu_rest_rms).

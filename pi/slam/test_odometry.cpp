@@ -2096,7 +2096,109 @@ void test_a_stall_the_camera_does_not_call_rest_does_not_teach_the_gains() {
   check(r.out.gain_l < 0.75 * c.gain0, "and its gains are learnt", r.out.gain_l, 0.6 * c.gain0);
 }
 
+// The twin's hold 0.2 05#0 of 2026-12-23 (docs/2026-12-24-gains-and-corridor.md): a held body's floor fits came one frame in ten and read no motion,
+// so the stall window held 10 to 30 mm of the model's travel, under gain_stall_min_m: it could not judge, and each fit moved the gains by the step
+// limit. Here: the twin's profile, free driving with fits every frame, 1.5 s with none (the window empties, as it was at 05#0's hold), then the plant
+// held for 4 s with a fit every tenth frame reading 0 to 2 mm, the gyro reading a shake. With OdomConfig::gain_fwd_judged the fits teach the gains
+// nothing while the window cannot judge; without it they fall.
+double sparse_fit_gain_drop(bool fwd_judged) {
+  OdomConfig c = OdomConfig::twin();
+  c.gain_fwd_judged = fwd_judged;
+  Rig r(c);
+  r.p.gl = r.p.gr = c.gain0;
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(3.0, 90, 90);
+  r.use_floor = false;
+  r.drive(1.5, 90, 90);
+  const double g0 = 0.5 * (r.out.gain_l + r.out.gain_r);
+  r.p.stuck = true;
+  for (int i = 0; i < 60; ++i) {
+    OdomIn in = r.input(90, 90);
+    double fwd, left, turn;
+    r.p.run(r.dt, 90, 90, &fwd, &left, &turn);
+    in.gyro_valid = true;
+    in.gyro_turn_rad = (i % 2 == 0 ? 1.0 : -1.0) * 0.006;
+    in.have_prev = true;
+    in.far_valid = true;
+    in.far_turn_rad = in.gyro_turn_rad;
+    if (i % 10 == 9) {
+      in.floor_valid = true;
+      in.floor_fwd_m = 0.002 * r.rng.u();
+      in.floor_turn_rad = in.gyro_turn_rad;
+      in.floor_inliers = 60;
+      in.floor_quality = 0.9;
+    }
+    r.t += static_cast<std::int64_t>(r.dt * 1e9);
+    in.t_ns = r.t;
+    r.f.step(in, &r.out);
+  }
+  const double g1 = 0.5 * (r.out.gain_l + r.out.gain_r);
+  std::printf("  sparse fits on a held body, gain_fwd_judged %d: gains %.4f -> %.4f (%.0f %%)\n", static_cast<int>(fwd_judged), g0, g1,
+              100.0 * (g1 - g0) / g0);
+  return (g1 - g0) / g0;
+}
+// And with it the fits still teach the gains while driving, the window judging: the plant's wheels at 0.7 of the prior's are learnt.
+double fwd_judged_learnt_gain() {
+  OdomConfig c = OdomConfig::twin();
+  c.gain_fwd_judged = true;
+  Rig r(c);
+  r.p.gl = r.p.gr = 0.7 * c.gain0;
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(10.0, 90, 90);
+  return 0.5 * (r.out.gain_l + r.out.gain_r);
+}
+void test_sparse_fits_on_a_held_body_do_not_teach_the_gains() {
+  const double on = sparse_fit_gain_drop(true), off = sparse_fit_gain_drop(false);
+  check(std::fabs(on) < 0.02, "gain_fwd_judged: sparse fits the window cannot judge do not teach the gains", on, 0);
+  check(off < -0.1, "(without it they do: the twin's hold 0.2 05#0)", off, -0.1);
+  const OdomConfig tc = OdomConfig::twin();
+  const double learnt = fwd_judged_learnt_gain();
+  std::printf("  gain_fwd_judged, fits every frame, the plant at 0.7 of the prior: gains %.4f (the prior %.4f)\n", learnt, tc.gain0);
+  check(learnt < 0.8 * tc.gain0, "gain_fwd_judged: fits every frame while driving still teach the gains", learnt, 0.7 * tc.gain0);
+}
+
+// The twin's 0.3 12#1 of 2026-12-23 (docs/2026-12-24-gains-and-corridor.md): SLIP set by the held body's last fits stayed set for the 10 s of
+// driving after the hold, for no comparable fit came to end it, and its process noise grew the gains' sd. Here: the twin's profile, a drive whose
+// fits read 0.3 of the travel (SLIP), then 3 s of driving with no floor fit at all. With OdomConfig::slip_stale_s 1.0 SLIP ends a second after the
+// last fit; without it, it stands to the end.
+void slip_after_the_fits_stop(double stale_s, bool* slip_set, bool* slip_end, double* sd_gain) {
+  OdomConfig c = OdomConfig::twin();
+  c.slip_stale_s = stale_s;
+  Rig r(c);
+  r.p.gl = r.p.gr = c.gain0;
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(2.0, 90, 90);
+  r.p.gl = r.p.gr = 0.3 * c.gain0;  // the floor gives: the body, and the fits, at 0.3 of the model
+  r.drive(1.0, 90, 90);
+  *slip_set = (r.out.flags & kFlagSlip) != 0;
+  r.p.gl = r.p.gr = c.gain0;
+  r.use_floor = false;  // the body drives on as the model says; the far field and the gyro go on, no floor fit
+  r.drive(3.0, 90, 90);
+  *slip_end = (r.out.flags & kFlagSlip) != 0;
+  *sd_gain = r.out.sigma_gain_l;
+}
+void test_slip_ends_when_the_fits_stop() {
+  bool set_on = false, end_on = true, set_off = false, end_off = false;
+  double sd_on = 0, sd_off = 0;
+  slip_after_the_fits_stop(1.0, &set_on, &end_on, &sd_on);
+  slip_after_the_fits_stop(0.0, &set_off, &end_off, &sd_off);
+  std::printf("  SLIP after the fits stop: slip_stale_s 1.0: set %d, after 3 s %d, gain sd %.4f; 0: set %d, after 3 s %d, gain sd %.4f\n",
+              static_cast<int>(set_on), static_cast<int>(end_on), sd_on, static_cast<int>(set_off), static_cast<int>(end_off), sd_off);
+  check(set_on && set_off, "fits reading 0.3 of the travel set SLIP", set_on && set_off, 1);
+  check(!end_on, "slip_stale_s: SLIP ends once no fit has come for that long", end_on, 0);
+  check(end_off, "(without it SLIP stands while no fit comes: the twin's 0.3 12#1)", end_off, 1);
+  check(sd_on < sd_off, "slip_stale_s: the gains' sd grows less after SLIP ends", sd_on, sd_off);
+}
+
 int main() {
+  test_sparse_fits_on_a_held_body_do_not_teach_the_gains();
+  test_slip_ends_when_the_fits_stop();
   test_a_stall_the_camera_does_not_call_rest_does_not_teach_the_gains();
   test_a_gyro_spike_is_dropped();
   test_a_gyro_gap_in_a_pivot_takes_the_best_witness();
