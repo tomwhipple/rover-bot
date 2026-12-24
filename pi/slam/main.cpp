@@ -1748,6 +1748,7 @@ int main(int argc, char** argv) {
     run_recorder.reset(new RunRecorder(writer, rc));
     slam.set_run_recorder(run_recorder.get());  // (the explore service's observer; a hand drive's episode begins and ends the same recording)
     // home.csv, home-fixes.csv and the home_* counters of each run; corrections.csv and the corr_* counters (the corrector's record, shadow or on)
+    extras_list.add(slam.frame_cost());  // the run's cost per frame and frames dropped (run_frame_cost_*, run_frames_*: rover-bot#38)
     extras_list.add(slam.home());
     if (o.corrections && slam.keeper() != nullptr) {
       live_extras.reset(new LiveExtras(slam.keeper()));

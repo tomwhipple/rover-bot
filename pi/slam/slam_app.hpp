@@ -39,6 +39,7 @@
 #include "camera_view_publisher.hpp"
 #include "explore_service.hpp"
 #include "floor_feed.hpp"
+#include "frame_cost.hpp"
 #include "frame_source.hpp"
 #include "hand_drive.hpp"
 #include "home_service.hpp"
@@ -699,6 +700,20 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   const MapWorker* map_worker() const { return map_.get(); }
   const FloorFeed* floor_feed() const { return floor_feed_.get(); }  // after stop()
   HomeService* home() { return home_.get(); }                        // the home marker's detector and fix, or null
+  // The cost per frame and the frames dropped, per run, for the run's meta (frame_cost.hpp; rover-bot#38): add it to the run's extras.
+  FrameCostRun* frame_cost() {
+    if (!frame_cost_wired_) {
+      frame_cost_wired_ = true;
+      frame_cost_.set_counters([this]() {
+        FrameCostRun::Counters c;
+        c.offered = frames_received_.load(std::memory_order_relaxed);
+        c.dropped_core = core_frames_.dropped();
+        c.dropped_recorder = writer_ != nullptr ? rec_frames_.dropped() : 0;
+        return c;
+      });
+    }
+    return &frame_cost_;
+  }
   std::uint64_t floor_frames_dropped() const { return floor_ring_ ? floor_ring_->dropped() : 0; }
   // A time-of-flight frame (tof_frame.hpp) from its reader: ONE producer thread only (the twin's file reader here, the Pi's sensor reader
   // on the rover: tof_read_loop.hpp). It goes to the recorder as a kEvTof event whenever the recorder runs (a recording, or the record
@@ -1301,7 +1316,9 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         in.width = g->width;
         in.height = g->height;
         core.on_frame(in);
-        core.note_frame_cost(boot_ns() - now);
+        const std::int64_t cost = boot_ns() - now;
+        core.note_frame_cost(cost);
+        frame_cost_.note(cost, lat);
         core_frames_.pop();  // one frame, then the inputs again: a long frame must not leave the IMU queue unread
       }
       if (done && !any) break;
@@ -1535,6 +1552,8 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   Report core_report_;
   std::int64_t core_latency_max_ = 0, core_latency_sum_ = 0;
   std::uint64_t core_frames_taken_ = 0;
+  FrameCostRun frame_cost_;  // noted by the core thread, begun and ended with each run on rs-map
+  bool frame_cost_wired_ = false;
 
   bool started_ = false;
   bool stopped_ = false;
