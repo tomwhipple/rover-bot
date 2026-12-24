@@ -211,6 +211,10 @@ inline Conf defaults() {
           // another way (their keyframes over 15 degrees apart), the rover turns to that station's heading and sweeps again, so the corrector can match
           // the two. After a look, two ordinary stations before the next (at most one look in three stations). 0 (the default) = off: the run is as without it.
           {"slam_explore_match_look", "0"},
+          // The leg check's clearance beside the body (rover-bot#149 Next 7, docs/2026-12-24-gains-and-corridor.md Q2; ExploreConfig::corridor_margin_m): 0 (the
+          // default) = off, as before. 1 to 200 = the map's check of a leg (the leg maker's, the abandon check's, and the final leg's to the home marker
+          // before it is begun) looks across the body's width plus this on each side, and leaves out only the body's own place at the leg's start.
+          {"slam_explore_corridor_margin_mm", "0"},
           // The explore box of a run that is asked for none (rover-bot#193): "none" (the default) = no box, the run covers the whole map; or
           // "x0,y0,x1,y1" (metres, the map frame, each side 1 to 10 m, as --explore-box), the box such a run gets, widened to hold the robot and
           // the known map, each with slam_explore_box_margin_mm (rover-bot#148; 500 to 10000 mm). A run that is given a box keeps it exactly.
@@ -457,6 +461,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_explore_rank") ok = val == "nearest" || val == "gain";
     if (ok && key == "slam_explore_return_home") ok = val == "0" || val == "1";
     if (ok && key == "slam_explore_match_look") ok = val == "0" || val == "1";
+    if (ok && key == "slam_explore_corridor_margin_mm") ok = std::stoi(val) >= 0 && std::stoi(val) <= 200;
     if (ok && key == "slam_explore_box") {
       double unused[4];
       ok = explore_box_setting(val, unused) != 0;
