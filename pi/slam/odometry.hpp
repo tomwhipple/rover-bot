@@ -408,6 +408,11 @@ struct OdomConfig {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // the gains by the step limit: 0.088 to 0.061 in the twin's hold 0.2 05#0 (docs/2026-12-24-gains-and-corridor.md). Off by default: where the floor's
   // fits are sparse while driving the gains would learn less, which only a twin batch and a floor session can judge.
   bool gain_fwd_judged = false;
+  // The cheap form of it: while the stall window cannot judge, only a fit that, with the window, reads under gain_stall_share of the model's travel does not
+  // teach the gains; any other teaches as before. A held body's few fits are all of that kind (the twin's hold A 03#2 of 2026-12-24: five of them, a window
+  // of 34 mm against gain_stall_min_m's 40, 0.088 to 0.061). On the real floor's recordings it holds back under 1 % of the frames that teach, where
+  // gain_fwd_judged holds back a quarter: at the drive's usual level the window seldom has 40 mm (docs/2026-12-25-gains-in-a-hold-no-range.md). Off.
+  bool gain_low_judged = false;
   bool gap_witness = true;          // in a gyro gap the heading advances by the best witness (the camera's far-field turn, else the gyro's last rate, else the model)
   double gap_far_scale = 0.94;       // the far field reads 1.03 to 1.10 (mean 1.06) of the gyro's turn in the 7 real pivots round the 2026-12-09 gaps: its turn is scaled back
   double gap_max_s = 0.5;            // a gyro gap is the gyro away for up to this long after it delivered (the hub's restarts: 0.27 to 0.33 s, every one of the 17 on 2026-12-09); longer: the model, as before
@@ -1397,8 +1402,9 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
       if (usable) {
         // (With the rules on a refusal is never let in after a few: the garbage that fails the gate is not a changed floor.)
+        const bool low = cfg_.gain_low_judged && reads_held(in.floor_fwd_m - cfg_.pan_lever_fwd_m * pc, dt);
         const bool ok = update(h, in.floor_fwd_m - m.fwd - cfg_.pan_lever_fwd_m * pc, r, (strong && !cfg_.gain_rules) ? 0 : -1, true,
-                               cfg_.gain_fwd_judged && !stall_judged_, nullptr, cfg_.gain_rules ? sq(cfg_.fwd_prior_sigma_max_m) : -1.0, r_pure);
+                               (cfg_.gain_fwd_judged || low) && !stall_judged_, nullptr, cfg_.gain_rules ? sq(cfg_.fwd_prior_sigma_max_m) : -1.0, r_pure);
         mark(kMeasFloorFwd, ok);
         used_any = used_any || ok;
         if (ok) {
@@ -1498,6 +1504,11 @@ class OdometryFilter {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (model < cfg_.gain_stall_min_m) return was_held;  // (too little to say: as it was)
     *judged = true;
     return meas < (was_held ? 1.5 : 1.0) * cfg_.gain_stall_share * model;
+  }
+  // The window with this frame's forward measurement added reads under gain_stall_share of the model's travel (OdomConfig::gain_low_judged).
+  bool reads_held(double meas_m, double dt) const {
+    const double z = (model_v_ >= 0 ? 1.0 : -1.0) * meas_m;
+    return stall_meas_m_ + z < cfg_.gain_stall_share * (stall_model_m_ + std::fabs(model_v_) * dt);
   }
   // The gains and the deadband back to what they were before the oldest frame of the window (the stall's first frames, before it was seen).
   void stall_window_restore() {
