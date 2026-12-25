@@ -129,6 +129,13 @@ It is a real parking fault, worked on under rover-bot#149; the test is untouched
 same module also fails its other two tests ("no known way home"). `test_labeller_bus` was also flaky under load (23 of 24 keyframes
 labelled) and is started last for that reason (the test is untouched).
 
+When a go-home module fails (either head), its run directories are copied out of pytest's temporary directory to
+`~/rover-data/failed-gate-runs/<UTC time>-<commit>-<module>/` (`ROVER_FAILED_RUNS` names another place), and the test output names it.
+Each holds `facts.txt` (end, phases, truth position, load) and, for every run of the module (both tries), the twin's `truth.csv`, the
+explorer's `trace.csv`, the logs of the twin, roverd and roverslam, the conf and `starved.txt`. These tests run with `--no-record`, so
+there is no recording, `odom.csv` or `home.csv`. The newest 10 are kept; only directories with the marker file `.rover-failed-run` are
+deleted; files over 200 MB are left out (`sim/keep_failed.py`).
+
 ## Not done
 
 - `pi/slam/main.cpp` is 369 CPU seconds in one cppcheck process (7 configurations, about 53 s each): it sets a cold cppcheck run at

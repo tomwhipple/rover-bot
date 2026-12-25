@@ -29,6 +29,7 @@ sys.path.insert(0, str(SIM))
 if sys.platform != "linux":
     pytest.skip("roverslam is a Linux program: its tests run on Linux", allow_module_level=True)
 
+import keep_failed  # noqa: E402
 import starved  # noqa: E402
 
 pytestmark = pytest.mark.xdist_group("slam_live")
@@ -50,17 +51,20 @@ def _good(res: dict) -> bool:
 
 
 @pytest.fixture(scope="module")
-def result(tmp_path_factory):
+def result(request, tmp_path_factory):
     # As the old mast's test: the exploring run before it is not repeatable and a run that wedges itself says nothing about going home: one more try.
     # (Neither of the two is a run that was starved of the CPU: starved.measured makes such a run again, and says so.)
-    first = starved.measured(lambda n: _run_once(tmp_path_factory), WHAT)
-    if _good(first):
-        return first
-    second = starved.measured(lambda n: _run_once(tmp_path_factory), WHAT + ", second try")
-    return second if _good(second) else first
+    # (A failed module keeps every run it made: sim/keep_failed.py.)
+    with keep_failed.on_failure(request, "test_go_home_twin_new_head") as runs:
+        first = starved.measured(lambda n: _run_once(tmp_path_factory, runs), WHAT)
+        if _good(first):
+            yield first
+        else:
+            second = starved.measured(lambda n: _run_once(tmp_path_factory, runs), WHAT + ", second try")
+            yield second if _good(second) else first
 
 
-def _run_once(tmp_path_factory):
+def _run_once(tmp_path_factory, runs):
     for p in (ROVERD, ROVERSLAM, CORE_LIB):
         if not p.exists():
             pytest.fail("%s is not built (make sim-test builds roverd, roverslam and the firmware library)" % p)
@@ -82,6 +86,7 @@ def _run_once(tmp_path_factory):
     import slam_drive
 
     root = tmp_path_factory.mktemp("go_home_new_head")
+    runs.add(root)
     start = (-1.1, 0.0, 0.0)    # the triangle's centroid in lab_2026_12_07_home_mid, the rover on it, facing the point
     # the new head's mount, with the floor look and scale that go with it (the one place that decides them: slam_drive.mount_floor)
     twin_extra, slam = slam_drive.mount_floor("new", list(slam_drive.NEW_MOUNT_TWIN) + ["--floor-preset", slam_drive.OLD_FLOOR_PRESET], dict(slam_drive.NEW_MOUNT_SLAM))
@@ -127,6 +132,9 @@ def _run_once(tmp_path_factory):
         res["pb"] = pb
     finally:
         ch.close()
+        runs.facts(root, **{k: v for k, v in res.items() if k != "pb"})   # (what the run got to, for a kept run's facts.txt)
+        if "final" in res:
+            runs.facts(root, truth_from_start_m=math.hypot(res["final"][0] - start[0], res["final"][1] - start[1]))
     return res
 
 

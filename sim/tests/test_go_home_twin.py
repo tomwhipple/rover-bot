@@ -30,6 +30,7 @@ sys.path.insert(0, str(SIM))
 if sys.platform != "linux":
     pytest.skip("roverslam is a Linux program: its tests run on Linux", allow_module_level=True)
 
+import keep_failed  # noqa: E402
 import starved  # noqa: E402
 
 pytestmark = pytest.mark.xdist_group("slam_live")
@@ -51,18 +52,21 @@ def _good(res: dict) -> bool:
 
 
 @pytest.fixture(scope="module")
-def result(tmp_path_factory):
+def result(request, tmp_path_factory):
     # The exploring run before it is not repeatable (the twin's threads run in real time, and the gate runs eight tests at once), and a run that wedges
     # itself against the wall before going home says nothing about going home: one more try, and the checks judge the better of the two.
     # (Neither of the two is a run that was starved of the CPU: starved.measured makes such a run again, and says so.)
-    first = starved.measured(lambda n: _run_once(tmp_path_factory), WHAT)
-    if _good(first):
-        return first
-    second = starved.measured(lambda n: _run_once(tmp_path_factory), WHAT + ", second try")
-    return second if _good(second) else first
+    # (A failed module keeps every run it made: sim/keep_failed.py.)
+    with keep_failed.on_failure(request, "test_go_home_twin") as runs:
+        first = starved.measured(lambda n: _run_once(tmp_path_factory, runs), WHAT)
+        if _good(first):
+            yield first
+        else:
+            second = starved.measured(lambda n: _run_once(tmp_path_factory, runs), WHAT + ", second try")
+            yield second if _good(second) else first
 
 
-def _run_once(tmp_path_factory):
+def _run_once(tmp_path_factory, runs):
     for p in (ROVERD, ROVERSLAM, CORE_LIB):
         if not p.exists():
             pytest.fail("%s is not built (make sim-test builds roverd, roverslam and the firmware library)" % p)
@@ -84,6 +88,7 @@ def _run_once(tmp_path_factory):
     import slam_drive
 
     root = tmp_path_factory.mktemp("go_home")
+    runs.add(root)
     start = (-1.1, 0.0, 0.0)    # the triangle's centroid in lab_2026_12_07_home_mid, the rover on it, facing the point
     ch = console_run.Chain(root / "chain", world=WORLD, start=start, roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB),
                            jpeg=(80, False), twin_extra=slam_drive.OLD_MOUNT_TWIN,  # the old mast: this test's world and thresholds were made on it (the new head: home_runs.py --mount new, rover-bot#226)
@@ -129,6 +134,9 @@ def _run_once(tmp_path_factory):
         res["pb"] = pb
     finally:
         ch.close()
+        runs.facts(root, **{k: v for k, v in res.items() if k != "pb"})   # (what the run got to, for a kept run's facts.txt)
+        if "final" in res:
+            runs.facts(root, truth_from_start_m=math.hypot(res["final"][0] - start[0], res["final"][1] - start[1]))
     return res
 
 
