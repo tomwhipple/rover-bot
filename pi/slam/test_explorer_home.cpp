@@ -44,6 +44,8 @@ struct Sink : ExploreSink {
   std::int64_t last_intent_t = 0, now = 0;
   int intents = 0;
   std::vector<std::string> log_lines;
+  int stuck_marks = 0;  // the contact marks handed to the map's stuck layer
+  void stuck_mark(double, double, double, bool) override { ++stuck_marks; }
   void take() override { ++takes; }
   void release() override {}
   void home() override {}
@@ -244,6 +246,11 @@ struct Run {
   // its wheels hold for stall_s while the reported pose goes on at the speed it would have driven (the pose's travel, none of the body's). 0: none.
   double stall_at_m = 0, stall_s = 0, stall_t = 0;
   bool stall_done = false;
+  bool stall_pose_still = false;  // the pose stands while the wheels hold (the push stop's case), instead of going on
+  bool stall_any_leg = false;     // the hold may begin before the final leg too
+  // Once the back-off after the first push stop drives, the filter says LOST for this long. 0: never.
+  double lost_in_backoff_s = 0, lost_t = 0;
+  bool lost_now = false;
   // A false stall late on the final leg (the review of PR #276): once the body is bump_at_m from the marker on a final leg, each single find reads the range
   // bump_m long until the explorer counts a stall on the leg; then bump_after finds more are told true and the finds stop (the visible part's end). 0: none.
   double bump_at_m = 0, bump_m = 0;
@@ -367,6 +374,7 @@ struct Run {
         last_ty = plant.y;
         rep_init = true;
       }
+      if (stall_pose_still) plant.ph_x = plant.ph_y = 0;
       rep_x += (plant.x - last_tx) / odo_scale + plant.ph_x;
       rep_y += (plant.y - last_ty) / odo_scale + plant.ph_y;
       plant.ph_x = plant.ph_y = 0;
@@ -374,7 +382,7 @@ struct Run {
       last_ty = plant.y;
     }
     if (stall_at_m > 0 && !stall_done) {
-      if (!plant.held && ex->stats().home_final_legs >= 1 && plant.cmd_lin > 0.2 && dist_to(mk_x, mk_y) <= stall_at_m) plant.held = true;
+      if (!plant.held && (stall_any_leg || ex->stats().home_final_legs >= 1) && plant.cmd_lin > 0.2 && dist_to(mk_x, mk_y) <= stall_at_m) plant.held = true;
       if (plant.held) {
         stall_t += kTick / 1e9;
         if (stall_t >= stall_s) {
@@ -397,6 +405,8 @@ struct Run {
         still_s = 0;
       }
     }
+    lost_now = lost_t < lost_in_backoff_s && (lost_t > 0 || (ex->stats().stall_stops >= 1 && plant.cmd_lin < 0));
+    if (lost_now) lost_t += kTick / 1e9;
     if (n % 13 == 0) {
       ExplorePose p;
       p.t_ns = now;
@@ -404,12 +414,13 @@ struct Run {
       p.x = rx();
       p.y = ry();
       p.heading = plant.th;
-      p.v = plant.held ? plant.free_v : plant.last_v;  // (a held body's pose goes on)
+      p.v = plant.held ? (stall_pose_still ? 0.0 : plant.free_v) : plant.last_v;  // (a held body's pose goes on)
       p.w = plant.last_w;
       p.gain_l = plant.gain;
       p.gain_r = plant.gain;
       p.deadband = plant.deadband;
       p.flags = plant.flags | ((vl_on_final && ex->stats().home_final_legs >= 1) ? kFlagVisionLost : 0u);
+      if (lost_now) p.flags |= kFlagLost;
       p.gyro_valid = true;
       p.sd_m = pose_sd;
       ex->on_pose(now, p);
@@ -1150,6 +1161,112 @@ void home_foot_follow_test() {
   }
 }
 
+// A temporary hold on the final leg (rover-bot#149, the twin's pilot with the new head: a push stop on 8 of 12 final legs, 4 of them then ended without a second
+// try driven): the pose stands, the push stop fires, and its mark, more than home_tri_m from the marker, refuses the second leg. home_push_again: the first
+// such stop holds the mark back.
+void home_push_run(Run* r, bool again, double stall_at, double stall_s) {
+  home_cfg(r);
+  r->cfg.tilt_mode = ExploreConfig::TiltMode::kStop;  // (the push stop acts, as the rover runs it)
+  r->cfg.home_push_again = again;
+  r->glimpses = true;
+  r->plant.x = 1.0;  // home_scale_run's start
+  r->plant.y = 1.5;
+  r->stall_at_m = stall_at;
+  r->stall_s = stall_s;
+  r->stall_pose_still = true;
+  r->start();
+  r->run(600);
+}
+void home_push_report(const char* name, const Run& r) {
+  report(name, r);
+  const ExploreStats& st = r.ex->stats();
+  std::printf("  push stops %llu, stucks %llu, hit legs %llu, contact marks %d, map abandons %llu, back-offs stronger %llu turned %llu, truth %.2f m from the marker\n",
+              static_cast<unsigned long long>(st.stall_stops), static_cast<unsigned long long>(st.stucks), static_cast<unsigned long long>(st.hit_legs), r.sink.stuck_marks,
+              static_cast<unsigned long long>(st.map_abandons), static_cast<unsigned long long>(st.contact_strong), static_cast<unsigned long long>(st.contact_turned),
+              r.dist_to(r.mk_x, r.mk_y));
+}
+void home_push_again_test() {
+  // 0.80 m: the mark, 0.14 m ahead of the body, is about 0.66 m from the marker. 1.5 s: the first back-off frees it; 3 s: it does not, the stronger one does.
+  for (const double hold_s : {1.5, 3.0}) {
+    Run off;
+    home_push_run(&off, false, 0.80, hold_s);
+    home_push_report("home, a temporary hold on the final leg", off);
+    check(off.stall_done && off.ex->ended() && off.ex->stats().stall_stops == 1 && off.sink.stuck_marks == 1, "push again, off: one push stop, marked",
+          off.sink.stuck_marks, 1);
+    check(std::strstr(off.ex->reason(), "no way onto the home marker: the last leg to it could not be driven") != nullptr && off.ex->stats().map_abandons >= 1 &&
+              off.dist_to(off.mk_x, off.mk_y) > 0.35,
+          "push again, off: the mark refuses the second try (the fault)", off.dist_to(off.mk_x, off.mk_y), 0.35);
+    check(off.sink.logged("marking the way ahead (push stop 1)") && !off.sink.logged("not marking it yet"), "push again, off: the log as before");
+    Run on;
+    home_push_run(&on, true, 0.80, hold_s);
+    home_push_report("home, the same hold, the push tried again", on);
+    check(on.stall_done && on.ex->ended() && on.ex->stats().stall_stops == 1, "push again: one push stop", static_cast<double>(on.ex->stats().stall_stops), 1);
+    check(on.sink.stuck_marks == 0 && on.sink.logged("not marking it yet (final leg) (push stop 1)") && !on.sink.logged("after all"), "push again: no contact mark left",
+          on.sink.stuck_marks, 0);
+    check(on.ex->stats().home_final_legs == 2 && on.ex->stats().map_abandons == 0, "push again: the second try is driven",
+          static_cast<double>(on.ex->stats().home_final_legs), 2);
+    check(on.ex->home_parked() && on.dist_to(on.mk_x, on.mk_y) <= 0.15, "push again: parked on the marker", on.dist_to(on.mk_x, on.mk_y), 0.15);
+    check((on.ex->stats().contact_strong >= 1) == (hold_s > 2.0), "push again: the hold needed the back-offs it was chosen for",
+          static_cast<double>(on.ex->stats().contact_strong), hold_s > 2.0 ? 1 : 0);
+  }
+  {  // something the camera does not see across the way, 0.52 m short of the marker: the wheels never get through
+    Run r;
+    r.plant.hidden.push_back(Seg{1.68, 1.3, 1.68, 1.7});  // (the body stops 0.62 m from the marker; its short back-off leaves the marker in the finds' range)
+    home_push_run(&r, true, 0, 0);
+    home_push_report("home, something unseen on the final leg, the push tried again", r);
+    check(r.ex->ended() && r.ex->stats().stall_stops == 2 && r.ex->stats().home_final_legs == 2, "push again, unseen thing: a second push stop and no third",
+          static_cast<double>(r.ex->stats().stall_stops), 2);
+    check(r.sink.stuck_marks == 1 && r.sink.logged("marking the way ahead (push stop 2)"), "push again, unseen thing: the second marks", r.sink.stuck_marks, 1);
+    check(std::strstr(r.ex->reason(), "no way onto the home marker") != nullptr && std::strstr(r.ex->reason(), "parked on the marker") == nullptr,
+          "push again, unseen thing: does not claim the marker");
+    check(r.plant.x < 1.68 && !r.plant.touched, "push again, unseen thing: not passed", r.plant.x, 1.68);
+  }
+  {  // a hold that never lets go: not freed by any back-off, so the mark is made after all, as without the switch
+    Run r;
+    home_push_run(&r, true, 0.80, 1000.0);
+    home_push_report("home, a hold that never lets go, the push tried again", r);
+    check(r.ex->ended() && std::strstr(r.ex->reason(), "pinned") != nullptr, "push again, pinned: ends pinned");
+    check(r.sink.stuck_marks == 1 && r.sink.logged("marking the way ahead after all"), "push again, pinned: marked after all", r.sink.stuck_marks, 1);
+  }
+  {  // LOST cuts the back-off short: it is not known to have freed the rover
+    Run r;
+    r.lost_in_backoff_s = 1.0;
+    home_push_run(&r, true, 0.80, 3.0);
+    home_push_report("home, LOST in the back-off, the push tried again", r);
+    check(r.lost_t > 0 && r.sink.logged("LOST: stop and sweep"), "push again, LOST: the back-off was cut short");
+    check(r.sink.stuck_marks == 1 && r.sink.logged("marking the way ahead after all"), "push again, LOST: marked after all", r.sink.stuck_marks, 1);
+    check(r.ex->stats().map_abandons >= 1, "push again, LOST: and before the second try, which the map refuses", static_cast<double>(r.ex->stats().map_abandons), 1);
+  }
+  {  // a push stop on the way to the staging pose marks, switch or not
+    Run r;
+    r.stall_any_leg = true;
+    r.plant.th = 0.55;
+    home_cfg(&r);
+    r.cfg.tilt_mode = ExploreConfig::TiltMode::kStop;
+    r.cfg.home_push_again = true;
+    r.plant.x = 0.4;
+    r.plant.y = 0.4;
+    r.stall_at_m = 1.7;
+    r.stall_s = 3.0;
+    r.stall_pose_still = true;
+    r.start();
+    for (int i = 0; i < 120000 && !r.ex->ended() && r.ex->stats().stall_stops == 0; ++i) r.tick();
+    check(r.ex->stats().stall_stops == 1 && r.ex->stats().home_final_legs == 0, "push again: a push stop before the final leg", static_cast<double>(r.ex->stats().stall_stops), 1);
+    check(r.sink.stuck_marks == 1 && r.sink.logged("marking the way ahead (push stop 1)") && !r.sink.logged("not marking it yet"), "push again: it marks",
+          r.sink.stuck_marks, 1);
+    r.run(600);
+    home_push_report("home, a hold on the way to the staging pose, the push tried again", r);
+  }
+  {  // a free leg: the same end with it on
+    Run off, on;
+    home_push_run(&off, false, 0, 0);
+    home_push_run(&on, true, 0, 0);
+    check(off.ex->home_parked() && off.now == on.now && off.plant.x == on.plant.x && off.plant.y == on.plant.y && off.plant.th == on.plant.th &&
+              std::strcmp(off.ex->reason(), on.ex->reason()) == 0 && off.sink.log_lines == on.sink.log_lines,
+          "push again: a free go-home is the same run", on.plant.x, off.plant.x);
+  }
+}
+
 // A hold in the blind part (the same record): the finds end as the hold begins, so no stall is counted, and the park's check, which has only the pose from there,
 // passes: "parked on the marker", a third of a metre short. home_park_closed_m: the range must have been seen to close.
 void home_park_closed_test() {
@@ -1479,6 +1596,7 @@ int main() {
   home_tape_test();
   home_foot_follow_test();
   home_park_closed_test();
+  home_push_again_test();
   retrace_corner_test();
   retrace_loop_test();
   retrace_foot_test();
