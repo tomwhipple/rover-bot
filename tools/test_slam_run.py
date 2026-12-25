@@ -123,7 +123,7 @@ def report_from_lab(t: Path, run_id: str, sess: Path, want: Path, where: str) ->
 def view(t: Path, *args: str) -> tuple[int, str, list[str]]:
     """tools/slam_run.py view as the make targets run it: (exit code, stderr, the directories on stdout)."""
     env = dict(os.environ, HOME=str(t / "home"), ROBO_SESSIONS_DIR=str(t / "nowhere"),
-               PYTHONPATH=f"{RC}:{RC / 'build' / 'gen' / 'py'}")
+               PYTHONPATH=f"{RC}:{RC / 'build' / 'gen' / 'py'}:{os.environ.get('PYTHONPATH', '')}".rstrip(":"))
     p = subprocess.run([os.environ.get("PY", str(RC / ".venv" / "bin" / "python")), str(ROOT / "tools" / "slam_run.py"),
                         "view", *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
     dirs = [line.split(": ", 1)[1] for line in p.stdout.splitlines() if line.startswith("slam-view: /")]

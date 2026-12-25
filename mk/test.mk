@@ -167,7 +167,7 @@ else
 # What pi-test runs, built first, GATE_JOBS compiles at a time (a sub-make: each is a separate translation unit under ASan/UBSan, and a
 # change to a header they share rebuilds nearly all of them: that was the spread in pi-test's time).
 .PHONY: _pi_test_built
-_pi_test_built: pi/rover pi/rovercam pi/imu/imu_dump build/test/test_capture_stamps build/test/test_frame_ring build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x build/test/test_vl53l8cx build/test/test_tof_source pi/tof/tof_dump build/tools/slam-join build/tools/slam-find $(SLAM_TESTS)
+_pi_test_built: pi/rover pi/rovercam pi/imu/imu_dump build/test/test_capture_stamps build/test/test_frame_ring build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x build/test/test_vl53l8cx build/test/test_tof_source pi/tof/tof_dump build/tools/slam-join build/tools/slam-find $(SLAM_TESTS) $(_roverd_py)/robo_v1_pb2.py
 
 # The tests pi-test runs, GATE_JOBS at a time (tools/run_tests.sh, rover-bot#183), the longest first: each in a scratch directory of its
 # own ($TMPDIR, removed after it), its output in build/pi-test-logs/<run>/<name>.log; a line per test as it ends, then each failing
@@ -197,6 +197,6 @@ PI_TESTS := build/test/test_map_store_accept build/test/test_map_join build/test
 pi-test: ##pi/rover's argument and config handling and pi/rovercam's (its capture times and its ring of frames, from a stand-in camera), the vision, IMU and roverslam pieces (queues, frame source, recorder, frontiers), without hardware
 	+@$(MAKE) --no-print-directory -j$(GATE_JOBS) -Otarget _pi_test_built
 	@mkdir -p build/pi-test-logs && find build/pi-test-logs -mindepth 1 -maxdepth 1 -type d -mtime +2 -exec rm -rf {} + ; \
-	  ROBO_CONTROL_DIR='$(abspath $(ROBO_CONTROL_DIR))' PY='$(if $(findstring /,$(PY)),$(abspath $(PY)),$(PY))' sh tools/run_tests.sh $(GATE_JOBS) build/pi-test-logs/$$(date +%Y%m%d-%H%M%S)-$$$$ $(PI_TESTS)
+	  PYTHONPATH='$(abspath $(_roverd_py))' ROBO_CONTROL_DIR='$(abspath $(ROBO_CONTROL_DIR))' PY='$(if $(findstring /,$(PY)),$(abspath $(PY)),$(PY))' sh tools/run_tests.sh $(GATE_JOBS) build/pi-test-logs/$$(date +%Y%m%d-%H%M%S)-$$$$ $(PI_TESTS)
 	@echo "pi/rover: ok"
 endif

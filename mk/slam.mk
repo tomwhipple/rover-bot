@@ -631,7 +631,7 @@ slam-fetch: build/slam-info ## copy the recording REC (a run's stamp, last, or a
 # SESSION=auto (the default) reads the sessions spanning the run's time; REC=last the newest rover run of the newest sessions.
 # A run with holes is refused, naming them, unless ALLOW_HOLES=1. On mira the sessions are ~/lab-sessions/robo (SESSIONS_DIR=dir);
 # elsewhere (the Mac) the lab's session service fetches them with their video (LAB=bus). tools/slam_run.py has the details.
-_slam_run = PYTHONPATH=$(abspath $(ROBO_CONTROL_DIR)):$(abspath $(ROBO_CONTROL_DIR))/build/gen/py $(PY) tools/slam_run.py
+_slam_run = PYTHONPATH=$(abspath $(ROBO_CONTROL_DIR)):$(abspath $(ROBO_CONTROL_DIR))/build/gen/py:$(abspath $(_roverd_py)) $(PY) tools/slam_run.py
 _slam_run_where = $(if $(SESSIONS_DIR),--sessions-dir $(abspath $(SESSIONS_DIR))) $(if $(LAB),--lab $(LAB)) $(if $(SESSION),--session "$(SESSION)")
 
 # The runs a tool reads (robo-control#137 Next 3): REC=/RECS= of slam-report, slam-info, slam-replay, slam-home-marker,
