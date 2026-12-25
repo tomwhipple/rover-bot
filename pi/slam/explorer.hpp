@@ -526,6 +526,13 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   double home_final_max_m = 1.05;      // a sighting farther than this from the rover (a glimpse at 1.4 m): once, to the staging pose first, so that the final leg's
                                        // odometry (10 to 40 % short on the twin's flat floor) is over the staging distance and not 1.4 (old mast: 1.05 of a window to 1.3)
   int home_final_tries = 2;           // final legs that may end short of the marker before the run says it cannot get onto it
+  // A home fix that moves the map's frame while the final leg is still turning to its heading, or in its first centimetres, ends it: the rover looks again, sets
+  // the leg up again, and that was counted as a second try of which nothing had been driven ("the last leg to it could not be driven" with the marker in view:
+  // the twin's push batch of 2026-12-25, far-B 03 and 10, rover-bot#149). A final leg the frame's change ends before the pose has moved home_final_driven_m
+  // from where the leg began gives its try back, at most home_final_back_max times in a go-home run (a stream of fixes must not go on for ever). A leg
+  // ended by anything else is counted, a fix after it or not.
+  double home_final_driven_m = 0.05;
+  int home_final_back_max = 3;
   // A temporary wheel hold on the final leg (a draggy gearmotor, a carpet edge) fires the push stop, whose own mark ahead of the body then refuses the second
   // try ("the map changed under the leg" after 0.1 s) unless it lies within home_tri_m of the marker: of the twin's 12 pilot attempts with the new head, 8 had a
   // push stop on the final leg and 4 of them ended "no way onto the home marker" 0.5 to 1.0 m from home (rover-bot#149). On: the first push stop on a final leg of
@@ -740,6 +747,7 @@ struct ExploreStats {
   std::uint64_t home_runs = 0, home_approach_legs = 0, home_near_looks = 0, home_search_steps = 0, home_search_pivots = 0, home_sightings = 0,
                 home_sightings_dropped = 0, home_replans_after_fix = 0, home_final_legs = 0, home_feet_exempt = 0, home_stage_fallbacks = 0,
                 home_not_seen = 0, home_parked = 0, home_park_pivots = 0, home_scale_stretches = 0, home_servo_updates = 0;
+  std::uint64_t home_final_given_back = 0;  // final legs a change of the map's frame ended before they were driven, whose try was given back
   std::uint64_t home_leg_stalls = 0;   // stretches of a final leg where the marker's range did not close as the pose travelled (home_servo_stall_share)
   // The retrace (retrace.hpp): legs driven along the driven path; plans made on it (the run's first, and a rejoin); runs that gave it up for the planner;
   // the staging pose was a point of the driven path (1) or a ring place (0); bottom-row bounds not taken for a foot on such a leg; no-floor stops not made.
@@ -911,6 +919,18 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (rt_state_ == RtState::kActive) {  // the plan is in the old frame (the trail is not moved by a correction): planned again from the pose
       rt_state_ = RtState::kNone;
       rt_leg_open_ = false;
+    }
+    // The final leg still under way (turning to it or driving it: after a stop of any other kind the phase is another) and hardly driven: its try is given
+    // back (home_final_driven_m). The pose and the leg's start are both still in the old frame here.
+    if (final_leg_ && (phase_ == Phase::kTurn || phase_ == Phase::kDrive) && after_ == After::kDrive && final_back_ < cfg_.home_final_back_max) {
+      const double driven = std::hypot(pose_.x - final_sx_, pose_.y - final_sy_);
+      if (driven < cfg_.home_final_driven_m) {
+        --final_tries_;
+        ++final_back_;
+        ++stats_.home_final_given_back;
+        note("explore: home: the map frame moved with %.2f m of the final leg driven: its try is given back (%.0f of %.0f)", driven,
+             static_cast<double>(final_back_), static_cast<double>(cfg_.home_final_back_max));
+      }
     }
     final_leg_ = false;
     retrace_leg_ = false;
@@ -2128,7 +2148,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     stage_fail_ = 0;
     stage_stops_seen_ = stats_.range_stops;
     search_step_ = 0;
-    final_tries_ = 0;
+    final_tries_ = final_back_ = 0;
     final_demoted_ = false;
     push_again_used_ = push_mark_held_ = false;
     park_pivoted_ = false;
@@ -4805,7 +4825,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool have_glimpse_ = false;
   std::int64_t glimpse_rx_ = 0, glimpse_acted_t_ = 0;
   std::int64_t sight_rx_ = 0, sight_seen_t_ = 0, hp_t_ = 0, home_t0_ = 0, search_t0_ = 0;
-  int search_step_ = 0, final_tries_ = 0;
+  int search_step_ = 0, final_tries_ = 0, final_back_ = 0;  // final_back_: the tries given back in this go-home run (home_final_back_max)
   bool final_demoted_ = false;
   std::uint64_t final_stops_ = 0;  // the range stops there were when the last final leg began
   // home_push_again: the one push stop of this go-home run that may hold its mark back has been had; a mark is held back now, and where it would be.
