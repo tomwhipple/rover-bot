@@ -530,8 +530,9 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // try ("the map changed under the leg" after 0.1 s) unless it lies within home_tri_m of the marker: of the twin's 12 pilot attempts with the new head, 8 had a
   // push stop on the final leg and 4 of them ended "no way onto the home marker" 0.5 to 1.0 m from home (rover-bot#149). On: the first push stop on a final leg of
   // a go-home run stops, backs off and counts (stall_stops, max_stucks) as ever but leaves no mark, so the second try is driven; a second one marks. The mark is
-  // only held back: it is made after all when the back-off is not known to have freed the rover (pinned, cut short, or the run ends in it). false: as before.
-  bool home_push_again = false;
+  // only held back: it is made after all when the back-off is not known to have freed the rover (pinned, cut short, or the run ends in it). false: every push stop marks.
+  // On since docs/2026-12-25-final-leg-push-stop.md: with it off 32 of 32 attempts gave up after such a stop, with it on 1 of 20.
+  bool home_push_again = true;
   // The pose's own scale, learned from the home fixes of the run (docs/2026-12-11-park-error.md): between two fixes the rover drove E by the pose, and the second fix
   // moved the pose along that stretch by A: the stretch was E + A. The ratio over the run (true / by the pose) is what the final leg is driven by: its length is
   // d / scale. On the twin it was 1.1 to 1.9 (a 0.47 m park error from a 1.17 m final leg); on the real rover the carpet reads 22 % long by the floor scale.
