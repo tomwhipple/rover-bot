@@ -84,6 +84,8 @@ struct Plant {
   // The wheels held (Run::stall_at_m): the body does not move, and what it would have driven is the pose's phantom travel (ph_x, ph_y, taken by the Run)
   bool held = false;
   double free_v = 0, ph_x = 0, ph_y = 0;
+  // Under 1: the body makes this share of the wheels' speed while the pose makes all of it (Run::drag_s; at odo_scale 1). free_v is then the pose's speed.
+  double drag = 1.0;
 
   static double seg_dist(double px, double py, const Seg& s) {
     const double dx = s.x1 - s.x0, dy = s.y1 - s.y0;
@@ -143,6 +145,11 @@ struct Plant {
       ph_y += v * std::sin(th) * dt;
       v = 0;
       w = 0;
+    } else if (drag < 1.0) {
+      free_v = v;
+      ph_x += (1.0 - drag) * v * std::cos(th) * dt;
+      ph_y += (1.0 - drag) * v * std::sin(th) * dt;
+      v *= drag;
     }
     const double nx = x + v * std::cos(th) * dt, ny = y + v * std::sin(th) * dt;
     const bool blocked = v > 0 && wall_gap(nx, ny) < 0;
@@ -246,6 +253,8 @@ struct Run {
   // its wheels hold for stall_s while the reported pose goes on at the speed it would have driven (the pose's travel, none of the body's). 0: none.
   double stall_at_m = 0, stall_s = 0, stall_t = 0;
   bool stall_done = false;
+  // For drag_s after the hold lets go the body is slower than the pose (Plant::drag = drag_share): the twin's wheels just letting go. 0: it restarts at once.
+  double drag_s = 0, drag_share = 1.0, drag_t = 0;
   bool stall_pose_still = false;  // the pose stands while the wheels hold (the push stop's case), instead of going on
   bool stall_any_leg = false;     // the hold may begin before the final leg too
   // Once the back-off after the first push stop drives, the filter says LOST for this long. 0: never.
@@ -391,8 +400,11 @@ struct Run {
         }
       }
     }
+    plant.drag = stall_done && drag_t < drag_s ? drag_share : 1.0;
+    if (plant.drag < 1.0) drag_t += kTick / 1e9;
     if (odo_scale != 1.0) {
-      const bool still = std::fabs(plant.last_v) < 0.02 && std::fabs(plant.last_w) < 0.05;
+      // (a held body whose pose goes on is not standing to the fixer)
+      const bool still = !(plant.held && !stall_pose_still && plant.free_v > 0.02) && std::fabs(plant.last_v) < 0.02 && std::fabs(plant.last_w) < 0.05;
       still_s = still ? still_s + kTick / 1e9 : 0;
       const double dm = std::hypot(mk_x - plant.x, mk_y - plant.y);
       const double bm = std::atan2(mk_y - plant.y, mk_x - plant.x);
@@ -414,7 +426,7 @@ struct Run {
       p.x = rx();
       p.y = ry();
       p.heading = plant.th;
-      p.v = plant.held ? (stall_pose_still ? 0.0 : plant.free_v) : plant.last_v;  // (a held body's pose goes on)
+      p.v = plant.held ? (stall_pose_still ? 0.0 : plant.free_v) : (plant.drag < 1.0 ? plant.free_v : plant.last_v);  // (a held body's pose goes on)
       p.w = plant.last_w;
       p.gain_l = plant.gain;
       p.gain_r = plant.gain;
@@ -1104,6 +1116,135 @@ void home_tape_test() {
   }
 }
 
+// After a stall the scale measured again over home_servo_min_m of the pose's travel, as the wheels let go, reads low, and the blind part driven by it ends past
+// the marker (rover-bot#149, docs/2026-12-25-held-legs-batch.md). The stand-in's body restarts at once and reads no low scale, so here the body makes 0.65 of
+// the pose's speed for drag_s after the hold lets go (Run::drag_s, two lengths). home_stall_relearn_m 0.25 asks for more travel: off against on.
+// What it does not cure here: the held scale may itself have been learnt low, from finds made as the hold began and before the stall was counted. Then a leg
+// ends past with the setting on too (1.6 s: two holds, the same as off), and in one hold (1.2 s, 0.90 m, 2.2 s) on is worse than off: off's short measure
+// after the first stall replaced that low held scale before the second stall, and on keeps it.
+void home_relearn_run(Run* r, double at_m, double hold_s, double relearn_m, double drag_s) {
+  home_cfg(r);
+  r->glimpses = true;
+  r->plant.x = 1.0;  // home_scale_run's start
+  r->plant.y = 1.5;
+  r->stall_at_m = at_m;
+  r->stall_s = hold_s;
+  r->drag_s = drag_s;
+  r->drag_share = 0.65;
+  r->cfg.home_stall_relearn_m = relearn_m;
+  r->start();
+  r->run(600);
+}
+void home_stall_relearn_test() {
+  check(ExploreConfig{}.home_stall_relearn_m == 0, "relearn: off by default", ExploreConfig{}.home_stall_relearn_m, 0);
+  std::printf("home_stall_relearn_m: holds, the body slow for a while after (off | 0.25): stalls counted, leg scale, truth past the marker (m)\n");
+  for (const double drag_s : {1.2, 1.6}) {
+    int off_past = 0, on_past = 0;
+    for (const double at_m : {0.95, 0.90, 0.85, 0.80, 0.75, 0.70}) {  // home_stall_sliding_test's holds
+      for (const double hold_s : {1.8, 2.2, 2.6}) {
+        Run off, on;
+        home_relearn_run(&off, at_m, hold_s, 0, drag_s);
+        home_relearn_run(&on, at_m, hold_s, 0.25, drag_s);
+        const ExploreStats& so = off.ex->stats();
+        const ExploreStats& sn = on.ex->stats();
+        const double eo = off.dist_to(off.mk_x, off.mk_y), en = on.dist_to(on.mk_x, on.mk_y);
+        const bool worse = en > eo + 0.03;
+        std::printf("  slow %.1f s, at %.2f m, %.1f s: off stalls %llu x%.2f %+.2f m | on stalls %llu x%.2f %+.2f m%s%s\n", drag_s, at_m, hold_s,
+                    static_cast<unsigned long long>(so.home_leg_stalls), so.home_leg_scale, off.plant.x - off.mk_x, static_cast<unsigned long long>(sn.home_leg_stalls),
+                    sn.home_leg_scale, on.plant.x - on.mk_x, en > 0.15 ? "  <- on over 0.15 m" : "", worse ? "  <- on worse" : "");
+        check(off.stall_done && off.ex->ended() && off.ex->home_parked() && on.stall_done && on.ex->ended() && on.ex->home_parked(), "relearn: held, let go, parked", at_m, hold_s);
+        const bool known_worse = drag_s < 1.4 && std::fabs(at_m - 0.90) < 1e-9 && std::fabs(hold_s - 2.2) < 1e-9;  // (above)
+        check(worse == known_worse, "relearn: on is no worse than off, but for the one hold named above", en, eo);
+        check(en <= 0.15 || !worse || known_worse, "relearn: on, over 0.15 m only where off is too, but for that hold", en, eo);
+        check(en <= 0.18, "relearn: on, never far past", en, 0.18);
+        off_past += eo > 0.15 ? 1 : 0;
+        on_past += en > 0.15 ? 1 : 0;
+      }
+    }
+    std::printf("  slow %.1f s: over 0.15 m from the marker: off %d, on %d of 18\n", drag_s, off_past, on_past);
+    check(off_past >= 3 && on_past < off_past && on_past <= 2, "relearn: fewer legs end far from the marker", on_past, off_past);
+  }
+  // a free leg counts no stall: the same run, to the tick and the log line
+  for (const double scale : {1.0, 1.5}) {
+    for (const bool learn : {false, true}) {
+      Run off, on;
+      on.cfg.home_stall_relearn_m = 0.25;
+      home_scale_run(&off, scale, learn, true);
+      home_scale_run(&on, scale, learn, true);
+      check(off.ex->home_parked() && on.ex->stats().home_leg_stalls == 0 && off.now == on.now && off.plant.x == on.plant.x && off.plant.y == on.plant.y &&
+                off.plant.th == on.plant.th && std::strcmp(off.ex->reason(), on.ex->reason()) == 0 && off.sink.log_lines == on.sink.log_lines,
+            "relearn: a free go-home is the same run", on.plant.x, off.plant.x);
+    }
+  }
+  // a stall early on a x1.5 leg, with over 0.25 m of the pose's travel still in view: the true scale is learnt all the same
+  {
+    Run r;
+    r.odo_scale = 1.5;
+    r.cfg.home_scale_min_m = 0;  // (the run's scale stays 1: the leg's is the finds')
+    r.cfg.home_stall_relearn_m = 0.25;
+    r.glimpses = true;
+    home_cfg(&r);
+    r.plant.x = 1.0;
+    r.plant.y = 1.5;
+    r.stall_at_m = 1.18;
+    r.stall_s = 2.4;
+    r.start();
+    r.run(600);
+    report("home, x1.5 pose, a hold early on the final leg, the longer stretch after it", r);
+    const ExploreStats& st = r.ex->stats();
+    std::printf("  stalls %llu, leg scale x%.2f, truth %.2f m from the marker\n", static_cast<unsigned long long>(st.home_leg_stalls), st.home_leg_scale, r.dist_to(r.mk_x, r.mk_y));
+    check(r.stall_done && r.ex->home_parked() && st.home_leg_stalls >= 1, "relearn: the early stall is counted", static_cast<double>(st.home_leg_stalls), 1);
+    check(st.home_leg_scale > 1.3 && st.home_leg_scale < 1.7, "relearn: the true scale is still learnt after it", st.home_leg_scale, 1.5);
+    check(r.dist_to(r.mk_x, r.mk_y) <= 0.15, "relearn: and on the marker", r.dist_to(r.mk_x, r.mk_y), 0.15);
+    // the same leg asking for a stretch it cannot give: nothing is learnt after the stall, the held scale stays
+    Run far;
+    far.odo_scale = 1.5;
+    home_cfg(&far);
+    far.cfg.home_scale_min_m = 0;
+    far.cfg.home_stall_relearn_m = 10.0;
+    far.glimpses = true;
+    far.plant.x = 1.0;
+    far.plant.y = 1.5;
+    far.stall_at_m = 1.18;
+    far.stall_s = 2.4;
+    far.start();
+    far.run(600);
+    check(far.ex->stats().home_leg_stalls >= 1 && far.ex->stats().home_leg_scale < 1.1, "relearn: a stretch the leg cannot give: the held scale stays",
+          far.ex->stats().home_leg_scale, 1.0);
+  }
+  // a stall on the first final leg does not count for the second (here a home fix in a second hold, the pose standing, begins the leg again): with a stretch no leg can give (10 m), the second leg, free of
+  // stalls, still learns its scale
+  {
+    Run r;
+    r.odo_scale = 1.5;
+    home_cfg(&r);
+    r.cfg.home_scale_min_m = 0;
+    r.cfg.home_stall_relearn_m = 10.0;
+    r.glimpses = true;
+    r.plant.x = 1.0;
+    r.plant.y = 1.5;
+    r.stall_at_m = 1.18;
+    r.stall_s = 2.4;
+    r.start();
+    for (int i = 0; i < 120000 && !r.ex->ended() && !r.stall_done; ++i) r.tick();
+    const std::uint64_t first = r.ex->stats().home_leg_stalls;
+    r.stall_done = false;  // a second hold, the pose standing: a home fix, and a second final leg
+    r.stall_t = 0;
+    r.stall_pose_still = true;
+    r.stall_at_m = 0.95;
+    r.stall_s = 1.5;
+    for (int i = 0; i < 120000 && !r.ex->ended() && r.ex->stats().home_final_legs < 2; ++i) r.tick();
+    const std::uint64_t before_second = r.ex->stats().home_leg_stalls;
+    r.run(600);
+    report("home, a stall on the first final leg, then a second final leg", r);
+    const ExploreStats& st = r.ex->stats();
+    std::printf("  stalls %llu on the first leg, %llu on the second, second leg's scale x%.2f\n", static_cast<unsigned long long>(before_second),
+                static_cast<unsigned long long>(st.home_leg_stalls - before_second), st.home_leg_scale);
+    check(first >= 1 && st.home_final_legs == 2 && st.home_leg_stalls == before_second, "relearn: stalls on the first leg only", static_cast<double>(st.home_final_legs), 2);
+    check(st.home_leg_scale > 1.3 && st.home_leg_scale < 1.7, "relearn: the second leg learns as ever", st.home_leg_scale, 1.5);
+  }
+}
+
 // The tape after a hold (rover-bot#149, docs/2026-12-25-held-legs-no-range.md, the twin with slam_range_sensor = none): the wheels hold on the final leg while the
 // pose goes on, so the pose carries the tape's foot away from where the leg began with the marker; past home_foot_exempt_m it was an obstacle, and the
 // camera stopped the leg short, inside the blind strip: "the marker was not seen". home_foot_follow: the exemption is where the latest find put the triangle.
@@ -1684,6 +1825,7 @@ int main() {
   home_late_stall_test();
   home_stall_tail_test();
   home_stall_sliding_test();
+  home_stall_relearn_test();
   home_near_nofloor_test();
   home_real_map_test();
   home_no_way_test();
