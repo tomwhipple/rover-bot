@@ -1268,6 +1268,100 @@ void home_push_again_test() {
   }
 }
 
+// A home fix on the final leg before it is driven (rover-bot#149, the twin's push batch of 2026-12-25, far-B 03 and 10): the leg set up again was counted as a
+// second try, and the run gave up with the marker in view. Here the frame change is told to the explorer with the pose unmoved, as each of the final legs `from`
+// to `to` has moved the body move_m from where it was set up (0: as it is set up, in the turn).
+void run_with_fixes(Run* r, std::uint64_t from, std::uint64_t to, double move_m) {
+  std::uint64_t legs = 0;
+  bool due = false;
+  double sx = 0, sy = 0;
+  for (int i = 0; i < 180000 && !r->ex->ended(); ++i) {
+    r->tick();
+    if (r->ex->stats().home_final_legs > legs) {
+      legs = r->ex->stats().home_final_legs;
+      due = legs >= from && legs <= to;
+      sx = r->plant.x;
+      sy = r->plant.y;
+    }
+    if (due && r->dist_to(sx, sy) >= move_m) {
+      due = false;
+      r->ex->on_frame_change(r->now);
+    }
+  }
+}
+// home_push_run's hold (one try really used: a push stop), then the frame changes as the second leg is set up.
+void given_back_hold_setup(Run* r, double stall_at) {
+  home_cfg(r);
+  r->cfg.tilt_mode = ExploreConfig::TiltMode::kStop;
+  r->cfg.home_push_again = true;
+  r->glimpses = true;
+  r->plant.x = 1.0;
+  r->plant.y = 1.5;
+  r->stall_at_m = stall_at;
+  r->stall_s = 1.5;
+  r->stall_pose_still = true;
+}
+void home_given_back_test() {
+  const char* const gave_up = "no way onto the home marker: the last leg to it could not be driven";
+  for (const int back_max : {0, 3}) {  // (0: as before, nothing is given back)
+    Run r;
+    given_back_hold_setup(&r, 0.80);
+    r.cfg.home_final_back_max = back_max;
+    r.start();
+    run_with_fixes(&r, 2, 2, 0);
+    home_push_report(back_max == 0 ? "home, a push stop, then a fix before the second leg, nothing given back" : "home, a push stop, then a fix before the second leg", r);
+    const ExploreStats& st = r.ex->stats();
+    check(st.stall_stops == 1 && r.ex->ended(), "given back: one try used by a push stop", static_cast<double>(st.stall_stops), 1);
+    if (back_max == 0) {
+      check(st.home_final_legs == 2 && st.home_final_given_back == 0 && std::strstr(r.ex->reason(), gave_up) != nullptr && r.dist_to(r.mk_x, r.mk_y) > 0.35,
+            "given back, off: the fix uses up the second try (the fault)", r.dist_to(r.mk_x, r.mk_y), 0.35);
+    } else {
+      check(st.home_final_legs == 3 && st.home_final_given_back == 1 && r.sink.logged("its try is given back (1 of 3)"), "given back: a third leg, one try given back",
+            static_cast<double>(st.home_final_legs), 3);
+      check(r.ex->home_parked() && r.dist_to(r.mk_x, r.mk_y) <= 0.15, "given back: parked on the marker", r.dist_to(r.mk_x, r.mk_y), 0.15);
+    }
+  }
+  for (const double move_m : {0.0, 0.02}) {  // a fix on every final leg, in its turn or its first centimetres: the tries given back are bounded, the run ends
+    Run r;
+    home_cfg(&r);
+    r.plant.x = 1.0;
+    r.plant.y = 1.5;
+    r.start();
+    run_with_fixes(&r, 1, 100, move_m);
+    report(move_m > 0 ? "home, a fix in every final leg's first centimetres" : "home, a fix as every final leg is set up", r);
+    const ExploreStats& st = r.ex->stats();
+    check(r.ex->ended() && std::strstr(r.ex->reason(), gave_up) != nullptr, "given back, every leg: the run ends", static_cast<double>(st.home_final_legs), 5);
+    check(st.home_final_legs == 5 && st.home_final_given_back == 3, "given back, every leg: three given back, then two counted",
+          static_cast<double>(st.home_final_legs), 5);
+  }
+  {  // a leg that had been driven counts
+    Run r;
+    home_cfg(&r);
+    r.plant.x = 1.0;
+    r.plant.y = 1.5;
+    r.start();
+    run_with_fixes(&r, 1, 100, 0.10);
+    report("home, a fix 0.10 m into every final leg", r);
+    const ExploreStats& st = r.ex->stats();
+    check(r.ex->ended() && std::strstr(r.ex->reason(), gave_up) != nullptr && st.home_final_legs == 2, "given back, driven: two legs, both counted",
+          static_cast<double>(st.home_final_legs), 2);
+    check(st.home_final_given_back == 0 && !r.sink.logged("given back"), "given back, driven: none given back", static_cast<double>(st.home_final_given_back), 0);
+  }
+  {  // a push stop in the first centimetres ended the leg, not the fix that comes in its back-off: counted
+    Run r;
+    given_back_hold_setup(&r, 1.30);  // (the hold begins with the leg)
+    r.start();
+    for (int i = 0; i < 180000 && !r.ex->ended() && r.ex->stats().stall_stops == 0; ++i) r.tick();
+    check(r.ex->stats().stall_stops == 1 && r.ex->stats().home_final_legs == 1 && r.dist_to(1.0, 1.5) < 0.05, "given back, push stop: the leg stopped at its start",
+          r.dist_to(1.0, 1.5), 0.05);
+    r.ex->on_frame_change(r.now);
+    r.run(600);
+    home_push_report("home, a push stop at the leg's start, then a fix in the back-off", r);
+    check(r.ex->ended() && r.ex->stats().home_final_given_back == 0, "given back, push stop: that try is counted",
+          static_cast<double>(r.ex->stats().home_final_given_back), 0);
+  }
+}
+
 // A hold in the blind part (the same record): the finds end as the hold begins, so no stall is counted, and the park's check, which has only the pose from there,
 // passes: "parked on the marker", a third of a metre short. home_park_closed_m: the range must have been seen to close.
 void home_park_closed_test() {
@@ -1598,6 +1692,7 @@ int main() {
   home_foot_follow_test();
   home_park_closed_test();
   home_push_again_test();
+  home_given_back_test();
   retrace_corner_test();
   retrace_loop_test();
   retrace_foot_test();
