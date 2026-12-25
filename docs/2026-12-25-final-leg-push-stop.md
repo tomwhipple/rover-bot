@@ -24,7 +24,9 @@ stops and every push stop off the final leg mark at once, as before.
 cost of the switch is one more push against it, at the push stop's own level and time.
 
 **The three that still missed**
-- far-B/03#0 and far-B/10#0: a home fix restarted the final leg before it was driven, and that still used up one of its two tries (`home_final_tries`). It happens with the switch off too (far-A/01#2).
+- far-B/03#0 and far-B/10#0: a home fix moved the map's frame before a final leg was driven (0 and 0.02 m of it), and that leg still used up one of the two tries (`home_final_tries`). Fixed
+  the same day: a leg ended that way within 0.05 m (`home_final_driven_m`) gives its try back, at most 3 times a run. Host test `home_given_back_test`; no twin run has shown
+  these two parking.
 - long-B/08#0: the map refused the leg at its start, the search saw nothing, and the rover parked by its pose, 0.28 m off.
 
 **Not known.** How often the real rover's final leg meets a push stop: none of its recorded final legs ended in one, but all are of the old head, and there are few.
