@@ -61,11 +61,12 @@ const char* const kUsage =
     "  --odom-param K=V an odometry filter setting for this run (OdomConfig: far_sigma, far_turn_rel, far_parallax_per_m, floor_turn_sigma,\n"
     "                  floor_turn_rel, gyro_sigma, gyro_scale_sigma, bias_sigma0, q_bias, q_w, w_step_rel, floor_left_sigma, track_m, gain_sigma_max, uncertain_pos_sigma_m,\n"
     "                  lost_pos_sigma_m, the floor's forward measurement floor_fwd_sigma, floor_rel_sigma, floor_rel_sigma_uncalibrated,\n"
-    "                  fwd_min_quality, fwd_max_rms_px, fwd_max_turn_rad, fwd_min_inliers, fwd_strong_inliers, stuck_min_inliers, the prior gain0,\n"
+    "                  fwd_min_quality, fwd_max_rms_px, fwd_max_turn_rad, fwd_min_inliers, fwd_strong_inliers, stuck_min_inliers, the prior gain0 and its sd gain_sigma0,\n"
     "                  and the switches gyro_first, gyro_first_fuse, gain_turn_diff_only, gap_witness, fwd_after_left_refusal, drive_scale as 0 or 1;\n"
     "                  the drive's own camera speed, drive_scale.hpp: ds_min_inliers, ds_min_quality, ds_max_rms_px, ds_ring, ds_min_frames, ds_hampel, ds_max_rel_se,\n"
     "                  ds_sigma_rel, ds_min_speed, ds_idle_s; the stall window that holds the gains: gain_stall_share (0: off), gain_stall_window_s,\n"
-    "                  gain_stall_min_m, gain_stall_frames, and the switches gain_fwd_judged and sonar_gains as 0 or 1; SLIP's expiry slip_stale_s);\n"
+    "                  gain_stall_min_m, gain_stall_frames, and the switches gain_fwd_judged, gain_low_judged and sonar_gains as 0 or 1;\n"
+    "                  SLIP's expiry slip_stale_s);\n"
     "                  may repeat\n"
     "  --stall FILE    the stall window, a row a frame: whether it held the gains, whether the frame could have taught them but for it, its frames, and\n"
     "                  the motor model's and the measurements' travel over them (docs/2026-12-22-stall-window-real.md)\n"
@@ -83,6 +84,7 @@ const char* const kUsage =
     "  --camera-only   with --map: the camera is the only range sensor, as roverslam runs it on the rover (slam_range_sensor = none): --floor with the\n"
     "                  service's settings (declared start, exposure compensation, 10 frames a second, the far floor held) and the State's range ignored;\n"
     "                  --floor-param comes over them\n"
+    "  --no-range      the filter ignores the State's range, as roverslam does with slam_range_sensor = none (without --camera-only's floor and map)\n"
     "  --floor-overlay DIR  with --floor: a picture (the frame with each band's followed floor and foot drawn) of every --floor-every N-th (default 1)\n"
     "                  frame the camera layer dealt with, and DIR/floor.log with what became of every one\n"
     "  --range-csv FILE  with --floor: what the camera's floor says as distances, per frame and band, for the level and for the set camera\n"
@@ -155,6 +157,7 @@ bool set_odom_param(rover::slam::OdomConfig* c, const std::string& kv) {
       {"fwd_max_rms_px", &c->fwd_max_rms_px},
       {"fwd_max_turn_rad", &c->fwd_max_turn_rad},
       {"gain0", &c->gain0},
+      {"gain_sigma0", &c->gain_sigma0},
       {"ds_min_quality", &c->drive_scale.min_quality},
       {"ds_max_rms_px", &c->drive_scale.max_rms_px},
       {"ds_hampel", &c->drive_scale.hampel},
@@ -193,8 +196,8 @@ bool set_odom_param(rover::slam::OdomConfig* c, const std::string& kv) {
     c->fwd_after_left_refusal = d != 0.0;
     return true;
   }
-  if (k == "gain_fwd_judged" || k == "sonar_gains") {
-    (k == "gain_fwd_judged" ? c->gain_fwd_judged : c->sonar_gains) = d != 0.0;
+  if (k == "gain_fwd_judged" || k == "gain_low_judged" || k == "sonar_gains") {
+    (k == "gain_fwd_judged" ? c->gain_fwd_judged : k == "gain_low_judged" ? c->gain_low_judged : c->sonar_gains) = d != 0.0;
     return true;
   }
   if (k == "gyro_first" || k == "gyro_first_fuse" || k == "gain_turn_diff_only" || k == "gap_witness" || k == "nogyro_far_primary") {
@@ -341,7 +344,7 @@ int main(int argc, char** argv) {
     return argc < 2 ? 2 : 0;
   }
   std::string dir = argv[1], csv, odom_csv, summary, conf_path, decoder_name, map_dir, truth_path, world_path;
-  bool true_pose = false, stations_on = false, keyframes_on = false, floor_on = false, camera_only = false;
+  bool true_pose = false, stations_on = false, keyframes_on = false, floor_on = false, camera_only = false, no_range = false;
   std::string stall_csv, floor_overlay_dir, range_csv, probe_path, dump_path, seam_path, seam_dump_path;
   double probe_from = 0, probe_to = 0;
   int dump_every = 1;
@@ -417,6 +420,8 @@ int main(int argc, char** argv) {
       floor_on = true;
     } else if (a == "--camera-only") {
       camera_only = floor_on = true;
+    } else if (a == "--no-range") {
+      no_range = true;
     } else if (a == "--floor-overlay") {
       v = val();
       if (v == nullptr || *v == '\0') {
@@ -547,7 +552,7 @@ int main(int argc, char** argv) {
   ReplayOptions opt;
   opt.core = core_config_from(conf);
   opt.core.gyro_despike = despike;
-  if (camera_only) opt.core.use_state_range = false;
+  if (camera_only || no_range) opt.core.use_state_range = false;
   for (const std::string& kv : odom_params) set_odom_param(&opt.core.odom, kv);  // (validated above)
   // the settings' corner thresholds (slam_corner_min_eig_milli, slam_floor_corner_min_eig_milli), then the --param ones over them
   if (opt.core.corner_min_eig > 0.0) front.corner_min_eig = opt.core.corner_min_eig;

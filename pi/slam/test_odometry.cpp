@@ -2101,9 +2101,10 @@ void test_a_stall_the_camera_does_not_call_rest_does_not_teach_the_gains() {
 // limit. Here: the twin's profile, free driving with fits every frame, 1.5 s with none (the window empties, as it was at 05#0's hold), then the plant
 // held for 4 s with a fit every tenth frame reading 0 to 2 mm, the gyro reading a shake. With OdomConfig::gain_fwd_judged the fits teach the gains
 // nothing while the window cannot judge; without it they fall.
-double sparse_fit_gain_drop(bool fwd_judged) {
+double sparse_fit_gain_drop(bool fwd_judged, bool low_judged = false) {
   OdomConfig c = OdomConfig::twin();
   c.gain_fwd_judged = fwd_judged;
+  c.gain_low_judged = low_judged;
   Rig r(c);
   r.p.gl = r.p.gr = c.gain0;
   r.use_gyro = true;
@@ -2135,8 +2136,8 @@ double sparse_fit_gain_drop(bool fwd_judged) {
     r.f.step(in, &r.out);
   }
   const double g1 = 0.5 * (r.out.gain_l + r.out.gain_r);
-  std::printf("  sparse fits on a held body, gain_fwd_judged %d: gains %.4f -> %.4f (%.0f %%)\n", static_cast<int>(fwd_judged), g0, g1,
-              100.0 * (g1 - g0) / g0);
+  std::printf("  sparse fits on a held body, gain_fwd_judged %d, gain_low_judged %d: gains %.4f -> %.4f (%.0f %%)\n", static_cast<int>(fwd_judged),
+              static_cast<int>(low_judged), g0, g1, 100.0 * (g1 - g0) / g0);
   return (g1 - g0) / g0;
 }
 // And with it the fits still teach the gains while driving, the window judging: the plant's wheels at 0.7 of the prior's are learnt.
@@ -2159,6 +2160,76 @@ void test_sparse_fits_on_a_held_body_do_not_teach_the_gains() {
   const double learnt = fwd_judged_learnt_gain();
   std::printf("  gain_fwd_judged, fits every frame, the plant at 0.7 of the prior: gains %.4f (the prior %.4f)\n", learnt, tc.gain0);
   check(learnt < 0.8 * tc.gain0, "gain_fwd_judged: fits every frame while driving still teach the gains", learnt, 0.7 * tc.gain0);
+}
+
+// The twin's hold A 03#2 of 2026-12-24 with no range sensor (docs/2026-12-25-gains-in-a-hold-no-range.md): 3 s of the hold gave no fit with enough
+// inliers, then five frames in a row did, reading no motion and a turn the body did not make (so not "still"), then none again. The window held five
+// entries, 34 mm of the model's travel against gain_stall_min_m's 40: it never judged, and the gains fell 0.088 to 0.061. Here the same: with
+// OdomConfig::gain_low_judged they stay. One more fit and the window judges, and undoes the fall by itself.
+double few_fits_gain_drop(int fits, bool low_judged, bool* fired) {
+  OdomConfig c = OdomConfig::twin();
+  c.gain_low_judged = low_judged;
+  Rig r(c);
+  r.p.gl = r.p.gr = c.gain0;
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.use_floor = false;
+  r.drive(2.0, 65, 65);
+  const double g0 = 0.5 * (r.out.gain_l + r.out.gain_r);
+  r.p.stuck = true;
+  *fired = false;
+  for (int i = 0; i < 66; ++i) {
+    OdomIn in = r.input(65, 65);
+    double fwd, left, turn;
+    r.p.run(r.dt, 65, 65, &fwd, &left, &turn);
+    in.gyro_valid = true;
+    in.gyro_turn_rad = 0;
+    in.have_prev = true;
+    in.far_valid = true;
+    in.far_turn_rad = 0;
+    if (i >= 45 && i < 45 + fits) {
+      in.floor_valid = true;
+      in.floor_fwd_m = 0.0003;
+      in.floor_turn_rad = i % 2 == 0 ? 0.004 : -0.004;
+      in.floor_inliers = 12;
+      in.floor_quality = 0.4;
+    }
+    r.t += static_cast<std::int64_t>(r.dt * 1e9);
+    in.t_ns = r.t;
+    r.f.step(in, &r.out);
+    if (r.out.gain_stall) *fired = true;
+  }
+  const double g1 = 0.5 * (r.out.gain_l + r.out.gain_r);
+  std::printf("  %d fits on a held body, gain_low_judged %d: gains %.4f -> %.4f (%.0f %%), window fired %d\n", fits, static_cast<int>(low_judged), g0, g1,
+              100.0 * (g1 - g0) / g0, static_cast<int>(*fired));
+  return (g1 - g0) / g0;
+}
+// The plant at `share` of the prior's gain, fits every frame: the gain learnt after 10 s, at a level where the window has under gain_stall_min_m in it.
+double low_judged_learnt_gain(bool low_judged, double share) {
+  OdomConfig c = OdomConfig::twin();
+  c.gain_low_judged = low_judged;
+  Rig r(c);
+  r.p.gl = r.p.gr = share * c.gain0;
+  r.use_gyro = true;
+  r.frame(0, 0);
+  r.drive(1.0, 0, 0);
+  r.drive(10.0, 50, 50);
+  return 0.5 * (r.out.gain_l + r.out.gain_r);
+}
+void test_a_few_fits_on_a_held_body_do_not_teach_the_gains() {
+  bool f_off = true, f_on = true, f_more = false;
+  const double off = few_fits_gain_drop(5, false, &f_off), on = few_fits_gain_drop(5, true, &f_on), more = few_fits_gain_drop(7, false, &f_more);
+  check(off < -0.15 && !f_off, "(five fits: the window never judges, and the gains fall: the twin's hold A 03#2)", off, -0.15);
+  check(std::fabs(on) < 0.02, "gain_low_judged: they do not", on, 0);
+  check(std::fabs(more) < 0.02 && f_more, "(with enough fits the window judges, and undoes what they taught)", more, 0);
+  check(std::fabs(sparse_fit_gain_drop(false, true)) < 0.02, "gain_low_judged: nor do one fit in ten", 0, 0);
+  const double g0 = OdomConfig::twin().gain0;
+  for (const double share : {0.7, 1.3}) {
+    const double a = low_judged_learnt_gain(false, share), b = low_judged_learnt_gain(true, share);
+    std::printf("  fits every frame at a low level, the plant at %.1f of the prior: gains %.4f, with gain_low_judged %.4f (the prior %.4f)\n", share, a, b, g0);
+    check((share < 1 ? b < 0.9 * g0 : b > 1.1 * g0) && std::fabs(a - b) < 0.02 * g0, "gain_low_judged: a floor inside the band is learnt as without it", b, a);
+  }
 }
 
 // The twin's 0.3 12#1 of 2026-12-23 (docs/2026-12-24-gains-and-corridor.md): SLIP set by the held body's last fits stayed set for the 10 s of
@@ -2198,6 +2269,7 @@ void test_slip_ends_when_the_fits_stop() {
 
 int main() {
   test_sparse_fits_on_a_held_body_do_not_teach_the_gains();
+  test_a_few_fits_on_a_held_body_do_not_teach_the_gains();
   test_slip_ends_when_the_fits_stop();
   test_a_stall_the_camera_does_not_call_rest_does_not_teach_the_gains();
   test_a_gyro_spike_is_dropped();

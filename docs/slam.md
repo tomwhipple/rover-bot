@@ -198,6 +198,8 @@ seconds of driving.
   [2026-12-23-stall-share-and-leg-gain.md](2026-12-23-stall-share-and-leg-gain.md)). A grip inside the gains' band never reads under 0.48 of the model.
   On the real floor it also fires on some slow creeps, with no material effect on the pose
   ([2026-12-22-stall-window-real.md](2026-12-22-stall-window-real.md)); `slam-replay --stall FILE` writes it frame by frame.
+  With fewer fits than the window needs (40 mm of the model's travel) it cannot judge, and each fit teaches: on the twin a few fits in a hold took the gains to
+  the band's floor. `gain_low_judged` (off) holds back the ones that read a stall ([2026-12-25-gains-in-a-hold-no-range.md](2026-12-25-gains-in-a-hold-no-range.md)).
 - **Slip:** the wheels are driven harder than the motion seen explains, short of stuck. The
   uncertainty is raised and the surface cell is marked.
 
