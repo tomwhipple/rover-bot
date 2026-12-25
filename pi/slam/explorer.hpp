@@ -521,8 +521,8 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // rover are blurred and make no new one. A pose that goes on while the body is held carries every foot of the tape away from it: past home_foot_exempt_m the tape is a foot, remembered, and the camera stops the leg short of the marker, inside the blind
   // strip, where no search sees it (rover-bot#149, docs/2026-12-25-held-legs-no-range.md: 14 of the twin's 30 held final legs). On: on the final leg the place
   // is where the latest find put the triangle (single finds, blurred too) as well, as long as that is within home_foot_exempt_m of the leg's line. false: the
-  // sighting's place only, as before.
-  bool home_foot_follow = false;
+  // sighting's place only. On since docs/2026-12-25-held-legs-batch.md: the camera stopped 14 of 21 held legs with it off and 0 of 21 with it on.
+  bool home_foot_follow = true;
   double home_final_max_m = 1.05;      // a sighting farther than this from the rover (a glimpse at 1.4 m): once, to the staging pose first, so that the final leg's
                                        // odometry (10 to 40 % short on the twin's flat floor) is over the staging distance and not 1.4 (old mast: 1.05 of a window to 1.3)
   int home_final_tries = 2;           // final legs that may end short of the marker before the run says it cannot get onto it
@@ -553,8 +553,9 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // one side of the hold, so neither fails and the stall is not counted (rover-bot#149, docs/2026-12-24-fallback-and-gains-batches.md: the twin's B legs 12#1
   // and 14#2 learnt a scale over the held travel and parked 0.36 m past the triangle). On: the check slides. At every find it looks at the stretch back to the
   // latest earlier find at least home_servo_min_m of the pose's travel behind (history since the leg began or the last stall), with the same test and the
-  // same consequences. Needs home_servo_stall_share above 0. false: the blocks as before.
-  bool home_stall_sliding = false;
+  // same consequences. Needs home_servo_stall_share above 0. false: the blocks. On since docs/2026-12-25-held-legs-batch.md, which also has what it does not cure:
+  // the scale measured again after a stall can read low (x0.6 to 0.75), and the leg then ends 0.2 to 0.4 m past the marker, with either check.
+  bool home_stall_sliding = true;
   // A park the pose puts farther than this from where the final leg would have ended on the marker (the leg's start plus the finds' vector to the marker
   // over the leg's scale: a leg the finds say is d long is d / scale by the pose) is not reported "parked on the marker": the end text says by how much and
   // the park error includes it (home_park_off_m). Over 42 final legs of test_go_home_twin (2026-12-20) the gap was at most 0.05 m on every leg that ran freely;

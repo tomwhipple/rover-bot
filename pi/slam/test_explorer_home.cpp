@@ -741,6 +741,7 @@ void home_stall_run(Run* r, double share, double off_m) {
   r->stall_at_m = 0.80;
   r->stall_s = 4.0;
   r->cfg.home_servo_stall_share = share;
+  r->cfg.home_stall_sliding = false;  // the stall check in blocks; the same hold with the sliding check, the one shipped, is in home_stall_sliding_test
   r->cfg.home_park_off_m = off_m;
   r->start();
   r->run(600);
