@@ -564,6 +564,13 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // same consequences. Needs home_servo_stall_share above 0. false: the blocks. On since docs/2026-12-25-held-legs-batch.md, which also has what it does not cure:
   // the scale measured again after a stall can read low (x0.6 to 0.75), and the leg then ends 0.2 to 0.4 m past the marker, with either check.
   bool home_stall_sliding = true;
+  // After a stall the scale is measured again, and over only home_servo_min_m of the pose's travel, just as the wheels let go, it often reads x0.60 to 0.75 while
+  // the blind part that follows is driven at about the truth (x0.98): the leg ends 0.2 to 0.4 m past the marker (rover-bot#149,
+  // docs/2026-12-25-held-legs-batch.md). Rebuilt over the recorded finds of the twin's batch of 2026-12-25: 14 of 58 held legs past by over 0.15 m, 4 when 0.25 m
+  // of travel is asked for after a stall; a free leg counts no stall and does not change. Over 0: once a stall has been counted on this final leg, the scale is
+  // learnt only over at least this much of the pose's travel since the measure began (home_servo_min_m if that is larger), and the held scale stays until then.
+  // Before any stall on the leg nothing changes. 0: off, home_servo_min_m after a stall too.
+  double home_stall_relearn_m = 0;
   // A park the pose puts farther than this from where the final leg would have ended on the marker (the leg's start plus the finds' vector to the marker
   // over the leg's scale: a leg the finds say is d long is d / scale by the pose) is not reported "parked on the marker": the end text says by how much and
   // the park error includes it (home_park_off_m). Over 42 final legs of test_go_home_twin (2026-12-20) the gap was at most 0.05 m on every leg that ran freely;
@@ -1109,7 +1116,9 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
     }
     const double sa = a - servo_a0_;  // the pose's travel the scale is measured over (since the leg began, or since the last stall)
-    if (!stalled && sa >= cfg_.home_servo_min_m && servo_r0_ - r > 0.5 * cfg_.home_servo_min_m) {
+    double learn_m = cfg_.home_servo_min_m;  // ... and how much of it a scale needs: more once this leg has had a stall (home_stall_relearn_m)
+    if (stats_.home_leg_stalls > stalls0_) learn_m = std::max(learn_m, cfg_.home_stall_relearn_m);
+    if (!stalled && sa >= learn_m && servo_r0_ - r > 0.5 * cfg_.home_servo_min_m) {
       const double raw = (servo_r0_ - r) / sa;
       // (with the guard, a ratio under the least believable scale is the range not closing as the pose says: not learnt; without it, clamped as before)
       if (!guard || raw >= cfg_.home_scale_lo) {
