@@ -340,7 +340,7 @@ struct Run {
       ex->on_home_glimpse(now, g);
       if (bump_m > 0 && bump_left < 0 && ex->stats().home_leg_stalls > stalls) bump_left = bump_after;
     }
-    if (still_only && (std::fabs(plant.last_v) > 0.02 || std::fabs(plant.last_w) > 0.05)) return;  // the agreement needs sharp frames
+    if (still_only && (std::fabs(plant.held ? plant.free_v : plant.last_v) > 0.02 || std::fabs(plant.last_w) > 0.05)) return;  // the agreement needs sharp frames (by the pose's speed)
     if (d < 0.62 || d > 1.3 || off > 35.0 * kPi / 180.0) return;
     HomeSighting sg;
     sg.valid = true;
@@ -977,6 +977,110 @@ void home_tape_test() {
   }
 }
 
+// The tape after a hold (rover-bot#149, docs/2026-12-25-held-legs-no-range.md, the twin with slam_range_sensor = none): the wheels hold on the final leg while the
+// pose goes on, so the pose carries the tape's foot away from where the leg began with the marker; past home_foot_exempt_m it was an obstacle, and the
+// camera stopped the leg short, inside the blind strip: "the marker was not seen". home_foot_follow: the exemption is where the latest find put the triangle.
+void home_foot_follow_run(Run* r, bool follow, double stall_at, double stall_s) {
+  home_cfg(r);
+  r->glimpses = true;
+  r->plant.x = 1.0;
+  r->plant.y = 1.5;
+  add_triangle(&r->plant, r->mk_x, r->mk_y);
+  r->still_only = true;  // (the finds of a driving rover are blurred: no new agreement, so the marker's place stays the leg's first)
+  r->stall_at_m = stall_at;
+  r->stall_s = stall_s;
+  r->cfg.home_foot_follow = follow;
+  r->start();
+  r->run(600);
+}
+void home_foot_follow_test() {
+  int stopped_off = 0;
+  for (const double at : {0.86, 0.82, 0.78}) {  // (nearer than 0.77 m the tape is on the picture's bottom row here, and no foot is remembered)
+    for (int follow = 0; follow <= 1; ++follow) {
+      Run r;
+      home_foot_follow_run(&r, follow != 0, at, 6.0);
+      char name[96];
+      std::snprintf(name, sizeof name, "home, the tape, held 6 s at %.2f m, the exemption %s", at, follow ? "follows the finds" : "as before");
+      report(name, r);
+      const ExploreStats& st = r.ex->stats();
+      std::printf("  stalls %llu, camera stops %llu, truth %.2f m from the marker: %s\n", static_cast<unsigned long long>(st.home_leg_stalls),
+                  static_cast<unsigned long long>(st.range_stops_camera), r.dist_to(r.mk_x, r.mk_y), r.ex->reason());
+      check(r.stall_done && r.ex->ended(), "foot follow: held and let go, ended");
+      if (!follow) {
+        stopped_off += st.range_stops_camera >= 1 && r.dist_to(r.mk_x, r.mk_y) > 0.15 ? 1 : 0;
+        check(!r.sink.logged("and at the latest find's"), "foot follow, off: nothing new in the log");
+        continue;
+      }
+      check(st.range_stops_camera == 0, "foot follow: the tape did not stop the leg", static_cast<double>(st.range_stops_camera), 0);
+      check(r.ex->home_parked() && st.home_not_seen == 0 && r.dist_to(r.mk_x, r.mk_y) <= 0.15, "foot follow: on the marker", r.dist_to(r.mk_x, r.mk_y), 0.15);
+      check(std::strstr(r.ex->reason(), "NOT known to be on it") != nullptr, "foot follow: the end still says it is not known");
+      check(r.sink.logged("and at the latest find's"), "foot follow: said so");
+    }
+  }
+  check(stopped_off == 3, "foot follow, off: the tape stops every held leg short (the fault)", stopped_off, 3);
+  {  // a free leg: the same end with it on
+    Run off, on;
+    home_foot_follow_run(&off, false, 0, 0);
+    home_foot_follow_run(&on, true, 0, 0);
+    check(off.now == on.now && off.plant.x == on.plant.x && off.plant.y == on.plant.y && std::strcmp(off.ex->reason(), on.ex->reason()) == 0,
+          "foot follow: a free leg is the same leg", on.plant.x, off.plant.x);
+  }
+  {  // a real obstacle on the leg, 0.45 m short of the marker, after the same hold: still a stop
+    Run r;
+    r.plant.poles.push_back(Seg{1.75, 1.3, 1.75, 1.7});
+    home_foot_follow_run(&r, true, 1.15, 3.0);
+    report("home, a pole on the final leg, held, the exemption follows the finds", r);
+    check(!r.plant.touched && r.ex->stats().range_stops_camera >= 1, "foot follow: a foot that is not the tape still stops the leg",
+          static_cast<double>(r.ex->stats().range_stops_camera), 1);
+  }
+}
+
+// A hold in the blind part (the same record): the finds end as the hold begins, so no stall is counted, and the park's check, which has only the pose from there,
+// passes: "parked on the marker", a third of a metre short. home_park_closed_m: the range must have been seen to close.
+void home_park_closed_test() {
+  for (const double closed : {0.0, 0.04}) {
+    Run r;
+    home_cfg(&r);
+    r.glimpses = true;
+    r.plant.x = 1.565;  // 0.635 m from the marker, the last place the stand-in finds it from (0.62 m)
+    r.plant.y = 1.5;
+    r.cfg.home_near_m = 0.1;
+    r.still_only = true;
+    r.stall_at_m = 0.615;
+    r.stall_s = 4.4;
+    r.cfg.home_stage_m = 0.635;  // (staged that near, as the driven path let the twin's run do)
+    r.cfg.home_stage_min_m = 0.55;
+    r.cfg.home_park_closed_m = closed;
+    r.start();
+    r.run(600);
+    report(closed > 0 ? "home, held in the blind part, the range must close" : "home, held in the blind part", r);
+    const ExploreStats& st = r.ex->stats();
+    std::printf("  stalls %llu, pose off %.2f m, park error %.2f m, truth %.2f m from the marker: %s\n", static_cast<unsigned long long>(st.home_leg_stalls),
+                st.home_park_off_m, st.home_park_err_m, r.dist_to(r.mk_x, r.mk_y), r.ex->reason());
+    check(r.stall_done && r.ex->home_parked() && st.home_leg_stalls == 0 && st.home_park_off_m < 0.15, "blind hold: no stall counted, the park's check passes");
+    check(r.dist_to(r.mk_x, r.mk_y) > 0.2, "blind hold: well short of the marker", r.dist_to(r.mk_x, r.mk_y), 0.2);
+    const bool claims = std::strstr(r.ex->reason(), "parked on the marker") != nullptr;
+    if (closed > 0) {
+      check(!claims && std::strstr(r.ex->reason(), "not seen to close") != nullptr && std::strstr(r.ex->reason(), "NOT known to be on it") != nullptr,
+            "blind hold: with the switch, not known to be on it");
+      check(st.home_park_err_m > 0.5, "blind hold: and the error includes the last range", st.home_park_err_m, 0.6);
+    } else {
+      check(claims, "blind hold: without it, it says parked on the marker (the fault)");
+    }
+  }
+  {  // a free leg from the usual place still says so
+    Run r;
+    home_cfg(&r);
+    r.glimpses = true;
+    r.plant.x = 1.0;
+    r.plant.y = 1.5;
+    r.cfg.home_park_closed_m = 0.04;
+    r.start();
+    r.run(600);
+    check(r.ex->home_parked() && std::strstr(r.ex->reason(), "parked on the marker") != nullptr, "range closed: a free leg is on the marker");
+  }
+}
+
 // ---- the way home is the driven path (rover-bot#149, docs/2026-12-12-go-home-retrace.md) ----
 
 // The rover stands in a corner patch (x 0 to 1.1 m) where the floor model describes nothing, 2.0 m from the marker, having driven there from it
@@ -1257,6 +1361,8 @@ int main() {
   home_no_way_test();
   home_foot_test();
   home_tape_test();
+  home_foot_follow_test();
+  home_park_closed_test();
   retrace_corner_test();
   retrace_loop_test();
   retrace_foot_test();
