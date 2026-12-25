@@ -526,6 +526,12 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   double home_final_max_m = 1.05;      // a sighting farther than this from the rover (a glimpse at 1.4 m): once, to the staging pose first, so that the final leg's
                                        // odometry (10 to 40 % short on the twin's flat floor) is over the staging distance and not 1.4 (old mast: 1.05 of a window to 1.3)
   int home_final_tries = 2;           // final legs that may end short of the marker before the run says it cannot get onto it
+  // A temporary wheel hold on the final leg (a draggy gearmotor, a carpet edge) fires the push stop, whose own mark ahead of the body then refuses the second
+  // try ("the map changed under the leg" after 0.1 s) unless it lies within home_tri_m of the marker: of the twin's 12 pilot attempts with the new head, 8 had a
+  // push stop on the final leg and 4 of them ended "no way onto the home marker" 0.5 to 1.0 m from home (rover-bot#149). On: the first push stop on a final leg of
+  // a go-home run stops, backs off and counts (stall_stops, max_stucks) as ever but leaves no mark, so the second try is driven; a second one marks. The mark is
+  // only held back: it is made after all when the back-off is not known to have freed the rover (pinned, cut short, or the run ends in it). false: as before.
+  bool home_push_again = false;
   // The pose's own scale, learned from the home fixes of the run (docs/2026-12-11-park-error.md): between two fixes the rover drove E by the pose, and the second fix
   // moved the pose along that stretch by A: the stretch was E + A. The ratio over the run (true / by the pose) is what the final leg is driven by: its length is
   // d / scale. On the twin it was 1.1 to 1.9 (a 0.47 m park error from a 1.17 m final leg); on the real rover the carpet reads 22 % long by the floor scale.
@@ -1406,6 +1412,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
   void end_now(const char* why) {
+    lay_held_push_mark();
     set_cmd(0, 0, 0);
     out_lin_ = out_ang_ = 0;
     holding_ = false;
@@ -1417,6 +1424,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
   void begin_finish(std::int64_t now, const char* why) {
+    lay_held_push_mark();
     if (!holding_) return end_now(why);
     std::snprintf(reason_, sizeof reason_, "%s", why);
     char b[380];
@@ -1639,6 +1647,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
   void begin_station(std::int64_t now, bool lost) {
+    lay_held_push_mark();  // (a back-off that freed the rover has dropped it: one still held here was cut short, or did not)
     fwd_station_ = false;
     quick_stop_ = false;
     if (!lost) {
@@ -2119,6 +2128,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     search_step_ = 0;
     final_tries_ = 0;
     final_demoted_ = false;
+    push_again_used_ = push_mark_held_ = false;
     park_pivoted_ = false;
     park_tries_ = 0;
     scale_ref_set_ = false;
@@ -3362,8 +3372,15 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     look_station_ = false;
     if (!contact) ++stats_.stucks;
     count_stop();
-    mark_stuck(heading);
-    sink_->stuck_mark(pose_.x, pose_.y, heading, pivot);
+    if (push_mark_held_) {  // home_push_again: no mark for now; its place is kept (lay_held_push_mark)
+      held_x_ = pose_.x;
+      held_y_ = pose_.y;
+      held_h_ = heading;
+      have_target_ = false;
+    } else {
+      mark_stuck(pose_.x, pose_.y, heading);
+      sink_->stuck_mark(pose_.x, pose_.y, heading, pivot);
+    }
     if (stats_.stucks + stats_.tilt_stops + stats_.stall_stops > static_cast<std::uint64_t>(cfg_.max_stucks)) return begin_finish(now, "stuck too often");
     phase_ = Phase::kBackoff;
     t_phase_ = now;
@@ -3803,11 +3820,15 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         if (cfg_.tilt_mode == ExploreConfig::TiltMode::kStop) {
           ++stats_.stall_stops;
           stop_by_ = "stall";
+          // home_push_again: the first push stop on a final leg of this go-home run holds its mark back, so that the second try can be driven.
+          push_mark_held_ = cfg_.home_push_again && home_ && final_leg_ && !push_again_used_;
+          if (push_mark_held_) push_again_used_ = true;
           char b[260];
           std::snprintf(b, sizeof b,
                         "explore: pushing: commanded at level %.2f and no %.0f cm of new ground for %.1f s: against something the camera did not see: stopping, backing off and "
-                        "marking the way ahead (push stop %.0f)",
-                        out_lin_, cfg_.stall_mark_m * 100.0, since(now, stall_mark_t_), static_cast<double>(stats_.stall_stops));
+                        "%s (push stop %.0f)",
+                        out_lin_, cfg_.stall_mark_m * 100.0, since(now, stall_mark_t_),
+                        push_mark_held_ ? "not marking it yet (final leg)" : "marking the way ahead", static_cast<double>(stats_.stall_stops));
           sink_->log(b);
           stall_mark_t_ = 0;
           return give_up_here(now, pose_.heading, false, true);
@@ -4290,9 +4311,18 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     end_or_home(now, "no leg could be driven");
   }
 
-  void mark_stuck(double heading) {
+  // The mark a push stop held back (home_push_again), made after all from where that stop was: nothing to do when none is held.
+  void lay_held_push_mark() {
+    if (!push_mark_held_) return;
+    push_mark_held_ = false;
+    note("explore: pushing: the back-off is not known to have freed the rover: marking the way ahead after all");
+    mark_stuck(held_x_, held_y_, held_h_);
+    sink_->stuck_mark(held_x_, held_y_, held_h_, false);
+  }
+
+  void mark_stuck(double x, double y, double heading) {
     const double ux = std::cos(heading), uy = std::sin(heading);
-    const double cx = pose_.x + ux * cfg_.stuck_mark_ahead_m, cy = pose_.y + uy * cfg_.stuck_mark_ahead_m;
+    const double cx = x + ux * cfg_.stuck_mark_ahead_m, cy = y + uy * cfg_.stuck_mark_ahead_m;
     NoGo g;
     g.ax = static_cast<float>(cx - uy * cfg_.stuck_mark_half_m);
     g.ay = static_cast<float>(cy + ux * cfg_.stuck_mark_half_m);
@@ -4451,10 +4481,12 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // A back-off is over. After a contact stop it is measured (cfg_.contact_*): the pose over its own time and the gyro's turn. Not freed: the stronger one,
   // then the turned one, then the run ends. Freed (or not a contact stop): after_backoff().
   void backoff_over(std::int64_t now) {
-    if (!contact_ || !cfg_.contact_escalate) return after_backoff(now);
     const double moved = std::hypot(pose_.x - bo_x0_, pose_.y - bo_y0_);
     const double turned = std::fabs(wrap(pose_.heading - bo_h0_)) * 180.0 / kPi;
-    if (moved >= cfg_.contact_moved_m || turned >= cfg_.contact_turned_deg) {
+    const bool freed = moved >= cfg_.contact_moved_m || turned >= cfg_.contact_turned_deg;
+    if (freed) push_mark_held_ = false;  // (home_push_again: the mark held back is dropped)
+    if (!contact_ || !cfg_.contact_escalate) return after_backoff(now);  // (without the escalation a mark still held is made in begin_station)
+    if (freed) {
       if (bo_stage_ > 0) {
         char f[200];
         std::snprintf(f, sizeof f, "explore: contact: the %s back-off freed the rover (moved %.1f cm, turned %.1f deg)", bo_stage_ == 1 ? "stronger" : "turned", moved * 100.0, turned);
@@ -4774,6 +4806,9 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int search_step_ = 0, final_tries_ = 0;
   bool final_demoted_ = false;
   std::uint64_t final_stops_ = 0;  // the range stops there were when the last final leg began
+  // home_push_again: the one push stop of this go-home run that may hold its mark back has been had; a mark is held back now, and where it would be.
+  bool push_again_used_ = false, push_mark_held_ = false;
+  double held_x_ = 0, held_y_ = 0, held_h_ = 0;
   double limit_s_ = 600, path_limit_m_ = 40, goal_x_ = 0, goal_y_ = 0, final_blind_m_ = 0;
   char explore_reason_[160] = "";
   // the retrace (retrace_step): the plan over the driven path, where it has got to, and what became of its legs
