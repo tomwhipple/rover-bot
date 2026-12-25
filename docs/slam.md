@@ -570,13 +570,15 @@ the run "no known way home" (it never explores to find one). Go home is that mod
 - **final**: one straight leg to the triangle's centroid (the last 0.6 m on odometry alone, the camera being blind nearer), then a pivot to the point's
   direction if the heading is off by more than 4 degrees; the park error is the finds' sigma and spread plus the odometry over the blind part.
   While the finds go on, the leg's end follows the marker's range, and the range closed over the pose's travel is the leg's scale. Pose travel over which
-  the range did not close (under 0.3 of it per 0.15 m) is a stall, not a scale ([2026-12-21-final-leg-stall.md](2026-12-21-final-leg-stall.md)): counted,
+  the range did not close (under 0.3 of it per 0.15 m, looked at back from every find) is a stall, not a scale ([2026-12-21-final-leg-stall.md](2026-12-21-final-leg-stall.md)): counted,
   logged, the scale back to the last one measured over travel that passed the check, and measured again from the first find at which the range closes
   again (the rest of a stall is no part of the next scale). At the park the explorer compares the pose with where the leg's scale says it would be on the
   marker. If they are more than 0.15 m apart, the end text says "NOT known to be on it" (not "parked on the marker") and the error includes the gap
   (`home_run_leg_stalls`, `home_run_park_off_m`).
 
 The tape is not a stop: floor-row pixels the home detector attributes to the marker are not a "foot" of the close approach (home maps only).
+On the final leg that holds round the place where the latest find put the triangle too, so a pose that ran on in a wheel hold does not make the tape an
+obstacle ([2026-12-25-held-legs-batch.md](2026-12-25-held-legs-batch.md)).
 `slam_explore_return_home = 1` makes an orderly end of an exploring run (time limit, explored, give-up; never stuck, hit, lost or Stop) go home before
 it reports, so each run measures its own drift. The record: `home_run_*` keys in run.txt, the `home` trace column, the "Go home" section of
 `tools/run_report.py`.
