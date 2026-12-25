@@ -543,6 +543,8 @@ The same handling applies to the push stop (`stall_stops`): a leg commanded forw
 The level is a PWM share, so the stop's level is 0.60 at 12.4 V scaled by 12.4 over the measured pack voltage (clamped to 11.0 to 12.6 V): 0.595 at
 12.5 V, 0.661 at 11.25 V (0.050 over what the highest breakaway seen needs there).
 It is active in `watch` too, as a log line only. `slam-tilt DIR...` runs the Core's IMU path over recordings and prints every trip.
+On the final leg of a go-home run the first push stop holds its mark back, so that the second try can be driven; a second one marks
+([2026-12-25-final-leg-push-stop.md](2026-12-25-final-leg-push-stop.md)).
 
 ### Going home (rover-bot#149, [2026-12-10-go-home.md](2026-12-10-go-home.md))
 
