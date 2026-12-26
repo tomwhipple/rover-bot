@@ -861,7 +861,7 @@ After the fix, per run (`pose_error_split.py --brief`):
 | old-plain | 4 | 261 | +1.9 | 18 | 272 | +0.1 | +3.0 | 0.21 |
 | old-plain | 5 | 133 | +0.0 | 9 | 125 | +2.4 | +0.4 | 0.25 |
 
-(Before the fix the rms per drive was 0.64, 0.60, 0.39 (new) and 0.39, 0.31, 0.32 (old).) The old mast's drives still add a little heading of one sign: +0.1 to +2.4 degrees in all 5 seeds, against -0.8 to +0.2 on the new head. My lead is the bias learned at rest; not followed up.
+(Before the fix the rms per drive was 0.64, 0.60, 0.39 (new) and 0.39, 0.31, 0.32 (old).) The old mast's drives still add a little heading of one sign: +0.1 to +2.4 degrees in all 5 seeds, against -0.8 to +0.2 on the new head. My lead is the bias learned at rest; not followed up. (2026-12-26: not the bias and not the mount: the shake angle left at the drives' ends, whose sign is chance; [2026-12-26-old-mast-heading-bias.md](2026-12-26-old-mast-heading-bias.md).)
 
 ## 4. The derotation's over-read on the pattern-free floor (the 1.15 and 1.31 at scale 1000)
 
@@ -910,6 +910,6 @@ Not changed, each with its reason:
 * **The model-carried gyro gaps** (section 1 item 3) are the largest heading error left on both mounts. One cure is to carry a gap that follows a pivot with the far field or the floor's turn instead of the filter's rate. That changes the odometry's meaning (docs/2026-12-09-false-stuck.md is the same filter), so it is a choice for #226 or the odometry's own issue, not a constant changed here.
 * **The rehearsal's floor scales** (870 new, 760 old, `slam_drive.mount_floor`) were set from twin legs that carried the parallax (1.15, 1.31). With the fix the legs read 1.05 and 1.04, which would mean about 950 and 960. The rehearsal, however, runs the twin's vibrating gyro with a still picture, and that over-reads 1.05 to 1.17 with the gyro. Changing the scale now would trade one twin artifact for another, so the scales stay until the rehearsal adds `--camera-shake`.
 * **The real rover's 1150** was fitted on the old mast with its gyro, so it does not include the parallax. The new head without its IMU (#240) now gets the fix. Its scale is to be measured on the new head, as step 5 of #226 already says.
-* **The old mast's one-signed drive heading** after the fix (section 3) and the rest of the 0.03 to 0.06 (section 4) are not explained.
+* **The old mast's one-signed drive heading** after the fix (section 3) and the rest of the 0.03 to 0.06 (section 4) are not explained. (The first: [2026-12-26-old-mast-heading-bias.md](2026-12-26-old-mast-heading-bias.md), chance on a zero-mean twin term.)
 * **Five seeds, real time.** The twin in real time does not repeat run to run, and three seeds did not rank the mounts the same way twice (section 2). Five seeds after the fix put the new head ahead on per-metre error (20 against 39 mm per m). That is a direction, not a margin.
 
