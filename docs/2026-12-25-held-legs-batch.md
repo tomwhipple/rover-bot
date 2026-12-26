@@ -49,7 +49,7 @@ Not the switches: **the scale measured again after a stall reads low.** It is le
 as the wheels let go, and often reads x0.60 to 0.75. The blind part that follows is driven at x0.98 (truth, median).
 - Attempts that ended on a scale under 0.75: 8 of 9 over 0.15 m off. On a scale of 0.75 or more: 4 of 45 (`lowscale.py`).
 - Rebuilt with other rules over the same finds (`relearn.py`; the prediction is within 0.1 m of the measured park error on 45 of 50 legs of B): past by over 0.15 m on 14 of 58
-  held legs as it is, on 4 when 0.25 m of travel is asked for after a stall. Free legs do not change. The same finds suggested the rule and judged it, so it needs a batch of its own.
+  held legs as it is, on 4 when 0.25 m of travel is asked for after a stall. Free legs do not change. The same finds suggested the rule and judged it, so it had a batch of its own, and was not taken: `2026-12-25-stall-relearn.md`.
 
 ## The wheel gains in a hold
 

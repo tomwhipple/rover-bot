@@ -570,6 +570,8 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // of travel is asked for after a stall; a free leg counts no stall and does not change. Over 0: once a stall has been counted on this final leg, the scale is
   // learnt only over at least this much of the pose's travel since the measure began (home_servo_min_m if that is larger), and the held scale stays until then.
   // Before any stall on the leg nothing changes. 0: off, home_servo_min_m after a stall too.
+  // Off: at 0.25 the twin's low scales went (5 of 38 held attempts to 0 of 38), but a scale learnt low as the hold begins is then never corrected, and the host
+  // test's short holds end farther off (docs/2026-12-25-stall-relearn.md).
   double home_stall_relearn_m = 0;
   // A park the pose puts farther than this from where the final leg would have ended on the marker (the leg's start plus the finds' vector to the marker
   // over the leg's scale: a leg the finds say is d long is d / scale by the pose) is not reported "parked on the marker": the end text says by how much and
