@@ -1245,6 +1245,166 @@ void home_stall_relearn_test() {
   }
 }
 
+// home_stall_restore_m (rover-bot#149, docs/2026-12-26-stall-scale-restore.md): with home_stall_relearn_m alone a scale learnt low as the hold begins is held
+// and never corrected (the named hold of home_stall_relearn_test, and home_stall_sliding_test's short holds farther off). On a stall the scale goes back to
+// the one from before the stretch that failed, one stall window further back (never below the held one), then the longer stretch is asked for. The same
+// holds as those two tests, off | relearn 0.25 | restore 0.25, against the bars of docs/2026-12-26-stall-scale-restore.md (H3, H4). What it showed: here the
+// holds begin 0.1 to 0.35 m into the leg, so the scale gone back to is the first the finds learnt, over the leg's first 0.15 to 0.2 m: x1.05 to 1.11 on this
+// stand-in (truth and the run's scale 1.00), and nothing is learnt after it (the finds end first): the legs end 0.06 to 0.10 m short where off ends 0.04 to
+// 0.08 m past. No leg ends farther than 0.15 m off where off does not, but the mean over the short holds is worse (H3) and some slow restarts end over
+// 0.03 m farther off than with it off (H4). Those are printed, not checked: they are why it stays off. The checks hold what must not break: counted, parked,
+// the claim, never far past, the free run unchanged, a true scale kept through a late false stall.
+void home_restore_one(Run* r, double at_m, double hold_s, double drag_s, double relearn_m, double restore_m) {
+  home_cfg(r);
+  r->glimpses = true;
+  r->plant.x = 1.0;  // home_scale_run's start
+  r->plant.y = 1.5;
+  r->stall_at_m = at_m;
+  r->stall_s = hold_s;
+  r->drag_s = drag_s;
+  r->drag_share = 0.65;
+  r->cfg.home_stall_relearn_m = relearn_m;
+  r->cfg.home_stall_restore_m = restore_m;
+  r->start();
+  r->run(600);
+}
+void home_stall_restore_test() {
+  check(ExploreConfig{}.home_stall_restore_m == 0, "restore: off by default", ExploreConfig{}.home_stall_restore_m, 0);
+  std::printf("home_stall_restore_m: holds (off | relearn 0.25 | restore 0.25): stalls counted, leg scale, truth past the marker (m), says parked on the marker\n");
+  // home_stall_sliding_test's 18 short holds (the body restarts at once): H3
+  {
+    double sum_off = 0, sum_on = 0, worst_off = 0, worst_on = 0;
+    int claims_on = 0, claims_off = 0;
+    for (const double at_m : {0.95, 0.90, 0.85, 0.80, 0.75, 0.70}) {
+      for (const double hold_s : {1.8, 2.2, 2.6}) {
+        Run off, rel, on;
+        home_restore_one(&off, at_m, hold_s, 0, 0, 0);
+        home_restore_one(&rel, at_m, hold_s, 0, 0.25, 0);
+        home_restore_one(&on, at_m, hold_s, 0, 0, 0.25);
+        const double eo = off.dist_to(off.mk_x, off.mk_y), en = on.dist_to(on.mk_x, on.mk_y);
+        const bool po = std::strstr(off.ex->reason(), "parked on the marker") != nullptr, pn = std::strstr(on.ex->reason(), "parked on the marker") != nullptr;
+        std::printf("  at %.2f m, %.1f s: off x%.2f %+.3f %s | relearn x%.2f %+.3f | restore stalls %llu x%.2f %+.3f %s (run's scale x%.2f)\n", at_m, hold_s, off.ex->stats().home_leg_scale,
+                    off.plant.x - off.mk_x, po ? "PARKED-ON-MARKER" : "not-said", rel.ex->stats().home_leg_scale, rel.plant.x - rel.mk_x,
+                    static_cast<unsigned long long>(on.ex->stats().home_leg_stalls), on.ex->stats().home_leg_scale, on.plant.x - on.mk_x, pn ? "PARKED-ON-MARKER" : "not-said", on.ex->stats().home_scale);
+        check(on.stall_done && on.ex->ended() && on.ex->home_parked() && on.ex->stats().home_leg_stalls >= 1, "restore: short hold counted, parked", at_m, hold_s);
+        check(!pn || en <= 0.15, "restore: says parked on the marker only on it", en, 0.15);
+        check(en <= 0.15, "restore: short hold parked within 0.15 m", en, 0.15);
+        sum_off += eo;
+        sum_on += en;
+        worst_off = std::max(worst_off, eo);
+        worst_on = std::max(worst_on, en);
+        claims_off += po ? 1 : 0;
+        claims_on += pn ? 1 : 0;
+      }
+    }
+    std::printf("  short holds: mean off %.3f m, restore %.3f m; worst off %.3f, restore %.3f; says parked on the marker off %d, restore %d of 18\n", sum_off / 18,
+                sum_on / 18, worst_off, worst_on, claims_off, claims_on);
+    std::printf("  H3 (mean no more than 0.01 m above off): %s\n", sum_on <= sum_off + 18 * 0.01 ? "pass" : "FAILS");
+    check(worst_on <= worst_off + 0.01, "restore: the worst short hold no farther off than with it off", worst_on, worst_off);
+  }
+  // home_stall_test's 4 s hold, the sliding check (home_stall_sliding_test's run): H3
+  {
+    Run off, on;
+    for (Run* r : {&off, &on}) {
+      home_cfg(r);
+      r->glimpses = true;
+      r->plant.x = 1.0;
+      r->plant.y = 1.5;
+      r->stall_at_m = 0.80;
+      r->stall_s = 4.0;
+      r->cfg.home_park_off_m = 0.15;
+      r->cfg.home_stall_restore_m = r == &on ? 0.25 : 0;
+      r->start();
+      r->run(600);
+    }
+    const double eo = off.dist_to(off.mk_x, off.mk_y), en = on.dist_to(on.mk_x, on.mk_y);
+    std::printf("  the 4 s hold: off x%.2f %.3f m | restore x%.2f %.3f m, %s\n", off.ex->stats().home_leg_scale, eo, on.ex->stats().home_leg_scale, en, on.ex->reason());
+    check(on.stall_done && on.ex->home_parked() && en <= eo + 0.03, "restore: the 4 s hold no more than 0.03 m worse", en, eo);
+    check(std::strstr(on.ex->reason(), "parked on the marker") == nullptr || en <= 0.15, "restore: the 4 s hold claims the marker only on it", en, 0.15);
+  }
+  // home_stall_relearn_test's 36 holds with a slow restart: H4
+  for (const double drag_s : {1.2, 1.6}) {
+    int off_past = 0, rel_past = 0, on_past = 0, on_worse = 0, rel_worse = 0;
+    for (const double at_m : {0.95, 0.90, 0.85, 0.80, 0.75, 0.70}) {
+      for (const double hold_s : {1.8, 2.2, 2.6}) {
+        Run off, rel, on;
+        home_restore_one(&off, at_m, hold_s, drag_s, 0, 0);
+        home_restore_one(&rel, at_m, hold_s, drag_s, 0.25, 0);
+        home_restore_one(&on, at_m, hold_s, drag_s, 0, 0.25);
+        const double eo = off.dist_to(off.mk_x, off.mk_y), er = rel.dist_to(rel.mk_x, rel.mk_y), en = on.dist_to(on.mk_x, on.mk_y);
+        std::printf("  slow %.1f s, at %.2f m, %.1f s: off x%.2f %+.3f | relearn x%.2f %+.3f | restore x%.2f %+.3f%s%s\n", drag_s, at_m, hold_s, off.ex->stats().home_leg_scale,
+                    off.plant.x - off.mk_x, rel.ex->stats().home_leg_scale, rel.plant.x - rel.mk_x, on.ex->stats().home_leg_scale, on.plant.x - on.mk_x,
+                    en > 0.15 ? "  <- restore over 0.15 m" : "", en > eo + 0.03 ? "  <- restore worse than off" : "");
+        check(on.stall_done && on.ex->ended() && on.ex->home_parked(), "restore: slow restart, held, let go, parked", at_m, hold_s);
+        check(en <= 0.15 || en <= eo + 0.005, "restore: slow restart over 0.15 m only where off is too", en, eo);
+        on_worse += en > eo + 0.03 ? 1 : 0;
+        rel_worse += er > eo + 0.03 ? 1 : 0;
+        check(en <= 0.18, "restore: slow restart, never far past", en, 0.18);
+        off_past += eo > 0.15 ? 1 : 0;
+        rel_past += er > 0.15 ? 1 : 0;
+        on_past += en > 0.15 ? 1 : 0;
+      }
+    }
+    std::printf("  slow %.1f s: over 0.15 m from the marker: off %d, relearn %d, restore %d of 18; over 0.03 m worse than off: relearn %d, restore %d (H4)\n", drag_s,
+                off_past, rel_past, on_past, rel_worse, on_worse);
+    check(on_past <= rel_past && on_past < off_past, "restore: no more legs far off than relearn 0.25, fewer than off", on_past, rel_past);
+  }
+  // a free leg counts no stall: the same run, to the tick and the log line
+  for (const double scale : {1.0, 1.5}) {
+    for (const bool learn : {false, true}) {
+      Run off, on;
+      off.cfg.home_stall_restore_m = 0;
+      on.cfg.home_stall_restore_m = 0.25;
+      home_scale_run(&off, scale, learn, true);
+      home_scale_run(&on, scale, learn, true);
+      check(off.ex->home_parked() && on.ex->stats().home_leg_stalls == 0 && off.now == on.now && off.plant.x == on.plant.x && off.plant.y == on.plant.y &&
+                off.plant.th == on.plant.th && std::strcmp(off.ex->reason(), on.ex->reason()) == 0 && off.sink.log_lines == on.sink.log_lines,
+            "restore: a free go-home is the same run", on.plant.x, off.plant.x);
+    }
+  }
+  // a stall early on a x1.5 leg, with over 0.25 m of the pose's travel still in view: the true scale is learnt all the same
+  {
+    Run r;
+    r.odo_scale = 1.5;
+    home_cfg(&r);
+    r.cfg.home_scale_min_m = 0;
+    r.cfg.home_stall_restore_m = 0.25;
+    r.glimpses = true;
+    r.plant.x = 1.0;
+    r.plant.y = 1.5;
+    r.stall_at_m = 1.18;
+    r.stall_s = 2.4;
+    r.start();
+    r.run(600);
+    report("home, x1.5 pose, a hold early on the final leg, restore 0.25", r);
+    const ExploreStats& st = r.ex->stats();
+    std::printf("  stalls %llu, leg scale x%.2f, truth %.2f m from the marker\n", static_cast<unsigned long long>(st.home_leg_stalls), st.home_leg_scale, r.dist_to(r.mk_x, r.mk_y));
+    check(r.stall_done && r.ex->home_parked() && st.home_leg_stalls >= 1, "restore: the early stall is counted", static_cast<double>(st.home_leg_stalls), 1);
+    check(st.home_leg_scale > 1.3 && st.home_leg_scale < 1.7, "restore: the true scale is still learnt after it", st.home_leg_scale, 1.5);
+    check(r.dist_to(r.mk_x, r.mk_y) <= 0.15, "restore: and on the marker", r.dist_to(r.mk_x, r.mk_y), 0.15);
+  }
+  // home_late_stall_test's run (x1.5 pose, the scale learnt from the finds, then a false stall late on the leg): going back to the leg's first scale (x1.00)
+  // would end it 0.38 m off; never below the held scale keeps x1.5
+  {
+    Run r;
+    home_cfg(&r);
+    r.cfg.home_stall_restore_m = 0.25;
+    r.odo_scale = 1.5;
+    r.glimpses = true;
+    r.plant.x = 1.0;
+    r.plant.y = 1.5;
+    r.cfg.home_scale_min_m = 0;
+    r.bump_at_m = 0.9;
+    r.bump_m = 0.3;
+    r.start();
+    r.run(600);
+    report("home, the late false stall of home_late_stall_test, restore 0.25", r);
+    const ExploreStats& st = r.ex->stats();
+    check(st.home_leg_stalls >= 1 && st.home_leg_scale > 1.3, "restore: a late false stall keeps the true scale", st.home_leg_scale, 1.5);
+    check(r.dist_to(r.mk_x, r.mk_y) <= 0.15, "restore: the late false stall, on the marker", r.dist_to(r.mk_x, r.mk_y), 0.15);
+  }
+}
+
 // The tape after a hold (rover-bot#149, docs/2026-12-25-held-legs-no-range.md, the twin with slam_range_sensor = none): the wheels hold on the final leg while the
 // pose goes on, so the pose carries the tape's foot away from where the leg began with the marker; past home_foot_exempt_m it was an obstacle, and the
 // camera stopped the leg short, inside the blind strip: "the marker was not seen". home_foot_follow: the exemption is where the latest find put the triangle.
@@ -1826,6 +1986,7 @@ int main() {
   home_stall_tail_test();
   home_stall_sliding_test();
   home_stall_relearn_test();
+  home_stall_restore_test();
   home_near_nofloor_test();
   home_real_map_test();
   home_no_way_test();

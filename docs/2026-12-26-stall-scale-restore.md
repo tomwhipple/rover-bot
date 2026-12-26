@@ -1,0 +1,87 @@
+# 2026-12-26: after a stall, go back to the scale from before the hold: built, off (rover-bot#149)
+
+After a stall on the final leg the scale is measured again, and over the first 0.15 m it often reads x0.60 to 0.75; the leg then ends 0.2 to 0.4 m past the
+marker. Asking for 0.25 m of travel (`home_stall_relearn_m`) cures most of that, but the scale held at the stall can itself be low (learnt from finds made as
+the hold began), and with the longer stretch it is then never corrected: that is what made the host tests worse (`2026-12-25-stall-relearn.md`).
+
+`home_stall_restore_m` (`pi/slam/explorer.hpp`, ExploreConfig): over 0, when a stall is counted the leg's scale goes back to the one in force one stall window
+(`home_servo_min_m`) before the start of the stretch that failed, never below the scale held, and after it a scale is learnt only over at least this much
+travel. **It stays off (0).** Over the twin's recorded finds it does what was asked; on the host tests' stand-in it ends legs short and its mean error is
+worse than off. A daytime twin batch is prepared, not run (no simulator at night).
+
+## What was declared
+
+Written before the rule was coded or replayed: mira `~/rover-data/analysis/2026-12-26-scale-restore/DECLARED.txt`. The candidate was 0.25. Bars on the replay
+of recorded finds: P1 the fault is there (base has at least 10 held legs past by over 0.15 m), P2 fewer than base (sign test, p < 0.05), P3 no more than
+`home_stall_relearn_m` 0.25, P3s fewer than it, P4 free legs no worse, P5 held legs ending over 0.15 m short at most base's + 1. On the host tests: H1 off,
+every host test passes unchanged; H2 built on as the default, no check fails that passes off except checks of the off behaviour by value; H3 the 18 short
+holds no farther off on average than off (+0.01 m), the 4 s hold at most 0.03 m worse; H4 the 36 slow restarts no more legs over 0.15 m than relearn 0.25,
+and none more than 0.03 m worse than off where relearn 0.25 was not.
+
+## The recorded finds
+
+`scale_restore.py` (the same replay as `relearn.py` of 2026-12-25, with the rule): the final legs of both batches of 2026-12-25 (`held-batch` and `relearn`,
+old mast, `slam_range_sensor = none`), the sliding stall check as shipped, the blind part's true travel ratio from the truth after the last find.
+The replay against the true park errors, with the rule each run had: within 0.1 m on 163 of 175 legs (median difference 0.028 m).
+
+| rule | held legs (133): past by over 0.15 m | short by over 0.15 m | median off | end on a scale under 0.75 |
+|---|---|---|---|---|
+| main | 35 | 10 | 0.042 m | 22 |
+| `home_stall_relearn_m` 0.25 | 12 | 11 | 0.019 m | 3 |
+| restore 0.15 | 34 | 11 | 0.042 m | 20 |
+| **restore 0.25** | **11** | **12** | 0.019 m | 1 |
+| restore 0.30 | 11 | 12 | 0.019 m | 1 |
+
+The 42 free legs count no stall and are the same with every rule (2 past, 3 short, median 0.034 m). Going back alone (0.15) does little: the scale measured
+again over 0.15 m right after is the low one. Going back and asking for 0.25 m cures one leg more than 0.25 m alone (`held-batch` short-B 08#2, true error
+0.31 m, predicted to end 0.06 m short with it), and sends one leg to 0.22 m short (`relearn` short-A 06#1), where the low scale was true: the body really
+drove the blind part at 0.67 of the pose's travel. The other leg that ends short with it does so with relearn 0.25 alone as well (`held-batch` long-B 02#0,
+k 0.69).
+
+P1 pass (35), P2 pass (24 legs better, 0 worse), P3 pass, P3s pass (11 against 12, by one leg), P4 pass, **P5 fails** (12 short against base's 10; at most 11).
+
+## The host tests
+
+The stand-in of `test_explorer_home` (`home_stall_restore_test`, the holds of `home_stall_sliding_test` and `home_stall_relearn_test`, off | relearn 0.25 | restore 0.25):
+
+| | off | relearn 0.25 | restore 0.25 |
+|---|---|---|---|
+| 18 short holds: distance from the marker, mean; worst | 0.051 m; 0.110 m | | 0.068 m; 0.095 m |
+| ... says "parked on the marker" (all of them within 0.15 m) | 8 of 18 | | 2 of 18 |
+| the 4 s hold of `home_stall_test` | 0.115 m | | 0.099 m |
+| 18 slow restarts (1.2 s): over 0.15 m; over 0.03 m worse than off | 3 | 1; 1 | 0; 0 |
+| 18 slow restarts (1.6 s): over 0.15 m; over 0.03 m worse than off | 7 | 2; 0 | 2; 3 |
+
+**Why.** The holds here begin 0.1 to 0.35 m into the leg, so the scale it goes back to is the first the finds learnt, over the leg's first 0.15 to 0.2 m,
+and on this stand-in that reads x1.05 to 1.11 (the truth and the run's scale are 1.00). Nothing is learnt after it, because the finds end first. Off ends
+these legs 0.04 to 0.08 m past on x0.83 to 0.88; restore ends them 0.06 to 0.10 m short on x1.05 to 1.11. Worst cases improve, the mean does not. The claim
+"parked on the marker" mostly goes, because the pose no longer agrees with a leg's scale that differs from what the body did.
+**H3 fails** (mean 0.068 against 0.051 + 0.01) and **H4 fails** (three slow restarts more than 0.03 m worse than off; the hold that relearn 0.25 made worse,
+1.2 s / 0.90 m / 2.2 s, is not worse with restore: 0.076 m short against 0.075 m past).
+
+**H2, and a change made after the bars were read.** Built with 0.25 as the default, the declared rule failed checks that were not about the off behaviour:
+`home_late_stall_test`'s leg (pose x1.5, the true scale learnt from the finds, then a false stall late on the leg) went back to the leg's first scale x1.00
+and parked 0.38 m off, and `home_stall_test` ended on x0.83 where it should keep x1. A hold only lowers a scale, so the scale gone back to is now never below
+the one held. With that, the replay is the same leg for leg, the late false stall keeps x1.5 and parks on the marker (now a check), and built on as the
+default only checks of the off behaviour fail: `restore: off by default`, and three of `home_stall_relearn_test`'s comparisons (with restore on in both of
+its arms the relearn setting no longer changes the legs it checks). The table above is with this change; the declared rule gave a mean of 0.064 m on the
+short holds and two slow restarts worse than off.
+
+**H1 passes**: with the default off all 96 host tests of `pi-test` pass, and a free go-home is the same run to the tick with it on.
+
+## Verdict
+
+Lands off. Over the twin's own finds it does what was asked (11 held legs past against main's 35 and relearn's 12) at the price of one more leg ending
+short; on the host tests' stand-in it trades 0.06 m past for 0.08 m short and fails the declared bars H3 and H4. The two models disagree about the scale
+learnt early on the leg (x1.00 on the twin's finds, x1.05 to 1.11 on the stand-in), and the twin is the closer of the two, so a twin batch decides.
+
+## The twin batch, prepared
+
+mira `~/rover-data/analysis/2026-12-26-scale-restore/batch/` (README.md: the commands; DECLARED.draft.txt: the bars, written now). Arms 0 and 0.25 on the old
+mast's go-home test with `slam_range_sensor = none`: 18 runs with a 2.0 s hold, 8 with 4.4 s, 6 free an arm, two lanes, about 3.5 h. Bars: the fault is
+there (at least 5 of A's held attempts end over 0.15 m past by the truth); fewer of B's (p < 0.10); B's held attempts over 0.15 m short at most A's + 2;
+B over 0.15 m off either way no more than A; free runs no worse; no more wrong "parked on the marker".
+
+## Not looked into
+
+Why the stand-in's first scale on the leg reads x1.05 to 1.11 with a true 1.00. If the real rover's does the same, going back to it is what H3 shows.
