@@ -1,4 +1,4 @@
-# 2026-12-26: after a stall, go back to the scale from before the hold: built, off (rover-bot#149)
+# 2026-12-26: after a stall, go back to the scale from before the hold: on at 0.25 m (rover-bot#149)
 
 After a stall on the final leg the scale is measured again, and over the first 0.15 m it often reads x0.60 to 0.75; the leg then ends 0.2 to 0.4 m past the
 marker. Asking for 0.25 m of travel (`home_stall_relearn_m`) cures most of that, but the scale held at the stall can itself be low (learnt from finds made as
@@ -6,9 +6,9 @@ the hold began), and with the longer stretch it is then never corrected: that is
 
 `home_stall_restore_m` (`pi/slam/explorer.hpp`, ExploreConfig): over 0, when a stall is counted the leg's scale goes back to the one in force one stall window
 (`home_servo_min_m`) before the start of the stretch that failed, never below the scale held, and after it a scale is learnt only over at least this much
-travel. **It stays off (0).** Over the twin's recorded finds it does what was asked. On the host tests' stand-in it first ended legs short and failed two
+travel. **It is on, at 0.25 m,** since the twin batch of the same day passed its bars ("The twin batch", below). Over the twin's recorded finds it does what was asked. On the host tests' stand-in it first ended legs short and failed two
 declared bars; that came from a flaw of the stand-in (its first scale read x1.10 to 1.15 with a true 1.00), and on the stand-in put right it passes them
-("The stand-in's first scale", below). A daytime twin batch is prepared, not run (no simulator at night).
+("The stand-in's first scale", below). The sections up to the batch were written in the night, with the switch off.
 
 ## What was declared
 
@@ -74,16 +74,37 @@ short holds and two slow restarts worse than off.
 
 ## Verdict
 
-Lands off. Over the twin's own finds it does what was asked (11 held legs past against main's 35 and relearn's 12) at the price of one more leg ending
+(Of the night, before the batch.) Lands off. Over the twin's own finds it does what was asked (11 held legs past against main's 35 and relearn's 12) at the price of one more leg ending
 short (P5 fails by that leg). On the host stand-in as it was it failed H3 and H4; on the stand-in put right it passes both. The default is the twin
 batch's to decide.
 
-## The twin batch, prepared
+## The twin batch
 
-mira `~/rover-data/analysis/2026-12-26-scale-restore/batch/` (README.md: the commands; DECLARED.draft.txt: the bars, written now). Arms 0 and 0.25 on the old
-mast's go-home test with `slam_range_sensor = none`: 18 runs with a 2.0 s hold, 8 with 4.4 s, 6 free an arm, two lanes, about 3.5 h. Bars: the fault is
-there (at least 5 of A's held attempts end over 0.15 m past by the truth); fewer of B's (p < 0.10); B's held attempts over 0.15 m short at most A's + 2;
-B over 0.15 m off either way no more than A; free runs no worse; no more wrong "parked on the marker".
+mira `~/rover-data/analysis/2026-12-26-scale-restore/batch/` (`DECLARED.txt`: the bars, written before any run; `restore-result.txt`; `raw/`). Arms 0 and 0.25,
+builds of 821eff6, on the old mast's go-home test with `slam_range_sensor = none`: 18 runs with a 2.0 s hold, 8 with 4.4 s, 6 free an arm, 12:54 to 16:02.
+
+| bar | A (0) | B (0.25) | |
+|---|---|---|---|
+| S1 held attempts ending over 0.15 m past (A at least 5) | 11 of 42 | | passes |
+| S2 ... fewer in B (one-sided p under 0.10) | 11 of 42 | 5 of 43 | passes, p 0.074 |
+| S3 held attempts over 0.15 m short (B at most A + 2) | 9 | 7 | passes |
+| S4 held attempts over 0.15 m off either way (B no more) | 20 | 12 | passes |
+| S5 free runs failed; median true error (B at most 0.05 m above) | 0; 0.079 m | 0; 0.126 m | passes |
+| S6 "parked on the marker" said over 0.15 m off (B no more) | 6 | 4 | passes |
+| median true error, 2.0 s holds; 4.4 s holds | 0.198; 0.146 m | 0.072; 0.053 m | (not a bar) |
+| attempts of held runs ending on a leg scale under 0.75 | 9 | 0 | (not a bar) |
+
+All bars pass, so 0.25 is the default. What the numbers do not carry:
+- **S2 is narrow** (p 0.074 against 0.10). The low scales going from 9 to 0 is the mechanism asked for, and points the same way.
+- **S5's gap of 0.047 m is just inside its limit, and is not the switch**: no free leg of either arm counted a stall, so the switch never acted there. It shows how much the
+  median of about ten attempts moves by itself.
+- **The scale gone back to was x1.00 in all 73 stalls of B**, the leg's first. The batch shows that going back and asking for 0.25 m works; it does not tell going back to
+  the scale before the hold from going back to the leg's first. It did not run `home_stall_relearn_m` 0.25 alone beside it either.
+- More than half the attempts were short of the CPU by `sim/starved.py`'s count (A 34 of 57, B 38 of 62), as in the batches before.
+- **The real rover**: this matters only where the pose runs on while the wheels hold, which its recordings mostly do not show (`2026-12-22-stall-window-real.md`).
+
+`home_stall_relearn_test` now sets the switch off, because it measures the relearn setting alone; every other host test passes with it on, unchanged but for the
+check of the default.
 
 ## The stand-in's first scale (follow-up, the same night)
 

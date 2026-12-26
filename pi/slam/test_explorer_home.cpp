@@ -1141,6 +1141,7 @@ void home_relearn_run(Run* r, double at_m, double hold_s, double relearn_m, doub
   r->drag_s = drag_s;
   r->drag_share = 0.65;
   r->cfg.home_stall_relearn_m = relearn_m;
+  r->cfg.home_stall_restore_m = 0;  // (this test is of the relearn setting alone; restore, on by default, has its own test)
   r->start();
   r->run(600);
 }
@@ -1177,6 +1178,7 @@ void home_stall_relearn_test() {
   for (const double scale : {1.0, 1.5}) {
     for (const bool learn : {false, true}) {
       Run off, on;
+      off.cfg.home_stall_restore_m = on.cfg.home_stall_restore_m = 0;
       on.cfg.home_stall_relearn_m = 0.25;
       home_scale_run(&off, scale, learn, true);
       home_scale_run(&on, scale, learn, true);
@@ -1191,6 +1193,7 @@ void home_stall_relearn_test() {
     r.odo_scale = 1.5;
     r.cfg.home_scale_min_m = 0;  // (the run's scale stays 1: the leg's is the finds')
     r.cfg.home_stall_relearn_m = 0.25;
+    r.cfg.home_stall_restore_m = 0;
     r.glimpses = true;
     home_cfg(&r);
     r.plant.x = 1.0;
@@ -1211,6 +1214,7 @@ void home_stall_relearn_test() {
     home_cfg(&far);
     far.cfg.home_scale_min_m = 0;
     far.cfg.home_stall_relearn_m = 10.0;
+    far.cfg.home_stall_restore_m = 0;
     far.glimpses = true;
     far.plant.x = 1.0;
     far.plant.y = 1.5;
@@ -1229,6 +1233,7 @@ void home_stall_relearn_test() {
     home_cfg(&r);
     r.cfg.home_scale_min_m = 0;
     r.cfg.home_stall_relearn_m = 10.0;
+    r.cfg.home_stall_restore_m = 0;
     r.glimpses = true;
     r.plant.x = 1.0;
     r.plant.y = 1.5;
@@ -1278,7 +1283,7 @@ void home_restore_one(Run* r, double at_m, double hold_s, double drag_s, double 
   r->run(600);
 }
 void home_stall_restore_test() {
-  check(ExploreConfig{}.home_stall_restore_m == 0, "restore: off by default", ExploreConfig{}.home_stall_restore_m, 0);
+  check(ExploreConfig{}.home_stall_restore_m == 0.25, "restore: 0.25 by default", ExploreConfig{}.home_stall_restore_m, 0.25);
   std::printf("home_stall_restore_m: holds (off | relearn 0.25 | restore 0.25): stalls counted, leg scale, truth past the marker (m), says parked on the marker\n");
   // home_stall_sliding_test's 18 short holds (the body restarts at once): H3
   {
