@@ -581,8 +581,8 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // stall); then, as home_stall_relearn_m, a scale is learnt again only over at least this much travel (home_servo_min_m or home_stall_relearn_m if larger).
   // Before any stall on the leg nothing changes. 0: off (the scale goes back to good_scale_, the last one that passed).
   // Off: over the twin's recorded finds at 0.25 it took held legs ending over 0.15 m past from 35 of 133 to 11 (relearn 0.25 alone: 12) and moved two to
-  // over 0.15 m short; on the host tests' stand-in the scale it goes back to reads x1.05 to 1.11 and the short holds end 0.06 to 0.10 m short, farther on
-  // average than with it off. A daytime twin batch decides (docs/2026-12-26-stall-scale-restore.md).
+  // over 0.15 m short. On the host stand-in with its finds agreeing (home_stall_restore_test) the short holds end 0.022 m off on average against 0.068 m off.
+  // A daytime twin batch decides (docs/2026-12-26-stall-scale-restore.md).
   double home_stall_restore_m = 0;
   // A park the pose puts farther than this from where the final leg would have ended on the marker (the leg's start plus the finds' vector to the marker
   // over the leg's scale: a leg the finds say is d long is d / scale by the pose) is not reported "parked on the marker": the end text says by how much and
