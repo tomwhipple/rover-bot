@@ -706,8 +706,6 @@ class FakeBus {
     }
   }
 
-  bool boot_pushed() const { return boot_pushed_; }
-
  private:
   struct Slot {
     std::uint8_t b[kMax];
@@ -792,7 +790,6 @@ void test_driver_bringup() {
 // per second fall (on the fake hub 600, 350 and 217; on the rover 757 at 4 ms).
 struct PollCase {
   double tx_per_s = 0;
-  double bytes_per_s = 0;
   int samples[3] = {};
   std::uint64_t lost[3] = {};
   std::int64_t max_gap_ns = 0;

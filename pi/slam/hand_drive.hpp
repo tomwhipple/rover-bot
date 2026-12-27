@@ -86,7 +86,6 @@ class HandDrive : public RunObserver {
   // The text for the status ("" when no episode is on). Changes only when a count does.
   const char* note() const { return note_; }
   std::uint64_t episodes() const { return episodes_; }
-  const std::string& recording_dir() const { return dir_; }
 
  private:
   void begin(const HandDriveIn& in) {

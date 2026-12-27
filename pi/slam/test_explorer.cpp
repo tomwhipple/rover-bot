@@ -50,7 +50,7 @@ struct Sink : ExploreSink {
   std::int64_t now = 0;
   std::vector<std::string> log_lines;
   std::vector<std::string> order;  // "take", "home", "release"
-  std::int64_t first_gap = 0, max_gap = 0, min_gap = INT64_MAX;
+  std::int64_t max_gap = 0, min_gap = INT64_MAX;
   void take() override { ++takes; order.push_back("take"); }
   void release() override { ++releases; order.push_back("release"); }
   void home() override { ++homes; order.push_back("home"); }
@@ -280,12 +280,10 @@ struct Run {
   std::uint32_t force_flags = 0;
   bool gyro_ok = true;        // the pose frames say the gyro is there
   std::uint64_t tilt_trips = 0;  // what the tilt watch says (tilt_watch.hpp): the trips so far; force_flags carries kFlagTilted while it holds
-  bool holder_free = true;
   std::string holder = "";
   bool granted = false;
   double sim_s = 0;
   double max_cross = 0;       // true cross-track error from the leg's line, in the leg's drive phase
-  double worst_nogo_overlap = 0;
 
   Run() {
     cfg.box_x0 = -0.2;

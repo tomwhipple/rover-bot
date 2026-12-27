@@ -102,9 +102,6 @@ struct TileView {
   int layer = 0;                       // 0 occupancy, 1 surface_gain, 2 stuck, 3 off_limits
 };
 
-// The largest message encode_map_tiles makes: kTilesPerPart tiles, a 64-byte map id.
-constexpr std::size_t kMaxMapBytes = kMaxMapMessageBytes;
-
 // Writes one MapTiles into buf (cap bytes); returns its size, or 0 when it does not fit. Layers: the occupancy
 // spec when the message is full or holds a tile (the layers its tiles use; in a full one every layer there is).
 // The tiles are written in the order given.

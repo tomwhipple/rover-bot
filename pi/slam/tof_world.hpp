@@ -40,7 +40,6 @@ struct TofWorldParams {
   double ambient_klux = 0.0;
   double noise_scale = 1.0;                    // 0: no noise (the tests that pin geometry)
   double detect_edge = 0.05;                   // the logistic's width as a share of the maximum range
-  bool deterministic_detection = false;        // detect exactly inside the maximum range (no logistic)
 };
 
 // The maximum range (m) on a target of reflectance rho (0..1) in `klux` of ambient light: table 19, the mean of "typical" and "minimum", inner zones.

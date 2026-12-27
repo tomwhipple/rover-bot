@@ -227,8 +227,6 @@ void test_run(const std::string& emit) {
   start.meta = {{"format", "1"}, {"run_recording", run_id}};
 
   // Frames and events in the recorder's queues; the pan for two frames in three, now before and now after the frame.
-  std::vector<std::int64_t> pan_t;
-  std::vector<double> pan_v;
   std::map<std::int64_t, double> pan_of;
   const int kFrames = 120;
   std::int64_t t = 5000000000;

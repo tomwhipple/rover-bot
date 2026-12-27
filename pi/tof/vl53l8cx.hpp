@@ -60,8 +60,6 @@ namespace tof {
 
 using Frame = rover::slam::TofFrame;
 
-constexpr int kSideMax = Frame::kMaxSide;
-
 // ST's target status codes the reader names [doc: UM3109 5.5].
 constexpr std::uint8_t kStatusValid = 5;
 constexpr std::uint8_t kStatusValidLargePulse = 9;

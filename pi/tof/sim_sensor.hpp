@@ -79,9 +79,7 @@ class SimSensor final : public Transport {
 
   // ---- the scene and the clock
   void set_scene(Scene s) { scene_ = std::move(s); }
-  void set_bit_ns(std::int64_t ns) { bit_ns_ = ns; }
   void set_max_transfer(std::size_t n) { max_transfer_ = n; }
-  void advance_ns(std::int64_t ns) { t_ns_ += ns; }
   void advance_to(std::int64_t t) {
     if (t > t_ns_) t_ns_ = t;
   }
@@ -103,7 +101,6 @@ class SimSensor final : public Transport {
   std::uint64_t firmware_bytes_received() const { return fw_total_; }
   bool firmware_complete() const { return fw_ok_; }
   std::uint64_t transactions_total() const { return log_reads_ + log_writes_; }
-  std::uint64_t frames_served() const { return frames_served_; }
   std::uint32_t data_read_size() const { return data_read_size_; }
   int resolution() const { return resolution_; }
   int frequency_hz() const { return frequency_; }
@@ -305,7 +302,6 @@ class SimSensor final : public Transport {
         const std::size_t at = static_cast<std::size_t>(reg) + i;
         p[i] = at < frame_.size() ? frame_[at] : 0;
       }
-      if (static_cast<std::size_t>(reg) + n >= frame_.size()) ++frames_served_;
       return;
     }
     if (reg == 0x06 && n == 1) {
@@ -405,7 +401,7 @@ class SimSensor final : public Transport {
 
   std::int64_t t_ns_ = 1000000000;
   std::int64_t t_start_ns_ = 0;
-  std::int64_t bit_ns_ = 6700;   // about 150 kbit/s: the IMU's software bus, inferred from the IMU's numbers (docs/2026-12-09-tof-pi-side.md), not measured
+  static constexpr std::int64_t bit_ns_ = 6700;   // about 150 kbit/s: the IMU's software bus, inferred from the IMU's numbers (docs/2026-12-09-tof-pi-side.md), not measured
   std::size_t max_transfer_ = 128;
   std::size_t longest_ = 0;
   Scene scene_;
@@ -431,7 +427,6 @@ class SimSensor final : public Transport {
   std::uint64_t frame_offset_ = 0;
   std::uint64_t reboots_ = 0;
   std::uint64_t stops_ = 0;
-  std::uint64_t frames_served_ = 0;
   std::uint64_t log_reads_ = 0;
   std::uint64_t log_writes_ = 0;
   int fail_next_ = 0;

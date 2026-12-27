@@ -140,7 +140,7 @@ struct Run {
   double first_touch_s = -1, stopped_s = -1, touch_level_max = 0;
   int touches = 0;
   bool touching = false;
-  double last_true_speed = 0, gyro_bias = 0.002, last_gain_l = 0, last_gain_r = 0;
+  double gyro_bias = 0.002, last_gain_l = 0, last_gain_r = 0;
   double pos_err = 0, pos_err_max = 0, pos_sd = 0;      // the filter's position against the plant's (m), and its own sd (the larger axis)
   std::uint64_t uncertain_frames = 0;
   std::uint64_t imu_stuck_frames = 0, gyro_refused = 0, gyro_frames = 0, lost_frames = 0;
