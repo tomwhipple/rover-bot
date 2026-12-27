@@ -183,7 +183,7 @@ PI_TESTS := build/test/test_map_store_accept build/test/test_map_join build/test
   build/test/test_view_gain build/test/test_attitude build/test/test_bno08x 'sh pi/test_board_journal.sh' \
   'sh pi/test_board_reset.sh' 'sh pi/test_board_tof.sh' build/test/test_breakaway 'sh pi/test_build_opencv.sh' \
   build/test/test_camera_view build/test/test_capture_stamps build/test/test_frame_ring build/test/test_corrector_anchor build/test/test_corrector \
-  'sh tools/test_cppcheck_script.sh' build/test/test_explore_service build/test/test_explore_wire build/test/test_frontier \
+  'sh tools/test_cppcheck_script.sh' 'sh tools/test_prepush_hook.sh' build/test/test_explore_service build/test/test_explore_wire build/test/test_frontier \
   'python3 -I tools/test_gate_plan.py' build/test/test_geometry build/test/test_mount_geometry build/test/test_grid build/test/test_imu_witness \
   build/test/test_inputs build/test/test_keyframe build/test/test_landmark_eval build/test/test_live_shadow build/test/test_map_ledger \
   build/test/test_map_anchor build/test/test_keeper_anchor build/test/test_station_mounts build/test/test_map_command_wire build/test/test_mapper build/test/test_map_publish \
