@@ -157,7 +157,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   // The home marker (docs/2026-12-09-home-fix.md): slam_home_marker / --home-marker (off, watch or fix: whether a NEW map's origin is the yellow
   // triangle, and whether its fixes are applied), and the fix's numbers (slam_home_*). home_fix is the mode this run resolved to.
   std::string home_setting = "auto", home_flag, home_fix = "off";
-  int home_rate_dhz = 30, home_finds = 4, home_window_ms = 1500, home_point_finds = 3, home_cap_mm = 2000, home_guard_base_mm = 0, home_guard_per_m_mm = 0, home_speed_mmps = 100, home_turn_dps = 20;
+  int home_rate_dhz = 30, home_finds = 4, home_window_ms = 1500, home_point_finds = 3, home_cap_mm = 2000, home_guard_base_mm = 0, home_guard_per_m_mm = 0, home_size_prior_mm = 0, home_speed_mmps = 100, home_turn_dps = 20;
   // Mapping while a person drives (docs/2026-12-10-mapping-while-driven.md): slam_view_keyframes, slam_view_d_mm, slam_view_deg, slam_view_gap_ms.
   bool view_keyframes = true;
   int view_d_mm = 500, view_deg = 30, view_gap_ms = 2000;
@@ -428,6 +428,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->home_cap_mm = std::stoi(conf.at("slam_home_gate_cap_mm"));
   o->home_guard_base_mm = std::stoi(conf.at("slam_home_guard_base_mm"));
   o->home_guard_per_m_mm = std::stoi(conf.at("slam_home_guard_per_m_mm"));
+  o->home_size_prior_mm = std::stoi(conf.at("slam_home_size_prior_mm"));
   o->home_speed_mmps = std::stoi(conf.at("slam_home_max_speed_mmps"));
   o->home_turn_dps = std::stoi(conf.at("slam_home_max_turn_dps"));
   o->view_keyframes = conf.at("slam_view_keyframes") != "0";
@@ -1394,6 +1395,7 @@ int main(int argc, char** argv) {
     HomeServiceConfig& hc = parts.home.cfg;
     hc.camera = parts.core.camera;
     follow_mount(mount_geo, &hc.marker);  // the detector's range limits: the strip's edge and the tape's thickness in rows
+    hc.marker.scale_prior_m = static_cast<double>(o.home_size_prior_mm) / 1000.0;
     hc.pan_sign = parts.core.pan_sign;
     hc.pan_lag_ns = parts.map.config.pan_lag_ns;
     hc.rate_hz = static_cast<double>(o.home_rate_dhz) / 10.0;

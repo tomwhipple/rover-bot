@@ -276,6 +276,72 @@ void synthetic(bool report) {
   check(n_sigma_ok * 100 >= n_found * 90, "the stated sigma holds the true error in at least 90 % of the scenes", n_sigma_ok, n_found);
 }
 
+// The range closed per metre driven toward the triangle, from where all of it is in the picture to where its near side has left it by the bottom edge
+// (docs/2026-12-27-find-scale.md): the slope of the find's distance on the drawn one over a straight 1 cm by 1 cm approach. drawn: the drawn triangle's side
+// over the detector's nominal one (the twin's lab worlds draw the tape's centre lines 0.30 m long: 1.13). prior: HomeMarkerParams::scale_prior_m.
+struct Closing {
+  double whole = 0, cut = 0;  // over the finds with the whole triangle in view; over those with 3 cm or more of it below the picture
+  double last_scale = 0;      // the fitted size at the last find
+  int n_whole = 0, n_cut = 0;
+};
+Closing closing(double turn_deg, double drawn, double prior) {
+  const CoreConfig core = home_core_config();
+  const CameraModel cam(core.camera, kW, kH);
+  HomeMarkerParams hp;
+  hp.scale_prior_m = prior;
+  const auto det = std::make_unique<HomeMarkerDetector>(hp);
+  double floor0 = 0, y0 = 0;  // the nearest floor in the picture, from the pivot
+  cam.pixel_to_floor(cam.pose_at(0.0), 0.5 * kW, kH, &floor0, &y0, 10.0);
+  struct Fit {
+    double n = 0, x = 0, y = 0, xx = 0, xy = 0;
+    void add(double a, double b) { ++n, x += a, y += b, xx += a * a, xy += a * b; }
+    double slope() const { return (n * xy - x * y) / (n * xx - x * x); }
+  } whole, cut;
+  Closing c;
+  std::vector<unsigned char> img;
+  for (int i = 0; i <= 45; ++i) {
+    Scene sc;
+    sc.seed = static_cast<std::uint32_t>(900 + i);
+    sc.th = deg_to_rad(turn_deg);
+    const double nominal = 0.30 - std::sqrt(3.0) * sc.tape_w;  // of the tape's centre lines
+    sc.side_outer = nominal * drawn + std::sqrt(3.0) * sc.tape_w;
+    sc.cx = HomeMarkerParams().pivot_ahead_m + 1.0 - 0.01 * i;
+    double near = 1e9;
+    for (int k = 0; k < 3; ++k) near = std::min(near, sc.cx - HomeMarkerParams().pivot_ahead_m + nominal * drawn / std::sqrt(3.0) * std::cos(sc.th + k * 2.0 * kPi / 3.0));
+    render(cam, 0.0, sc, &img);
+    HomeMarkerResult r;
+    if (!det->detect(img.data(), kW, kH, cam, 0.0, &r)) continue;
+    c.last_scale = r.scale;
+    if (near - 0.01 > floor0) whole.add(sc.cx, r.fwd_m);
+    if (near < floor0 - 0.03) cut.add(sc.cx, r.fwd_m);
+  }
+  c.whole = whole.slope();
+  c.cut = cut.slope();
+  c.n_whole = static_cast<int>(whole.n);
+  c.n_cut = static_cast<int>(cut.n);
+  return c;
+}
+
+void near_edge(bool report) {
+  for (double drawn : {1.0, 1.13})
+    for (double turn : {0.0, 60.0, 20.0})  // 0: the point away and the base near; 60: a corner near and a side away
+      for (double prior : {0.0, 0.01}) {
+        const Closing c = closing(turn, drawn, prior);
+        if (report)
+          std::printf("closing: drawn x%.2f turn %2.0f prior %.2f: whole %.3f (%d finds), cut %.3f (%d finds), last size x%.2f\n", drawn, turn, prior, c.whole, c.n_whole, c.cut,
+                      c.n_cut, c.last_scale);
+        check(c.n_whole >= 20 && c.n_cut >= 6, "the approach has finds before and after the picture's edge cuts the triangle", c.n_cut, 6);
+        check(std::fabs(c.whole - 1.0) <= 0.02, "with the whole triangle in view the finds close a metre a metre", c.whole, 1.0);
+        // KNOWN LIMIT, stated: the twin's triangle with its base near closes little more than half once cut, and the prior mends that.
+        if (drawn > 1.0 && turn == 0.0) {
+          if (prior > 0) check(std::fabs(c.cut - 1.0) <= 0.05, "the twin's triangle, base cut off, with the size prior: a metre a metre", c.cut, 1.0);
+          else check(c.cut < 0.75, "the twin's triangle, base cut off, no prior: the finds close short (the known limit)", c.cut, 0.75);
+        }
+        if (drawn == 1.0 && prior > 0) check(std::fabs(c.cut - 1.0) <= 0.08, "the real triangle's size, cut, with the size prior: within 8 %", c.cut, 1.0);
+      }
+  check(HomeMarkerParams().scale_prior_m == 0, "the size prior is off by default");
+}
+
 void negatives() {
   const CoreConfig core = home_core_config();
   const CameraModel cam(core.camera, kW, kH);
@@ -468,6 +534,7 @@ int main(int argc, char** argv) {
   const bool report = argc > 1 && std::string(argv[1]) == "--report";
   synthetic(report);
   negatives();
+  near_edge(report);
   allocation();
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
   TjDecoder tj;

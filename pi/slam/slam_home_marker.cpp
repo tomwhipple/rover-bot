@@ -2,7 +2,7 @@
 // with the table the record docs/2026-12-09-home-marker.md is made of. It reads; it never writes into the recording.
 //
 //   slam-home-marker DIR [--table FILE] [--overlay DIR [--overlay-every N] [--overlay-max N] [--overlay-all]]
-//                        [--every N] [--from S] [--to S] [--side M] [--conf FILE] [--decoder tj|libjpeg]
+//                        [--every N] [--from S] [--to S] [--side M] [--scale-prior M] [--conf FILE] [--decoder tj|libjpeg]
 //
 // For every frame it takes the pose (DIR/odom.csv), the head's pan (the States in events.bin) and computes where the map origin should be in
 // the rover's frame, then runs the detector and writes a row: time, the pan, the origin's predicted place (forward, left, range), whether it
@@ -42,7 +42,7 @@ using namespace rover::slam;
 
 const char* const kUsage =
     "usage: slam-home-marker DIR [--table FILE] [--overlay DIR [--overlay-every N] [--overlay-max N] [--overlay-all]]\n"
-    "                        [--every N] [--from S] [--to S] [--side M] [--conf FILE] [--decoder tj|libjpeg]\n";
+    "                        [--every N] [--from S] [--to S] [--side M] [--scale-prior M] [--conf FILE] [--decoder tj|libjpeg]\n";
 
 struct Image {
   int w = 0, h = 0;
@@ -165,7 +165,7 @@ int main(int argc, char** argv) {
         return 2;
       }
       (a == "--table" ? table : a == "--overlay" ? overlay : a == "--conf" ? conf_path : decoder_name) = v;
-    } else if (a == "--every" || a == "--overlay-every" || a == "--overlay-max" || a == "--from" || a == "--to" || a == "--side") {
+    } else if (a == "--every" || a == "--overlay-every" || a == "--overlay-max" || a == "--from" || a == "--to" || a == "--side" || a == "--scale-prior") {
       v = val();
       char* end = nullptr;
       const double d = v != nullptr ? std::strtod(v, &end) : 0;
@@ -178,7 +178,8 @@ int main(int argc, char** argv) {
       else if (a == "--overlay-max") overlay_max = static_cast<int>(d);
       else if (a == "--from") opt.from_s = d;
       else if (a == "--to") opt.to_s = d;
-      else opt.params.side_m = d;
+      else if (a == "--side") opt.params.side_m = d;
+      else opt.params.scale_prior_m = d;
     } else {
       std::fputs(kUsage, stderr);
       return 2;

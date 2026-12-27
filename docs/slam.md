@@ -578,7 +578,8 @@ the run "no known way home" (it never explores to find one). Go home is that mod
   measured again, over at least 0.25 m, from the first find at which the range closes again (`home_stall_restore_m`,
   [2026-12-26-stall-scale-restore.md](2026-12-26-stall-scale-restore.md); the rest of a stall is no part of the next scale). At the park the explorer compares the pose with where the leg's scale says it would be on the
   marker. If they are more than 0.15 m apart, the end text says "NOT known to be on it" (not "parked on the marker") and the error includes the gap
-  (`home_run_leg_stalls`, `home_run_park_off_m`).
+  (`home_run_leg_stalls`, `home_run_park_off_m`). Once the picture's bottom edge cuts the triangle the finds can close less range than the rover drives, and the
+  leg's scale then reads low; `slam_home_size_prior_mm` (0, off) holds the fit's size against that ([2026-12-27-find-scale.md](2026-12-27-find-scale.md)).
 
 The tape is not a stop: floor-row pixels the home detector attributes to the marker are not a "foot" of the close approach (home maps only).
 On the final leg that holds round the place where the latest find put the triangle too, so a pose that ran on in a wheel hold does not make the tape an
