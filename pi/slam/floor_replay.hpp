@@ -83,6 +83,8 @@ inline bool set_floor_param(FloorConfig* c, const std::string& kv) {
   else if (k == "far_floor") c->far_floor = i;
   else if (k == "corridor_half_m") c->corridor_half_m = d;
   else if (k == "declare_strip") c->declare_strip = i != 0;
+  else if (k == "strip_seen") c->strip_seen = i != 0;
+  else if (k == "strip_near_m") c->strip_near_m = d;
   else if (k == "sonar_certifies") c->sonar_certifies = i != 0;
   else if (k == "start_frames") c->start_frames = i;
   else if (k == "seam") c->seam.enabled = i != 0;

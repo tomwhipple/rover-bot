@@ -638,6 +638,7 @@ int main(int argc, char** argv) {
         mc.floor.period_s = 0.1;
         mc.floor.far_confirm_m = 0.75;
         mc.floor.declare_strip = true;
+        mc.floor.strip_seen = conf.at("slam_start_strip") == "seen";
       }
       for (const std::string& kv : floor_params) set_floor_param(&mc.floor, kv);
     }
