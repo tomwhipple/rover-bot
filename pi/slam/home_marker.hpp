@@ -57,6 +57,10 @@ struct HomeMarkerParams {
   double tape_w_m = 0.02;
   // The fit may find the marker this much smaller or larger than nominal (the camera's floor scale is not calibrated: docs/2026-12-09-home-marker.md).
   double scale_min = 0.70, scale_max = 1.25;
+  // Over 0: the fit leans to the nominal size, by this many metres of its cost per unit of scale off 1 (the cost is the points' mean distance from the
+  // figure, some 5 mm for a good fit). Once the picture's bottom edge has cut the triangle's near side off, what is left of it does not say how big it
+  // is, and without this the fit takes a smaller figure whose centre is up to several centimetres farther off (docs/2026-12-27-find-scale.md).
+  double scale_prior_m = 0;
   // The distances the floor is looked at, from the pivot. The picture's bottom row is the floor at about 0.62 m; beyond 2 m a tape
   // line is under 2 pixels thick and its place is 10 cm uncertain.
   double min_range_m = 0.5, max_range_m = 1.3;
@@ -519,7 +523,7 @@ class HomeMarkerDetector {
         for (int ix = -5; ix <= 5; ++ix) {
           for (int iy = -5; iy <= 5; ++iy) {
             const double x = mx + 0.04 * ix, y = my + 0.04 * iy;
-            const double c = cost(pts_, n, x, y, th, nominal * sc);
+            const double c = cost(pts_, n, x, y, th, nominal * sc) + p_.scale_prior_m * std::fabs(sc - 1.0);
             // insert into top (kTop best, at least 0.06 m or 18 degrees apart)
             int same = -1;
             for (int j = 0; j < n_top; ++j) {
@@ -559,7 +563,7 @@ class HomeMarkerDetector {
           for (int m = 0; m < 8; ++m) {
             const double s2 = s + ds[m];
             if (s2 < p_.scale_min || s2 > p_.scale_max) continue;
-            const double c2 = cost(pts_, n, x + dx[m], y + dy[m], th + dt[m], nominal * s2);
+            const double c2 = cost(pts_, n, x + dx[m], y + dy[m], th + dt[m], nominal * s2) + p_.scale_prior_m * std::fabs(s2 - 1.0);
             if (c2 < bestc - 1e-7) {
               bestc = c2;
               nx = x + dx[m];
