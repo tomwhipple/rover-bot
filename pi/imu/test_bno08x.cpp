@@ -11,9 +11,12 @@
 #include <cstring>
 #include <initializer_list>
 #include <new>
+#include <string>
+#include <vector>
 
 #include "bno08x.hpp"
 #include "capture_fixture.hpp"
+#include "restart_log.hpp"
 #include "sim_hub.hpp"
 
 namespace {
@@ -1299,6 +1302,183 @@ void test_held_bus() {
   check(written && tries == 15, "busy hub: written once it answers", tries, 15);
 }
 
+// ---------------------------------------------------------------------------------------------
+// The restart log of imu_dump (restart_log.hpp, rover-bot#143)
+
+// What the tool's LoggedBus does, over the simulated hub: every packet to the log and to a raw file held in memory.
+struct RecordingHub {
+  sim::SimHub& hub;
+  RestartLog log;
+  std::vector<std::uint8_t> raw;
+  explicit RecordingHub(sim::SimHub& h) : hub(h), raw(kRawMagic, kRawMagic + sizeof kRawMagic) {}
+  std::int64_t now_ns() { return hub.now; }
+  ReadResult read_packet(std::uint8_t* buf, std::size_t cap) {
+    const ReadResult r = hub.read_packet(buf, cap);
+    if (r.status == IoStatus::kOk) {
+      log.packet(r.time_ns, 0, buf, r.length);
+      record(r.time_ns, 0, buf, r.length);
+    } else if (r.status == IoStatus::kError) {
+      const std::uint8_t e = 5;
+      record(hub.now, 2, &e, 1);
+    }
+    return r;
+  }
+  bool write_packet(const std::uint8_t* pkt, std::size_t len) {
+    const bool ok = hub.write_packet(pkt, len);
+    if (ok) {
+      log.packet(hub.now, 1, pkt, len);
+      record(hub.now, 1, pkt, len);
+    }
+    return ok;
+  }
+  void record(std::int64_t t, std::uint8_t direction, const std::uint8_t* pkt, std::size_t len) {
+    std::uint8_t rec[kRawRecordHeader + kMaxPacket];
+    raw.insert(raw.end(), rec, rec + encode_raw_record(rec, sizeof rec, t, direction, pkt, len));
+  }
+};
+
+template <class F>
+std::string printed(F&& f) {
+  std::FILE* t = std::tmpfile();
+  if (t == nullptr) return "no temporary file";
+  f(t);
+  if (std::fseek(t, 0, SEEK_SET) != 0) return "seek failed";
+  std::string s;
+  int c = 0;
+  while ((c = std::fgetc(t)) != EOF) s.push_back(static_cast<char>(c));
+  std::fclose(t);
+  return s;
+}
+
+bool has(const std::string& s, const char* what) {
+  if (s.find(what) != std::string::npos) return true;
+  std::fprintf(stderr, "not found: \"%s\" in:\n%s", what, s.c_str());
+  return false;
+}
+
+// Four restarts of the hub's own, one of each kind the bench has to tell apart and one with a value no document has.
+void test_restart_causes_live_and_from_the_file() {
+  sim::SimHub hub;
+  hub.reboot_at[0] = 2 * kSec;
+  hub.reboot_cause[0] = 1;
+  hub.reboot_at[1] = 4 * kSec;
+  hub.reboot_cause[1] = 2;
+  hub.reboot_at[2] = 6 * kSec;
+  hub.reboot_cause[2] = 3;
+  hub.reboot_at[3] = 8 * kSec;
+  hub.reboot_cause[3] = 0x81;  // a power on with bit 7 flipped, as the bus did on 2026-12-06
+  hub.n_reboot_at = 4;
+  RecordingHub bus(hub);
+  Bno08x<RecordingHub> drv(bus, Config{});
+  sim::GapProbe probe;
+  sim::run(drv, hub, 10 * kSec, &probe);
+  const RestartLog& log = bus.log;
+  check_eq(log.unsolicited(), 4, "restart log: four restarts by itself");
+  check_eq(drv.stats().unsolicited_resets, 4, "restart log: the reader counts the same");
+  check_eq(log.ours(), 0, "restart log: none of ours");
+  check(log.by_cause(false, 1) == 1 && log.by_cause(false, 2) == 1 && log.by_cause(false, 3) == 1 && log.by_cause(false, 6) == 1 && log.by_cause(false, 0) == 0,
+        "restart log: one of each cause, the undocumented value apart");
+  check(log.supply() == 1 && log.bus() == 2, "restart log: supply 1, bus 2");
+  check_eq(log.kept(), 4, "restart log: all listed");
+  for (std::size_t i = 0; i < log.kept(); ++i) {
+    const std::int64_t late = log.restart(i).t_ns - hub.reboot_at[i];
+    check(late > 0 && late < 250 * kMs, "restart log: the time is that of the restart", late / kMs, 160);
+  }
+  const std::string live = printed([&](std::FILE* f) { log.print(f, 0); });
+  check(has(live, "restart 1 at 2.") && has(live, "cause 1 (power on)") && has(live, "cause 3 (watchdog)") && has(live, "cause 129 (not a documented cause"),
+        "restart log: the printed lines");
+  const std::string file = printed([&](std::FILE* f) { check(print_raw_report(f, bus.raw.data(), bus.raw.size()), "restart log: the raw file is read"); });
+  check(has(file, "by itself 4: power on (1) 1, internal reset (2) 1, watchdog (3) 1") && has(file, "supply (cause 1): 1; at the bus (cause 3, or 2 by itself): 2"),
+        "restart log: the raw file gives the same counts");
+  char want[80];
+  std::snprintf(want, sizeof want, "read errors %llu (limit 0), unsolicited resets 4", static_cast<unsigned long long>(drv.stats().read_errors));
+  check(has(file, want), "restart log: the raw file gives the reader's read errors");
+  std::snprintf(want, sizeof want, "longest gyro gap %.1f ms", static_cast<double>(drv.stats().report[kReportGyroscope].max_arrival_gap_ns) / 1e6);
+  check(has(file, want), "restart log: the raw file gives the reader's gyro gap");
+  // A file cut in the middle of a record is reported up to there.
+  const std::string cut = printed([&](std::FILE* f) { check(print_raw_report(f, bus.raw.data(), bus.raw.size() - 3), "restart log: a cut file is read"); });
+  check(has(cut, "cut short") && has(cut, "by itself 4"), "restart log: a cut file says so");
+  check(!print_raw_report(stderr, reinterpret_cast<const std::uint8_t*>(live.data()), live.size()), "restart log: another file is refused");
+  std::fputs(file.c_str(), stdout);  // the sample a reader of the test log sees
+}
+
+// The hub of 2026-12-07 (script_pivot_capture): deaf after our soft reset, it restarts later by its watchdog. That cause is the hub's.
+void test_restart_after_an_ignored_soft_reset() {
+  sim::SimHub hub;
+  hub.deaf_from = 2 * kSec;
+  hub.deaf_to = 6 * kSec;
+  RecordingHub bus(hub);
+  Bno08x<RecordingHub> drv(bus, Config{});
+  sim::GapProbe probe;
+  sim::run(drv, hub, 8 * kSec, &probe);
+  check(hub.soft_resets_sent > 0 && hub.soft_resets == 0, "ignored soft reset: sent, not done");
+  check(bus.log.by_cause(true, 3) == 1 && bus.log.by_cause(true, 2) == 0, "ignored soft reset: the watchdog restart is seen as one", bus.log.by_cause(true, 3), 1);
+  check_eq(bus.log.bus(), 1, "ignored soft reset: counted as the bus's");
+}
+
+void test_restart_log_edges() {
+  static const std::uint8_t rc[5] = {5, 0x80, 1, 1, 1};
+  static const std::uint8_t soft[5] = {5, 0, 1, 0, 1};
+  static const std::uint8_t ask[6] = {6, 0, 2, 0, 0xF9, 0};
+  std::uint8_t pid[20] = {0x14, 0x80, 2, 3, 0xF8, 1, 3, 2};
+  RestartLog log;
+  const std::size_t before = g_allocations;
+  log.packet(1, 0, rc, sizeof rc);  // left in the hub's queue from before the run
+  log.packet(2, 1, ask, sizeof ask);
+  log.packet(3, 0, pid, sizeof pid);
+  check(log.unsolicited() == 0 && log.cause_at_start() == 1, "edges: a restart from before the run is not the run's");
+  log.packet(4, 0, rc, sizeof rc);
+  log.packet(5, 0, rc, sizeof rc);  // again before the answer
+  check(log.unsolicited() == 2 && log.by_cause(false, 0) == 2, "edges: neither cause read yet");
+  pid[5] = 0;  // another component's entry
+  log.packet(6, 0, pid, sizeof pid);
+  check_eq(log.by_cause(false, 0), 2, "edges: a cause of 0 is no cause");
+  pid[5] = 2;
+  log.packet(7, 0, pid, sizeof pid);
+  check(log.by_cause(false, 0) == 1 && log.by_cause(false, 2) == 1, "edges: the answer is the last restart's");
+  log.packet(8, 1, soft, sizeof soft);
+  log.packet(9, 0, rc, sizeof rc);
+  log.packet(10, 0, pid, sizeof pid);
+  check(log.ours() == 1 && log.by_cause(true, 2) == 1 && log.bus() == 1, "edges: our reset's cause 2 is not the bus's");
+  for (int i = 0; i < 1000; ++i) {
+    log.packet(20 + 2 * i, 0, rc, sizeof rc);
+    log.packet(21 + 2 * i, 0, pid, sizeof pid);
+  }
+  check(log.kept() == RestartLog::kKept && log.unsolicited() == 1002 && log.by_cause(false, 2) == 1001, "edges: all counted, the first kept");
+  check_eq(static_cast<long long>(g_allocations - before), 0, "edges: the log allocates nothing");
+  check(has(printed([&](std::FILE* f) { log.print(f, 0); }), "and 939 more"), "edges: says how many are not listed");
+}
+
+// Real bytes (capture_fixture.hpp): a restart of the hub's own before the reader asked, and the two real answers.
+void test_restart_log_real_capture() {
+  const std::string s = printed([&](std::FILE* f) { check(print_raw_report(f, fixture::kCapture, sizeof fixture::kCapture), "real capture: read"); });
+  check(has(s, "at the start the hub gave reset cause 2 (internal reset)") && has(s, "read errors 4 (limit 0)"), "real capture: the cause and the failed reads");
+}
+
+void test_pass_row() {
+  PassRow r;
+  r.seconds = 900;
+  r.gyro_samples = 90000;
+  r.gyro_gap_ns = 25 * kMs;
+  const auto ok = [&] {
+    bool v = false;
+    printed([&](std::FILE* f) { v = print_pass_row(f, r); });
+    return v;
+  };
+  check(ok(), "pass row: at the limit is within");
+  r.gyro_gap_ns += 100000;
+  check(!ok(), "pass row: a gap over 25 ms is outside");
+  r.gyro_gap_ns = 0;
+  r.read_errors = 1;
+  check(!ok(), "pass row: a read error is outside");
+  r.read_errors = 0;
+  r.unsolicited = 1;
+  check(!ok(), "pass row: a reset is outside");
+  r.unsolicited = 0;
+  r.gyro_samples = 0;
+  check(!ok(), "pass row: no gyro sample is outside");
+}
+
 }  // namespace
 
 int main() {
@@ -1330,6 +1510,11 @@ int main() {
   test_driver_corruption();
   test_driver_stall_restarts();
   test_driver_reset_first();
+  test_restart_causes_live_and_from_the_file();
+  test_restart_after_an_ignored_soft_reset();
+  test_restart_log_edges();
+  test_restart_log_real_capture();
+  test_pass_row();
   if (failures != 0) {
     std::fprintf(stderr, "test_bno08x: %d failures\n", failures);
     return 1;

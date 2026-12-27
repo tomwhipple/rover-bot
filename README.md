@@ -156,7 +156,9 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   2026-12-07. `make board-imu` runs the script alone (`ARGS=--check` only reports). The deploy also
   installs `imu_dump` (`pi/imu/`, the BNO085 reader's tool, #43); `make imu-dump ARGS="--seconds 10
   --stats --quiet"` runs it on the Pi (it only reads the IMU: nothing moves, `roverd` is untouched;
-  `--raw FILE` saves every packet for the host tests).
+  `--raw FILE` saves every packet for the host tests, `--read FILE` lists the IMU's restarts and their causes
+  from such a file on any Linux machine). It and `tof_dump` side by side, for the bus they share:
+  `docs/2026-12-09-tof-pi-side.md`, "Both readers together".
   The deploy also runs `pi/board-journal.sh`, which keeps the Pi's journal on the SD card across power
   cycles: Raspberry Pi OS keeps the journal in memory only, so every power-off erases what the services
   and the kernel said (the 2026-12-07 sensor burn-out left no record on the Pi). A journald drop-in

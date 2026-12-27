@@ -5,7 +5,7 @@
 //     (92 ms: the captures' runs of failed reads were 90 to 160 ms; our soft reset to its advertisement
 //     was 147 ms), then the advertisement and "reset complete", then 65 ms later the command response
 //     "initialize complete" (0xF1), and every report off.
-//   * It answers a Product ID request at once with the two real answers' first (reset cause 2).
+//   * It answers a Product ID request at once with the two real answers' first; its reset cause is the last restart's (2 unless scripted).
 //   * A Set Feature is answered by a Get Feature response 40 ms later (37 and 42 ms seen), and the
 //     report then streams at its interval, one packet per read when several are due.
 //   * A write to a hub that NACKs is retried by the transport for 20 ms, as LinuxI2c::write_packet does,
@@ -42,6 +42,7 @@ class SimHub {
   std::int64_t init_ns = 65 * kMs;         // from the advertisement to "initialize complete"
   std::int64_t response_ns = 40 * kMs;     // Set Feature to its Get Feature response
   std::int64_t reboot_at[32] = {};         // the hub restarts by itself at these times (ascending)
+  std::uint8_t reboot_cause[32] = {};      // ... with this reset cause in the Product ID answer; 0: 2, internal
   int n_reboot_at = 0;
   std::int64_t write_nak_from[8] = {}, write_nak_to[8] = {};  // writes NACK in these windows (reads do not)
   int n_write_nak = 0;
@@ -123,8 +124,8 @@ class SimHub {
     if (in_deaf()) return true;
     if (h.channel == kChannelControl && first == kReportProductIdRequest) {
       ++pid_requests;
-      static const std::uint8_t a[20] = {0x14, 0x80, 0x02, 0x03, 0xf8, 0x02, 0x03, 0x02, 0xb4, 0xa6,
-                                         0x98, 0x00, 0x06, 0x00, 0x00, 0x00, 0x0d, 0x00, 0x00, 0x00};
+      const std::uint8_t a[20] = {0x14, 0x80, 0x02, 0x03, 0xf8, cause_, 0x03, 0x02, 0xb4, 0xa6,
+                                  0x98, 0x00, 0x06, 0x00, 0x00, 0x00, 0x0d, 0x00, 0x00, 0x00};
       push(a, sizeof a);
       return true;
     }
@@ -157,8 +158,9 @@ class SimHub {
   }
 
   // The hub restarts: NACKs for nak_ns, then the start-up packets, every report off.
-  void boot(std::int64_t at, std::int64_t nak_ns) {
+  void boot(std::int64_t at, std::int64_t nak_ns, std::uint8_t cause = 2) {
     ++boots;
+    cause_ = cause != 0 ? cause : 2;
     last_boot_ns = at;
     head_ = tail_ = 0;
     n_pending_ = 0;
@@ -209,11 +211,14 @@ class SimHub {
   // Applies what is due by now: scheduled restarts, the deaf hub's watchdog, start-up packets,
   // delayed responses and the reports.
   void advance() {
-    while (next_reboot_ < n_reboot_at && reboot_at[next_reboot_] <= now) boot(reboot_at[next_reboot_++], boot_nak_ns);
+    while (next_reboot_ < n_reboot_at && reboot_at[next_reboot_] <= now) {
+      boot(reboot_at[next_reboot_], boot_nak_ns, reboot_cause[next_reboot_]);
+      ++next_reboot_;
+    }
     if (deaf_from >= 0 && !deaf_done_ && now >= deaf_to) {
       deaf_done_ = true;
       if (!deaf_heals_quietly) {
-        boot(deaf_to, boot_nak_ns);
+        boot(deaf_to, boot_nak_ns, 3);
       } else {
         for (bool& e : enabled_) e = false;  // it was never told to send anything
       }
@@ -319,6 +324,7 @@ class SimHub {
   bool adv_sent_ = true, init_sent_ = true;  // a hub that never restarted has long since sent them
   bool deaf_done_ = false;
   int next_reboot_ = 0;
+  std::uint8_t cause_ = 2;
 };
 
 // What the hub did in pivot-0.6-floor.raw (2026-12-07, times in seconds from the capture's start), as a script:

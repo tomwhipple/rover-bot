@@ -79,6 +79,9 @@ class SimSensor final : public Transport {
 
   // ---- the scene and the clock
   void set_scene(Scene s) { scene_ = std::move(s); }
+  // The stream count of frame f (1 the first). The default is the driver's description; the real sensor does otherwise
+  // (vl53l8cx.hpp, FRAMES LOST).
+  void set_count_rule(std::uint8_t (*rule)(std::uint64_t f)) { count_ = rule; }
   void set_max_transfer(std::size_t n) { max_transfer_ = n; }
   void advance_to(std::int64_t t) {
     if (t > t_ns_) t_ns_ = t;
@@ -290,7 +293,7 @@ class SimSensor final : public Transport {
         p[0] = 0xFF;   // no frame yet
         return;
       }
-      p[0] = static_cast<std::uint8_t>((f - 1) % 255);
+      p[0] = count_(f);
       p[1] = 0x05;
       p[2] = 0x05;
       p[3] = 0x10;
@@ -392,7 +395,7 @@ class SimSensor final : public Transport {
     swap_words(&frame_);
     // The first four bytes are the data-ready word on the wire: the stream count, then 5, 5, 0x10.
     if (frame_.size() >= 4) {
-      frame_[0] = static_cast<std::uint8_t>((f - 1) % 255);
+      frame_[0] = count_(f);
       frame_[1] = 0x05;
       frame_[2] = 0x05;
       frame_[3] = 0x10;
@@ -405,6 +408,7 @@ class SimSensor final : public Transport {
   std::size_t max_transfer_ = 128;
   std::size_t longest_ = 0;
   Scene scene_;
+  std::uint8_t (*count_)(std::uint64_t f) = [](std::uint64_t f) { return static_cast<std::uint8_t>((f - 1) % 255); };
   std::array<std::uint8_t, 65536> regs_;
   std::map<std::uint32_t, std::vector<std::uint8_t>> dci_;
   std::vector<std::uint8_t> ui_resp_;
