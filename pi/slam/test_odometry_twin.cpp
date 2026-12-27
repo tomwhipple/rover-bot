@@ -85,7 +85,6 @@ struct Score {
   bool stuck_raised = false;
   int stuck_events = 0, slip_events = 0;
   double settle_s = -1;  // carpet edge only
-  double cost_us_mean = 0;
 };
 
 const std::string& data_dir() {

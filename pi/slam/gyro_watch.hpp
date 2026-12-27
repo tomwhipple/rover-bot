@@ -28,9 +28,7 @@ class GyroWatch {
     away_ = away_ * decay + (driven && !gyro_ok ? dt_s : 0.0);
   }
 
-  // Seconds of driving in the window (the decaying sum: a steady drive reads window_s).
-  double driven_s() const { return driven_; }
-  // The share of that driving the gyro was away, 0..1 (0 before there was any driving).
+  // The share of the window's driving the gyro was away, 0..1 (0 before there was any driving).
   double away_share() const { return driven_ > 1e-6 ? away_ / driven_ : 0.0; }
   // The share, once at least min_driven_s of driving has been seen; else 0 (nothing to judge by).
   // A gyro that was never there (no IMU: the filter runs without one, as it always could) is not "away": 0 until it has been seen once.

@@ -192,7 +192,6 @@ class Keeper : public StationHandler {
   std::uint32_t next_station_id() const { return next_station_; }
   bool saving() const { return open_; }
   const KeeperStats& stats() const { return stats_; }
-  const std::string& keyframe_dir_root() const { return md_.path(); }
   const std::vector<StationRow>& station_rows() const { return info_.stations; }
 
   // ---- where the rover is (rest_check.hpp) ----

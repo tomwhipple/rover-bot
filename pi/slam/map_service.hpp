@@ -259,7 +259,6 @@ class MapWorker : private MapSink {
   // carried while it was off, until the home marker places it): the mapper draws nothing at it, as at a LOST pose. Before the thread starts, then
   // rs-map's thread (the check's outcome, a home fix).
   void hold_drawing(bool hold) { hold_drawing_ = hold; }
-  bool drawing_held() const { return hold_drawing_; }
   const ViewKeyframer* views() const { return view_.get(); }
 
   // One pass: the events that are waiting go to the mapper, and a batch goes to the bus thread when one is due

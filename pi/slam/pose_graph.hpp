@@ -150,8 +150,6 @@ class PoseGraph {
     return static_cast<int>(edges_.size()) - 1;
   }
 
-  void remove_edge(int k) { edges_.erase(edges_.begin() + k); }
-
   int add_prior(const Prior& p) {
     priors_.push_back(p);
     return static_cast<int>(priors_.size()) - 1;

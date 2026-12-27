@@ -131,10 +131,8 @@ class HomeFixer {
  public:
   explicit HomeFixer(const HomeFixConfig& c = HomeFixConfig()) : cfg_(c) {}
   const HomeFixConfig& config() const { return cfg_; }
-  void set_config(const HomeFixConfig& c) { cfg_ = c; }
   const HomeFixStats& stats() const { return stats_; }
   bool pending() const { return have_pending_; }
-  const HomeFixRow& last_fix() const { return last_; }
 
   // A row per find, and a row per fix, when it is decided. (A find's row waits for its fix to be applied or dropped.)
   void set_row_sinks(std::function<void(const HomeFindRow&)> find, std::function<void(const HomeFixRow&)> fix) {
@@ -263,7 +261,6 @@ class HomeFixer {
       start_open_ = false;
     }
     if (fix_sink_) fix_sink_(pending_row_);
-    last_ = pending_row_;
     for (int i = 0; i < n_pend_rows_; ++i) {
       pend_rows_[i].applied = true;
       emit_find(pend_rows_[i]);
@@ -536,7 +533,7 @@ class HomeFixer {
   int n_win_ = 0;
   HomeFindRow pend_rows_[kWin];
   int n_pend_rows_ = 0;
-  HomeFixRow pending_row_, last_;
+  HomeFixRow pending_row_;
   HomeShift pending_shift_;
   bool have_pending_ = false, have_fix_ = false, have_prev_ = false, frame_moved_ = false;
   double prev_x_ = 0, prev_y_ = 0, path_since_ = 0;

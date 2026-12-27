@@ -39,8 +39,6 @@
 namespace rover {
 namespace slam {
 
-constexpr int kDefaultKeyframePort = 8081;  // the schema's own example (robo_v1.proto, Keyframe.image_url)
-
 struct HttpStats {
   std::atomic<std::uint64_t> served{0}, not_found{0}, bad_request{0}, method_refused{0}, timeouts{0}, bytes{0}, send_failures{0};
 };

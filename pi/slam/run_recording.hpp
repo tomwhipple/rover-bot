@@ -186,7 +186,6 @@ class RunWriter {
     return true;
   }
   bool meta(const std::string& key, const std::string& value) { return w_.meta(key, value); }
-  bool flush_now() { return w_.flush(); }
   bool whole() const { return whole_; }
   std::uint64_t bytes_written() const { return w_.bytes_written(); }
   // Closes whatever is open, at once. After the recorder thread has ended (or before it starts).

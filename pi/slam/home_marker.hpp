@@ -122,12 +122,7 @@ class HomeMarkerDetector {
         cell_y_(static_cast<std::size_t>(kHomeCells) * kHomeCells) {}
 
   const HomeMarkerParams& params() const { return p_; }
-  void set_params(const HomeMarkerParams& p) { p_ = p; }
 
-  // The tape-coloured pixels of the last detect(), as (x, y) of the half-size image: for drawing. Valid until the next call.
-  int candidate_count() const { return n_cand_; }
-  int candidate_x(int i) const { return cx_[static_cast<std::size_t>(i)]; }
-  int candidate_y(int i) const { return cy_[static_cast<std::size_t>(i)]; }
   // The fitted outline of the last found result, in the rover frame: corner k's place.
   void corner(int k, double* fwd, double* left) const {
     *fwd = vx_[k];

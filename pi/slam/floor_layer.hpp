@@ -89,7 +89,6 @@ struct FloorConfig {
   double drive_turn_rad = 0.45;
   double snap_step_m = 0.08;       // a snapshot is kept when the rover has moved this far from the last (or snap_step_s passed)
   double snap_step_s = 1.0;
-  double snap_max_age_s = 15.0;
   double corridor_m = 0.10;        // the bands whose patch the rover's body covered: within this sideways of its path
   // With no range sensor (rover-bot#123) nothing certifies a patch by an echo: sonar_certifies = false turns the sonar certificate off, and the
   // model is started by DECLARATION instead: the patch of the first start_frames frames that have a pose is floor (the rover is put down facing
@@ -200,9 +199,6 @@ class FloorLayer {
     CameraConfig cc = cfg_.camera;
     return geom_.set(CameraModel(cc, w, h), w, h, cfg_.follower);
   }
-
-  // The camera layer's cell at (cx, cy), 0 where none.
-  int camera_at(int cx, int cy) const { return cam_.get(cx, cy); }
 
   // One frame, at its pose. `sonar` and `fused` are the mapper's grids (fused is the one it publishes). Returns true when the grids changed.
   // note(tx, ty) is told of every tile touched. now() is a clock or null.

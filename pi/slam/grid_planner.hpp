@@ -365,7 +365,6 @@ class GridPlanner {
   int goal_index() const { return goal_frontier_; }
 
   // ---- what plan() found ----
-  bool have_goal() const { return have_goal_; }
   int goal_cx() const { return rect_.min_cx + goal_ % w_; }
   int goal_cy() const { return rect_.min_cy + goal_ / w_; }
   std::int32_t goal_cost() const { return goal_cost_; }

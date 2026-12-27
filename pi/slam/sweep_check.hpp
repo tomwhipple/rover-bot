@@ -41,7 +41,6 @@ struct SweepCheckParams {
   double head_ahead_m = 0.08;       // the pan axis ahead of the axle's middle (the station's pose)
   double sonar_ahead_m = 0.055;     // the sonar ahead of the pan axis along the pan direction
   double axis_offset_deg = 8.0;     // the sonar's axis left of the pan direction
-  double cone_half_deg = 30.0;      // the beam's reach
   double cone_use_deg = 24.0;       // a point must be this far inside a cone to be judged by it (the edge is soft)
   double max_range_m = 3.0;         // readings at or beyond this are "no echo": they free the cone but give no point
   double min_range_m = 0.06;

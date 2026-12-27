@@ -52,9 +52,6 @@ enum class RetraceStatus : std::uint8_t {
 template <std::size_t N, std::size_t W = 384>
 class Retrace {
  public:
-  static constexpr std::size_t kNodes = N;
-  static constexpr std::size_t kWaypoints = W;
-
   // Copies the trail (the one piece of work that depends on its size: O(N)).
   void load(const Trail<N>& t) {
     n_ = t.size();
@@ -72,7 +69,6 @@ class Retrace {
                      std::size_t n_bad) {
     nway_ = 0;
     path_m_ = 0;
-    stage_ok_ = false;
     if (n_ < 2) return RetraceStatus::kNoTrail;
     // The start: the trail point nearest the rover.
     std::size_t s = 0;
@@ -111,7 +107,6 @@ class Retrace {
     }
     if (t == n_) return RetraceStatus::kNoStage;
     stage_dist_m_ = std::sqrt(d2(x_[t], y_[t], mx, my));
-    stage_ok_ = true;
     stage_x_ = x_[t];
     stage_y_ = y_[t];
     path_m_ = dist_[t];
@@ -163,7 +158,6 @@ class Retrace {
   std::size_t waypoints() const { return nway_; }
   double wx(std::size_t i) const { return static_cast<double>(wx_[i]); }
   double wy(std::size_t i) const { return static_cast<double>(wy_[i]); }
-  bool has_stage() const { return stage_ok_; }
   double stage_x() const { return static_cast<double>(stage_x_); }
   double stage_y() const { return static_cast<double>(stage_y_); }
   double stage_dist_m() const { return stage_dist_m_; }  // from the marker
@@ -249,7 +243,6 @@ class Retrace {
   std::array<std::uint16_t, N> prev_{}, order_{};
   std::array<float, W> wx_{}, wy_{};
   std::size_t n_ = 0, nway_ = 0;
-  bool stage_ok_ = false;
   float stage_x_ = 0, stage_y_ = 0;
   double stage_dist_m_ = 0, path_m_ = 0, start_gap_m_ = 0;
 };

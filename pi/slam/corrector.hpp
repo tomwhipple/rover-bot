@@ -494,7 +494,6 @@ class Corrector {
   void restore_match(int i, int j, double delta, double sd_delta, bool has_dir, double alpha, double sd_alpha, std::uint32_t tag) {
     graph_.add_match(i, j, delta, sd_delta, has_dir, alpha, sd_alpha, tag);
   }
-  void restore_correction(const Pose2& c) { c_ = c; }
 
  private:
   struct Entry {
