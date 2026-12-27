@@ -40,10 +40,15 @@
 //             UM3109 5.5 rates 5 as 100 % valid and 6 and 9 as 50 %; status 6 ("wrap around not
 //             performed, typically the first range") is not taken here.
 //
-// FRAMES LOST are counted from the stream count in the frame's first byte, which counts frames [doc: the
-// driver, "auto-incremented at each range"]. The driver treats 255 as "no frame", so the counter is
-// taken to count 0..254 (count_modulus 255): NOT seen on a device. If the real counter runs to 255 the
-// bench shows one false "lost" at each wrap (every 255 frames).
+// FRAMES LOST (frames_lost) are counted from the stream count in the frame's first byte, taken to go up by one a
+// frame, 0..254 (count_modulus 255) [doc: the driver, "auto-incremented at each range"; it treats 255 as "no
+// frame"]. THE REAL SENSOR DOES NOT COUNT SO [device]: clean runs gave 1919 for 302 frames at 5 Hz in 60 s
+// (2026-12-14) and the same 1919 for 302 frames at 10 Hz in 30 s (2026-12-26), 120 in 8 s and 629 in 25 s at 5 Hz.
+// 1919 real losses in those 30 s would be a sensor making 74 frames a second, over its 15; and no other place for the wrap
+// gives all three (each wrap would add the same number, and 120 and 629 share no divisor but 1). So frames_lost is no
+// loss on this sensor. What the count does instead is not known: count_steps_other and count_step[] record it.
+// frames_missed is the loss by the clock: a time between two good frames of one and a half periods or more is one
+// or more frames that did not come (or came late: it cannot tell).
 #ifndef ROVER_TOF_VL53L8CX_HPP
 #define ROVER_TOF_VL53L8CX_HPP
 
@@ -88,6 +93,14 @@ struct Config {
   std::int64_t backoff_max_ns = 5000000000;
 };
 
+// A step of the stream count that was not +1: frame `frame` (1 the first read) had `to`, the one before it `from`.
+struct CountStep {
+  std::uint64_t frame = 0;
+  std::uint8_t from = 0;
+  std::uint8_t to = 0;
+};
+constexpr std::size_t kCountStepsKept = 24;
+
 struct Stats {
   std::uint64_t attempts = 0;        // starts, the first included
   std::uint64_t restarts = 0;        // running sensors given up on (bus errors, silence, only bad frames)
@@ -95,7 +108,11 @@ struct Stats {
                                          // max_poll_errors refused ones came in a row (rover-bot#240 gap 9)
   std::uint64_t failed_attempts = 0; // starts that did not reach ranging
   std::uint64_t frames = 0;          // delivered
-  std::uint64_t frames_lost = 0;     // by the stream count: the sensor made them, the reader did not get them
+  std::uint64_t frames_lost = 0;     // by the stream count, if it went up by one a frame: on the real sensor it does not (FRAMES LOST above)
+  std::uint64_t frames_missed = 0;   // by the clock: whole periods without a good frame, restarts included
+  std::uint64_t count_steps_one = 0;    // the stream count went up by one from one frame read to the next
+  std::uint64_t count_steps_other = 0;  // ... or did anything else; the first kCountStepsKept of them:
+  CountStep count_step[kCountStepsKept];
   std::uint64_t corrupted = 0;       // read whole, but the driver's header/footer check failed: dropped
   std::uint64_t rejected = 0;        // read whole, but its block headers were refused before the driver parsed them: dropped
   std::uint64_t bad_size = 0;        // starts that ended because the driver's frame size was not the expected one
@@ -393,7 +410,11 @@ class Vl53l8cx {
     stats_.silicon_temp_degc = results_.silicon_temp_degc;
     ++stats_.frames;
     if (stats_.first_frame_ns == 0) stats_.first_frame_ns = after;
-    if (stats_.last_frame_ns != 0) stats_.max_frame_gap_ns = std::max(stats_.max_frame_gap_ns, after - stats_.last_frame_ns);
+    if (stats_.last_frame_ns != 0) {
+      const std::int64_t gap = after - stats_.last_frame_ns;
+      stats_.max_frame_gap_ns = std::max(stats_.max_frame_gap_ns, gap);
+      stats_.frames_missed += static_cast<std::uint64_t>(std::max<std::int64_t>(0, (gap + period_ns() / 2) / period_ns() - 1));
+    }
     stats_.last_frame_ns = after;
     on_frame(static_cast<const Frame&>(frame_));
     return next_poll_;
@@ -401,6 +422,17 @@ class Vl53l8cx {
 
   void note_count(std::uint8_t count) {
     const int m = cfg_.count_modulus;
+    ++counted_;
+    if (have_count_) {
+      if (count == last_count_ + 1 || (m > 1 && count == (last_count_ + 1) % m)) {
+        ++stats_.count_steps_one;
+      } else {
+        if (stats_.count_steps_other < kCountStepsKept) {
+          stats_.count_step[stats_.count_steps_other] = CountStep{counted_, static_cast<std::uint8_t>(last_count_), count};
+        }
+        ++stats_.count_steps_other;
+      }
+    }
     if (have_count_ && m > 1) {
       const int expected = (last_count_ + 1) % m;
       const int got = count % m;
@@ -427,6 +459,7 @@ class Vl53l8cx {
   std::uint64_t bad_since_good_ = 0;   // corrupted and refused frames since the last good one (or the start)
   std::int64_t last_bad_ns_ = 0;       // when the last of them was read
   int last_count_ = 0;
+  std::uint64_t counted_ = 0;          // frames whose stream count was read
   bool have_count_ = false;
 };
 

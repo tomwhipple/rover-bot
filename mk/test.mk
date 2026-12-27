@@ -139,7 +139,7 @@ build/test/test_recording: pi/vision/test_recording.cpp pi/vision/recording.hpp
 	  mv -f $@.tmp$$$$ $@
 
 # The BNO085 reader's host test (pi/imu/bno08x.hpp), built and run with the same flags.
-build/test/test_bno08x: pi/imu/test_bno08x.cpp pi/imu/bno08x.hpp pi/imu/capture_fixture.hpp pi/imu/sim_hub.hpp
+build/test/test_bno08x: pi/imu/test_bno08x.cpp pi/imu/bno08x.hpp pi/imu/restart_log.hpp pi/imu/capture_fixture.hpp pi/imu/sim_hub.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -o $@.tmp$$$$ $< && \
 	  mv -f $@.tmp$$$$ $@
@@ -149,7 +149,7 @@ build/tof/uld-san.o: pi/tof/uld.c $(TOF_VENDOR) pi/tof/uld_config.h
 	@mkdir -p $(@D)
 	$(CXX) -x c -std=gnu11 -O2 -w -fno-strict-aliasing -g -fsanitize=address,undefined -fno-sanitize-recover=all -c -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
-build/test/test_vl53l8cx: pi/tof/test_vl53l8cx.cpp pi/tof/vl53l8cx_port.cpp build/tof/uld-san.o $(TOF_HEADERS)
+build/test/test_vl53l8cx: pi/tof/test_vl53l8cx.cpp pi/tof/vl53l8cx_port.cpp build/tof/uld-san.o $(TOF_HEADERS) pi/slam/tof_read_loop.hpp pi/slam/sensor_presence.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -I pi/tof/vendor -o $@.tmp$$$$ pi/tof/test_vl53l8cx.cpp pi/tof/vl53l8cx_port.cpp build/tof/uld-san.o && \
 	  mv -f $@.tmp$$$$ $@

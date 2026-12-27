@@ -141,9 +141,9 @@ Each step says what its reading decides. Do not go on past a step that fails.
    Decides: wiring, address, strap low, 3.3 V. "Answers on bus 1" means it is on pins 3 and 5: move it. Nothing: the strap, the
    wires, the protective liner, the supply.
 3. **A minute, wheels still.** `make tof-dump ARGS="--seconds 60 --stats --quiet --hz 5"` (stop `roverslam` first if you want the whole bus to this
-   measurement: `sudo systemctl stop roverslam`). Read: the start time (firmware: about 5 to 8 s), `frames` and the rate (5 Hz asked), `lost`, `errors`,
+   measurement: `sudo systemctl stop roverslam`). Read: the start time (firmware: about 5 to 8 s), `frames` and the rate (5 Hz asked), `missed by the clock`, `errors`,
    `restarts`, and the bus line: kbit/s on the wire and the share of the run inside the kernel. The wire kbit/s divided by that share is the bus's real
-   rate. Decides: whether the bus rate is 100 or 150 kbit/s, and so which row of the table above you are in. Zero errors and zero lost is the pass.
+   rate. Decides: whether the bus rate is 100 or 150 kbit/s, and so which row of the table above you are in. Zero errors and zero missed is the pass.
 4. **The same with the wheels spinning, wheels up.** As step 3, `--hz 5`, while the wheels are driven (the rover on a stand, the pan moved by hand through its travel
    too). Decides: whether the motors' noise reaches this cable. Errors that appear only now mean the cable's routing or shield, not the bus choice.
 5. **Both together.** Run `roverslam` (the IMU) and `tof_dump` at once, a minute, wheels still, then spinning. Read `imu_dump --stats`-style counts
@@ -160,6 +160,50 @@ Each step says what its reading decides. Do not go on past a step that fails.
 8. **The IMU's counts, with the sensor running.** Repeat the IMU's own check (`make imu-dump ARGS="--seconds 40 --stats --quiet"` with the sensor
    ranging at the same time): its error and restart counts equal to a run without the sensor. Decides: that the shared bus is acceptable to leave in.
 
+## Both readers together: the run for the pass table
+
+The run of rover-bot#143, Next 1 ("the table that passes"): `imu_dump` and `tof_dump` side by side for 15 minutes. Two commands do it. Each tool
+locks its own device, not the bus (`pi/slam/single_owner.hpp`; `pi/test_dump_lock.sh` holds it). The programs on the rover must be of a commit that has
+`--yield-ms` and `--read` (`make deployed` names it). Wheels up; stop the mapper first, on the rover: `sudo systemctl stop roverslam`.
+
+Terminal 1, the IMU, first (it outlasts the sensor's run, and `--raw` overwrites: a new name for each run):
+
+    make imu-dump ARGS="--seconds 940 --stats --quiet --raw /tmp/pair-rest-1.raw"
+
+Terminal 2, within about 20 s:
+
+    make tof-dump ARGS="--seconds 900 --stats --quiet --hz 5 --yield-ms 1"
+
+5 Hz, 128-byte transactions and the 1 ms pause are how roverslam reads the sensor (`slam_tof_hz`, `kTofChunkBytes`, `kTofYieldMs`). Without the pause
+a frame's four transactions can follow each other with no room for the IMU's poll; the runs of 2026-12-14 had none, and their longest gyro gap was 28
+to 34 ms with no error on the bus. Whether the pause brings it under 25 ms is for this run to say.
+
+Each tool ends with one line, `PASS TABLE`, with the table's numbers, its limits at rest, and "within" or "OUTSIDE". "The asked rate" is read as no more
+than 2 % under it. The IMU's gyro gap is between packets and includes a silence at the end of the run.
+
+With the wheels turning (the table's second half): the same two commands with `--seconds 340` and `--seconds 300` and another file name, and in a third
+terminal, with the wheels off the ground and a person watching, five times `make drive-check ARGS="--wheels-up --no-pan --level 0.6 --seconds 5"`.
+The limits printed are those at rest; with the wheels turning compare the numbers with `2026-12-07-imu-own-bus.md`.
+
+**Supply or bus.** `imu_dump --stats` lists every restart of the IMU with its time and the hub's own reset cause (1 power on, 2 internal reset, 3
+watchdog, 4 external, 5 other: SH-2 Reference Manual 6.4.5, as `pi/imu/bno08x.hpp` quotes it). Cause 1 points at the supply, 3 at the bus, and so does
+2 unless it follows a soft reset of the reader's own: the hub answers 2 after that as well (`pivot-0.6-floor.raw`, 2026-12-07, 3.87 s), so those are counted
+apart. The same from a file, a run that was killed included: `make imu-dump ARGS="--read /tmp/pair-rest-1.raw"`, or
+`pi/imu/imu_dump --read FILE` on any Linux machine. A restart whose "reset complete" was lost on the bus and that the reader ended with its own soft reset has lost its
+cause; the list shows it as "after our soft reset".
+
+Afterwards: `sudo systemctl start roverslam`.
+
+## The stream count
+
+The first byte of a frame was taken to count frames, 0 to 254, and the reader's `frames_lost` counts its jumps. On the real sensor it does not go up by one a
+frame: clean runs of 302 frames gave the same 1919 "lost" at 5 Hz in 60 s (2026-12-14) and at 10 Hz in 30 s (2026-12-26), 629 in 25 s and 120 in 8 s,
+with the asked rate and no gap longer than a period and a poll. 1919 frames really lost would mean 74 made a second, over the sensor's 15. Another place for the
+wrap does not explain it either: each wrap would add the same number, and 120 and 629 have no common divisor but 1. What the byte does instead is not
+known. `tof_dump --stats` therefore gives the loss by the clock (`missed by the clock`: periods without a good frame) and, on a line of its own, how often the byte
+went up by one and the first 24 steps that were anything else, from which the next bench run can read the rule. `frames_lost` stays in the
+reader, and roverslam's log still prints it ("lost by the sensor's count"): not a loss on this sensor.
+
 ## What could not be established without the part
 
 * the bus's real bit rate (an inference of about 150 kbit/s from the IMU's numbers; 100 is the overlay's nominal);
@@ -167,7 +211,7 @@ Each step says what its reading decides. Do not go on past a step that fails.
 * the supply: the sensor's real current, and the Pi 3.3 V rail's limit;
 * the cable: Pololu's 8 cm is a warning about the level shifter's load, and the real length is longer;
 * the zone order of a frame (the conversion to scene rows and columns is the documented assumption of step 6);
-* the stream-count wrap (the lost-frame count assumes 255) and the real data-ready timing;
+* the real data-ready timing (the stream count was read later: "The stream count" below);
 * that the simulated sensor behaves as the real one: it is built from ST's driver and documents, not from a device.
 
 `board-tof.sh` and `make deployed` report the sensor as "not fitted" on today's rover, and change nothing.

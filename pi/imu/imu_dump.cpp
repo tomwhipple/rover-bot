@@ -6,11 +6,14 @@
 //   imu_dump [--rate HZ] [--grv-rate HZ] [--gyro-rate HZ] [--accel-rate HZ] [--gravity-rate HZ]
 //            [--seconds N] [--raw FILE] [--stats] [--quiet] [--poll-ms MS] [--reset] [--keep]
 //            [--dev /dev/i2c-3] [--addr 0x4B] [--bus-khz 100]
+//   imu_dump --read FILE
 //
 //   --rate HZ         all three reports at HZ (default 100); the others override one report; 0 turns it off
 //   --seconds N       stop after N seconds of running (default: until SIGINT/SIGTERM)
 //   --raw FILE        every packet read or written, with its boot-clock time (format in bno08x.hpp)
-//   --stats           at the end: achieved rates, lost samples, gaps, read errors, bus time
+//   --stats           at the end: achieved rates, lost samples, gaps, read errors, bus time, every restart of the hub with its
+//                     reset cause (restart_log.hpp), and a line to hold against the pass table of rover-bot#143
+//   --read FILE       the restarts and the pass table's line from a file --raw wrote; opens no device, any machine
 //   --quiet           no sample lines
 //   --poll-ms MS      poll period (default 4)
 //   --reset           soft-reset the sensor first (the first attempt otherwise does not)
@@ -30,9 +33,11 @@
 #include <cstring>
 #include <ctime>
 #include <string_view>
+#include <vector>
 
 #include "../slam/single_owner.hpp"
 #include "bno08x.hpp"
+#include "restart_log.hpp"
 
 namespace {
 
@@ -42,7 +47,7 @@ volatile std::sig_atomic_t g_stop = 0;
 
 void on_signal(int) { g_stop = 1; }
 
-// The bus with every packet logged to a file.
+// The bus with every packet logged to a file (when there is one) and shown to the restart log.
 class LoggedBus {
  public:
   LoggedBus(LinuxI2c& bus, std::FILE* log) : bus_(bus), log_(log) {}
@@ -50,6 +55,7 @@ class LoggedBus {
   ReadResult read_packet(std::uint8_t* buf, std::size_t cap) {
     const ReadResult r = bus_.read_packet(buf, cap);
     if (r.status == IoStatus::kOk) {
+      restarts_.packet(r.time_ns, 0, buf, r.length);
       record(r.time_ns, 0, buf, r.length);
     } else if (r.status == IoStatus::kError || r.status == IoStatus::kOversize) {
       const std::uint8_t e = static_cast<std::uint8_t>(bus_.last_errno());
@@ -59,10 +65,15 @@ class LoggedBus {
   }
   bool write_packet(const std::uint8_t* pkt, std::size_t len) {
     const bool ok = bus_.write_packet(pkt, len);
-    if (ok) record(bus_.now_ns(), 1, pkt, len);
+    if (ok) {
+      const std::int64_t t = bus_.now_ns();
+      restarts_.packet(t, 1, pkt, len);
+      record(t, 1, pkt, len);
+    }
     return ok;
   }
   std::int64_t now_ns() { return bus_.now_ns(); }
+  const RestartLog& restarts() const { return restarts_; }
 
  private:
   void record(std::int64_t t, std::uint8_t direction, const std::uint8_t* pkt, std::size_t len) {
@@ -73,12 +84,14 @@ class LoggedBus {
   }
   LinuxI2c& bus_;
   std::FILE* log_;
+  RestartLog restarts_;
 };
 
 struct Options {
   std::uint32_t grv_us = 10000, gyro_us = 10000, accel_us = 10000, gravity_us = 0;
   double seconds = 0;
   const char* raw = nullptr;
+  const char* read = nullptr;
   const char* dev = "/dev/i2c-3";
   int addr = 0x4B;
   double poll_ms = 4;
@@ -90,7 +103,8 @@ int usage() {
   std::fputs(
       "usage: imu_dump [--rate HZ] [--grv-rate HZ] [--gyro-rate HZ] [--accel-rate HZ] [--gravity-rate HZ]\n"
       "                [--seconds N] [--raw FILE] [--stats] [--quiet] [--poll-ms MS] [--reset] [--keep]\n"
-      "                [--dev PATH (default /dev/i2c-3)] [--addr 0x4B] [--bus-khz 100]\n",
+      "                [--dev PATH (default /dev/i2c-3)] [--addr 0x4B] [--bus-khz 100]\n"
+      "       imu_dump --read FILE   (the restarts in a file --raw wrote)\n",
       stderr);
   return 2;
 }
@@ -153,6 +167,9 @@ bool parse(int argc, char** argv, Options* o) {
     } else if (a == "--raw") {
       o->raw = val();
       if (o->raw == nullptr) return false;
+    } else if (a == "--read") {
+      o->read = val();
+      if (o->read == nullptr) return false;
     } else if (a == "--dev") {
       o->dev = val();
       if (o->dev == nullptr) return false;
@@ -233,11 +250,32 @@ void print_stats(const Stats& s, const LinuxI2c& bus, std::int64_t run_ns, std::
       bus_khz, wire_s, secs > 0 ? 100.0 * wire_s / secs : 0.0);
 }
 
+// --read FILE: the exit status.
+int read_file(const char* path) {
+  std::FILE* f = std::fopen(path, "rb");
+  if (f == nullptr) {
+    std::fprintf(stderr, "imu_dump: cannot read %s: %s\n", path, std::strerror(errno));
+    return 1;
+  }
+  std::vector<std::uint8_t> bytes;
+  std::uint8_t buf[65536];
+  std::size_t n = 0;
+  while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) bytes.insert(bytes.end(), buf, buf + n);
+  const bool bad = std::ferror(f) != 0;
+  std::fclose(f);
+  if (bad || !print_raw_report(stdout, bytes.data(), bytes.size())) {
+    std::fprintf(stderr, "imu_dump: %s: %s\n", path, bad ? "read error" : "not a file imu_dump --raw wrote");
+    return 1;
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   Options o;
   if (!parse(argc, argv, &o)) return usage();
+  if (o.read != nullptr) return read_file(o.read);
 
   rover::slam::DeviceLock lock;  // held to the end: one reader of the IMU
   std::string lock_err;
@@ -318,8 +356,22 @@ int main(int argc, char** argv) {
     if (std::fflush(stdout) != 0 && errno == EPIPE) break;
     sleep_until(next);
   }
-  const std::int64_t run_ns = was_running ? boot_ns() - run0 : 0;
-  if (o.stats) print_stats(drv.stats(), bus, run_ns, tx0, bits0, busns0, o.bus_khz, drv.state());
+  const std::int64_t t_end = boot_ns();
+  const std::int64_t run_ns = was_running ? t_end - run0 : 0;
+  if (o.stats) {
+    const Stats& s = drv.stats();
+    print_stats(s, bus, run_ns, tx0, bits0, busns0, o.bus_khz, drv.state());
+    logged.restarts().print(stdout, t_begin);
+    const ReportStats& gyro = s.report[kReportGyroscope];
+    PassRow row;
+    row.seconds = static_cast<double>(run_ns) / 1e9;
+    row.read_errors = s.read_errors;
+    row.unsolicited = s.unsolicited_resets;
+    row.gyro_samples = gyro.count;
+    row.gyro_gap_ns = gyro.max_arrival_gap_ns;
+    if (gyro.count > 0 && t_end - gyro.last_ns > row.gyro_gap_ns) row.gyro_gap_ns = t_end - gyro.last_ns;
+    print_pass_row(stdout, row);
+  }
   // The counters above are before the shutdown packets: the shutdown is not part of the run.
   bool quiet_ok = true;
   if (!o.keep) quiet_ok = drv.shutdown();

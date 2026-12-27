@@ -8,9 +8,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "sim_sensor.hpp"
+#include "tof_report.hpp"
+#include "tof_source.hpp"
 #include "vl53l8cx.hpp"
 
 namespace {
@@ -100,6 +103,8 @@ void test_start_and_frames() {
         "frames arrive at the ranging frequency", r.frames.size(), static_cast<long long>(want));
   check_eq(rd.stats().frames, r.frames.size(), "frames counted");
   check_eq(rd.stats().frames_lost, 0, "no frame lost");
+  check(rd.stats().frames_missed == 0 && rd.stats().count_steps_other == 0 && rd.stats().count_steps_one == rd.stats().frames - 1,
+        "no frame missed by the clock, the count +1 each time", rd.stats().count_steps_other, 0);
   check_eq(rd.stats().bus_errors, 0, "no bus error");
   check_eq(rd.stats().restarts, 0, "no restart");
   check_eq(rd.stats().rejected + rd.stats().corrupted, 0, "no frame refused");
@@ -227,6 +232,7 @@ void test_bus_error_mid_frame() {
   check(rd.state() == State::kRunning, "bus error: still running");
   check(r.frames.size() >= 25, "bus error: frames go on at the rate", r.frames.size(), 28);
   check_eq(rd.stats().frames_lost, 1, "bus error: the frame that broke is counted lost");
+  check_eq(rd.stats().frames_missed, 1, "bus error: and missed by the clock");
   check_eq(rd.stats().last_errno, EIO, "bus error: the errno is kept");
 }
 
@@ -369,6 +375,95 @@ void test_skipped_frames() {
   // (two or three, by whether the one the host had not yet read was already made).
   check(rd.stats().frames_lost >= 2 && rd.stats().frames_lost <= 3, "skipped: the frames the sensor made and the host never saw", rd.stats().frames_lost, 3);
   check_eq(rd.stats().restarts, 0, "skipped: no restart");
+}
+
+std::string printed(void (*f)(std::FILE*, const Stats&, double, int), const Stats& s, double run_s, int hz) {
+  std::FILE* t = std::tmpfile();
+  if (t == nullptr) return "no temporary file";
+  f(t, s, run_s, hz);
+  if (std::fseek(t, 0, SEEK_SET) != 0) return "seek failed";
+  std::string out;
+  int c = 0;
+  while ((c = std::fgetc(t)) != EOF) out.push_back(static_cast<char>(c));
+  std::fclose(t);
+  return out;
+}
+
+// The bench's `lost 1919` (rover-bot#143): a clean run of 302 frames whose stream count does not go up by one. The rule here (+7) is
+// NOT the real sensor's, which is not known; it shows what any such rule does: frames_lost climbs with every frame though none is lost, the same
+// number at 5 and at 10 Hz because it depends on the frames alone, and the clock's count stays 0.
+void test_stream_count_is_not_a_loss() {
+  std::uint64_t lost[2] = {0, 0};
+  for (int k = 0; k < 2; ++k) {
+    SimSensor sim;
+    sim.set_count_rule([](std::uint64_t f) { return static_cast<std::uint8_t>((7 * f) % 255); });
+    Config cfg;
+    cfg.hz = k == 0 ? 5 : 10;
+    Vl53l8cx rd(sim, cfg);
+    while (rd.stats().frames < 302) sim.advance_to(rd.step([](const Frame&) {}));
+    const Stats& s = rd.stats();
+    lost[k] = s.frames_lost;
+    check(s.bus_errors == 0 && s.restarts == 0 && s.max_frame_gap_ns < 3 * rd.period_ns() / 2, "stream count: a clean run");
+    check_eq(s.frames_missed, 0, "stream count: nothing missed by the clock");
+    check(s.count_steps_one == 0 && s.count_steps_other == 301, "stream count: every step is recorded as another one", s.count_steps_other, 301);
+    check(s.count_step[0].frame == 2 && s.count_step[0].from == 7 && s.count_step[0].to == 14, "stream count: the first step kept");
+    if (k == 1) {
+      const double run_s = static_cast<double>(s.last_frame_ns - s.first_frame_ns) / 1e9;
+      const std::string text = printed(print_frames, s, run_s, cfg.hz);
+      check(text.find("missed by the clock 0,") != std::string::npos && text.find("anything else 301: frame 2 7>14, frame 3 14>21") != std::string::npos &&
+                text.find("lost 1") == std::string::npos,
+            "stream count: the printed lines");
+      std::fputs(text.c_str(), stdout);
+      check(print_pass_row(stdout, s, run_s, cfg.hz), "stream count: within the pass table");
+    }
+  }
+  check(lost[0] == 6 * 301 && lost[1] == lost[0], "stream count: the old number, the same at both rates", lost[1], 6 * 301);
+}
+
+// Frames that did not come: the sensor holds still for a while, then goes on.
+void test_missed_by_the_clock() {
+  SimSensor sim;
+  Config cfg;
+  Vl53l8cx rd(sim, cfg);
+  run_for(rd, sim, 8.0);
+  sim.stall(true);
+  run_for(rd, sim, 0.45);
+  sim.stall(false);
+  run_for(rd, sim, 1.0);
+  check(rd.stats().frames_missed >= 3 && rd.stats().frames_missed <= 5, "missed: the frames of the silence", rd.stats().frames_missed, 4);
+  check_eq(rd.stats().restarts, 0, "missed: no restart");
+}
+
+void test_pass_row() {
+  Stats s;
+  s.frames = 4500;
+  const auto ok = [&](double run_s) {
+    std::FILE* t = std::tmpfile();
+    if (t == nullptr) return false;
+    const bool v = print_pass_row(t, s, run_s, 5);
+    std::fclose(t);
+    return v;
+  };
+  check(ok(900.0), "pass row: the asked rate");
+  check(!ok(930.0), "pass row: 4.84 Hz of 5 is outside");
+  s.bus_errors = 1;
+  check(!ok(900.0), "pass row: a bus error is outside");
+  s.bus_errors = 0;
+  s.corrupted = 1;
+  check(!ok(900.0), "pass row: a corrupted frame is outside");
+  check(!print_pass_row(stderr, Stats{}, 0.0, 5), "pass row: a sensor that never ranged is outside");
+}
+
+// tof_dump --yield-ms 1: the reader over SharedBus still makes its rate.
+void test_yield_keeps_the_rate() {
+  SimSensor sim;
+  SharedBus shared(sim, 128, 1);
+  Config cfg;
+  cfg.hz = 5;
+  Vl53l8cx rd(shared, cfg);
+  while (rd.stats().frames < 100) sim.advance_to(rd.step([](const Frame&) {}));
+  const double run_s = static_cast<double>(rd.stats().last_frame_ns - rd.stats().first_frame_ns) / 1e9;
+  check(print_pass_row(stdout, rd.stats(), run_s, cfg.hz), "yield: the asked rate, no error");
 }
 
 void test_unplugged_then_plugged() {
@@ -524,6 +619,10 @@ int main() {
   test_only_corrupt_frames_restart();
   test_mangled_frame_refused();
   test_skipped_frames();
+  test_stream_count_is_not_a_loss();
+  test_missed_by_the_clock();
+  test_pass_row();
+  test_yield_keeps_the_rate();
   test_unplugged_then_plugged();
   test_wrong_device();
   test_power_cycle_and_silence();

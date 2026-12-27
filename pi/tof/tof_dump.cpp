@@ -5,7 +5,7 @@
 //
 //   tof_dump [--dev /dev/i2c-3] [--addr 0x29] [--seconds N] [--stats] [--raw FILE] [--quiet] [--every N]
 //            [--hz N] [--side 8|4] [--autonomous [--integration-ms MS]] [--target-order closest|strongest]
-//            [--sharpener PERCENT] [--chunk BYTES] [--poll-ms MS] [--flip-rows] [--flip-cols] [--bus-khz K]
+//            [--sharpener PERCENT] [--chunk BYTES] [--yield-ms MS] [--poll-ms MS] [--flip-rows] [--flip-cols] [--bus-khz K]
 //            [--give-up SECONDS]
 //
 //   --dev, --addr   the bus and the sensor's 7-bit address (default /dev/i2c-3 and 0x29: the IMU's software bus,
@@ -14,12 +14,15 @@
 //   --hz N          ranging frequency (default 10; at most 15 at 8x8, 60 at 4x4)
 //   --every N       print the picture of every Nth frame (default 5)
 //   --quiet         no pictures
-//   --stats         at the end: frames, rate, lost, errors, restarts, the bus's counts and the share of the run
+//   --stats         at the end: frames, rate, frames missed by the clock, the stream count's steps (vl53l8cx.hpp, FRAMES LOST), a
+//                   line to hold against the pass table of rover-bot#143, errors, restarts, the bus's counts and the share of the run
 //                   spent inside the kernel on the bus
 //   --raw FILE      every frame, as the 400 bytes of rover::slam::TofFrame after a 16-byte header
 //                   ("ROVERTOF", u32 version 1, u32 record size)
 //   --chunk BYTES   the longest transaction (default 128): a long transfer is cut so that another device on the
 //                   bus (the IMU) can get in between
+//   --yield-ms MS   a pause after each transaction (default 0, none), so a waiting IMU poll goes next: 1 is what
+//                   roverslam does (kTofYieldMs); without it a frame's four chunks can go out back to back (SharedBus, tof_source.hpp)
 //   --bus-khz K     only for the bus share computed from the wire bits (default 150, the software bus: see the document)
 //   --give-up S     exit 3 if ranging has not started after S seconds (default 120)
 //
@@ -41,6 +44,8 @@
 #include <string_view>
 
 #include "../slam/single_owner.hpp"
+#include "tof_report.hpp"
+#include "tof_source.hpp"
 #include "vl53l8cx.hpp"
 
 namespace {
@@ -61,6 +66,7 @@ struct Options {
   int every = 5;
   double bus_khz = 150;
   std::size_t chunk = 128;
+  int yield_ms = 0;
   double poll_ms = 2;
   Config cfg;
 };
@@ -69,8 +75,8 @@ int usage() {
   std::fputs(
       "usage: tof_dump [--dev /dev/i2c-3] [--addr 0x29] [--seconds N] [--stats] [--raw FILE] [--quiet] [--every N]\n"
       "                [--hz N] [--side 8|4] [--autonomous [--integration-ms MS]] [--target-order closest|strongest]\n"
-      "                [--sharpener PERCENT] [--chunk BYTES] [--poll-ms MS] [--flip-rows] [--flip-cols]\n"
-      "                [--bus-khz K] [--give-up SECONDS]\n",
+      "                [--sharpener PERCENT] [--chunk BYTES] [--yield-ms MS] [--poll-ms MS] [--flip-rows]\n"
+      "                [--flip-cols] [--bus-khz K] [--give-up SECONDS]\n",
       stderr);
   return 2;
 }
@@ -128,6 +134,9 @@ bool parse_value(std::string_view a, const char* v, Options* o) {
   } else if (a == "--chunk") {
     if (!to_int(v, &n) || n < 32 || n > 4000) return false;
     o->chunk = static_cast<std::size_t>(n);
+  } else if (a == "--yield-ms") {
+    if (!to_int(v, &n) || n > 100) return false;
+    o->yield_ms = n;
   } else if (a == "--poll-ms") {
     if (!to_double(v, &d) || d < 0.1 || d > 1000) return false;
     o->poll_ms = d;
@@ -233,7 +242,8 @@ int main(int argc, char** argv) {
   sigaction(SIGINT, &sa, nullptr);
   sigaction(SIGTERM, &sa, nullptr);
 
-  Vl53l8cx reader(bus, o.cfg);
+  SharedBus shared(bus, o.chunk, static_cast<std::uint32_t>(o.yield_ms));
+  Vl53l8cx reader(shared, o.cfg);
   reader.set_progress(progress, nullptr);
   const std::int64_t t_begin = boot_ns();
   std::int64_t t_first = 0;
@@ -262,10 +272,7 @@ int main(int argc, char** argv) {
                 state_name(reader.state()), static_cast<unsigned long long>(s.attempts), static_cast<unsigned long long>(s.failed_attempts),
                 static_cast<unsigned long long>(s.restarts), static_cast<unsigned long long>(s.bad_frame_restarts), static_cast<double>(s.last_start_ns) / 1e9,
                 static_cast<unsigned long long>(s.firmware_bytes));
-    std::printf("frames: %llu in %.2f s = %.2f Hz (asked %d Hz); lost %llu, corrupted %llu, refused %llu; longest gap %.0f ms\n",
-                static_cast<unsigned long long>(s.frames), run_s, run_s > 0 ? static_cast<double>(s.frames) / run_s : 0.0, o.cfg.hz,
-                static_cast<unsigned long long>(s.frames_lost), static_cast<unsigned long long>(s.corrupted),
-                static_cast<unsigned long long>(s.rejected), static_cast<double>(s.max_frame_gap_ns) / 1e6);
+    print_frames(stdout, s, run_s, o.cfg.hz);
     std::printf("errors: bus %llu, timeouts %llu, driver %llu (last status %u), wrong device %llu, frame size %llu; last errno %d (%s)\n",
                 static_cast<unsigned long long>(s.bus_errors), static_cast<unsigned long long>(s.timeouts),
                 static_cast<unsigned long long>(s.driver_errors), static_cast<unsigned>(s.last_status),
@@ -283,6 +290,7 @@ int main(int argc, char** argv) {
                   static_cast<double>(c.wire_bits) / total_s / 1000.0,
                   100.0 * static_cast<double>(c.wire_bits) / total_s / (o.bus_khz * 1000.0), o.bus_khz);
     }
+    print_pass_row(stdout, s, run_s, o.cfg.hz);
     if (!stopped_ok && t_first != 0) std::printf("note: the sensor did not accept the stop command\n");
   }
   if (t_first == 0) {
