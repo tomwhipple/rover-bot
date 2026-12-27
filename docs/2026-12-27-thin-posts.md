@@ -51,7 +51,7 @@ Widths over about 160 px are partly outside the picture.
 
 The losses "past it" are of two kinds. White legs beyond 1.6 m cover only about half of each 8 px band; nothing is marked beyond 1 m, so the map loses nothing by it. The 9 armchair frames are one standing view in one replay whose
 floor model held the wood's own colour. That replay begins in the middle of an attempt with the post in front of the lens, and the start's first three frames are declared floor whatever is in them. The service did not start there, so this
-did not happen in the batch, but a run begun with a chair leg in the lower picture would teach the model that leg. Not looked into further.
+did not happen in the batch, but a run begun with a chair leg in the lower picture would teach the model that leg. Looked into since: [2026-12-27-start-patch.md](2026-12-27-start-patch.md) (on a new map it is the first frame alone, not three).
 
 **Why the trace said "floor to 149 cm".** `cam_foot_cm` is the nearest foot in the 0.20 m corridor straight ahead. With the post beside the body or under the picture, that is the carpet beyond it. The stop also leaves
 out a nearest-row foot when other bands of the corridor are clear (`camera_stop.hpp`, since 2026-12-10, because that row flickers on the real carpet). That rule is unchanged here.

@@ -150,6 +150,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   bool near_stop = true;
   bool floor_v2 = false;  // slam_floor_model = v2 (floor_follower.hpp FloorParams::model)
   bool strip_seen = false;  // slam_start_strip = seen (floor_layer.hpp FloorConfig::strip_seen)
+  bool start_floor_only = false;  // slam_start_learn = floor (floor_layer.hpp FloorConfig::start_floor_only)
   std::string floor_seam = "observe";  // slam_floor_seam: off | observe | cross (docs/2026-12-10-floor-seam.md)
   std::string tilt_mode = "stop";      // slam_tilt_stop: off | watch | stop (tilt_watch.hpp, docs/2026-12-11-tilt-stop.md)
   int rest_gap_mm = 80, body_half_mm = 83, body_margin_mm = 17, body_front_mm = 100;
@@ -412,6 +413,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->floor_v2 = conf.at("slam_floor_model") == "v2";
   o->floor_seam = conf.at("slam_floor_seam");
   o->strip_seen = conf.at("slam_start_strip") == "seen";
+  o->start_floor_only = conf.at("slam_start_learn") == "floor";
   o->tilt_mode = conf.at("slam_tilt_stop");
   o->rest_gap_mm = std::stoi(conf.at("slam_rest_gap_mm"));
   o->body_half_mm = std::stoi(conf.at("slam_body_half_mm"));
@@ -1563,6 +1565,7 @@ int main(int argc, char** argv) {
     fc.far_confirm_m = 0.75;
     fc.declare_strip = true;
     fc.strip_seen = o.strip_seen;
+    fc.start_floor_only = o.start_floor_only;
     fc.seam.enabled = o.floor_seam != "off";
     // (seam_act, the classifier's effects, stays off: the classifier flickers and is not a trigger; slam_floor_seam = cross is the creeping probe)
     // The stop's corridor: the body's width plus the margin (the same setting as the planner's clearance); the far stop keeps its 0.16 m.

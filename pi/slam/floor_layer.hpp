@@ -57,6 +57,7 @@
 #include "camera_model.hpp"
 #include "floor_follower.hpp"
 #include "floor_seam.hpp"
+#include "floor_start.hpp"
 
 namespace rover {
 namespace slam {
@@ -93,8 +94,13 @@ struct FloorConfig {
   // With no range sensor (rover-bot#123) nothing certifies a patch by an echo: sonar_certifies = false turns the sonar certificate off, and the
   // model is started by DECLARATION instead: the patch of the first start_frames frames that have a pose is floor (the rover is put down facing
   // open floor, the assumption the sonar's 0.8 m certificate made with an echo), and from then on only driving over a patch certifies it.
+  // In effect ONE frame on a new map (the model is not empty after it) and start_frames of them on a continued one (rover-bot#149, docs/2026-12-27-start-patch.md).
   bool sonar_certifies = true;
   int start_frames = 0;
+  // start_floor_only (slam_start_learn = floor; rover-bot#149, docs/2026-12-27-start-patch.md): the declared patch is learned without the upright things in it
+  // (floor_start.hpp). Off, all of it is floor, and a chair leg standing there gives the model its colour for good: nothing takes a prototype out again.
+  bool start_floor_only = false;
+  FloorStartParams start;
   // The range straight ahead (camera_range.hpp): the corridor is the body's half width plus a margin.
   double corridor_half_m = 0.16;
   // With no range sensor and a declared start (sonar_certifies false): while the rover has not moved 0.15 m from where its first followed frame
@@ -149,6 +155,7 @@ struct FloorStats {
   std::uint64_t frames = 0, used = 0;
   std::uint64_t skip_no_pose = 0, skip_lost = 0, skip_blur = 0, skip_no_model = 0, skip_mismatch = 0, skip_geometry = 0, dropped_pending = 0;
   std::uint64_t learned_sonar = 0, learned_drive = 0, learned_start = 0, exposure_comp = 0;
+  std::uint64_t start_things = 0;  // start_floor_only: frames of the declared start that had something standing in the patch
   std::uint64_t bands_foot = 0, bands_clear = 0, bands_unknown = 0;
   std::uint64_t bands_soft = 0;  // model v2: foot bands that carry the soft state (unknown, floor-like: FloorColumns::soft)
   std::uint64_t cells_free = 0, cells_foot = 0, cells_contested = 0;  // contested: camera free over a sonar cell held at hold_at or more (not lowered)
@@ -188,6 +195,9 @@ class FloorLayer {
     model_loaded_ = !m.empty();
   }
   bool model_loaded() const { return model_loaded_; }
+  // start_floor_only: how many frames the declared start has taken, and what was found standing in the last one's patch.
+  int start_used() const { return start_used_; }
+  const FloorStartPatch& start_patch() const { return start_patch_; }
   const FloorGeometry& geometry() const { return geom_; }
   const TileGrid& camera_grid() const { return cam_; }
   const FloorColumns& last_columns() const { return cols_; }
@@ -257,7 +267,11 @@ class FloorLayer {
       if (model_.learn(f, cfg_.follower, nullptr, 0, cfg_.follower.patch_rows, model_.empty()) > 0) ++stats_.learned_sonar;
     } else if (!cfg_.sonar_certifies && (model_.empty() || model_loaded_) && start_used_ < cfg_.start_frames && !ctx.stuck) {
       ++start_used_;
-      if (model_.learn(f, cfg_.follower, nullptr, 0, cfg_.follower.patch_rows, true) > 0) ++stats_.learned_start;
+      if (cfg_.start_floor_only) {
+        floor_start_things(f, cfg_.follower, cfg_.start, &start_patch_);
+        if (start_patch_.cells > 0) ++stats_.start_things;
+      }
+      if (model_.learn(f, cfg_.follower, nullptr, 0, cfg_.follower.patch_rows, true, cfg_.start_floor_only ? start_patch_.skip : nullptr) > 0) ++stats_.learned_start;
     }
     certify_by_driving(ctx);
     if (!ctx.stuck) keep_snapshot(f, ctx);
@@ -623,6 +637,7 @@ class FloorLayer {
   int start_used_ = 0;
   bool have_strip_ = false;  // declare_strip: where the first followed frame was taken
   double strip_x_ = 0, strip_y_ = 0;
+  FloorStartPatch start_patch_;
   FloorFeatures comp_;  // the frame at the model's exposure, when the gain is not 1
   const FloorFeatures* last_f_ = nullptr;
   SeamResult seam_;
