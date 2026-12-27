@@ -143,6 +143,9 @@ inline Conf defaults() {
           //                         declare_strip, docs/2026-12-27-thin-posts.md). "declare": the strip straight up to each piece of floor the picture shows
           //                         beyond it, whatever stands in it. "seen": only what the picture looked over at floor, and the first 0.25 m round the axle.
           {"slam_start_strip", "declare"},
+          //   slam_start_learn     what the camera-only rover learns as floor at the start (pi/slam/floor_start.hpp, docs/2026-12-27-start-patch.md). "patch": all of
+          //                         the picture's nearest part. "floor": that without what stands up in it (a chair leg), which would be floor for good.
+          {"slam_start_learn", "patch"},
           // The tilt backstop (rover-bot#123, docs/2026-12-11-tilt-stop.md, pi/slam/tilt_watch.hpp): the IMU says the body has left level by over 6 degrees
           // for 0.2 s (climbing onto, or levered by, something the camera did not see). "stop": the explorer stops at once, backs off, marks the cell
           // ahead as found by contact and counts it, in every leg (exploring and going home); "watch": the pose says TILTED and the log says so, the
@@ -363,7 +366,7 @@ inline const char* const* old_mast_values() {
 inline bool is_text_key(const std::string& key) {
   return key == "slam_stream_url" || key == "slam_imu_dev" || key == "slam_record_dir" || key == "slam_odom_profile" || key == "slam_maps_dir" ||
          key == "slam_keyframe_host" || key == "slam_map_start" || key == "slam_cam_mount" || key == "slam_off_limits" ||
-         key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_floor_model" || key == "slam_camera_view" || key == "slam_floor_seam" || key == "slam_start_strip" || key == "slam_tilt_stop" ||
+         key == "slam_range_sensor" || key == "slam_camera_stop" || key == "slam_floor_model" || key == "slam_camera_view" || key == "slam_floor_seam" || key == "slam_start_strip" || key == "slam_start_learn" || key == "slam_tilt_stop" ||
          key == "slam_home_marker" || key == "slam_corrections" || key == "slam_corrections_redraw" || key == "slam_explore_director" ||
          key == "slam_explore_rank" || key == "slam_explore_box" || key == "slam_tof_read" || key == "slam_tof_dev" || key == "slam_require_imu" ||
          key == "slam_drive_scale";
@@ -429,6 +432,7 @@ inline Conf read(const char* prog) {
     if (ok && key == "slam_floor_model") ok = val == "v1" || val == "v2";
     if (ok && key == "slam_floor_seam") ok = val == "off" || val == "observe" || val == "cross";
     if (ok && key == "slam_start_strip") ok = val == "declare" || val == "seen";
+    if (ok && key == "slam_start_learn") ok = val == "patch" || val == "floor";
     if (ok && key == "slam_tilt_stop") ok = val == "off" || val == "watch" || val == "stop";
     if (ok && key == "slam_rest_gap_mm") ok = std::stoi(val) <= 100;  // the owner's limit: at rest no more than 10 cm from the object
     if (ok && key == "slam_body_half_mm") ok = std::stoi(val) >= 30 && std::stoi(val) <= 300;

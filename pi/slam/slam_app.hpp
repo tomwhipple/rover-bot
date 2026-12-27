@@ -1356,6 +1356,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
         }
       }
       any = map_->step(boot_ns(), publish) || any;
+      say_start_patch();
       if (keeper_) {  // the start-up check of where the rover is: the first frame at rest against the saved one
         map_->idle(boot_ns());
         RestOutcome ro;
@@ -1409,6 +1410,18 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (!any) sleep_for_ns(5000000);
     }
     map_->finish(boot_ns(), publish);
+  }
+
+  // slam_start_learn = floor: what was found standing in the patch the floor model is declared from, a line for each of the start's frames (rs-map's thread).
+  void say_start_patch() {
+    const FloorLayer* fl = map_->mapper().floor();
+    if (fl == nullptr || !fl->config().start_floor_only || fl->start_used() == start_said_) return;
+    start_said_ = fl->start_used();
+    const FloorStartPatch& p = fl->start_patch();
+    if (p.cells > 0)
+      std::fprintf(stderr, "roverslam: floor model: something stands in the start's patch: %d cells in %d columns not learned as floor\n", p.cells, p.bands);
+    else if (p.floor_pct < 90)
+      std::fprintf(stderr, "roverslam: floor model: the start's patch is not one surface (the largest has %d %% of it): all of it learned as floor\n", p.floor_pct);
   }
 
   // What the start-up check came to (rs-map's thread). Agreed: the pose is measured and a start from the console is allowed. Differed, or no view
@@ -1517,6 +1530,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::unique_ptr<FloorFeed> floor_feed_;                // due() on the frame thread, the rest on rs-map
   bool floor_on_ = false;                                // the camera's floor is on (the ring may also carry the home marker's frames alone)
   std::unique_ptr<HomeService> home_;                    // due() on the frame thread, the rest on rs-map (null: no home marker)
+  int start_said_ = 0;                                    // slam_start_learn = floor: how many of the start's frames have been spoken of (rs-map's)
   bool home_start_said_ = false;                         // the home marker placed the rover at the start, and the start's line says so (rs-map's)
   std::uint64_t cam_range_seq_ = 0;                      // the last camera range given to the explorer (rs-map's)
   std::unique_ptr<SpscRing<TofFrame>> tof_ring_;         // the sensor's reader -> rs-map (null: no time-of-flight map)

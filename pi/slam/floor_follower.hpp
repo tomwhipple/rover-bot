@@ -339,7 +339,9 @@ class FloorModel {
 
   // Learns the cells of rows [r0, r1) in the bands where mask[b] != 0. When allow_new, cells that no prototype holds and that
   // form a cluster of at least min_cluster cells become prototypes. Returns the number of cells taken into prototypes.
-  int learn(const FloorFeatures& f, const FloorParams& prm, const std::uint8_t* mask, int r0, int r1, bool allow_new) {
+  // skip (floor_start.hpp): the cells with skip[r][b] != 0 are left out as if they were not there.
+  int learn(const FloorFeatures& f, const FloorParams& prm, const std::uint8_t* mask, int r0, int r1, bool allow_new,
+            const std::uint8_t (*skip)[kFloorBands] = nullptr) {
     for (int i = 0; i < n_; ++i) p_[i].w = p_[i].w * 63 / 64;  // slow forgetting: a prototype nobody refreshes fades
     int taken = 0;
     struct Cand { int y, cu, cv, t, n; };
@@ -348,6 +350,7 @@ class FloorModel {
     for (int r = r0; r < r1 && r < f.rows; ++r) {
       for (int b = 0; b < f.bands; ++b) {
         if (mask != nullptr && mask[b] == 0) continue;
+        if (skip != nullptr && skip[r][b] != 0) continue;
         const int y = f.y[r][b], cu = f.cu[r][b], cv = f.cv[r][b], t = f.t[r][b];
         int best = -1, bd = 1 << 30;
         for (int i = 0; i < n_; ++i) {
@@ -476,11 +479,13 @@ class FloorModel {
     return true;
   }
 
- private:
+  // A cell is learned into the prototype (the narrow limits; floor_in_proto has the follower's).
   static bool fits(const FloorParams& prm, const FloorProto& q, int y, int cu, int cv, int t) {
     return std::abs(y - q.y) <= prm.learn_y && std::abs(cu - q.cu) <= prm.learn_c && std::abs(cv - q.cv) <= prm.learn_c &&
            t - q.t <= prm.learn_t;
   }
+
+ private:
   static void update(FloorProto* q, const FloorParams& prm, int y, int cu, int cv, int t, int gu, int gv) {
     if (q->w < prm.weight_max) ++q->w;
     const int k = q->w < 8 ? 8 : q->w;  // the average of what it has seen, then a running one

@@ -87,6 +87,7 @@ inline bool set_floor_param(FloorConfig* c, const std::string& kv) {
   else if (k == "strip_near_m") c->strip_near_m = d;
   else if (k == "sonar_certifies") c->sonar_certifies = i != 0;
   else if (k == "start_frames") c->start_frames = i;
+  else if (k == "start_floor_only") c->start_floor_only = i != 0;
   else if (k == "seam") c->seam.enabled = i != 0;
   else if (k == "seam_act") c->seam_act = i != 0;
   else if (k == "seam_near_m") c->seam.near_m = d;
@@ -130,6 +131,9 @@ inline void print_floor_summary(std::FILE* f, const Mapper& m, const FloorFeed& 
                static_cast<unsigned long long>(s.skip_geometry), static_cast<unsigned long long>(s.dropped_pending));
   std::fprintf(f, "floor learned    %llu patches by sonar certificate, %llu by driving over them\n", static_cast<unsigned long long>(s.learned_sonar),
                static_cast<unsigned long long>(s.learned_drive));
+  if (l->config().start_floor_only)
+    std::fprintf(f, "floor start      %d frames declared, %llu with something standing in the patch, left out (the last: %d cells in %d bands)\n", l->start_used(),
+                 static_cast<unsigned long long>(s.start_things), l->start_patch().cells, l->start_patch().bands);
   std::fprintf(f, "floor bands      %llu with a foot, %llu followed to the limit, %llu unknown; cells: %llu free, %llu foot marks, %llu free over a held sonar cell (not lowered), %llu fused cells changed\n",
                static_cast<unsigned long long>(s.bands_foot), static_cast<unsigned long long>(s.bands_clear), static_cast<unsigned long long>(s.bands_unknown),
                static_cast<unsigned long long>(s.cells_free), static_cast<unsigned long long>(s.cells_foot), static_cast<unsigned long long>(s.cells_contested),
