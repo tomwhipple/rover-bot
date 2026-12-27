@@ -278,7 +278,7 @@ void synthetic(bool report) {
 
 // The range closed per metre driven toward the triangle, from where all of it is in the picture to where its near side has left it by the bottom edge
 // (docs/2026-12-27-find-scale.md): the slope of the find's distance on the drawn one over a straight 1 cm by 1 cm approach. drawn: the drawn triangle's side
-// over the detector's nominal one (the twin's lab worlds draw the tape's centre lines 0.30 m long: 1.13). prior: HomeMarkerParams::scale_prior_m.
+// over the detector's nominal one (1.13: the twin's lab worlds until 2026-12-27, the tape's centre lines 0.30 m long; since then 1.00, test_worlds.py). prior: HomeMarkerParams::scale_prior_m.
 struct Closing {
   double whole = 0, cut = 0;  // over the finds with the whole triangle in view; over those with 3 cm or more of it below the picture
   double last_scale = 0;      // the fitted size at the last find
@@ -332,10 +332,10 @@ void near_edge(bool report) {
                       c.n_cut, c.last_scale);
         check(c.n_whole >= 20 && c.n_cut >= 6, "the approach has finds before and after the picture's edge cuts the triangle", c.n_cut, 6);
         check(std::fabs(c.whole - 1.0) <= 0.02, "with the whole triangle in view the finds close a metre a metre", c.whole, 1.0);
-        // KNOWN LIMIT, stated: the twin's triangle with its base near closes little more than half once cut, and the prior mends that.
+        // KNOWN LIMIT, stated: a triangle drawn 13 % too big (the twin's until 2026-12-27) with its base near closes little more than half once cut, and the prior mends that.
         if (drawn > 1.0 && turn == 0.0) {
-          if (prior > 0) check(std::fabs(c.cut - 1.0) <= 0.05, "the twin's triangle, base cut off, with the size prior: a metre a metre", c.cut, 1.0);
-          else check(c.cut < 0.75, "the twin's triangle, base cut off, no prior: the finds close short (the known limit)", c.cut, 0.75);
+          if (prior > 0) check(std::fabs(c.cut - 1.0) <= 0.05, "a triangle 13 % too big, base cut off, with the size prior: a metre a metre", c.cut, 1.0);
+          else check(c.cut < 0.75, "a triangle 13 % too big, base cut off, no prior: the finds close short (the known limit)", c.cut, 0.75);
         }
         if (drawn == 1.0 && prior > 0) check(std::fabs(c.cut - 1.0) <= 0.08, "the real triangle's size, cut, with the size prior: within 8 %", c.cut, 1.0);
       }

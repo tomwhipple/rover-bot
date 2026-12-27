@@ -8,6 +8,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import statistics
 import subprocess
 import sys
@@ -105,10 +106,54 @@ def test_mast_camera_is_the_real_ones():
         assert 625 <= f_px <= 646 and 53.3 <= hfov <= 54.8, (world, f_px, hfov)
 
 
+def _home_marker_params():
+    """(side_m, tape_w_m) as the detector has them by default (pi/slam/home_marker.hpp, HomeMarkerParams): the outer side and the tape's width."""
+    text = (SIM.parent / "pi" / "slam" / "home_marker.hpp").read_text()
+    body = text[text.index("struct HomeMarkerParams {"):text.index("struct HomeMarkerResult {")]
+    got = {k: re.findall(r"^\s*double %s = ([0-9.]+);" % k, body, re.M) for k in ("side_m", "tape_w_m")}
+    assert all(len(v) == 1 for v in got.values()), got
+    return float(got["side_m"][0]), float(got["tape_w_m"][0])
+
+
+HOME_WORLDS = {"doorway_home": -2.5, "lab_2026_12_07_home": -2.2, "lab_2026_12_07_home_mid": -1.1, "lab_2026_12_07_home_wall": -2.7, "lab_hall_home": -2.2}  # the centroid's x
+
+
+def test_every_home_worlds_triangle_is_the_detectors_size():
+    """The tape in each world is the size the detector takes the marker for (docs/2026-12-27-find-scale.md: the worlds drew it 13 % bigger, and the finds of the
+    twin's final legs closed a quarter short for it). The strips lie along the tape's centre lines; the detector's side_m is the outer edges', carried on to where
+    they cross: sqrt(3) tape widths longer. Read from the XML alone: no simulator, no picture."""
+    side, tape = _home_marker_params()
+    line = side - math.sqrt(3) * tape
+    # (without their comments: some hold "--", which MuJoCo's reader allows and ElementTree's does not)
+    worlds = {p.stem: ET.fromstring(re.sub(r"<!--.*?-->", "", p.read_text(), flags=re.S)) for p in (SIM / "worlds").glob("*.xml")}
+    assert {w for w, r in worlds.items() if any(g.get("material") == "home_tape" for g in r.iter("geom"))} == set(HOME_WORLDS), "a home world this test does not know"
+    for world, cx in HOME_WORLDS.items():
+        g = {e.get("name"): e for e in worlds[world].iter("geom") if e.get("material") == "home_tape"}
+        assert sorted(map(str, g)) == ["home_tape_base", "home_tape_centre", "home_tape_side_l", "home_tape_side_r"], world
+        ends: list = []
+        outer: list[float] = []
+        for name, e in g.items():
+            (x, y, _), (half, half_w, _) = ([float(v) for v in e.get(k, "").split()] for k in ("pos", "size"))
+            a = math.radians(float((e.get("euler") or "0 0 0").split()[2]))
+            assert 2 * half_w == pytest.approx(tape), (world, name)
+            assert half == pytest.approx((line if name != "home_tape_centre" else line * math.sqrt(3) / 2) / 2, abs=2e-4), (world, name)
+            two = [np.array([x + s * half * math.cos(a), y + s * half * math.sin(a)]) for s in (1, -1)]
+            if name == "home_tape_centre":
+                continue
+            ends += two
+            outer.append(abs((x - cx) * math.sin(a) - y * math.cos(a)) + half_w)  # the strip's outer edge from the centroid
+        for end in ends:  # each strip's ends meet another's, 1 / sqrt(3) of a side from the centroid
+            assert sum(np.linalg.norm(end - o) < 5e-4 for o in ends) == 2, (world, end)
+            assert np.linalg.norm(end - np.array([cx, 0.0])) == pytest.approx(line / math.sqrt(3), abs=5e-4), (world, end)
+        for d in outer:  # the outer edges bound a triangle of the detector's side: its inscribed circle's radius is side / (2 sqrt(3))
+            assert 2 * math.sqrt(3) * d == pytest.approx(side, abs=5e-4), (world, d)
+
+
 @pytest.mark.parametrize("world, centroid_x", [("lab_2026_12_07_home", -2.2), ("lab_2026_12_07_home_mid", -1.1), ("lab_2026_12_07_home_wall", -2.7),
                                                ("lab_hall_home", -2.2)])
 def test_the_home_triangle_is_on_the_lab_floor_at_the_start(world, centroid_x):
-    """rover-bot#149: the lab world with the home marker: an equilateral triangle of 2 cm tape, 0.30 m a side, its centroid at the twin's start (the first
+    """rover-bot#149: the lab world with the home marker: an equilateral triangle of 2 cm tape, 0.30 m a side at the outer edges (0.2654 m along
+    the tape's centre lines, which the strips follow), its centroid at the twin's start (the first
     world; the second has room behind it and is started there with --start), its point along the start's heading, a centre line from the middle of its base
     to the point, and nothing the wheels feel."""
     import mujoco
@@ -123,7 +168,7 @@ def test_the_home_triangle_is_on_the_lab_floor_at_the_start(world, centroid_x):
     for name in ("home_tape_side_l", "home_tape_side_r", "home_tape_base"):
         g = m.geom(name)
         assert g.contype == 0 and g.conaffinity == 0, name  # the wheels do not feel it
-        assert g.size[1] == pytest.approx(0.01) and g.size[0] == pytest.approx(0.15) and g.size[2] < 0.001, name  # 2 cm tape, 0.30 m long
+        assert g.size[1] == pytest.approx(0.01) and g.size[0] == pytest.approx(0.1327) and g.size[2] < 0.001, name  # 2 cm tape, 0.2654 m long
         c, rot = d.geom_xpos[g.id], d.geom_xmat[g.id].reshape(3, 3)
         ends.append((c - rot[:, 0] * g.size[0])[:2])
         ends.append((c + rot[:, 0] * g.size[0])[:2])
@@ -134,12 +179,12 @@ def test_the_home_triangle_is_on_the_lab_floor_at_the_start(world, centroid_x):
     assert len(verts) == 3, verts
     assert np.linalg.norm(np.mean(verts, axis=0) - start) < 0.002  # the centroid is at the start
     for i in range(3):
-        assert np.linalg.norm(verts[i] - verts[(i + 1) % 3]) == pytest.approx(0.30, abs=0.002)
+        assert np.linalg.norm(verts[i] - verts[(i + 1) % 3]) == pytest.approx(0.2654, abs=0.002)
     apex = max(verts, key=lambda v: v[0])
-    assert apex == pytest.approx(start + [0.1732, 0.0], abs=0.002)  # the point along +x, the heading the twin starts at
+    assert apex == pytest.approx(start + [0.1532, 0.0], abs=0.002)  # the point along +x, the heading the twin starts at
     cl = m.geom("home_tape_centre")
     c = d.geom_xpos[cl.id]
-    assert cl.contype == 0 and c[0] - cl.size[0] == pytest.approx(start[0] - 0.0866, abs=0.002) and c[0] + cl.size[0] == pytest.approx(apex[0], abs=0.002)
+    assert cl.contype == 0 and c[0] - cl.size[0] == pytest.approx(start[0] - 0.0766, abs=0.002) and c[0] + cl.size[0] == pytest.approx(apex[0], abs=0.002)
     assert c[1] == pytest.approx(start[1], abs=0.002)
     assert 0.0 < c[2] < 0.001  # on the floor, not in it
     mat = m.material("home_tape")

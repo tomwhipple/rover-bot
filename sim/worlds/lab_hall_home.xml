@@ -142,10 +142,10 @@
     <geom name="basket" type="cylinder" pos="-1.2 -2.75 0.22" size="0.2 0.22" material="hall_wicker"/>
     <geom name="radiator" type="box" pos="-0.2 -2.97 0.35" size="0.4 0.03 0.25" material="hall_radiator"/>
 
-    <!-- the home marker (lab_2026_12_07_home.xml's): 2 cm yellow tape, 0.30 m a side, centroid at the start, point toward +x, a centre line -->
-    <geom name="home_tape_side_l" type="box" pos="-2.1567 0.075 0.0006" size="0.15 0.01 0.0004" euler="0 0 150" material="home_tape" contype="0" conaffinity="0"/>
-    <geom name="home_tape_side_r" type="box" pos="-2.1567 -0.075 0.0006" size="0.15 0.01 0.0004" euler="0 0 -150" material="home_tape" contype="0" conaffinity="0"/>
-    <geom name="home_tape_base" type="box" pos="-2.2866 0 0.0006" size="0.15 0.01 0.0004" euler="0 0 90" material="home_tape" contype="0" conaffinity="0"/>
-    <geom name="home_tape_centre" type="box" pos="-2.1567 0 0.0006" size="0.1299 0.01 0.0004" material="home_tape" contype="0" conaffinity="0"/>
+    <!-- the home marker (lab_2026_12_07_home.xml's): 2 cm yellow tape, 0.30 m a side at the outer edges, centroid at the start, point toward +x, a centre line -->
+    <geom name="home_tape_side_l" type="box" pos="-2.1617 0.0663 0.0006" size="0.1327 0.01 0.0004" euler="0 0 150" material="home_tape" contype="0" conaffinity="0"/>
+    <geom name="home_tape_side_r" type="box" pos="-2.1617 -0.0663 0.0006" size="0.1327 0.01 0.0004" euler="0 0 -150" material="home_tape" contype="0" conaffinity="0"/>
+    <geom name="home_tape_base" type="box" pos="-2.2766 0 0.0006" size="0.1327 0.01 0.0004" euler="0 0 90" material="home_tape" contype="0" conaffinity="0"/>
+    <geom name="home_tape_centre" type="box" pos="-2.1617 0 0.0006" size="0.1149 0.01 0.0004" material="home_tape" contype="0" conaffinity="0"/>
   </worldbody>
 </mujoco>
