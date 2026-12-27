@@ -6,7 +6,8 @@ wood, and did not look further. This does.
 - **The hazard is real when it happens.** In the twin, a start with a wood leg over 64 to 319 of the patch's 640 cells makes the follower run past 56 % of the wood-leg feet it later sees within 1 m (0.1 % of leg and box feet
   after a start on open carpet). For the tripod it is 79 %.
 - **It is not unlearned.** Nothing takes a wrong colour out again. In replays the model still held the leg's colour at the end of the recording in 288 of 312, and the model is saved with the map.
-- **It seems rare at real starts.** Of 113 real recordings' first pictures, 19 hold a second surface of 5 % or more of the patch, and 12 one of 20 % or more. There is no truth to say which are objects. None of the corridor batch's 56 twin starts had a thing in the patch.
+- **How often a real start has it is not known.** Of 113 real recordings' first pictures, 19 hold a second surface of 5 % or more of the patch, and 12 one of 20 % or more. There is no truth to say which are objects.
+  Of the 56 twin recordings used here, 3 begin with something in the patch: a chair leg over 10 and 19 cells (harmless), and a wall's skirting over 175, which the setting does not catch.
 - **A contained fix is written, off:** `slam_start_learn = floor`. It learns the patch without the narrow upright things in it, and never refuses or delays a start. In the twin the 56 % becomes 1.5 % and the 79 % becomes 0. It would have
   left something out at 5 of the 113 real starts; none of the 5 lost its floor.
 - **It does not help against a wall** or anything wide in the patch. That is learned as before.
