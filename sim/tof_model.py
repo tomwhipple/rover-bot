@@ -21,7 +21,7 @@ import dataclasses
 import math
 import random
 import struct
-from typing import List, Optional, Sequence, Tuple
+from typing import Optional, Sequence, Tuple
 
 SIDE = 8
 FOV_DEG = 45.0
