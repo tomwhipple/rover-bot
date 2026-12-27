@@ -116,6 +116,7 @@ int main(int argc, char** argv) {
     fc.period_s = 0.1;
     fc.far_confirm_m = 0.75;
     fc.declare_strip = true;
+    fc.strip_seen = conf.at("slam_start_strip") == "seen";
     fc.corridor_half_m = (std::stoi(conf.at("slam_body_half_mm")) + std::stoi(conf.at("slam_body_margin_mm"))) / 1000.0;
   }
   StationConfig sc;

@@ -102,6 +102,15 @@ struct FloorConfig {
   // it leads to is floor: it stands on the floor the model was declared from, and nothing earlier can have seen it. Later the strip is the floor
   // that was seen from farther back.
   bool declare_strip = false;
+  // strip_seen (slam_start_strip = seen; rover-bot#149, docs/2026-12-27-thin-posts.md): the start's strip is declared by what the picture looked THROUGH. The rule
+  // above takes a cell for floor when the band at the same sideways distance shows floor beyond the strip, whatever stands in the cell: a post 0.3 m from the
+  // lens fills the bands along its own bearing (their nearest row is not floor), and its cells were made free from the bands beside it, and from every head
+  // angle that had it out of the picture. On, a cell of the strip is free only when every band the cell spans, seen from the lens, has floor in its nearest row:
+  // the camera then looked over the cell at the floor behind it, and nothing taller than h (1 - x / strip) stands there. A cell no frame looked over stays
+  // unknown (it is not marked occupied), except within strip_near_m of the axle, where the old rule holds: beside the lens no head angle looks, and
+  // without it a rover that has not turned is shut in by the unknown cells against its own body.
+  bool strip_seen = false;
+  double strip_near_m = 0.25;
   // A seam (floor_seam.hpp): feet that are the boundary to floor of another kind. Off (seam.enabled false) the layer is exactly what it was.
   SeamParams seam;
   // seam_act (slam_floor_seam = cross): a confirmed seam is the end of certified floor and not an obstacle: its bands become CLEAR up to the line
@@ -447,6 +456,31 @@ class FloorLayer {
     std::int8_t *s = nullptr, *c = nullptr, *f = nullptr;
   };
 
+  // The band's nearest cell row is floor (the floor was followed at least one row up it).
+  bool near_row_floor(int b) const { return cols_.state[b] == kFloorClear || (cols_.state[b] == kFloorFoot && cols_.foot[b] > 0); }
+
+  // strip_seen: what the last followed frame says of a cell of the blind strip, xa ahead of and yl left of the layer's camera place. The line from the lens over
+  // the cell's middle meets the floor at the picture's nearest row in some band: kThrough when that band and every other the cell spans show floor there,
+  // kBlocked when one does not (or is unknown), kNotSeen when the line is outside the picture. The lens is where the mount has it: the layer draws from
+  // camera_ahead_m, short of it (FloorConfig), and at 0.3 m those 5 cm are 5 degrees.
+  enum class StripView : std::uint8_t { kNotSeen, kThrough, kBlocked };
+  StripView strip_view(double xa, double yl) const {
+    const bool m = geom_.cam.mounted();
+    const double x = xa - (m ? geom_.cam.pose().lens.x - cfg_.camera_ahead_m : 0.0), y = yl - (m ? geom_.cam.pose().lens.y : 0.0);
+    if (x <= 0.0) return StripView::kNotSeen;
+    const double d0 = geom_.d_near[0] + 1e-3;
+    const auto band_at = [&](double left) {
+      double u = 0, v = 0;
+      return geom_.cam.floor_to_pixel(d0, left * d0 / x, &u, &v) ? static_cast<int>(std::floor((u - geom_.x0) / geom_.band_w)) : -1;
+    };
+    const int mid = band_at(y);
+    if (mid < 0 || mid >= geom_.bands) return StripView::kNotSeen;
+    const int b0 = std::max(0, std::min(mid, band_at(y + 0.5 * cfg_.cell_m))), b1 = std::min(geom_.bands - 1, std::max(mid, band_at(y - 0.5 * cfg_.cell_m)));
+    for (int b = b0; b <= b1; ++b)
+      if (!near_row_floor(b)) return StripView::kBlocked;
+    return StripView::kThrough;
+  }
+
   template <class Note>
   bool apply(const FloorContext& ctx, TileGrid* sonar, TileGrid* fused, Note&& note) {
     const double cell = cfg_.cell_m;
@@ -500,13 +534,17 @@ class FloorLayer {
           // The blind strip at the start: the floor between the lens and the nearest the picture shows. The model was declared from the patch
           // in front of the rover, which is the floor there (FloorConfig::declare_strip). The strip's cells take the state of the nearest cell
           // row of the band straight beyond it (a strip as wide as the picture's bottom row: the floor runs straight down): a foot in that row, or a band that is unknown, leaves them unknown.
-          double us = 0, vs = 0;
-          const double d0 = geom_.d_near[0] + 1e-3;
-          if (!geom_.cam.floor_to_pixel(d0, yl, &us, &vs)) continue;
-          const int bs = static_cast<int>(std::floor((us - geom_.x0) / geom_.band_w));
-          if (bs < 0 || bs >= geom_.bands) continue;
-          const std::uint8_t ss = cols_.state[bs];
-          if (!(ss == kFloorClear || (ss == kFloorFoot && cols_.foot[bs] > 0))) continue;
+          const StripView seen = cfg_.strip_seen ? strip_view(xa, yl) : StripView::kNotSeen;
+          if (seen == StripView::kBlocked) continue;
+          if (seen == StripView::kNotSeen) {
+            if (cfg_.strip_seen && std::hypot(dx + cx0 - ctx.x, dy + cy0 - ctx.y) > cfg_.strip_near_m) continue;
+            double us = 0, vs = 0;
+            const double d0 = geom_.d_near[0] + 1e-3;
+            if (!geom_.cam.floor_to_pixel(d0, yl, &us, &vs)) continue;
+            const int bs = static_cast<int>(std::floor((us - geom_.x0) / geom_.band_w));
+            if (bs < 0 || bs >= geom_.bands) continue;
+            if (!near_row_floor(bs)) continue;
+          }
           delta = -static_cast<int>(std::lround(e_free_nf));
         } else {
           if (xa < geom_.d_near[0] || xa >= geom_.d_far[geom_.rows - 1] || xa > cfg_.max_mark_m) continue;
