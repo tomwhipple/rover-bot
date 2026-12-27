@@ -13,10 +13,8 @@ import pathlib
 import queue
 import random
 import signal
-import socketserver
 import struct
 import sys
-import termios
 import threading
 import time
 import tty

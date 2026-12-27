@@ -317,7 +317,6 @@ class Monitor:
         self.tiles = []     # (boot_ns, MapTiles serialised)
         self.intents = []   # (boot_ns, controller_id, linear, angular, pan)
         self.requests = []  # (boot_ns, controller_id, action, role)
-        self.t_pose = None
         for topic, cb in (("control/state", self._on_control), ("event", self._on_event), ("map/tiles", self._on_tiles),
                           ("cmd/intent", self._on_intent), ("control/request", self._on_request)):
             self.bus.subscribe(robo_bus.robot_key(ROBOT, topic), cb)

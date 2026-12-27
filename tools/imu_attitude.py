@@ -118,7 +118,6 @@ def main():
     for name, s0, s1 in args.station:
         m = (ta >= float(s0)) & (ta <= float(s1))
         print("  station " + summarize(name, ta, pa, ra, m))
-        mq = np.zeros(len(ta), bool)
         print("  station " + summarize(name + " grv", ta, pqi, rqi, m))
     if args.csv:
         with open(args.csv, "w") as f:

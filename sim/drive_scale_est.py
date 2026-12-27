@@ -9,7 +9,6 @@ Prints the length over the tape's distance for a few gates and rings, with the q
 spread of the accepted speeds over their median). The fit's readings are the camera model's own metres (the replay's floor scale must be 1000).
 """
 import csv
-import math
 import sys
 
 
