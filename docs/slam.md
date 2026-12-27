@@ -238,7 +238,8 @@ compensation, opt-in, takes most of that back). `slam-replay --range-csv` and `m
 the default `auto` is `none` on the real rover, whose Ping))) burned on 2026-12-07 and `make deploy` never overwrites `/etc/rover.conf`, and `sonar` on the twin profile
 and under simulated sensors; an explicit key or flag wins; the start-up line says which and why) makes the camera the explorer's range (stop at 0.62 m plus 0.5 s of
 the speed it really drives, at least 0.20 m/s, slow at 0.90 m plus the same, 0.10 m/s asked, short pulses where the stop distance would pass the 1.0 m the camera is
-trusted to, a leg ends after 0.30 m the camera has not vouched for), lets the mapper mark free floor beyond 0.75 m only after a nearer view, slows the station sweep to what the camera can use, and
+trusted to, a leg ends after 0.30 m the camera has not vouched for), lets the mapper mark free floor beyond 0.75 m only after a nearer view, declares the blind strip ahead of the lens free until the rover has moved 0.15 m (`slam_start_strip = declare`; `seen`, off,
+declares only what the picture looked over at floor, so a post standing there is not called free: [2026-12-27-thin-posts.md](2026-12-27-thin-posts.md)), slows the station sweep to what the camera can use, and
 ends a run with no camera evidence as "no camera evidence: nothing seen", never "explored"; the design and the twin's numbers are in the document
 above ("The mode"). The explore rate on the camera alone (where the time goes: 70 % standing at stations, 60 % of it the head sweeping; legs of 0.25 m; what was
 changed and what was not; what to expect in ten minutes; what a time-of-flight sensor would change) is in `docs/2026-12-08-camera-explore-rate.md`. With the camera as the range,

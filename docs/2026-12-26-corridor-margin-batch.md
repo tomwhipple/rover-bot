@@ -42,6 +42,8 @@ quarter of the recorded final legs pass.
 - The rover was driving forward in all 14; 13 were in the exploring run, before going home.
 - The camera reported the nearest foot at 128 to 158 cm in 11 of them and none at all in 3, with the post touching the body.
 
+(Corrected 2026-12-27, `2026-12-27-thin-posts.md`: the follower does not run past the post. Its foot was never in the picture; it stood in the start's blind strip, which the map declares free.)
+
 So the camera's floor boundary ran past the post. With 40 mm the check would refuse a leg whose corridor holds an occupied cell, and in B the legs into the post were
 driven, which fits the post not being in the map (the map itself was not examined). `2026-12-06-floor-follower.md` names
 thin dark objects on dark carpet as the follower's blind spot; this post is wood-coloured on a pale carpet, so the blind spot is wider than that. Why the follower
