@@ -3600,7 +3600,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     nofloor_stop_ = false;
     creep_seen_ = 0;
     creep_looked_ = false;
-    leg_hdg_ =std::atan2(leg_.y - leg_sy_, leg_.x - leg_sx_);
+    leg_hdg_ = std::atan2(leg_.y - leg_sy_, leg_.x - leg_sx_);
     leg_len_ = std::hypot(leg_.x - leg_sx_, leg_.y - leg_sy_);
     if (final_leg_ && servo_len_ > 0) leg_len_ = servo_len_;  // the final leg driven again after a turn: its end as the marker's range last set it (final_servo)
     if (final_leg_ || (retrace_leg_ && home_)) {
