@@ -151,6 +151,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   bool near_stop = true;
   bool floor_v2 = false;  // slam_floor_model = v2 (floor_follower.hpp FloorParams::model)
   bool strip_seen = false;  // slam_start_strip = seen (floor_layer.hpp FloorConfig::strip_seen)
+  bool start_creep = false;  // slam_start_creep = on (start_creep.hpp)
   bool start_floor_only = false;  // slam_start_learn = floor (floor_layer.hpp FloorConfig::start_floor_only)
   std::string floor_seam = "observe";  // slam_floor_seam: off | observe | cross (docs/2026-12-10-floor-seam.md)
   std::string tilt_mode = "stop";      // slam_tilt_stop: off | watch | stop (tilt_watch.hpp, docs/2026-12-11-tilt-stop.md)
@@ -414,6 +415,7 @@ bool parse(int argc, char** argv, const rover_conf::Conf& conf, Options* o) {
   o->floor_v2 = conf.at("slam_floor_model") == "v2";
   o->floor_seam = conf.at("slam_floor_seam");
   o->strip_seen = conf.at("slam_start_strip") == "seen";
+  o->start_creep = conf.at("slam_start_creep") == "on";
   o->start_floor_only = conf.at("slam_start_learn") == "floor";
   o->tilt_mode = conf.at("slam_tilt_stop");
   o->rest_gap_mm = std::stoi(conf.at("slam_rest_gap_mm"));
@@ -1349,6 +1351,12 @@ int main(int argc, char** argv) {
   // A continued map is unverified until something checks it (the rest check, a home fix), or the operator vouches for it (CONFIRM_POSE, or
   // load --at-home): no start from the console on it before.
   parts.explore.map_unverified = have_loaded && !pose_vouched;
+  if (o.start_creep) {  // the creeping first leg (start_creep.hpp): only where its strip is, at a new map's start, and only with every stop acting
+    const char* why_not = start_creep_no_effect(o.range_none, o.strip_seen, o.near_stop, o.tilt_mode == "stop", !have_loaded);
+    parts.explore.config.start_creep.enabled = why_not == nullptr;
+    if (why_not != nullptr) std::fprintf(stderr, "roverslam: slam_start_creep = on has no effect: %s\n", why_not);
+    else std::fprintf(stderr, "roverslam: creeping first leg: on (at most %d a run)\n", parts.explore.config.start_creep.max_creeps);
+  }
   parts.explore.have_store = keep_on && !o.maps_dir.empty();
   if (keep_on && !o.maps_dir.empty()) {  // the line `make deployed` prints, at once; the check's outcome rewrites it
     if (!have_loaded) start_note = "NEW map " + o.map_id + (new_why.empty() ? ": no saved map to go on with" : ": " + new_why);
