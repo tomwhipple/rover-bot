@@ -60,7 +60,7 @@ board-clock: ## the aLaMode's battery-backed clock on PI_HOST: set it up and rep
 board-imu: ## the rover's IMU (a BNO085, on its own software I2C bus 3, GPIO4 and GPIO17) on PI_HOST: set up its bus and i2c-dev for every boot and now, and report (ARGS=--check: report only)
 	ssh $(PI_HOST) sh -s -- $(ARGS) < pi/board-imu.sh
 
-board-tof: ## look for the rover's time-of-flight sensor (a VL53L8CX at 0x29 on the IMU's bus 3) on PI_HOST and report; it changes nothing, and no sensor fitted is not an error
+board-tof: ## look for the rover's time-of-flight sensor (a VL53L8CX at 0x29 on the bus slam_tof_dev names: the IMU's bus 3 by default) on PI_HOST and report; it changes nothing, and no sensor fitted is not an error
 	ssh $(PI_HOST) sh -s -- $(ARGS) < pi/board-tof.sh
 
 board-journal: ## the Pi's journal kept on the SD card across power cycles on PI_HOST (a journald drop-in with limits that protect the card): set it up and report (ARGS=--check: report only)

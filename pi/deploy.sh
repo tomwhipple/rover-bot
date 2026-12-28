@@ -15,7 +15,7 @@
 #   * a roverslam built without OpenCV (no roverslam_front_end=1 in the manifest, or `--version` without "opencv yes");
 #   * a program the loader cannot link on this Pi (a library missing: ldd says "not found").
 #
-# Then: installs each program, unit file, the time-source drop-in, the manifest, the deployed
+# Then: installs each program, unit file, the time-source drop-in, the udev rule of the time-of-flight sensor's USB bus, the manifest, the deployed
 # record and the shipped settings copy ($PREFIX/share/rover/rover.conf.shipped, which `make deployed`
 # compares the rover's $CONF with; an existing $CONF is never touched) only where it differs from what
 # is installed (programs by their sha256 against the manifest);
@@ -30,7 +30,7 @@
 #
 # Environment: PI_DIR (under ~), PREFIX, CONF; IN (where the programs arrived, under ~; default
 # $PI_DIR/deploy-in); ALLOW_DIRTY (0 or 1); OPENCV_PREFIX (default /opt/rover/opencv-5.1.0; the
-# Pi-built tree there is removed when present, see the end). For tests only: SUDO (default sudo; may be empty), UNIT_DIR, TIMESYNC_DIR,
+# Pi-built tree there is removed when present, see the end). For tests only: SUDO (default sudo; may be empty), UNIT_DIR, TIMESYNC_DIR, UDEV_DIR,
 # DEPLOY_LDD (default ldd), DEPLOY_SETTLE (seconds to wait before checking the services, default 2), DEPLOY_MAP_WAIT (seconds to wait for
 # roverslam's line about the map it started with, default 35).
 set -eu
@@ -43,6 +43,7 @@ man=$in/manifest
 share=$PREFIX/share/rover
 units=${UNIT_DIR:-/etc/systemd/system}
 tsdir=${TIMESYNC_DIR:-/etc/systemd/timesyncd.conf.d}
+udevdir=${UDEV_DIR:-/etc/udev/rules.d}
 sudo=${SUDO-sudo}
 ldd=${DEPLOY_LDD:-ldd}
 tmp=$(mktemp -d)
@@ -200,8 +201,16 @@ sh "$src/board-clock.sh" || echo "deploy: the board's clock is not right yet (ab
 # answers; it never stops a deploy. It runs before the services restart, so roverslam finds the bus.
 sh "$src/board-imu.sh" || echo "deploy: the IMU is not reachable yet (above); the deploy goes on" >&2
 
-# The time-of-flight sensor (a VL53L8CX at 0x29 on the IMU's bus 3, #143; pi/board-tof.sh says how). It changes
-# no bus: it only looks for the sensor and says whether it is fitted; no sensor is not an error. It never stops a deploy.
+# The name /dev/i2c-tof for a time-of-flight sensor on a bus of its own behind a USB adapter (#143, option C;
+# pi/60-rover-i2c-tof.rules says how it matches). With no such adapter the rule matches nothing. udev reads the rules at every boot;
+# for the running one it is told now, and gives the name to an adapter that is already plugged in. It never stops a deploy.
+if put "$src/60-rover-i2c-tof.rules" "$udevdir/60-rover-i2c-tof.rules" 644; then
+  { $sudo udevadm control --reload && $sudo udevadm trigger --action=change --subsystem-match=i2c-dev && $sudo udevadm settle --timeout=5; } ||
+    echo "deploy: udev did not take the new rule now; it does at the next boot" >&2
+fi
+
+# The time-of-flight sensor (a VL53L8CX at 0x29 on the bus slam_tof_dev names, the IMU's bus 3 by default, #143; pi/board-tof.sh). It
+# changes no bus: it only looks for the sensor and says whether it is fitted; no sensor is not an error. It never stops a deploy.
 sh "$src/board-tof.sh" || echo "deploy: the time-of-flight sensor is not right yet (above); the deploy goes on" >&2
 
 # The journal kept on the SD card across power cycles (pi/board-journal.sh says how): the Pi's journal

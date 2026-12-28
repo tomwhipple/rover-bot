@@ -50,7 +50,7 @@ for kv in slam_gyro_sign=-1 slam_pan_sign=-1 slam_cam_tilt_decideg=-80 slam_cam_
           slam_range_sensor=sonar slam_range_sensor=none slam_range_sensor=auto slam_floor_seam=off slam_floor_seam=observe slam_floor_seam=cross \
           slam_rest_gap_mm=0 slam_rest_gap_mm=80 slam_rest_gap_mm=100 slam_camera_stop=near slam_camera_stop=far slam_body_half_mm=30 slam_body_half_mm=300 \
           slam_body_margin_mm=0 slam_body_margin_mm=150 slam_body_front_mm=30 slam_camera_view=on slam_camera_view=off slam_camera_view_hz=1 slam_camera_view_hz=10 slam_tilt_stop=off slam_tilt_stop=watch slam_tilt_stop=stop \
-          slam_tof_read=off slam_tof_read=on slam_tof_hz=1 slam_tof_hz=15 slam_tof_dev=/dev/i2c-1 \
+          slam_tof_read=off slam_tof_read=on slam_tof_hz=1 slam_tof_hz=15 slam_tof_dev=/dev/i2c-1 slam_tof_dev=/dev/i2c-tof \
           slam_require_imu=off slam_require_imu=on slam_imu_window_ms=200 slam_imu_window_ms=10000 slam_bus_join_ms=500 slam_bus_join_ms=15000 slam_tof_flip_cols=0 slam_tof_flip_rows=1; do
   printf '%s\n' "${kv%%=*} = ${kv#*=}" > "$t/ok.conf"
   PATH="$t/bin:$PATH" ROVER_CONF="$t/ok.conf" ./pi/rover snap >/dev/null 2>&1 || { echo "FAIL: $kv should load"; exit 1; }

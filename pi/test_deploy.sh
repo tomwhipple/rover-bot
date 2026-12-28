@@ -23,8 +23,8 @@ nocompiler() { [ ! -e "$t/compiler-called" ] || fail "$1: a compiler was called:
 # --- the fake world ---
 home=$t/home
 pi=$home/rover-cam
-mkdir -p "$t/bin" "$pi/pi" "$pi/deploy-in" "$t/running" "$t/units" "$t/ts"
-for f in roverd.service rovercam.service roverslam.service rover.conf timesyncd-lab.conf; do cp "pi/$f" "$pi/pi/$f"; done
+mkdir -p "$t/bin" "$pi/pi" "$pi/deploy-in" "$t/running" "$t/units" "$t/ts" "$t/udev"
+for f in roverd.service rovercam.service roverslam.service rover.conf timesyncd-lab.conf 60-rover-i2c-tof.rules; do cp "pi/$f" "$pi/pi/$f"; done
 # The board scripts are the repo's own elsewhere (their own tests); here they record the call.
 for s in board-reset board-clock board-imu board-tof board-journal; do
   printf '#!/bin/sh\necho "%s ran" >> "%s"\n' "$s" "$t/board.log" > "$pi/pi/$s.sh"
@@ -72,6 +72,10 @@ chmod +x "$t/bin/getent" "$t/bin/usermod"
 printf '#!/bin/sh\necho "$*" >> "%s"\n' "$t/chown.log" > "$t/bin/chown"
 chmod +x "$t/bin/chown"
 : > "$t/chown.log"
+# udev: only records what it is told, and fails when the test says so
+printf '#!/bin/sh\necho "$*" >> "%s"\n[ ! -e "%s" ]\n' "$t/udevadm.log" "$t/udev-fails" > "$t/bin/udevadm"
+chmod +x "$t/bin/udevadm"
+: > "$t/udevadm.log"
 cat > "$t/bin/fake-ldd" <<'EOS'
 #!/bin/sh
 if grep -q NEEDS_MISSING_LIB "$1"; then echo "	libzenohc.so => not found"; else echo "	libc.so.6 => /lib/aarch64-linux-gnu/libc.so.6 (0x1)"; fi
@@ -100,10 +104,10 @@ manifest() {
 deploy() {
   rc=0
   env HOME="$home" PATH="$t/bin:$PATH" PI_DIR=rover-cam PREFIX="$t/prefix" CONF="$t/rover.conf" \
-    UNIT_DIR="$t/units" TIMESYNC_DIR="$t/ts" MAPS_DIR="$t/var/lib/rover/maps" RECORDINGS_DIR="$t/var/lib/rover/recordings" SUDO=sudo DEPLOY_LDD="$t/bin/fake-ldd" DEPLOY_SETTLE=0 DEPLOY_MAP_WAIT=0 \
+    UNIT_DIR="$t/units" TIMESYNC_DIR="$t/ts" UDEV_DIR="$t/udev" MAPS_DIR="$t/var/lib/rover/maps" RECORDINGS_DIR="$t/var/lib/rover/recordings" SUDO=sudo DEPLOY_LDD="$t/bin/fake-ldd" DEPLOY_SETTLE=0 DEPLOY_MAP_WAIT=0 \
     OPENCV_PREFIX="$t/no-opencv" "$@" sh "$repo/pi/deploy.sh" < /dev/null > "$t/out" 2>&1 || rc=$?
 }
-reset_logs() { : > "$t/systemctl.log"; : > "$t/sudo.log"; : > "$t/board.log"; }
+reset_logs() { : > "$t/udevadm.log"; : > "$t/systemctl.log"; : > "$t/sudo.log"; : > "$t/board.log"; }
 installed() { [ "$(sha256sum "$t/prefix/bin/$1" | cut -d' ' -f1)" = "$(sha256sum "$pi/deploy-in/$1" | cut -d' ' -f1)" ]; }
 
 # --- a first deploy on a Pi with nothing installed (and no compiler on it) ---
@@ -145,6 +149,10 @@ done
 ! grep -Eq -- '--record( |$)' "$t/units/roverslam.service" || fail "roverslam.service records"
 grep -Fq 'board-reset ran' "$t/board.log" && grep -Fq 'board-clock ran' "$t/board.log" && grep -Fq 'board-imu ran' "$t/board.log" && grep -Fq 'board-tof ran' "$t/board.log" && grep -Fq 'board-journal ran' "$t/board.log" || fail "first deploy: board-clock.sh, board-imu.sh, board-tof.sh and board-journal.sh did not all run"
 nocompiler "first deploy"
+# the udev rule that names the time-of-flight sensor's USB bus: installed, and udev told of it, rules read before the nodes are looked at again
+udevrule=$t/udev/60-rover-i2c-tof.rules
+cmp -s pi/60-rover-i2c-tof.rules "$udevrule" || fail "first deploy: the udev rule is not installed"
+printf 'control --reload\ntrigger --action=change --subsystem-match=i2c-dev\nsettle --timeout=5\n' | cmp -s - "$t/udevadm.log" || fail "first deploy: udev was told: $(cat "$t/udevadm.log")"
 
 # --- the same again: nothing differs, nothing installs, nothing restarts ---
 reset_logs
@@ -159,6 +167,19 @@ has "roverslam unchanged, left running" "second deploy"
 [ "$(wc -l < "$t/usermod.log")" = 1 ] || fail "second deploy: robot was added to the i2c group again: $(cat "$t/usermod.log")"
 grep -Fq 'board-clock ran' "$t/board.log" || fail "second deploy: the board scripts are idempotent checks and still run"
 nocompiler "second deploy"
+[ ! -s "$t/udevadm.log" ] || fail "second deploy: udev was told again of a rule that did not change: $(cat "$t/udevadm.log")"
+
+# --- a udev rule that differs is put back, no service restarts for it, and a udev that fails does not stop the deploy ---
+printf '# edited\n' >> "$udevrule"
+: > "$t/udev-fails"
+reset_logs
+deploy
+rm -f "$t/udev-fails"
+expect_rc 0 "a changed udev rule, udev failing"
+cmp -s pi/60-rover-i2c-tof.rules "$udevrule" || fail "a changed udev rule was not put back"
+has "udev did not take the new rule now" "udev failing is said"
+grep -Fq 'board-tof ran' "$t/board.log" || fail "the deploy did not go on after udev failed"
+nocalls "restart" "a changed udev rule"
 
 # --- the temporary drop-in of 2026-12-07 (--imu-dev /dev/i2c-3 by hand, #43) is removed, by its exact path, and nothing else in its directory ---
 mkdir -p "$t/units/roverslam.service.d"
