@@ -57,7 +57,7 @@ Each look-and-move cycle takes Claude several seconds, so this is step-and-look 
 
 ![Wiring schematic](wiring.svg)
 
-The schematic is the KiCad project `hardware/rover-cam.kicad_sch`. Regenerate the image with `kicad-cli sch export svg -o /tmp/svg hardware/rover-cam.kicad_sch && cp /tmp/svg/rover-cam.svg docs/wiring.svg` (PDF: `kicad-cli sch export pdf -o docs/wiring.pdf hardware/rover-cam.kicad_sch`).
+The schematic is the KiCad project `hardware/rover-cam.kicad_sch`. Regenerate the image with `kicad-cli sch export svg -o /tmp/svg hardware/rover-cam.kicad_sch && cp /tmp/svg/rover-cam.svg docs/wiring.svg` (PDF: `kicad-cli sch export pdf -o docs/wiring.pdf hardware/rover-cam.kicad_sch`). Without KiCad installed (the lab server), the same commands run in the `kicad/kicad:10.0` container.
 
 The wheel motors go on the shield's M3 and M4 terminals, which keeps D11 free and leaves only one pin shared with the aLaMode's SPI lines.
 
