@@ -82,6 +82,7 @@
 #include "explore_box.hpp"
 #include "explore_director.hpp"
 #include "seam_probe.hpp"
+#include "start_creep.hpp"
 #include "explore_wire.hpp"
 #include "frame_result.hpp"
 #include "grid_planner.hpp"
@@ -293,6 +294,11 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // newest one; tof_band is where the lowest row looks at the floor (main.cpp sets it from the sensor's mount).
   SeamProbeParams seam_probe;
   TofFloorBand tof_band;
+
+  // The creeping first leg (start_creep.hpp, docs/2026-12-28-creep-first-leg.md): when an exploring run on a new map has looked at every frontier from near
+  // the start and given them up, a short slow leg over the floor `seen` left unknown. Off by default. Needs the close approach (camera.near_approach) and
+  // the tilt and push stops acting (tilt_mode kStop): without them none is begun.
+  StartCreepParams start_creep;
 
   // Legs and speeds.
   double leg_max_m = 1.0;
@@ -718,6 +724,7 @@ struct ExploreStats {
   std::uint64_t range_stops_camera = 0;  // the share of range_stops that came from the camera (range_stops is the total)
   std::uint64_t probes = 0, probes_crossed = 0, probes_contact = 0;  // creeping probes begun, moved freely the whole way, ended by contact (or the ladder's cap)
   std::uint64_t probes_tof_refused = 0, probes_tof_halted = 0;  // probes the sensor did not allow (tof_probe.hpp), and ended by it while creeping
+  std::uint64_t start_creeps = 0, start_creeps_done = 0, start_creeps_contact = 0;  // creeping first legs begun, driven to their end, ended by contact (push, tilt, stuck, hit)
   std::uint64_t seam_legs = 0;          // legs ended at a seam, the end of certified floor (slam_floor_seam = cross; not an obstacle: no capsule, no give-up)
   std::uint64_t camera_blind_legs = 0;  // legs ended because the camera had not vouched for the way for camera.blind_travel_m
   std::uint64_t camera_frames_used = 0;  // camera frames the explorer was given that the follower followed (status "used")
@@ -953,6 +960,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     final_leg_ = false;
     retrace_leg_ = false;
+    creep_leg_ = false;
     park_check_ = false;  // (the final leg's start and the marker it aimed at are in the old frame)
     if (phase_ == Phase::kTurn || phase_ == Phase::kDrive) {
       ++stats_.frame_replans;
@@ -1707,6 +1715,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // ---- stations: stop, settle, sweep the head, give the mapper a moment ----
   // A station with no sweep after a stop that had not moved (ExploreConfig::fast_start_stops): settle, post, plan.
   void begin_quick_station(std::int64_t now) {
+    creep_leg_ = false;
     fwd_station_ = true;
     quick_stop_ = true;
     lost_mode_ = false;
@@ -1721,6 +1730,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     lay_held_push_mark();  // (a back-off that freed the rover has dropped it: one still held here was cut short, or did not)
     fwd_station_ = false;
     quick_stop_ = false;
+    creep_leg_ = false;
     if (!lost) {
       have_station_ = true;
       station_t_ = now;
@@ -2020,6 +2030,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     if (blind_ && blind_legs_ >= cfg_.max_blind_legs) return begin_finish(now, "the pose is lost (the camera did not recover)");
     if (goto_on_) return plan_goto(now, grid);
+    if (std::hypot(pose_.x, pose_.y) > cfg_.start_creep.near_start_m) left_start_ = true;
     if (try_match_look(now)) return;
     look_turn_ = false;  // (a look's turn that ended without its station: the next station is no look)
     const CellRect rect = run_rect(grid);
@@ -2038,6 +2049,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         if (since(now, t_phase_) > cfg_.camera_evidence_wait_s) return begin_finish(now, "no camera evidence: nothing seen (no frame answered)");
         return;
       }
+      if (try_start_creep(now, grid)) return;
       if (cfg_.camera_range && n_ex_ > 0) {
         // Frontiers that were looked at and given up are not "explored": the camera could not certify the floor beyond them. Once the
         // give-ups are forgotten and tried again (the map has changed since); and if there are still frontiers that only the give-ups hide,
@@ -2091,6 +2103,49 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (try_revisit(now, grid)) return;
     if (!decide(now, grid)) return;  // standing for a director's choice (kChoose): choose() goes on from there
     go(now, grid);
+  }
+
+  // The creeping first leg (start_creep.hpp): the plan just made has no leg to offer (looking from here is used up: every frontier given up, or none
+  // with a way to it). True when a creep was begun: it is an ordinary leg from here on, turned to and driven by the same code with every stop on, but for
+  // drive()'s `creep_leg_` lines (the speed, the contact rule, the look before the wheels turn, and the end at uncertified floor, which is what it is for).
+  // Bounded by max_creeps a run, whatever becomes of each, and by near_start_m from the new map's start, the map's (0, 0): once a plan of this run was made
+  // farther off than that there is none, also when the rover comes back.
+  bool try_start_creep(std::int64_t now, const TileGrid& grid) {
+    const StartCreepParams& p = cfg_.start_creep;
+    if (!p.enabled || !cfg_.camera_range || !cfg_.camera.near_approach || cfg_.tilt_mode != ExploreConfig::TiltMode::kStop) return false;
+    if (goto_on_ || home_ || blind_ || (pose_.flags & kFlagLost)) return false;
+    if (n_ex_ == 0 && planner_->frontiers() == 0) return false;  // no frontier at all: explored, not shut in
+    if (n_creeps_ >= kMaxCreeps || n_creeps_ >= static_cast<std::size_t>(std::max(p.max_creeps, 0))) return false;
+    if (left_start_) return false;
+    const auto refused = [&](double h, double len) { return corridor_blocked(grid, pose_.x, pose_.y, h, len, true); };
+    StartCreepWay w;
+    if (!start_creep_way(grid, pose_.x, pose_.y, pose_.heading, p, cfg_.plan.body_radius_m + cfg_.plan.margin_m, cfg_.camera.body_front_m, cfg_.plan.occupied_min,
+                         cfg_.plan.free_max, creeps_, n_creeps_, refused, &w)) {
+      note("explore: creep: no leg from the start and no way to creep either (something known on it, or too little known floor beyond it)");
+      return false;
+    }
+    creeps_[n_creeps_].x = pose_.x;
+    creeps_[n_creeps_].y = pose_.y;
+    creeps_[n_creeps_].heading = w.heading;
+    ++n_creeps_;
+    ++stats_.start_creeps;
+    creep_leg_ = true;
+    have_target_ = false;
+    look_station_ = false;
+    looks_in_row_ = 0;
+    leg_ = Leg();
+    leg_.heading = w.heading;
+    leg_.length = p.len_m;
+    leg_.x = pose_.x + std::cos(w.heading) * p.len_m;
+    leg_.y = pose_.y + std::sin(w.heading) * p.len_m;
+    leg_sx_ = pose_.x;
+    leg_sy_ = pose_.y;
+    ++stats_.legs;
+    cur_rec_ = -1;  // (it is for no frontier: a stop on it is no stop on the way to one)
+    say("explore: creep %zu of at most %d: no leg from the start: %.2f m at %.0f cm/s to heading %.0f deg (known floor beyond it %.2f m, unknown on the way %.2f m)",
+        n_creeps_, p.max_creeps, p.len_m, p.mps * 100.0, w.heading * 180.0 / kPi, w.beyond_m, w.unknown_m);
+    begin_turn(now, w.heading, After::kDrive);
+    return true;
   }
 
   // The plan's goal is the frontier that was chosen (decide(), or the rule's own): the target, the leg, or a look from here.
@@ -3440,6 +3495,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // `tilt`: the stop is the tilt watch's or the push stop's (counted by the caller, in tilt_stops or stall_stops, and in the run's cap on stucks with the STUCK ones).
   void give_up_here(std::int64_t now, double heading, bool pivot, bool contact = false) {
     if (probe_active_) probe_ended(false, 0);
+    if (creep_leg_) {
+      creep_leg_ = false;
+      ++stats_.start_creeps_contact;
+      note("explore: creep: ended by contact: marked, and not tried that way again");
+    }
     hold_until_ = 0;
     range_backoff_ = false;
     look_station_ = false;
@@ -3538,7 +3598,9 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     hold_until_ = 0;
     nofloor_streak_ = 0;
     nofloor_stop_ = false;
-    leg_hdg_ = std::atan2(leg_.y - leg_sy_, leg_.x - leg_sx_);
+    creep_seen_ = 0;
+    creep_looked_ = false;
+    leg_hdg_ =std::atan2(leg_.y - leg_sy_, leg_.x - leg_sx_);
     leg_len_ = std::hypot(leg_.x - leg_sx_, leg_.y - leg_sy_);
     if (final_leg_ && servo_len_ > 0) leg_len_ = servo_len_;  // the final leg driven again after a turn: its end as the marker's range last set it (final_servo)
     if (final_leg_ || (retrace_leg_ && home_)) {
@@ -3843,11 +3905,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         probe_ended(true, along);
         return leg_done(now);
       }
-      if (along > probe_prog_ + 0.01) {
-        probe_prog_ = along;
-        probe_prog_t_ = now;
-        if (along - probe_along0_ >= 0.02) probe_moved_ = true;
-      }
+      crawl_progress(now, along);
       if (cfg_.tof_range) {
         // The sensor keeps looking (tof_probe.hpp): a standing return nearer than the reach that is left, or no fresh frame, ends the probe as its stop.
         const bool fresh = have_tof_ && tof_usable(cfg_.tof, tof_, tof_age_s(now));
@@ -3871,10 +3929,19 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
           return;
         }
       }
-      if (probe_moved_ && cmd_lin_ > 0 && since(now, probe_prog_t_) >= cfg_.seam_probe.still_s) {
+      if (crawl_contact(now, cfg_.seam_probe.still_s)) {
         note("explore: probe: it moved %.0f cm and then stood still for %.1f s with the wheels driven: contact, backing off and marking it",
              (probe_prog_ - probe_along0_) * 100.0, cfg_.seam_probe.still_s);
         return give_up_here(now, pose_.heading, false);  // (ends the probe)
+      }
+    }
+    // The creeping first leg has the probe's contact rule as well as every stop below (which the probe switches off, and it does not).
+    if (creep_leg_ && creep_looked_) {
+      crawl_progress(now, along);
+      if (crawl_contact(now, cfg_.start_creep.still_s)) {
+        note("explore: creep: it moved %.0f cm and then stood still for %.1f s with the wheels driven: contact, backing off and marking it",
+             (probe_prog_ - probe_along0_) * 100.0, cfg_.start_creep.still_s);
+        return give_up_here(now, pose_.heading, false);
       }
     }
 
@@ -3935,7 +4002,9 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       // (a probe is not abandoned for the marks of the seam it is creeping over: probe_own_seam())
       double bx = 0, by = 0, skip0 = 0, skip1 = -1;
       if (probe_active_) probe_own_seam(along, &skip0, &skip1);
-      if (leg_refused(grid, pose_.x, pose_.y, leg_hdg_, remaining, final_leg_, final_scale_, &bx, &by, skip0, skip1)) {
+      // (a creep goes where the map knew nothing, so what it learns under way is looked for as far as the body's front will go, not the axle)
+      const double check_m = creep_leg_ ? remaining + cfg_.camera.body_front_m : remaining;
+      if (leg_refused(grid, pose_.x, pose_.y, leg_hdg_, check_m, final_leg_, final_scale_, &bx, &by, skip0, skip1)) {
         ++stats_.map_abandons;
         if (!final_leg_ && cfg_.leg_one_predicate) mark_refused(bx, by);  // what the leg maker is asked next is not the same leg again
         note("explore: the map changed under the leg: abandoned (the map refuses it at (%.2f, %.2f), %.2f m along)", bx, by, std::hypot(bx - pose_.x, by - pose_.y));
@@ -4007,7 +4076,13 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
               cin.at_bottom = false;
               cin.bands_clear = std::max(cin.bands_clear, 1);
               cin.clear_to_m = cin.range_m;
+            } else if (creep_leg_ && cin.foot && cin.at_bottom) {
+              // Something at or inside the blind strip, in the corridor of a creep onto that strip: a stop when it holds for bound_frames, also with clear
+              // bands beside it (an ordinary leg goes on by those: a post is narrower than the corridor).
+              cin.bands_clear = 0;
+              cin.clear_to_m = 0;
             }
+            if (creep_leg_ && cin.answered && cam_.t_ns >= drive_t0_) creep_seen_ = cin.foot && cin.at_bottom ? 0 : creep_seen_ + 1;
             mem_.observe(cfg_.camera, cin, a_f + cfg_.camera.body_front_m);
           } else {
             mem_.streak = 0;
@@ -4142,13 +4217,31 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
             }
           }
         }
+        if (creep_leg_ && !creep_looked_) {
+          // Before the wheels turn: start_creep.frames frames of this leg in a row that answered with nothing on the picture's bottom row (what does stand
+          // there is the stop above, at the third such frame).
+          if (creep_seen_ < cfg_.start_creep.frames) {
+            if (since(now, drive_t0_) >= cfg_.start_creep.wait_s) {
+              ++stats_.camera_blind_legs;
+              note("explore: creep: the camera did not answer for the way in %.1f s: leg abandoned", cfg_.start_creep.wait_s);
+              return abandon_leg(now);
+            }
+            set_cmd(0, 0, 0);
+            return;
+          }
+          creep_looked_ = true;
+          drive_ref_t_ = probe_prog_t_ = now;
+          drive_ref_prog_ = probe_along0_ = probe_prog_ = along;
+          probe_moved_ = false;
+        }
         const double left = mem_.clear_left(front_s);
         // (a remembered foot is the stop rule's: the floor up to it was what the frames that saw it followed)
-        if (!mem_.foot && !mem_.have_clear && since(now, drive_t0_) < cfg_.camera.certify_wait_s) {
+        if (!creep_leg_ && !mem_.foot && !mem_.have_clear && since(now, drive_t0_) < cfg_.camera.certify_wait_s) {
           set_cmd(0, 0, 0);  // nothing certified yet: stand until a frame does (no creep, no grace)
           return;
         }
-        const bool blind_end = !mem_.foot && (!mem_.have_clear || left <= near_trigger_m(cfg_.camera, v_eff));
+        // (a creep goes start_creep.len_m onto floor no frame has certified: that is what it is for)
+        const bool blind_end = !creep_leg_ && !mem_.foot && (!mem_.have_clear || left <= near_trigger_m(cfg_.camera, v_eff));
         if (blind_end && seam_t_ != 0 && since(now, seam_t_) < 1.5) {
           // The certified floor ends at a seam (floor of another kind beyond): the rover rests here. Not an obstacle: no capsule, no
           // object count, no abandoned leg (the frontier is not given up).
@@ -4232,7 +4325,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // A leg that is about to end and whose way goes on straight is carried on from where the rover is, without a station (camera mode,
     // ExploreConfig::roll_legs): the floor ahead was confirmed while it drove (the camera confirms the band 0.55 to 0.75 m from the lens),
     // so the planner now sees farther than it did at the leg's start. The stop, the speed and the 0.30 m rule are those of any leg.
-    if (cfg_.camera_range && cfg_.roll_legs && !goto_on_ && remaining < cfg_.roll_start_m && since(now, roll_t_) >= cfg_.roll_every_s && !blind_ &&
+    if (cfg_.camera_range && cfg_.roll_legs && !goto_on_ && !creep_leg_ && remaining < cfg_.roll_start_m && since(now, roll_t_) >= cfg_.roll_every_s && !blind_ &&
         cam_trusted_or_clear(now)) {
       roll_t_ = now;
       if (try_roll(now, grid, along)) return;
@@ -4273,10 +4366,10 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (pose_.flags & kFlagSlip) creep = true;
     if (blind_) creep = true;
     if (remaining < cfg_.creep_end_m) creep = true;
-    if (probe_active_) creep = true;
+    if (probe_active_ || creep_leg_) creep = true;
     if (retrace_leg_ && home_ && (nofloor_streak_ > 0 || cam_nofloor_)) creep = true;  // the picture is not described: the way is vouched for by the trail alone
     if (creep) {
-      v = probe_active_ ? cfg_.seam_probe.mps : cfg_.creep_mps;
+      v = probe_active_ ? cfg_.seam_probe.mps : (creep_leg_ ? cfg_.start_creep.mps : cfg_.creep_mps);
       ++stats_.creep_ticks;
     }
     // Heading hold: toward the line, by the pose.
@@ -4287,6 +4380,16 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const bool learn = !creep && pose_.gyro_valid && since(now, drive_t0_) > 0.8 && std::fabs(herr) < 20.0 * kPi / 180.0;
     drive_command(now, v, omega, learn);
   }
+
+  // The contact watch of the creeping legs (the probe and the creeping first leg): progress in 1 cm steps, and contact when motion that began has not
+  // advanced for still_s with the wheels driven.
+  void crawl_progress(std::int64_t now, double along) {
+    if (along <= probe_prog_ + 0.01) return;
+    probe_prog_ = along;
+    probe_prog_t_ = now;
+    if (along - probe_along0_ >= 0.02) probe_moved_ = true;
+  }
+  bool crawl_contact(std::int64_t now, double still_s) const { return probe_moved_ && cmd_lin_ > 0 && since(now, probe_prog_t_) >= still_s; }
 
   // The camera said something fresh and usable about the way ahead: a frame that vouches (a trusted foot beyond the stop distance, or clear).
   bool cam_trusted_or_clear(std::int64_t now) const {
@@ -4335,6 +4438,14 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     range_in_row_ = 0;
     set_cmd(0, 0, 0);
     if (goto_on_) return goto_leg_done(now);
+    if (creep_leg_) {
+      // It stands somewhere else now: a full sweep from here, and the frontiers given up from the old place are looked at again.
+      ++stats_.start_creeps_done;
+      n_ex_ = 0;
+      looks_in_row_ = 0;
+      note("explore: creep: driven to its end, nothing met: looking again from (%.2f, %.2f)", pose_.x, pose_.y);
+      return begin_station(now, false);
+    }
     if (leg_.last && have_target_) {
       const double bearing = std::atan2(target_y_ - pose_.y, target_x_ - pose_.x);
       if (std::fabs(wrap(bearing - pose_.heading)) * 180.0 / kPi > cfg_.face_min_deg) {
@@ -4788,6 +4899,14 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   struct ProbePlace {
     float x = 0, y = 0;
   };
+  // The creeping first leg (try_start_creep; its contact watch is the probe's: probe_moved_, probe_prog_).
+  static constexpr std::size_t kMaxCreeps = 8;
+  StartCreepTry creeps_[kMaxCreeps];  // every one begun in this run: where, and which way
+  std::size_t n_creeps_ = 0;
+  bool left_start_ = false;    // a plan of this run was made farther than near_start_m from the map's start
+  bool creep_leg_ = false;     // the leg being turned to or driven is one
+  bool creep_looked_ = false;  // ... and the camera has answered for its way: the wheels may turn
+  int creep_seen_ = 0;         // ... the frames in a row that did, none with something on the picture's bottom row
   static constexpr std::size_t kMaxProbes = 32;
   ProbePlace probed_[kMaxProbes];
   std::size_t n_probed_ = 0;
