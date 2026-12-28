@@ -3,7 +3,8 @@
 `slam_start_strip = seen` cured the contacts with thin posts while exploring and shut the rover in: 12 of 44 attempts never left the start
 ([2026-12-27-strip-batch.md](2026-12-27-strip-batch.md)). This is the next step that record named: when looking from the spot is used up, creep 0.20 m and look again.
 
-- **Built, off by default:** `slam_start_creep = off | on` (`pi/slam/start_creep.hpp`, `pi/slam/explorer.hpp` `try_start_creep`). Host tests only. **No simulator and no rover has run it.**
+- **Judged in the twin since, and not taken:** [2026-12-28-creep-batch.md](2026-12-28-creep-batch.md).
+- **Built, off by default:** `slam_start_creep = off | on` (`pi/slam/start_creep.hpp`, `pi/slam/explorer.hpp` `try_start_creep`). Host tests only. **No simulator and no rover had run it when this was written.**
 - **With it off nothing changes:** the six explorer test programs as they were on main print the same output, line for line, over the new code.
 - **The rover did not lack floor it knew.** The clearance round its own camera stop's mark shut it in. See "What shut it in".
 - **A cheaper cure was built, replayed and not landed:** merging a first piece too short to drive with the next one, under every check of an ordinary leg. In all 86 go-home attempts of 12-27 it gave **no leg**.
