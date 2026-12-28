@@ -21,6 +21,8 @@ twin's tests, but has not run on the board: a bench check with a meter, and the 
 - `firmware/rover/` runs on the aLaMode (board type: Arduino Uno). `rover_core.{h,cpp}` holds the
   serial protocol and every limit, with no Arduino dependency; `rover.ino` is the glue to the motor
   shield (`AFMotor`), the pan servo and the range sensor. Protocol: [docs/serial-protocol.md](docs/serial-protocol.md).
+- `firmware/pico_i2c/` is our patch to a USB-to-I2C firmware for a Raspberry Pi Pico, for a bus of the time-of-flight
+  sensor's own (#143, option C). Not built or used yet; see [its README](firmware/pico_i2c/README.md).
 - `pi/roverd/` is `roverd`, the service for the Pi 4: it owns the serial port, relays commands from the
   [robo-control](../robo-control) bus to the firmware one for one, and publishes the rover's state.
   It needs robo-control checked out beside this repo. Without `ROBO_ZENOH_LISTEN` it listens on
