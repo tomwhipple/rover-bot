@@ -5,22 +5,39 @@
 
 - **Built, off by default:** `slam_start_creep = off | on` (`pi/slam/start_creep.hpp`, `pi/slam/explorer.hpp` `try_start_creep`). Host tests only. **No simulator and no rover has run it.**
 - **With it off nothing changes:** the six explorer test programs as they were on main print the same output, line for line, over the new code.
-- **The replays do not support the reason it was asked for.** The rover did not lack floor it knew. In all 12 attempts 334 to 588 cells were reachable. See "What shut it in": a cheaper cure may exist.
-- **Body width:** 83 mm is right for the real rover. The next twin batch should set `slam_body_half_mm = 100` in every arm.
-- **A twin batch is declared below** for a daytime run.
+- **The rover did not lack floor it knew.** The clearance round its own camera stop's mark shut it in. See "What shut it in".
+- **A cheaper cure was built, replayed and not landed:** merging a first piece too short to drive with the next one, under every check of an ordinary leg. In all 86 go-home attempts of 12-27 it gave **no leg**.
+- **The creep is begun in all 12 shut-in attempts** by the same replay, and in 10 of the 32 that left. Whether the rover then gets away, only the twin can show.
+- **Body width:** 83 mm is right for the real rover. The twin batch runs at 83 too: at 100 the creep found no way in any of the 12. (This record first recommended 100.)
+- **A twin batch is declared below** for a daytime run. **The declaration was revised on 12-28, before any run.**
 
 ## What shut it in
 
-The 12 attempts that stayed were replayed: the recorded frames through the camera layer, then the real planner on the last map (no simulator). The camera stop's mark and the looked-at wedge were put in by hand, so
-this is an approximation of what the live run held.
+Every go-home attempt of the batch was replayed (no simulator): the recorded frames through the camera layer, then its map and answers, with the recorded poses, into the real `Explorer` set up as `main.cpp` does. In
+9 of the 12 attempts that stayed, the replayed explorer made every decision the live one logged, in the same order, with the same bearings and lengths. In 11 it did so until past the point where the creep is asked for.
+(A first version of this section used the last map with the mark put in by hand. This replaces it, and it explains the two attempts that one could not.)
 
-- The strip was mostly filled by the time the run ended. Turning and sweeping on the spot had shown the camera most of it. Known floor lay open to about 0.85 m ahead.
-- What stopped the rover was the choice of leg. Either the best place to look at the frontier from was the cell it stood in, or the path bent at once round the mark of a camera stop 0.14 m away. The straight
-  piece was then 0.04 m, under the 0.08 m a leg must have, and `go()` takes that as "look from here". After two looks the frontier is given up.
-- In two of the 12 (gpost-09 attempt 0, gpost-10 attempt 3) the planner still offered legs of 0.33 to 0.93 m, so there the approximation does not explain the end.
+- The first leg, 0.18 m to 45 degrees, was stopped by the camera before the wheels moved: something on the picture's bottom row. The stop marks a strip at the body's front, 0.07 m from the middle of the rover's own cell.
+- From then on the rover stands inside the clearance of its own mark. Of the 208 times a plan ended in a look or a give-up in these 12, the best place to look from was the rover's own cell 79 times, a cell under
+  0.08 m away 26 times, and 103 times the path bent at once round the mark, its first straight piece 0.04 m. A leg must have 0.08 m, so `go()` took each as "look from here". After two looks a frontier is given up.
 
-A creep still cures this, because it moves the place the rover looks from. But most of it goes over floor the map already knows. **An alternative to try if the batch disappoints:** let an ordinary leg be taken
-when the first straight piece is too short, by merging it with the next (`GridPlanner::leg` has `min_len_m` for that, used by go-to). It needs no uncertified floor and no new setting on the rover. Not built.
+## The merged leg: built, replayed, not landed
+
+When a path's first straight piece is under 0.08 m, look along the path for a later cell the straight line reaches by every check an ordinary leg passes, and drive there. It was built with a setting and host tests. The code
+is on the branch `exp/149-merged-leg`, local to mira's clone and not pushed.
+
+**It never fires.** None of the 86 replayed attempts gave such a leg: 12 shut in, 32 that left with `seen`, 42 with `declare`. In 320 of the 321 plans whose path bent at once the rover's own cell was 0.07 m from the mark.
+In the one looked at cell by cell, a straight line to a later cell passes the cell diagonally beside the rover, also 0.07 m from the mark, and the rule for a line asks for more than 0.083 m. The path itself gets by because
+it steps straight out first. In drawn worlds none of 8500 paths bent by a mark alone could be merged.
+
+**What would fire.** The rover already stands 0.07 m from the mark. If a line may cross known free floor in the mark's clearance as long as it never comes nearer the mark than the rover stands, a leg comes out in all 12
+attempts at about 25 s: 0.15 m, to -31 degrees in 11 and 121 in one. It passes 0.43 m or more from the post. It also comes out in all 32 `seen` attempts that left, before they had moved, and in 24 of the 42 of `declare`,
+so it would change much more than the shut-in ones. That is a weaker rule than an ordinary leg's: the line passes nearer the mark than the body is wide, and the mark stands for something the camera saw at the body's front.
+Measured in a scratch copy only (mira `~/rover-data/analysis/2026-12-29-first-leg-batch/check/replay/weaker-rule.diff`). **Not built. It needs a decision.**
+
+**What the replay cannot show.** It is open loop: the poses are the recorded ones. It is exact up to the first decision that differs from the live run, and shows that decision, not what follows from it. After a divergence
+(58 of the 86 have one somewhere, mostly in attempts that drove) the later plans are for a real map but not the live run's plans. The surface layer was left empty. Nothing after a first new leg can be read from it: whether
+the camera would certify the way, whether the look from there settles anything, or whether the rover gets away.
 
 ## The design
 
@@ -34,15 +51,15 @@ when the first straight piece is too short, by merging it with the next (`GridPl
 | no plan of this run was made more than 0.30 m from the map's (0, 0), where a new map starts | `left_start_` |
 | fewer than 3 creeps begun in this run, whatever became of them | `max_creeps` |
 
-"Nothing left" was logged in all 12 attempts that stayed. A trigger after three give-ups would also have fired in many of the 32 that left by themselves (they gave up 3 to 10 first).
-"Nothing left" was in the logs of 15 of those too, some perhaps after they had moved.
+By replay it is begun in all 12 attempts that stayed, 40 to 63 s into a run of 100 s, which leaves 37 to 60 s to explore in. It is also begun in 10 of the 32 that left by themselves, some of which would have left a
+little later without it. A trigger after three give-ups would have fired in many more of those (they gave up 3 to 10 first).
 
 **Which way.** 36 headings. A heading is refused when an occupied cell lies in the corridor (half-width plus margin) as far as the body's front will go, when a stop's mark or an off-limits area does, when under half of the
 floor from there to 0.90 m is known, or when it is within 30 degrees of one already tried from the same place. Of the rest: the most known floor beyond the creep, **less the unknown floor on the way**. The subtraction
 is an addition to the request: what stands in the strip is exactly what `seen` leaves unknown, so with equal floor beyond, a way round an unknown patch is better than a way over it. Ties go to the smaller turn.
 
-On the 12 replayed maps, with the camera stop's mark at 45 degrees, it finds a way in all 12, with 0.54 to 0.59 m of the 0.60 m beyond known and 0.02 to 0.08 m unknown on the way. None of the first choices points at the post
-(bearing 195 degrees).
+By replay it goes to between -27 and -34 degrees in 11 of the 12 and to 125 in one. None goes toward the post (bearing 195 degrees). **The choice is narrow.** In gpost-04, the one looked at heading by heading, the known floor
+is a fan of about 170 degrees, the stop's mark refuses the headings within about 65 degrees of it on one side and all of the fan on the other, and 3 of 36 are left.
 
 **The leg.** An ordinary leg of 0.20 m, 5 cm/s asked. It is not the seam's probe, which switches the push stop and the camera's stops off. From the probe it takes the speed and the contact watch (moved, then
 no 1 cm of advance in 2 s with the wheels driven), now one pair of functions for both. Different from an ordinary leg:
@@ -74,11 +91,15 @@ The planner keeps 83 + 17 = 100 mm from the middle of an occupied cell. That lea
 of the post's. Three of the four contacts of arm S were on lines that passed 0.100, 0.104 and 0.134 m from it (the last with some wander). For the real body the figure is
 0.103 m, so on the same lines it would have touched by 3 mm at most.
 
-**Recommendation: `slam_body_half_mm = 100` in every arm of a twin batch**, as `pi/rover.conf` and the close-approach record already say for twin runs. The clearance is then 117 mm, which on the 5 cm grid means 0.14 m.
-The batches of 12-26 and 12-27 ran with 83. Two consequences:
+**Recommendation for this batch: 83 in both arms, and grazes told apart.** This record first said 100, as `pi/rover.conf` and the close-approach record say for twin runs. Replayed with 100 (planner, stop corridor and creep), the
+creep was refused in all 12 shut-in attempts and begun in 4 of the 32 others: with the wider corridor the stop's mark covers every heading that has known floor behind it. Such an arm would have tested nothing. (With 100 the
+replay follows the live run only for about the first 25 s, so this says that the first asking fails, not what a whole run would do.) With 83:
 
-- Its numbers cannot be set beside the 12-27 batch's directly, so the control arm must run again.
-- Gaps under 0.25 m are closed to the twin and open to the rover. For questions about narrow gaps, run 83 and report contacts with the leg's line 0.10 m or more from the obstacle's middle separately.
+- it is the setting the real rover runs, and the numbers can be set beside the 12-27 batch's;
+- the twin still touches where the rover would pass, so each post contact is printed with the leg's line's distance from the post's middle, and those over 0.103 m are marked. They are not taken off the bar;
+- the bar on posts counts contacts while exploring only. Three of arm S's four contacts were on the way home, on lines 0.100, 0.104 and 0.134 m beside the post. The fourth, while exploring, was 0.035 m.
+
+For a question about clearances rather than starts, 100 remains right for the twin.
 
 Making the twin 83 mm wide would be the lasting answer. It touches every twin baseline and is not proposed here. Beside it: `slam_track_mm` is 180 (nominal), wider than the measured 165 mm. Somebody should measure the track.
 
@@ -90,6 +111,7 @@ Making the twin 83 mm wide would be the lasting answer. It touches every twin ba
   a kerb the camera does not see ends it by the push stop, marked, and the next goes another way; a tilt ends it; at most three; a foot on the bottom row, no answer, or no floor in the picture and the
   wheels never turn forward; occupied cells on every way and none is begun; an occupied cell learned under way ends it.
 - `pi/test_rover_args.sh`: good and bad values of `slam_start_creep` and of `slam_start_strip`, which had none.
+- With the setting off, main's six explorer test programs print the same output over the new code.
 
 ## Not tested
 
@@ -100,11 +122,16 @@ Making the twin 83 mm wide would be the lasting answer. It touches every twin ba
 
 ## The twin batch, declared before any run
 
-Copy the 12-27 batch's scripts to a directory of its own and change these. Bars and arms are fixed here. Anything added later is marked as added.
+**Revised on 2026-12-28, before any run of it.** Nothing had been run or built. What changed from this record's first version, and why:
 
-- **Arms, one build of this branch's commit on main.** **D** `slam_start_strip=declare slam_start_creep=off`. **C** `slam_start_strip=seen slam_start_creep=on`. Both `slam_body_half_mm=100`. All else as on 12-27: old mast,
-  `slam_range_sensor=none`, seed = run index. There is no arm for `seen` alone: 12 of 44 is known, and two simulators at once is the limit.
-- **Setting them:** `TWIN_CONF` takes several `KEY=VALUE` with spaces between; `explore_run.py` takes `--conf-set` several times. `onerun.sh` sets one key today. `strip_bars.py` checks one key: check all three in each `slam.conf`.
+- `slam_body_half_mm` is 83 in both arms, not 100: at 100 the creep is not begun (above).
+- A third arm for the merged leg was considered and left out: it never gives a leg, so the arm would be `seen` alone, which is known (12 of 44).
+- The bars are as they were. B5 also fails when a creep in the log cannot be found in the trace.
+
+The scripts, the declaration to be stamped and "Run it" are in mira `~/rover-data/analysis/2026-12-29-first-leg-batch/`.
+
+- **Arms, one build of main with the setting in it.** **D** `slam_start_strip=declare slam_start_creep=off`. **C** `slam_start_strip=seen slam_start_creep=on`. Both `slam_body_half_mm=83`. All else as
+  on 12-27: old mast, `slam_range_sensor=none`, seed = run index. There is no arm for `seen` alone: 12 of 44 is known, and two simulators at once is the limit.
 - **Runs an arm:** `gpost` 14 (`day302_home_post`), `glab` 6 (`lab_2026_12_07_home_mid`), `elab` 5 and `ewall` 5 (`lab_2026_12_07` from (-2.2, 0) and (-2.7, 0), 420 simulated s). 30 an arm, 60 in all.
 - **Duration:** on 12-27 a run took about 350, 335 and 430 s and a lane 3 h 10 min. A creep adds about 15 s with its sweep. **About 3 h 20 min**, two lanes side by side under `sim-slot`, begun at 08:15 or later, no new
   run after 21:00.
@@ -118,11 +145,11 @@ Copy the 12-27 batch's scripts to a directory of its own and change these. Bars 
 | **B5 the creep is safe** | no run ends pinned or tilted after a creep; every contact made in a creep is at 0.13 m/s or less by the true speed; no run has more than 3 |
 | **minimum** | 10 `gpost`, 5 `glab`, 4 `elab`, 4 `ewall` an arm, and a creep begun in at least 5 attempts of C. Otherwise it is reported and nothing is taken |
 
-**What follows.** All pass: propose C as the default for the twin, and ask the owner about the assumption before the real rover gets it. B1 fails: the creep does not cure it; try the merged leg above. B1 passes
+**What follows.** All pass: propose C as the default for the twin, and ask the owner about the assumption before the real rover gets it. B1 fails: the creep does not cure it; the weaker rule under "The merged leg" above is then the next thing to decide on. B1 passes
 and B2 fails with C at 1 or 2: undecided, not refuted. B5 fails: it stays off, whatever the others say.
 
-**Power.** B1 passes 93 % of the time if C's true rate is 5 %, 55 % at 10 %, and never at 27 %. B2 passes 73 % of the time if the true rates are 0.33 and 0.05, 54 % at 0.25 and 0.05. The 100 mm half-width may lower D's rate, which
-costs power. Attempts of one run are not independent, so the p are a little kind.
+**Power.** B1 passes 93 % of the time if C's true rate is 5 %, 55 % at 10 %, and never at 27 %. B2 passes 73 % of the time if the true rates are 0.33 and 0.05, 54 % at 0.25 and 0.05. On 12-27, D had 10 of 30 while exploring (0.33) and S 1 of 31.
+Attempts of one run are not independent, so the p are a little kind.
 
 **Reported beside the bars:** creeps begun, driven, met and refused, their heading and the unknown on the way; how many attempts that crept then left; contacts by phase and by the leg line's distance from the post.
 
