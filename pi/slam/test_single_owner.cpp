@@ -86,6 +86,21 @@ void dumps_test(const char* path, const char* imu_dump, const char* tof_dump) {
     check(out.find("in use") == std::string::npos && rc == 1 && out.find("cannot open") != std::string::npos,
           "dumps: imu_dump passes the lock while only the sensor is held");
   }
+  {  // tof_dump --dev /dev/i2c-tof: a symlink, held by its node's name; and a name that is not there (no USB adapter)
+    const std::string link = std::string(path) + ".link";
+    const char* link_args[] = {tof_dump, "--dev", link.c_str(), "--seconds", "1", "--give-up", "1", "--quiet", nullptr};
+    std::string out = run(link_args, &rc);
+    check(rc == 1 && out.find(link + " is not there") != std::string::npos, "dumps: tof_dump on a name that is not there says so and ends (exit 1)");
+    check(symlink(path, link.c_str()) == 0, "dumps: the symlink is made");
+    DeviceLock tof;
+    check(tof.acquire(path, 0x29, &err), "dumps: the sensor is taken by its node's name");
+    out = run(link_args, &rc);
+    check(rc == 1 && out.find("in use by another program") != std::string::npos, "dumps: tof_dump through the symlink is refused");
+    tof.release();
+    out = run(link_args, &rc);
+    check(rc == 3, "dumps: and passes the lock once it is free (exit 3: no I2C device)");
+    unlink(link.c_str());
+  }
   // Nothing held: both pass the lock.
   std::string out = run(imu_args, &rc);
   check(out.find("in use") == std::string::npos, "dumps: imu_dump passes the lock when nothing holds it");
@@ -133,6 +148,22 @@ int main(int argc, char** argv) {
   {
     DeviceLock c;
     check(c.acquire(path, 0x4B, &err), "the lock is free after the objects holding it are gone");
+  }
+
+  {  // a symlink to the node (udev's /dev/i2c-tof, rover-bot#143): the lock is the node's, by whichever name it was taken
+    const std::string link = std::string(path) + ".link";
+    if (symlink(path, link.c_str()) != 0) {
+      std::perror("symlink");
+      return 1;
+    }
+    DeviceLock by_link, by_node;
+    check(by_link.acquire(link, 0x29, &err), "a device is taken through a symlink to its node");
+    check(!by_node.acquire(path, 0x29, &err) && err.find("in use by another program") != std::string::npos, "and refused by the node's own name");
+    check(by_node.acquire(path, 0x4B, &err), "the bus's other device is not");
+    by_link.release();
+    check(by_node.acquire(path, 0x29, &err) && !by_link.acquire(link, 0x29, &err) && err.find(link) != std::string::npos,
+          "and the other way round, the refusal naming the symlink that was asked for");
+    unlink(link.c_str());
   }
 
   DeviceLock d;

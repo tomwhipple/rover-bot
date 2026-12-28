@@ -97,6 +97,9 @@ class TofPresence {
   // read, and the reader tries the lock again (tof_read_loop.hpp set_gate). Shown as absent, with that reason, until the lock is taken.
   void set_held_elsewhere(bool h) { held_elsewhere_.store(h, std::memory_order_release); }
   bool held_elsewhere() const { return held_elsewhere_.load(std::memory_order_acquire); }
+  // The same wait, because slam_tof_dev names no device node (the sensor's USB adapter is not plugged in, rover-bot#143).
+  void set_no_device(bool n) { no_device_.store(n, std::memory_order_release); }
+  bool no_device() const { return no_device_.load(std::memory_order_acquire); }
   bool expected() const { return expected_.load(std::memory_order_acquire); }
   std::uint64_t frames() const { return frames_.load(std::memory_order_relaxed); }
   std::int64_t last_ns() const { return last_ns_.load(std::memory_order_acquire); }
@@ -111,7 +114,8 @@ class TofPresence {
     buf[0] = '\0';
     switch (state(now_ns, window_ns)) {
       case State::kAbsent:
-        if (held_elsewhere()) std::snprintf(buf, cap, "the device is in use by another program (tof_dump?)");
+        if (no_device()) std::snprintf(buf, cap, "its bus (slam_tof_dev) is not there");
+        else if (held_elsewhere()) std::snprintf(buf, cap, "the device is in use by another program (tof_dump?)");
         else std::snprintf(buf, cap, "no ranging frame yet (failed starts %llu)", static_cast<unsigned long long>(failed_.load(std::memory_order_relaxed)));
         break;
       case State::kLost:
@@ -130,7 +134,8 @@ class TofPresence {
         std::snprintf(buf, cap, "ToF off");
         break;
       case State::kAbsent:
-        if (held_elsewhere()) std::snprintf(buf, cap, "ToF absent: the device is in use by another program (tof_dump?): not read, its lock is tried again");
+        if (no_device()) std::snprintf(buf, cap, "ToF absent: its bus (slam_tof_dev) is not there: looked for again every few seconds");
+        else if (held_elsewhere()) std::snprintf(buf, cap, "ToF absent: the device is in use by another program (tof_dump?): not read, its lock is tried again");
         else std::snprintf(buf, cap, "ToF absent: no ranging frame yet (starts %llu, failed %llu, last errno %d)", att, fail, errno_.load(std::memory_order_relaxed));
         break;
       case State::kOn:
@@ -143,7 +148,7 @@ class TofPresence {
   }
 
  private:
-  std::atomic<bool> expected_{false}, running_{false}, held_elsewhere_{false};
+  std::atomic<bool> expected_{false}, running_{false}, held_elsewhere_{false}, no_device_{false};
   std::atomic<std::uint64_t> frames_{0}, attempts_{0}, failed_{0}, restarts_{0};
   std::atomic<std::int64_t> first_ns_{0}, last_ns_{0};
   std::atomic<int> errno_{0};

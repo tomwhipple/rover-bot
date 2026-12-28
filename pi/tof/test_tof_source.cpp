@@ -9,6 +9,7 @@
 //   * a stop in the middle of the firmware upload: nothing more goes on the bus, the loop returns, no stop command to a sensor that never ranged.
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -55,20 +56,21 @@ class Tap final : public Transport {
   }
   int write(std::uint16_t reg, const std::uint8_t* d, std::size_t n) override {
     const std::int64_t t0 = s_.now_ns();
-    const int e = s_.write(reg, d, n);
+    const int e = gone ? ENODEV : s_.write(reg, d, n);
     log.push_back(Txn{t0, s_.now_ns(), n});
     if (hook) hook();
     return e;
   }
   int read(std::uint16_t reg, std::uint8_t* d, std::size_t n) override {
     const std::int64_t t0 = s_.now_ns();
-    const int e = s_.read(reg, d, n);
+    const int e = gone ? ENODEV : s_.read(reg, d, n);
     log.push_back(Txn{t0, s_.now_ns(), n});
     if (hook) hook();
     return e;
   }
   std::vector<Txn> log;
   std::function<void()> hook;
+  bool gone = false;  // the bus itself is not there (an unplugged USB adapter): ENODEV, the sensor untouched
 
  private:
   SimSensor& s_;
@@ -84,6 +86,7 @@ struct Rig {
   std::vector<rover::slam::TofFrame> frames;
   std::function<void(std::int64_t)> at;
   TofReadLoop::Gate gate;               // the device lock, when a test has one (set_gate)
+  std::function<bool()> absent;         // whether a refusal of the gate means that there is no such bus
   rover::slam::TofPresence presence;    // what the loop publishes
 
   void run(std::uint32_t yield_ms, std::int64_t start_delay_ns, int hz = 5) {
@@ -104,7 +107,7 @@ struct Rig {
     });
     presence.set_expected(true);
     loop.set_presence(&presence);
-    if (gate) loop.set_gate(gate, 5 * kS);
+    if (gate) loop.set_gate(gate, 5 * kS, absent);
     loop.run(stop, [this](const rover::slam::TofFrame& f) {
       frames.push_back(f);
       presence.note_frame(sim.now_ns(), static_cast<std::int64_t>(f.boot_ns));  // what Slam::push_tof does
@@ -311,6 +314,45 @@ void test_device_held_elsewhere() {
         "held to the stop: nothing on the bus, and said");
 }
 
+// rover-bot#143, option C: the sensor's bus is a USB adapter that is not plugged in when roverslam starts. Absent, with that reason and not
+// "in use by another program"; nothing touched; read once the adapter is there. And an adapter that drops off while the sensor ranges: the
+// log says the bus is gone, and frames come again when it is back.
+void test_no_such_bus() {
+  Rig r;
+  bool there = false;
+  char reason[80] = {0}, words[200] = {0};
+  bool touched = false;
+  r.gate = [&](std::string* why) {
+    if (!there) *why = "/dev/i2c-tof is not there";
+    return there;
+  };
+  r.absent = [&] { return !there; };
+  r.at = [&](std::int64_t t) {
+    if (t >= 12 * kS && reason[0] == '\0') {
+      r.presence.reason(t, kS, reason, sizeof reason);
+      r.presence.words(t, kS, words, sizeof words);
+      touched = !r.tap.log.empty();
+    }
+    if (t >= 16 * kS) there = true;
+    r.tap.gone = t >= 40 * kS && t < 60 * kS;
+    if (t >= 80 * kS) r.stop = true;
+  };
+  r.run(0, 0);
+  check(!touched, "no such bus: nothing touched");
+  check(std::strcmp(reason, "its bus (slam_tof_dev) is not there") == 0, "no such bus: MapStatus's reason");
+  check(std::strstr(words, "ToF absent: its bus (slam_tof_dev) is not there") != nullptr, "no such bus: absent, in words");
+  check(r.lines_with("not read: /dev/i2c-tof is not there") >= 2, "no such bus: logged");
+  check(!r.presence.no_device() && !r.presence.held_elsewhere(), "no such bus: the reasons are cleared once it is there");
+  check(r.lines_with("last errno 19 No such device (its bus is gone: a USB adapter unplugged?)") >= 2, "unplugged while ranging: the log says the bus is gone",
+        static_cast<long long>(r.lines_with("its bus is gone")), 2);
+  std::size_t early = 0, during = 0, late = 0;
+  for (const auto& f : r.frames) {
+    const std::int64_t t = static_cast<std::int64_t>(f.boot_ns);
+    ++(t < 40 * kS ? early : t < 60 * kS ? during : late);
+  }
+  check(early > 20 && during == 0 && late > 20, "frames before, none while unplugged, and again after", static_cast<long long>(late), 20);
+}
+
 void test_stop_inside_the_upload() {
   Rig r;
   std::int64_t stopped_at = 0;
@@ -338,6 +380,7 @@ int main() {
   test_bus_errors_while_ranging();
   test_only_bad_frames();
   test_device_held_elsewhere();
+  test_no_such_bus();
   test_stop_inside_the_upload();
   if (failures != 0) {
     std::fprintf(stderr, "pi/tof/tof_source: %d failed\n", failures);
