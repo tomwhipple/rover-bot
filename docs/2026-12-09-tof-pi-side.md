@@ -15,7 +15,8 @@ it gets said. Nothing here has run on the rover.
 | `pi/tof/sim_sensor.hpp` | a simulated sensor on virtual time (the firmware upload, the data-ready word, frames, faults) for the host tests |
 | `pi/tof/test_vl53l8cx.cpp` | host tests, ASan and UBSan, in `make pi-test` |
 | `pi/tof/tof_dump.cpp` | the tool: `make tof-dump ARGS="--seconds 60 --stats"` |
-| `pi/board-tof.sh` | looks for the sensor at `make deploy` and `make deployed`; changes nothing; no sensor fitted is one plain line, not a failure |
+| `pi/tof/tof_node.hpp` | the device node with the sensor's lock, for a bus that can come and go ("Option C" below) |
+| `pi/board-tof.sh` | looks for the sensor, on the bus `slam_tof_dev` names, at `make deploy` and `make deployed`; changes nothing; no sensor fitted is one plain line, not a failure |
 
 The frame's valid statuses are 5 and 9, as the shared header says (UM3109 table 4: 5 is "range valid", 9 is
 "range valid with large pulse, may be a merged target"; ST rates 5 as fully confident and 6 or 9 as 50 %). Status 6 is
@@ -193,6 +194,72 @@ apart. The same from a file, a run that was killed included: `make imu-dump ARGS
 cause; the list shows it as "after our soft reset".
 
 Afterwards: `sudo systemctl start roverslam`.
+
+## Option C: the sensor on a bus of its own, over USB
+
+For the bench only if options A and B of rover-bot#143, Next 1, fail. A Raspberry Pi Pico in one of the Pi's USB ports is the sensor's I2C bus; the
+IMU stays alone on bus 3. The Pi's half is on main and does nothing until an adapter is plugged in and `slam_tof_dev` is changed:
+
+* `pi/60-rover-i2c-tof.rules`, installed by `make deploy`, names the adapter's bus **`/dev/i2c-tof`** whatever number the kernel gives it. It matches the
+  i2c-dev node whose USB interface is bound to the kernel's `i2c-tiny-usb` driver. That driver binds two USB ids, `0403:c631` and `1c40:0534`
+  (`i2c_tiny_usb_table`, `drivers/i2c/busses/i2c-tiny-usb.c`, read on raspberrypi/linux rpi-6.12.y). udev loads the driver by the id; `i2c-dev` is loaded at
+  boot by `pi/board-imu.sh` already.
+* `make board-tof` looks on the bus `slam_tof_dev` names, and says which link is missing when the name is absent.
+* roverslam and `tof_dump` follow the name. Absent at the start: the sensor is reported absent, and roverslam looks again every 5 s. Unplugged while ranging:
+  the node is closed and looked for again. Closing it matters: the kernel's USB worker waits for the last open descriptor before the adapter can come back
+  (`i2c_del_adapter`; `pi/tof/tof_node.hpp`).
+
+> **TO FILL IN BEFORE THE SESSION: the Pico's firmware** (from the reading of its source, rover-bot#143; nothing below may be guessed)
+>
+> | | |
+> |---|---|
+> | repository and pinned commit | _not filled in_ |
+> | review (`~/code/claude-runs/reviews/`) | _not filled in_ |
+> | USB vendor:product id it shows (must be `0403:c631` or `1c40:0534`, or the driver does not bind) | _not filled in_ |
+> | SDA: GPIO and physical pin | _not filled in_ |
+> | SCL: GPIO and physical pin | _not filled in_ |
+> | bus clock, and whether it obeys the driver's `delay` (10 us, "100 kHz max", by default) | _not filled in_ |
+> | the longest transfer it takes (needed: a write of 130 bytes; a write of 2, repeated start, read of 128) | _not filled in_ |
+
+The steps, one at a time. Do not go on past one that fails.
+
+1. **The Pico alone, no wires on it.** Firmware on it (above), its USB cable in a Pi USB port, the rover on, main deployed. Run
+   `ssh rover.local 'ls -l /dev/i2c-tof; lsusb; /usr/sbin/modinfo -n i2c_tiny_usb'`.
+   Decides: whether the Pi's half works. `/dev/i2c-tof -> i2c-N` is the pass. No name: the id is not in `lsusb` = the firmware or the cable; the id is
+   there and `modinfo` finds nothing = this kernel lacks the driver, stop; both there = `ssh rover.local journalctl -k -n 30`.
+2. **The wires, everything off.** Rover off, the Pico's USB plug out. The IMU's four wires stay where they are. Move the sensor's four:
+
+   | # | From (carrier) | Off (Pi header) | To (Pico) | Wire |
+   |---|---|---|---|---|
+   | 1 | VIN | pin 1 | pin 36, 3V3(OUT). **Never pin 40 (VBUS) or 39 (VSYS): 5 V** | red |
+   | 2 | GND | pin 6 | pin 38, GND | black |
+   | 3 | SCL/MCLK | pin 11 | the firmware's SCL pin (table above) | yellow |
+   | 4 | SDA/MOSI | pin 7 | the firmware's SDA pin (table above) | blue |
+
+   The carrier's SPI/I2C strap to GND stays on. Meter, unpowered: VIN to GND, SDA to GND and SCL to GND at the carrier, none a short (kilohms or more).
+   Decides: whether it is safe to power. A short: find the misplaced wire first.
+3. **Power.** Rover on, the Pico's USB plug in. Meter, VIN to GND at the carrier: 3.2 to 3.4 V. Decides: whether the sensor may stay on. About 5 V: pull the plug at once, wire 1
+   is on the wrong pin. Read it again during step 4: under 3.2 V means that the Pico's regulator does not carry the sensor.
+4. **The sensor alone on its bus, wheels still.** `ssh rover.local sudo systemctl stop roverslam`, then
+   `make tof-dump ARGS="--dev /dev/i2c-tof --seconds 60 --stats --quiet --hz 5"`.
+   Decides: whether the adapter carries the sensor. Pass: `PASS TABLE` within, and no `WENT AWAY` line. "Never started" with errno 6 (nothing at the address): SDA and SCL swapped, or
+   the strap. Errno 5: the transfer failed on USB, the firmware. A start over 30 s runs out of time: the bus clock is too slow. Write the start time down.
+5. **Both, wheels still, 15 minutes.** "Both readers together" above, with `--dev /dev/i2c-tof` added to the `tof-dump` command and `--yield-ms 1` left out (there is no IMU on
+   that bus). Decides: whether separate buses cure the fault. Pass: the table at rest. The IMU outside it: the bus was not the only cause; go back to the supply (step A's readings).
+6. **Both, wheels turning.** The second half of "Both readers together", with the same change. Decides: whether motor noise reaches the new cable or the USB. `WENT AWAY` is the
+   adapter dropping off USB: its cable, away from the motor leads.
+7. **The plug pulled.** During a run as in step 4 but `--seconds 120`, pull the Pico's USB plug, wait 5 s, put it back. Decides: whether the sensor comes back by itself. Pass: `WENT AWAY 1 time(s)`
+   and frames to the end. This was reasoned from the kernel's source and has not been tried.
+8. **Keep it.** In `/etc/rover.conf` on the rover: `slam_tof_dev = /dev/i2c-tof`. Then `make board-tof`: "answers at 0x29 on its own bus". Switch the rover off and on, and run
+   `make board-tof` again. Decides: that it survives a boot with no step by hand. `sudo systemctl start roverslam`. Reading the sensor in roverslam (`slam_tof_read = on`) is #228's step.
+
+To go back: delete that line, rover off, the four wires to header pins 1, 6, 11 and 7.
+
+What changes when the sensor is alone on its bus, looked for in the code: roverslam drops the 1 ms pause after each transaction and the 2 s wait before the first start (both are for the
+IMU's polls), and a hung bus 3 no longer keeps the sensor from being read. The 128-byte transactions stay: it is the length the bench ran, and longer ones have not been tried on any
+adapter. The locks are per device and need no change. The kernel's driver gives up on a USB transfer after 2 s, so a wedged Pico ends as errors and retries; a stop of roverslam waits for its
+thread at most `slam_bus_join_ms` (4 s) and then goes on without it. An unanswered address is reported, but a byte refused later in a write is not (the driver reads only "address refused"), so a
+corrupted firmware upload shows as a failed start, not as a bus error.
 
 ## The stream count
 

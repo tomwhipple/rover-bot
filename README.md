@@ -159,6 +159,8 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   `--raw FILE` saves every packet for the host tests, `--read FILE` lists the IMU's restarts and their causes
   from such a file on any Linux machine). It and `tof_dump` side by side, for the bus they share:
   `docs/2026-12-09-tof-pi-side.md`, "Both readers together".
+  The deploy also installs a udev rule (`pi/60-rover-i2c-tof.rules`) that names the bus of a USB I2C adapter `/dev/i2c-tof`, for a
+  time-of-flight sensor on a bus of its own (#143, option C, the same document); with no such adapter it does nothing.
   The deploy also runs `pi/board-journal.sh`, which keeps the Pi's journal on the SD card across power
   cycles: Raspberry Pi OS keeps the journal in memory only, so every power-off erases what the services
   and the kernel said (the 2026-12-07 sensor burn-out left no record on the Pi). A journald drop-in

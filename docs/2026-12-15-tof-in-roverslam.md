@@ -66,6 +66,8 @@ What roverslam's reader does about it (`SharedBus` in `pi/tof/tof_source.hpp`):
 - **5 Hz at 8x8 by default**, the rate the bench ran clean beside the IMU (about 41 kbit/s against the IMU's 74). The SLAM side's
   twin runs used 15 Hz: three times the bus, untried beside the IMU.
 
+The pause and the 2 s wait apply only while `slam_tof_dev` and `slam_imu_dev` are one bus (`same_bus`, a symlink followed); on a bus of its own the sensor needs neither.
+
 The chunk and the pause are constants in `pi/slam/main.cpp` (`kTofChunkBytes`, `kTofYieldMs`), not settings. Make them settings if
 the bench shows the IMU still hurt: `--chunk 64` in `tof_dump` halves the wait.
 
@@ -73,8 +75,10 @@ the bench shows the IMU still hurt: `--chunk 64` in `tof_dump` halves the wait.
 
 The reader starts the sensor over by itself, backing off 0.2 s and doubling to 5 s (`vl53l8cx.hpp`). The loop adds:
 
-- **It never blocks or ends roverslam.** A missing device node or one that cannot be opened is a warning at start, and nothing reads
-  the sensor. A sensor that does not answer, answers wrongly, stops answering or errs on the bus is retried. roverslam goes on.
+- **It never blocks or ends roverslam.** A missing device node, or one that cannot be opened, is a warning at start: the sensor is reported
+  absent ("its bus (slam_tof_dev) is not there") and the node is looked for again every 5 s. One that goes away while the sensor ranges (an unplugged USB
+  adapter, rover-bot#143 option C) is closed and looked for again (`pi/tof/tof_node.hpp`).
+  A sensor that does not answer, answers wrongly, stops answering or errs on the bus is retried. roverslam goes on.
 - **It stops within one transaction.** `SlamApp::stop` sets the stop flag. `SharedBus` then refuses every call (ECANCELED) without
   touching the bus, and the driver's waits end, so a start in the middle of its firmware upload returns at once. Then, if the sensor
   was ranging, the stop command is sent (bounded by the reader's 2 s call timeout).
