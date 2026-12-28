@@ -154,6 +154,11 @@ build/test/test_vl53l8cx: pi/tof/test_vl53l8cx.cpp pi/tof/vl53l8cx_port.cpp buil
 	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -I pi/tof/vendor -o $@.tmp$$$$ pi/tof/test_vl53l8cx.cpp pi/tof/vl53l8cx_port.cpp build/tof/uld-san.o && \
 	  mv -f $@.tmp$$$$ $@
 
+# The sensor's device node that can come and go (pi/tof/tof_node.hpp, rover-bot#143), on plain files and symlinks.
+build/test/test_tof_node: pi/tof/test_tof_node.cpp pi/tof/tof_node.hpp pi/tof/tof_transport.hpp pi/slam/single_owner.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(PI_WARN) -g -fsanitize=address,undefined -fno-sanitize-recover=all -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
+
 # roverslam's reader of the sensor (pi/slam/tof_read_loop.hpp over pi/tof/tof_source.hpp, rover-bot#228) on the simulated sensor.
 build/test/test_tof_source: pi/tof/test_tof_source.cpp pi/tof/vl53l8cx_port.cpp build/tof/uld-san.o $(TOF_HEADERS) pi/slam/tof_read_loop.hpp pi/slam/sensor_presence.hpp
 	@mkdir -p $(@D)
@@ -167,7 +172,7 @@ else
 # What pi-test runs, built first, GATE_JOBS compiles at a time (a sub-make: each is a separate translation unit under ASan/UBSan, and a
 # change to a header they share rebuilds nearly all of them: that was the spread in pi-test's time).
 .PHONY: _pi_test_built
-_pi_test_built: pi/rover pi/rovercam pi/imu/imu_dump build/test/test_capture_stamps build/test/test_frame_ring build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x build/test/test_vl53l8cx build/test/test_tof_source pi/tof/tof_dump build/tools/slam-join build/tools/slam-find $(SLAM_TESTS) $(_roverd_py)/robo_v1_pb2.py
+_pi_test_built: pi/rover pi/rovercam pi/imu/imu_dump build/test/test_capture_stamps build/test/test_frame_ring build/test/test_mjpeg_reader build/test/test_grid build/test/test_recording build/test/test_bno08x build/test/test_vl53l8cx build/test/test_tof_source build/test/test_tof_node pi/tof/tof_dump build/tools/slam-join build/tools/slam-find $(SLAM_TESTS) $(_roverd_py)/robo_v1_pb2.py
 
 # The tests pi-test runs, GATE_JOBS at a time (tools/run_tests.sh, rover-bot#183), the longest first: each in a scratch directory of its
 # own ($TMPDIR, removed after it), its output in build/pi-test-logs/<run>/<name>.log; a line per test as it ends, then each failing
@@ -192,7 +197,7 @@ PI_TESTS := build/test/test_map_store_accept build/test/test_map_join build/test
   build/test/test_range_sensor build/test/test_recording build/test/test_retrace 'sh pi/test_rover_args.sh' \
   build/test/test_single_owner 'sh pi/test_dump_lock.sh' build/test/test_spsc_ring build/test/test_station_match build/test/test_station_publish \
   build/test/test_station build/test/test_start_strip build/test/test_floor_start build/test/test_sensor_presence build/test/test_frame_cost build/test/test_drive_scale build/test/test_tilt_watch build/test/test_tof build/test/test_trail build/test/test_trail_wire \
-  'sh pi/tof/test_vendor.sh' build/test/test_view_keyframe build/test/test_vl53l8cx build/test/test_tof_source
+  'sh pi/tof/test_vendor.sh' build/test/test_view_keyframe build/test/test_vl53l8cx build/test/test_tof_source build/test/test_tof_node
 
 pi-test: ##pi/rover's argument and config handling and pi/rovercam's (its capture times and its ring of frames, from a stand-in camera), the vision, IMU and roverslam pieces (queues, frame source, recorder, frontiers), without hardware
 	+@$(MAKE) --no-print-directory -j$(GATE_JOBS) -Otarget _pi_test_built

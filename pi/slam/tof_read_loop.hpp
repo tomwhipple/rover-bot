@@ -93,9 +93,12 @@ class TofReadLoop {
   // roverslam starts. gate(&why) true: go on; false: the sensor is not touched, the presence says "in use by another program", the loop logs it at
   // the 1st, 2nd, 4th... try and asks again every retry_ns until it is free or the loop is stopped (rover-bot#240, the review of PR #263). Before run().
   using Gate = std::function<bool(std::string* why)>;
-  void set_gate(Gate g, std::int64_t retry_ns = 5000000000) {
+  // `absent`, asked after a refusal: true when there is no such device node (an unplugged USB adapter, rover-bot#143), so that the presence
+  // says that and not "in use by another program".
+  void set_gate(Gate g, std::int64_t retry_ns = 5000000000, std::function<bool()> absent = {}) {
     gate_ = std::move(g);
     gate_retry_ns_ = retry_ns;
+    gate_absent_ = std::move(absent);
   }
 
   // Runs until `stop` is set: every frame to sink(const TofFrame&). On the loop's own thread.
@@ -161,7 +164,7 @@ class TofReadLoop {
   }
   static std::string errno_text(int e) {
     if (e == 0) return "none";
-    return std::to_string(e) + " " + std::strerror(e);
+    return std::to_string(e) + " " + std::strerror(e) + (e == ENODEV ? " (its bus is gone: a USB adapter unplugged?)" : "");
   }
   static bool power_of_two(std::uint64_t n) { return n != 0 && (n & (n - 1)) == 0; }
 
@@ -176,12 +179,19 @@ class TofReadLoop {
     std::string why;
     while (!stop.load(std::memory_order_acquire)) {
       if (gate_(&why)) {
-        if (presence_ != nullptr) presence_->set_held_elsewhere(false);
+        if (presence_ != nullptr) {
+          presence_->set_held_elsewhere(false);
+          presence_->set_no_device(false);
+        }
         if (tries > 0) say("the sensor's device is free now (after " + std::to_string(tries) + " tries): reading it");
         return true;
       }
       ++tries;
-      if (presence_ != nullptr) presence_->set_held_elsewhere(true);
+      if (presence_ != nullptr) {
+        const bool absent = gate_absent_ && gate_absent_();
+        presence_->set_held_elsewhere(!absent);
+        presence_->set_no_device(absent);
+      }
       if (power_of_two(tries)) {
         say("not read: " + why + " (try " + std::to_string(tries) + "; trying again every " + secs(gate_retry_ns_) + " s, the next line at try " +
             std::to_string(2 * tries) + ")");
@@ -239,6 +249,7 @@ class TofReadLoop {
   TofSource* src_;
   TofPresence* presence_ = nullptr;
   Gate gate_;
+  std::function<bool()> gate_absent_;
   std::int64_t gate_retry_ns_ = 5000000000;
   TofLoopConfig cfg_;
   Log log_;

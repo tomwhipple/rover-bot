@@ -62,6 +62,7 @@
 #include "start_rule.hpp"
 #include "summary.hpp"
 #include "trail_wire.hpp"
+#include "../tof/tof_node.hpp"
 #include "../tof/tof_source.hpp"
 
 #if defined(ROVERSLAM_HAVE_OPENCV)
@@ -1655,39 +1656,39 @@ int main(int argc, char** argv) {
     rover::slam::rec::set_tap(&rec_pub);
     rec_pub.columns(rover::slam::rec::kOdom, rover::slam::kOdomCsvHeader, sizeof rover::slam::kOdomCsvHeader - 1);
   }
-  // The time-of-flight sensor's reader (slam_tof_read = on; tof_read_loop.hpp, pi/tof/tof_source.hpp): on the IMU's bus, a thread of the
-  // app's from start() to stop(). Made before the app, so that it outlives it. A device that cannot be opened is a warning: no reader.
-  rover::tof::LinuxI2cTransport tof_bus(kTofChunkBytes);
+  // The time-of-flight sensor's reader (slam_tof_read = on; tof_read_loop.hpp, pi/tof/tof_source.hpp): on slam_tof_dev, a thread of the
+  // app's from start() to stop(). Made before the app, so that it outlives it.
+  // The node may be missing or come and go (a USB adapter, rover-bot#143): NodeTransport opens it with the sensor's lock, and again when it is back (tof_node.hpp).
+  rover::tof::NodeTransport tof_bus(o.tof_dev, kTofAddress, kTofChunkBytes);
+  const bool tof_shares_bus = rover::tof::same_bus(o.tof_dev, o.imu_dev);  // (a symlink such as /dev/i2c-tof is followed)
   std::unique_ptr<rover::tof::Vl53l8cxSource> tof_source;
   std::unique_ptr<TofReadLoop> tof_loop;
   std::string tof_status = "off";
-  DeviceLock tof_lock;  // held for the run: one reader of the sensor (single_owner.hpp: roverslam, tof_dump; the IMU beside it is another device)
-  std::string tof_lock_err;
-  if (o.tof_read && imu_bus_hung && o.tof_dev == o.imu_dev) {  // the same bus, and it does not answer: a reader would only hang on it as well
+  if (o.tof_read && imu_bus_hung && tof_shares_bus) {  // the same bus, and it does not answer: a reader would only hang on it as well
     tof_status = "absent: bus not answering (" + o.tof_dev + " did not answer the IMU's start)";
     std::fprintf(stderr, "roverslam: warning: slam_tof_read = on but no time-of-flight sensor is read (%s)\n", tof_status.c_str());
   } else if (o.tof_read) {
-    // Held by another program (a tof_dump on the bench): the reader is made all the same, and waits for the lock before it touches the sensor, trying it
-    // again every 5 s; meanwhile the sensor shows as absent, "in use by another program" (TofPresence, MapStatus). The lock outlives the reader's thread.
-    const bool locked = tof_lock.acquire(o.tof_dev, kTofAddress, &tof_lock_err);
-    if (tof_bus.open(o.tof_dev.c_str(), kTofAddress)) {
-      rover::tof::Config tc;
-      tc.side = 8;
-      tc.hz = o.tof_hz;
-      char where[160];
-      std::snprintf(where, sizeof where, "%s at 0x%02x", o.tof_dev.c_str(), kTofAddress);
-      tof_source.reset(new rover::tof::Vl53l8cxSource(tof_bus, tc, kTofChunkBytes, kTofYieldMs, where));
-      tof_loop.reset(new TofReadLoop(tof_source.get(), TofLoopConfig(), [](const std::string& line) { std::fprintf(stderr, "roverslam: %s\n", line.c_str()); }));
-      // (not "on": the device node opened. "On" is the first ranging frame; the state at each run's start and at the end is in the recording, rover-bot#240)
-      tof_status = std::string("reader started, not yet ranging: ") + tof_source->describe();
-      if (!locked) {
-        tof_loop->set_gate([lock = &tof_lock, dev = o.tof_dev](std::string* why) { return lock->acquire(dev, kTofAddress, why); });
-        tof_status = "waiting for the device (" + tof_lock_err + "): " + tof_source->describe();
-        std::fprintf(stderr, "roverslam: warning: the time-of-flight sensor is not read until it is free (%s)\n", tof_lock_err.c_str());
-      }
-    } else {
-      tof_status = std::string("unavailable: cannot open ") + o.tof_dev + ": " + std::strerror(errno);
-      std::fprintf(stderr, "roverslam: warning: slam_tof_read = on but no time-of-flight sensor is read (%s)\n", tof_status.c_str());
+    // Not there (no USB adapter) or held by another program (a tof_dump on the bench): the reader is made all the same, and tries again every 5 s before
+    // it touches the sensor; meanwhile the sensor shows as absent, with which of the two it is (TofPresence, MapStatus).
+    std::string why;
+    const bool ready = tof_bus.ready(&why);
+    rover::tof::Config tc;
+    tc.side = 8;
+    tc.hz = o.tof_hz;
+    char where[160];
+    std::snprintf(where, sizeof where, "%s at 0x%02x", o.tof_dev.c_str(), kTofAddress);
+    // The pause after each transaction and the wait before the first start are for the IMU's polls: on a bus of the sensor's own there are none.
+    tof_source.reset(new rover::tof::Vl53l8cxSource(tof_bus, tc, kTofChunkBytes, tof_shares_bus ? kTofYieldMs : 0, where));
+    TofLoopConfig lc;
+    if (!tof_shares_bus) lc.start_delay_ns = 0;
+    std::fprintf(stderr, "roverslam: time-of-flight: %s is %s\n", o.tof_dev.c_str(), tof_shares_bus ? "the IMU's bus: a pause after every transaction" : "not the IMU's bus: no pauses");
+    tof_loop.reset(new TofReadLoop(tof_source.get(), lc, [](const std::string& line) { std::fprintf(stderr, "roverslam: %s\n", line.c_str()); }));
+    // (not "on": the device node opened. "On" is the first ranging frame; the state at each run's start and at the end is in the recording, rover-bot#240)
+    tof_status = std::string("reader started, not yet ranging: ") + tof_source->describe();
+    if (!ready) {
+      tof_loop->set_gate([&tof_bus](std::string* w) { return tof_bus.ready(w); }, 5000000000, [&tof_bus] { return tof_bus.absent(); });
+      tof_status = (tof_bus.absent() ? "absent: " : "waiting for the device: ") + why + "; " + tof_source->describe();
+      std::fprintf(stderr, "roverslam: warning: the time-of-flight sensor is not read yet (%s); trying again every 5 s\n", why.c_str());
     }
   }
   Slam<RunWriter, PiImuBus> slam(parts, recording || per_run || rec_on ? &writer : nullptr, imu);

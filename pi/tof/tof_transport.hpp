@@ -22,6 +22,7 @@
 
 #include <fcntl.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #if defined(__has_include)
@@ -119,6 +120,12 @@ class LinuxI2cTransport final : public Transport {
     fd_ = -1;
   }
   bool is_open() const { return fd_ >= 0; }
+  // Whether `path` (a symlink is followed) still names the node that is open here: false once an unplugged adapter's node is gone,
+  // or the path leads to another one (tof_node.hpp).
+  bool names(const char* path) const {
+    struct stat open_node, now;
+    return fd_ >= 0 && ::fstat(fd_, &open_node) == 0 && ::stat(path, &now) == 0 && open_node.st_dev == now.st_dev && open_node.st_ino == now.st_ino;
+  }
   std::size_t max_transfer() const override { return max_transfer_; }
 
   int write(std::uint16_t reg, const std::uint8_t* data, std::size_t n) override {

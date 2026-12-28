@@ -8,7 +8,7 @@
 //            [--sharpener PERCENT] [--chunk BYTES] [--yield-ms MS] [--poll-ms MS] [--flip-rows] [--flip-cols] [--bus-khz K]
 //            [--give-up SECONDS]
 //
-//   --dev, --addr   the bus and the sensor's 7-bit address (default /dev/i2c-3 and 0x29: the IMU's software bus,
+//   --dev, --addr   the bus and the sensor's 7-bit address (default /dev/i2c-3 and 0x29: the IMU's software bus; /dev/i2c-tof: its own, over USB;
 //                   docs/2026-12-09-tof-pi-side.md)
 //   --seconds N     stop after N seconds of ranging (default: until SIGINT or SIGTERM)
 //   --hz N          ranging frequency (default 10; at most 15 at 8x8, 60 at 4x4)
@@ -33,7 +33,7 @@
 // holds it (roverslam with slam_tof_read = on, another tof_dump). The IMU on the same bus is another device: roverslam reading it does not
 // stop tof_dump (rover-bot#240 gap 11).
 //
-// Exit status: 0 it ran; 1 the device cannot be opened, or another program reads it; 2 usage; 3 ranging never started.
+// Exit status: 0 it ran; 1 the device is not there or cannot be opened, or another program reads it; 2 usage; 3 ranging never started.
 #include <cerrno>
 #include <csignal>
 #include <cstdint>
@@ -41,9 +41,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <string>
 #include <string_view>
 
-#include "../slam/single_owner.hpp"
+#include "tof_node.hpp"
 #include "tof_report.hpp"
 #include "tof_source.hpp"
 #include "vl53l8cx.hpp"
@@ -214,15 +215,10 @@ int main(int argc, char** argv) {
   if (!parse(argc, argv, &o)) return usage();
   o.cfg.poll_ns = static_cast<std::int64_t>(o.poll_ms * 1e6);
 
-  rover::slam::DeviceLock lock;  // held to the end: one reader of the sensor
-  std::string lock_err;
-  if (!lock.acquire(o.dev, o.addr, &lock_err)) {
-    std::fprintf(stderr, "tof_dump: %s\n", lock_err.c_str());
-    return 1;
-  }
-  LinuxI2cTransport bus(o.chunk);
-  if (!bus.open(o.dev, o.addr)) {
-    std::fprintf(stderr, "tof_dump: cannot open %s: %s\n", o.dev, std::strerror(errno));
+  NodeTransport bus(o.dev, o.addr, o.chunk);  // the node and the sensor's lock, held to the end: one reader of the sensor
+  std::string why;
+  if (!bus.ready(&why)) {
+    std::fprintf(stderr, "tof_dump: %s\n", why.c_str());
     return 1;
   }
   std::FILE* raw = nullptr;
@@ -267,7 +263,7 @@ int main(int argc, char** argv) {
   const Stats& s = reader.stats();
   if (o.stats || t_first == 0) {
     const double run_s = t_first != 0 ? static_cast<double>(t_end - t_first) / 1e9 : 0;
-    const BusCounters& c = bus.counters();
+    const BusCounters& c = bus.bus_counters();
     std::printf("state: %s; attempts %llu, failed starts %llu, restarts %llu (for bad frames %llu); last start took %.2f s; firmware %llu bytes sent in the last start\n",
                 state_name(reader.state()), static_cast<unsigned long long>(s.attempts), static_cast<unsigned long long>(s.failed_attempts),
                 static_cast<unsigned long long>(s.restarts), static_cast<unsigned long long>(s.bad_frame_restarts), static_cast<double>(s.last_start_ns) / 1e9,
@@ -285,8 +281,12 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(c.transactions), static_cast<unsigned long long>(c.failed),
                 static_cast<unsigned long long>(c.bytes), static_cast<unsigned long long>(c.wire_bits), total_s,
                 total_s > 0 ? 100.0 * static_cast<double>(c.bus_ns) / 1e9 / total_s : 0.0);
+    if (bus.times_gone() != 0) {
+      std::printf("bus: %s WENT AWAY %llu time(s) during the run (a USB adapter that dropped off: its cable, its supply)\n", o.dev,
+                  static_cast<unsigned long long>(bus.times_gone()));
+    }
     if (total_s > 0) {
-      std::printf("bus: %.1f kbit/s on the wire = %.0f %% of a %.0f kHz bus (the IMU's reader takes about 74 kbit/s on the same bus; see the document)\n",
+      std::printf("bus: %.1f kbit/s on the wire = %.0f %% of a %.0f kHz bus (on bus 3 the IMU's reader takes about 74 kbit/s beside it; see the document)\n",
                   static_cast<double>(c.wire_bits) / total_s / 1000.0,
                   100.0 * static_cast<double>(c.wire_bits) / total_s / (o.bus_khz * 1000.0), o.bus_khz);
     }
