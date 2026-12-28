@@ -124,6 +124,8 @@ struct Sink : ExploreSink {
     pan = p;
     last_intent_t = now;
   }
+  int stuck_marks = 0;
+  void stuck_mark(double, double, double, bool) override { ++stuck_marks; }
   void log(const char* s) override { log_lines.push_back(s); }
   bool logged(const char* sub) const {
     for (const auto& l : log_lines)
@@ -304,6 +306,8 @@ struct Run {
   bool noise_scaled = false;  // the foot's error grows with the square of its range (cam_noise at 1 m) instead of being flat
   std::int64_t cam_delay_ns = 0;         // frames reach the explorer this long after they were taken (0: at once)
   std::vector<CameraRangeIn> pending;
+  std::uint64_t tilt_trips = 0;  // the tilt watch's trips, as the pose carries them
+  bool bound_beside = false;  // every frame shows a foot on the bottom row with clear bands beside it (the creeping first leg's tests)
   bool blind_strip = false;   //a foot nearer than 0.55 m reads 0.55 m on the bottom row (the real camera), not its true range
   // The twin's order at a seam (rover-bot#123 Next 1c): once the seam (the second carpet, not a wall or pole) is nearer than this from the lens, the
   // picture's bottom row is on the carpet the model does not describe, and the frame says "model does not describe the floor" (0: never). The twin's
@@ -420,7 +424,13 @@ struct Run {
     ++cam_frames;
     const bool seam_bottom = seam_nofloor_m > 0 && cam == CamMode::kGeometry && plant.corridor_foot() < seam_nofloor_m &&
                              plant.corridor_foot(false) > plant.corridor_foot() + 0.015;
-    if (cam == CamMode::kSilent || (now >= nofloor_from && now < nofloor_until) || seam_bottom) {
+    if (bound_beside) {  // a post in the blind strip: a foot on the picture's bottom row, clear bands beside it
+      in.answered = in.foot = in.at_bottom = true;
+      in.bands_foot = 1;
+      in.range_m = 0.55;
+      in.bands_clear = 4;
+      in.clear_to_m = 1.0;
+    } else if (cam == CamMode::kSilent || (now >= nofloor_from && now < nofloor_until) || seam_bottom) {
       in.status = "model does not describe the floor";
     } else if (cam == CamMode::kReal) {
       const char c = stream.empty() ? 'n' : stream[std::min(stream_k++, stream.size() - 1)];
@@ -478,6 +488,7 @@ struct Run {
       p.deadband = plant.deadband;
       p.flags = plant.flags;
       p.gyro_valid = true;
+      p.tilt_trips = tilt_trips;
       ex->on_pose(now, p);
     }
     if (n % 20 == 0) {  // a State every 100 ms: the sonar says nothing, ever (the firmware's no range)
@@ -2007,7 +2018,209 @@ void stale_mark_loop_test() {
         static_cast<double>(b.ex->nogo_count()), static_cast<double>(n));
 }
 
+// ---- the creeping first leg (start_creep.hpp, rover-bot#149, docs/2026-12-28-creep-first-leg.md) ----
+
+// A rover shut in at a new map's start: known floor to 0.95 m round (x0, 0) inside a wall that is known, so that the one frontier is the patch of its blind strip
+// that `seen` left unknown, ahead of it (0.20 to 0.35 m); looking from the spot never settles it, as the map does not grow. The camera sees the way clear.
+struct ShutIn {
+  Run r;
+  explicit ShutIn(bool enabled, double x0 = 0.0) {
+    r.cfg.box_x0 = r.cfg.box_y0 = -2.0;
+    r.cfg.box_x1 = r.cfg.box_y1 = 2.0;
+    r.cfg.camera.near_approach = true;
+    r.cfg.fast_start_stops = true;
+    r.cfg.look_giveup = 2;
+    r.cfg.retry_passes = 1;
+    r.cfg.second_looks = 1;
+    r.cfg.plan.body_radius_m = 0.083;  // main.cpp's, for the camera-only rover
+    r.cfg.plan.margin_m = 0.017;
+    r.cfg.plan.unknown_near_m = 0.083;
+    r.cfg.tilt_mode = ExploreConfig::TiltMode::kStop;
+    r.cfg.max_run_s = 200;
+    r.cfg.start_creep.enabled = enabled;
+    r.plant.x = x0;
+    r.plant.y = 0;
+    r.plant.room_x0 = r.plant.room_y0 = -2.0;
+    r.plant.room_x1 = r.plant.room_y1 = 2.0;
+    r.cam = CamMode::kClear;
+    r.reveal = false;
+    for (int cy = -40; cy < 40; ++cy)
+      for (int cx = -40; cx < 40; ++cx) {
+        const double x = (cx + 0.5) * 0.05 - x0, y = (cy + 0.5) * 0.05, d = std::hypot(x, y);
+        const bool strip = x > 0.20 && x < 0.35 && std::fabs(y) < 0.10;
+        if (d < 0.95 && !strip) r.world.grid.add(cx, cy, -30);
+        else if (d >= 0.95 && d < 1.05) r.world.grid.add(cx, cy, 30);
+      }
+  }
+  // Runs to the end, or until stop() says so. The fastest it went on a creep, and the intents as one number (to compare two runs).
+  double fastest = 0;
+  std::uint64_t intents_hash = 1469598103934665603ull;
+  template <class Stop>
+  void go(const Stop& stop) {
+    if (r.ex == nullptr) r.start();
+    for (int i = 0; i < 50000 && !r.ex->ended() && !stop(); ++i) {
+      r.tick();
+      if (r.ex->stats().start_creeps > 0 && r.ex->phase() == Explorer::Phase::kDrive) fastest = std::max(fastest, r.plant.last_v);
+      if (r.sink.last_intent_t == r.now - kTick) {
+        for (const double v : {r.sink.lin, r.sink.ang, r.sink.pan}) {
+          std::uint64_t b;
+          std::memcpy(&b, &v, sizeof b);
+          intents_hash = (intents_hash ^ b) * 1099511628211ull;
+        }
+      }
+    }
+  }
+  void go() {
+    go([] { return false; });
+  }
+  const ExploreStats& st() const { return r.ex->stats(); }
+};
+
+void start_creep_trigger_test() {
+  ShutIn off(false);
+  off.go();
+  std::printf("  creep off: %s; %.2f m\n", off.r.ex->reason(), off.r.plant.path);
+  check(off.r.ex->ended() && off.st().start_creeps == 0 && !off.r.sink.logged("creep"), "creep off: none, and not a word of it", static_cast<double>(off.st().start_creeps), 0);
+  check(std::strstr(off.r.ex->reason(), "open floor the camera could not certify") != nullptr, "creep off: shut in, the run ends at its start");
+  check(std::hypot(off.r.plant.x, off.r.plant.y) < 0.15, "creep off: it never left", std::hypot(off.r.plant.x, off.r.plant.y), 0);
+
+  ShutIn on(true);
+  on.go([&] { return on.st().start_creeps_done >= 1; });
+  const double away = std::hypot(on.r.plant.x, on.r.plant.y);
+  std::printf("  creep on: at (%.2f, %.2f), fastest %.3f m/s\n", on.r.plant.x, on.r.plant.y, on.fastest);
+  check(on.st().start_creeps == 1 && on.st().start_creeps_done == 1, "creep on: one, driven to its end", static_cast<double>(on.st().start_creeps), 1);
+  check(on.st().stations == 2 && on.st().retry_passes == 0, "creep on: after a look round from the spot, before the retry pass", static_cast<double>(on.st().stations), 2);
+  check(away > 0.15 && away < 0.25, "creep on: 0.2 m from the start", away, 0.2);
+  check(on.fastest < 0.09, "creep on: slower than an ordinary leg", on.fastest, 0.09);
+  check(std::fabs(std::atan2(on.r.plant.y, on.r.plant.x)) > 25.0 * kPi / 180.0, "creep on: round the unknown patch, not over it: there is floor all round",
+        std::atan2(on.r.plant.y, on.r.plant.x), 0.44);
+
+  // Not near the start, and without the push and tilt stops: to the bit what it is with the setting off.
+  for (int v = 0; v < 2; ++v) {
+    ShutIn a(false, v == 0 ? 0.6 : 0.0), b(true, v == 0 ? 0.6 : 0.0);
+    if (v == 1) a.r.cfg.tilt_mode = b.r.cfg.tilt_mode = ExploreConfig::TiltMode::kWatch;
+    a.go();
+    b.go();
+    const char* what = v == 0 ? "creep: 0.6 m from the map's start: none" : "creep: the push and tilt stops only watched: none";
+    check(b.r.ex->ended() && b.st().start_creeps == 0, what, static_cast<double>(b.st().start_creeps), 0);
+    check(a.intents_hash == b.intents_hash && a.r.sink.log_lines == b.r.sink.log_lines && a.r.sink.intents == b.r.sink.intents, "... and the same intents and log as with it off");
+  }
+
+  // A rover that has legs to drive: none, and to the bit the run it is with the setting off (the map grows as it goes, as with slam_start_strip = declare).
+  std::uint64_t h[2] = {0, 0};
+  for (int v = 0; v < 2; ++v) {
+    ShutIn open(v == 1);
+    open.r.world.grid = TileGrid(0.05f, 64);
+    open.r.reveal = true;
+    open.go([&] { return open.r.now > 60000000000; });
+    check(open.st().legs_done >= 1 && open.st().start_creeps == 0, "creep: a rover with legs to drive makes none", static_cast<double>(open.st().start_creeps), 0);
+    h[v] = open.intents_hash;
+  }
+  check(h[0] == h[1], "creep: ... and drives as with it off");
+
+  // A run that has been away from the start and is back at it, shut in there: none (the strip is the start's).
+  ShutIn back(true);
+  back.r.plant.x = 0.5;
+  back.go([&] { return back.r.now > 1000000000 && back.r.ex->phase() == Explorer::Phase::kTurn; });
+  check(back.st().plans >= 1, "creep: it planned from 0.5 m off");
+  back.r.plant.x = 0;
+  back.go();
+  check(back.r.ex->ended() && back.st().start_creeps == 0, "creep: back at the start after having left it: none", static_cast<double>(back.st().start_creeps), 0);
+}
+
+// Something the camera never sees across the way of the creep: the push stop (or another contact rule) ends it, it is marked, and the next one goes elsewhere.
+void start_creep_contact_test() {
+  ShutIn s(true);
+  s.r.start();
+  s.go([&] { return s.st().start_creeps == 1; });
+  const double h = s.r.ex->wanted_heading();
+  const double ux = std::cos(h), uy = std::sin(h);
+  // a kerb 0.05 m ahead of the body
+  s.r.plant.kerbs.push_back(Seg{0.15 * ux - 0.3 * uy, 0.15 * uy + 0.3 * ux, 0.15 * ux + 0.3 * uy, 0.15 * uy - 0.3 * ux});
+  double furthest = 0;
+  s.go([&] {
+    furthest = std::max(furthest, s.r.plant.x * ux + s.r.plant.y * uy);
+    return s.st().start_creeps_contact >= 1;
+  });
+  const ExploreStats& st = s.st();
+  std::printf("  creep into a kerb: %llu push stops, %llu stuck, %llu hits, %.3f m along, contact at %.3f m/s\n", static_cast<unsigned long long>(st.stall_stops),
+              static_cast<unsigned long long>(st.stucks), static_cast<unsigned long long>(st.hit_legs), furthest, s.r.plant.contact_speed);
+  check(st.start_creeps_contact == 1 && st.start_creeps_done == 0, "creep into a kerb: ended by contact", static_cast<double>(st.start_creeps_contact), 1);
+  check(st.stall_stops == 1, "creep into a kerb: the push stop is the one that ended it", static_cast<double>(st.stall_stops), 1);
+  check(s.r.plant.contact_speed > 0 && s.r.plant.contact_speed < 0.09, "creep into a kerb: met at the creep", s.r.plant.contact_speed, 0.09);
+  check(s.r.sink.stuck_marks == 1, "creep into a kerb: marked", s.r.sink.stuck_marks, 1);
+  s.go([&] { return s.st().start_creeps == 2; });
+  check(s.st().start_creeps == 2, "creep into a kerb: another is begun");
+  {
+    const double d = std::fabs(std::remainder(s.r.ex->wanted_heading() - h, 2 * kPi)) * 180.0 / kPi;
+    check(d >= 30 - 1e-6, "creep into a kerb: the next one goes another way", d, 30);
+  }
+  check(s.r.plant.x * ux + s.r.plant.y * uy < furthest, "creep into a kerb: it backed off", s.r.plant.x * ux + s.r.plant.y * uy, furthest);
+
+  // The tilt watch's trip in the middle of a creep ends it the same way.
+  ShutIn t(true);
+  t.go([&] { return t.st().start_creeps == 1 && t.r.ex->phase() == Explorer::Phase::kDrive && t.r.plant.last_v > 0.02; });
+  t.r.tilt_trips = 1;
+  t.go([&] { return t.st().start_creeps_contact >= 1 || t.st().start_creeps_done >= 1; });
+  check(t.st().tilt_stops == 1 && t.st().start_creeps_contact == 1 && t.r.sink.stuck_marks == 1, "creep: a tilt ends it, marked", static_cast<double>(t.st().tilt_stops), 1);
+}
+
+// Bounded whatever becomes of them, and never begun by the wheels over what the camera or the map says is there.
+void start_creep_bounds_test() {
+  ShutIn s(true);
+  s.go();
+  std::printf("  creep, a map that never grows: %llu begun, %llu done, ended (%.2f, %.2f): %s\n", static_cast<unsigned long long>(s.st().start_creeps),
+              static_cast<unsigned long long>(s.st().start_creeps_done), s.r.plant.x, s.r.plant.y, s.r.ex->reason());
+  check(s.r.ex->ended() && s.st().start_creeps >= 1 && s.st().start_creeps <= 3, "creep: at most three a run", static_cast<double>(s.st().start_creeps), 3);
+  check(std::hypot(s.r.plant.x, s.r.plant.y) < 0.55, "creep: near the start", std::hypot(s.r.plant.x, s.r.plant.y), 0.55);
+
+  // Each one refused before the wheels turn: a foot on the bottom row beside clear bands, held; frames that answer nothing; no floor in the picture.
+  for (int v = 0; v < 3; ++v) {
+    ShutIn b(true);
+    double path = 0, at0 = -1;
+    b.go([&] {
+      if (b.st().start_creeps >= 1 && at0 < 0) {
+        at0 = b.r.plant.path;
+        if (v == 0) b.r.bound_beside = true;
+        if (v == 1) b.r.cam = CamMode::kReal, b.r.stream = "u";
+        if (v == 2) b.r.cam = CamMode::kSilent;
+      }
+      if (b.r.plant.last_v > 0 && b.r.ex->phase() == Explorer::Phase::kDrive) path += b.r.plant.last_v * kTick / 1e9;
+      return false;
+    });
+    std::printf("  creep refused by the camera (%d): %llu begun, %llu camera stops, %llu given no answer, %.3f m driven forward: %s\n", v,
+                static_cast<unsigned long long>(b.st().start_creeps), static_cast<unsigned long long>(b.st().range_stops_camera),
+                static_cast<unsigned long long>(b.st().camera_blind_legs), path, b.r.ex->reason());
+    check(b.r.ex->ended() && b.st().start_creeps >= 1 && b.st().start_creeps <= 3 && b.st().start_creeps_done == 0, "creep refused by the camera: at most three begun, none driven",
+          static_cast<double>(b.st().start_creeps), 3);
+    check(path < 0.005, "creep refused by the camera: the wheels never took it forward", path, 0);
+    check(v == 1 ? b.st().camera_blind_legs >= 1 : b.st().range_stops_camera >= 1, "creep refused by the camera: said so");
+  }
+
+  // Occupied cells all round, 0.25 m off: no way to creep, so none is begun, and the run ends as with it off.
+  ShutIn w(true);
+  for (int cy = -10; cy < 10; ++cy)
+    for (int cx = -10; cx < 10; ++cx) {
+      const double d = std::hypot((cx + 0.5) * 0.05, (cy + 0.5) * 0.05);
+      if (d > 0.22 && d < 0.29) w.r.world.grid.add(cx, cy, 30 - w.r.world.grid.get(cx, cy));
+    }
+  w.go();
+  check(w.r.ex->ended() && w.st().start_creeps == 0, "creep: occupied cells on every way: none", static_cast<double>(w.st().start_creeps), 0);
+
+  // One that the map learns of under way: an occupied cell appears ahead of the body's front.
+  ShutIn m(true);
+  m.go([&] { return m.st().start_creeps == 1 && m.r.ex->phase() == Explorer::Phase::kDrive && m.r.plant.last_v > 0.02; });
+  const double h = m.r.plant.th;
+  m.r.world.grid.add(TileGrid::cell_of(static_cast<float>(0.27 * std::cos(h)), 0.05f), TileGrid::cell_of(static_cast<float>(0.27 * std::sin(h)), 0.05f), 60);
+  const std::uint64_t before = m.st().map_abandons;
+  m.go([&] { return m.st().map_abandons > before || m.st().start_creeps_done >= 1; });
+  check(m.st().map_abandons == before + 1 && m.st().start_creeps_done == 0, "creep: an occupied cell learned under way ends it before the front is there");
+}
+
 int main() {
+  start_creep_trigger_test();
+  start_creep_contact_test();
+  start_creep_bounds_test();
   mark_lift_rule_test();
   stale_mark_loop_test();
   bins_test();
