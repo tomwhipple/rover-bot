@@ -144,7 +144,7 @@ inline Conf defaults() {
           //                         beyond it, whatever stands in it. "seen": only what the picture looked over at floor, and the first 0.25 m round the axle.
           {"slam_start_strip", "declare"},
           //   slam_start_creep     "on": with slam_start_strip = seen, a run on a new map that has given up every frontier without leaving the start creeps
-          //                         0.2 m at 5 cm/s over ground the camera has not seen, at most three times, every stop acting (pi/slam/start_creep.hpp,
+          //                         0.2 m (5 cm/s asked) over ground the camera has not seen, at most three times, every stop acting (pi/slam/start_creep.hpp,
           //                         docs/2026-12-28-creep-first-leg.md). It ASSUMES NO DROP CAN BE REACHED, as slam_floor_seam = cross does. "off": never.
           {"slam_start_creep", "off"},
           //   slam_start_learn     what the camera-only rover learns as floor at the start (pi/slam/floor_start.hpp, docs/2026-12-27-start-patch.md). "patch": all of
