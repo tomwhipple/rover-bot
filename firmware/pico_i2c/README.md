@@ -2,14 +2,14 @@
 
 `rover-i2c.patch` changes `main.c` of a small firmware that makes a Raspberry Pi Pico an I2C bus for Linux's `i2c-tiny-usb` driver.
 
-**State: source only.** The patch's logic passes a test on the build machine against a stand-in for the Pico SDK. It has not been compiled for a Pico, nor
-run on one. The bench steps are in [docs/2026-12-09-tof-pi-side.md](../../docs/2026-12-09-tof-pi-side.md), "Option C".
+**State: built, not run on a Pico.** Built twice with no network on 2026-12-28, both times the same UF2; the patch and the build tools are reviewed. The bench steps are in
+[docs/2026-12-09-tof-pi-side.md](../../docs/2026-12-09-tof-pi-side.md), "Option C".
 
 | | |
 |---|---|
 | Upstream | https://github.com/Nicolai-Electronics/rp2040-i2c-interface, commit `b46ae69a74c5b985fd07bb00ddfeebca6c0d586e` |
 | Licence | MIT, Copyright (c) 2022 Nicolai Electronics (`upstream/LICENSE_MIT`; the notice in `main.c` stays, and goes with any UF2 passed on) |
-| Review | `~/code/claude-runs/reviews/rover-bot-143-rp2040-i2c-interface.review.md`, of upstream; it asks for this patch, and its last section reviews the patch's first version |
+| Review | `~/code/claude-runs/reviews/rover-bot-143-rp2040-i2c-interface.review.md`, of upstream; it asks for this patch, and its last two sections review the patch (approved) |
 | `upstream/` | `main.c` (kept as `main.c.txt`, so that the lint does not take it for code of ours), `kernel_i2c_flags.h` and the licence, byte for byte (`SHA256SUMS`), so that the test needs no network. Do not edit them |
 
 ## What the patch does
@@ -34,29 +34,25 @@ a time.
 answers the controller might give (a timeout, or arbitration lost at once). Which one a Pico gives is not known. The stand-in was written from the source of SDK 2.3.1; it says nothing
 about timing, signals or USB on a Pico.
 
-## What is left before a Pico can be flashed
+## The build
 
-1. A second look at `rover-i2c.patch`. Its first version (commit 68f5151) was approved with conditions; the changes made for them have not been reviewed.
-2. The build tools fetched and reviewed. The versions the upstream review names:
+| | |
+|---|---|
+| UF2 | `~/code/claude-runs/reviews/rover-bot-143-i2c_adapter.uf2` on mira, sha256 `02a9203fb226d9cb691fcd1e5280492c6939a5bc1e4c90d2748e4bce71b76452`, 22124 bytes of flash, RP2040 |
+| made from | the upstream commit above and `rover-i2c.patch`, sha256 `2a3f55b1a66fe038f698c40bf8377138afdaed67d411980e2ffb868713879078` |
+| pico-sdk 2.3.1 | `079c6f39023649b154152db30f1d781e884879bc` |
+| TinyUSB 0.18.0 | `86ad6e56c1700e85f1c5678607a762cfe3aa2f47` |
+| picotool 2.3.1 | `2041936441b48a3cc53ae3da9e805229fe8f4e18` |
+| compiler | Ubuntu 24.04's `gcc-arm-none-eabi` 15:13.2.rel1-2, in a container |
+| review of the tools | `~/code/claude-runs/reviews/rover-bot-143-pico-build-tools.review.md`, with the pins and the scripts (`.plan/`) beside it |
 
-   | | |
-   |---|---|
-   | pico-sdk 2.3.1 | `079c6f39023649b154152db30f1d781e884879bc` |
-   | TinyUSB 0.18.0, the SDK's `lib/tinyusb`, the only submodule needed | `86ad6e56c1700e85f1c5678607a762cfe3aa2f47` |
-   | picotool 2.3.1 | `2041936441b48a3cc53ae3da9e805229fe8f4e18` |
-   | Ubuntu 24.04 packages | `gcc-arm-none-eabi` 15:13.2.rel1-2, `libnewlib-arm-none-eabi` 4.4.0.20231231-2, `libstdc++-arm-none-eabi-newlib` 15:13.2.rel1-2+26, `cmake` 3.28.3-1build7, and the host's gcc, g++ and make |
+To build again: `run-build.sh SOURCES PATCH OUT` in that `.plan` directory, twice, and compare the two `SHA256SUMS`. A changed patch needs a new review and its new hash in the
+script. Not upstream's `Makefile`: its default target flashes. CMake prints "SDA is pin 4" and "SCL is pin 5" (GPIO numbers): that is the board's default, read from the SDK, and it
+ignores the patch. The pins are the ones in the patched `main.c`, GP2 and GP3.
 
-3. The build, with no network. picotool is built and installed first, or the SDK downloads it while configuring. In a clean checkout of the upstream commit (`git rev-parse HEAD` compared
-   with the one above):
+## What is left before it goes on the rover
 
-       git apply /path/to/rover-bot/firmware/pico_i2c/rover-i2c.patch
-       PICO_SDK_PATH=/path/to/pico-sdk PICO_BOARD=pico cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-       cmake --build build
-
-   Not upstream's `Makefile`: its default target flashes. CMake prints "SDA is pin 4" and "SCL is pin 5" (GPIO numbers): that is the board's default, read from the SDK, and it
-   ignores the patch. The pins are the ones in the patched `main.c`, GP2 and GP3.
-4. The UF2's sha256 written here and in rover-bot#143.
-5. Flashing, by the owner, on mira and not on the rover: BOOTSEL held while plugging in, then the UF2 copied to the drive that appears.
-6. Checks A to F of the bench steps, before the sensor is connected.
+1. Flashing, by the owner, on mira and not on the rover: `sha256sum` of the UF2 compared with the one above, BOOTSEL held while plugging in, then the UF2 copied to the drive that appears.
+2. Checks A to F of the bench steps, before the sensor is connected.
 
 Never: upstream's published UF2 files, its `tools/99-pico.rules` or its `example/`, or the kernel module `lm90`, which probes the sensor's address, 0x29.
