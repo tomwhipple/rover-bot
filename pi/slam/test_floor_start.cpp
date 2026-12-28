@@ -1,15 +1,14 @@
 // Host test of the start's learning patch (floor_start.hpp and floor_layer.hpp FloorConfig::start_floor_only; rover-bot#149, docs/2026-12-27-start-patch.md).
 // Synthetic floor cells (no camera picture): a carpet under a lamp (bright on one side, dark on the other), and things of other colours drawn into its bands.
 //
-//   a leg in the patch     as it was, its colour is learned and the same leg is later followed past (the fault this setting is for, kept here so that a change of the
-//                          default is a decision); with start_floor_only its foot is found, and the carpet beside it is followed as before
+//   a leg in the patch     with patch, its colour is learned and the same leg is later followed past (the fault the setting is for); with start_floor_only its foot is found, and the carpet beside it is followed as before
 //   the edge bands         half leg and half carpet: not learned either (a prototype of them holds the leg)
 //   what is not a thing    a tape (floor beyond it), a dark half of the carpet, a wide other surface: learned as before
 //   a mottled floor        most cells in no surface: the leg is learned as before rather than the floor lost
 //   mostly a thing         the limit: what has most of the patch is the floor
 //   a continued map        the saved model's three start frames leave the leg out too, and keep what the map had learned
 //   open carpet            the model is byte for byte the one it was, on and off
-//   the default            off; slam_start_learn is "patch", and takes "floor"
+//   the default            slam_start_learn is "floor", and takes "patch" (docs/2026-12-28-start-leg-batch.md); FloorConfig alone has it off
 #include <unistd.h>
 
 #include <cmath>
@@ -185,7 +184,7 @@ void a_continued_map() {
 }
 
 void the_setting() {
-  check(!FloorConfig().start_floor_only, "start_floor_only is off by default");
+  check(!FloorConfig().start_floor_only, "start_floor_only is off in a bare FloorConfig");
   const std::string path = "/tmp/rover-start-learn-" + std::to_string(static_cast<long>(::getpid())) + ".conf";
   ::setenv("ROVER_CONF", path.c_str(), 1);
   const auto value = [&](const char* line) {
@@ -195,8 +194,8 @@ void the_setting() {
     std::fclose(f);
     return rover_conf::read("test_floor_start").at("slam_start_learn");
   };
-  check(value("") == "patch", "slam_start_learn is \"patch\" by default");
-  check(value("slam_start_learn = floor\n") == "floor", "slam_start_learn takes \"floor\"");
+  check(value("") == "floor", "slam_start_learn is \"floor\" by default");
+  check(value("slam_start_learn = patch\n") == "patch", "slam_start_learn takes \"patch\"");
   std::remove(path.c_str());
 }
 

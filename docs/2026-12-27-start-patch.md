@@ -12,6 +12,8 @@ wood, and did not look further. This does.
   left something out at 5 of the 113 real starts; none of the 5 lost its floor.
 - **It does not help against a wall** or anything wide in the patch. That is learned as before.
 
+Judged since in a driving twin, and the default: [2026-12-28-start-leg-batch.md](2026-12-28-start-leg-batch.md).
+
 Replays and host tests only: no simulator, no rover, no picture looked at. Data and scripts: mira `~/rover-data/analysis/2026-12-27-start-patch/` (its README has the commands).
 
 ## What is learned

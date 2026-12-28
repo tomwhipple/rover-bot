@@ -147,9 +147,9 @@ inline Conf defaults() {
           //                         0.2 m (5 cm/s asked) over ground the camera has not seen, at most three times, every stop acting (pi/slam/start_creep.hpp,
           //                         docs/2026-12-28-creep-first-leg.md). It ASSUMES NO DROP CAN BE REACHED, as slam_floor_seam = cross does. "off": never.
           {"slam_start_creep", "off"},
-          //   slam_start_learn     what the camera-only rover learns as floor at the start (pi/slam/floor_start.hpp, docs/2026-12-27-start-patch.md). "patch": all of
+          //   slam_start_learn     what the camera-only rover learns as floor at the start (pi/slam/floor_start.hpp, docs/2026-12-28-start-leg-batch.md). "patch": all of
           //                         the picture's nearest part. "floor": that without what stands up in it (a chair leg), which would be floor for good.
-          {"slam_start_learn", "patch"},
+          {"slam_start_learn", "floor"},
           // The tilt backstop (rover-bot#123, docs/2026-12-11-tilt-stop.md, pi/slam/tilt_watch.hpp): the IMU says the body has left level by over 6 degrees
           // for 0.2 s (climbing onto, or levered by, something the camera did not see). "stop": the explorer stops at once, backs off, marks the cell
           // ahead as found by contact and counts it, in every leg (exploring and going home); "watch": the pose says TILTED and the log says so, the
