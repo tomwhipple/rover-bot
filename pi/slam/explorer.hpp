@@ -1045,6 +1045,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void on_home_sighting(std::int64_t now, const HomeSighting& s) {
     if (!s.valid) return;
     sight_ = s;
+    sight_folded_ = s.point_known ? fold_point(&sight_.point_dir) : false;
     sight_rx_ = now;
     have_sight_ = true;
     if (home_) ++stats_.home_sightings;
@@ -2221,6 +2222,14 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double marker_x() const { return have_sight_ ? sight_.x : cfg_.home_x; }
   double marker_y() const { return have_sight_ ? sight_.y : cfg_.home_y; }
   double marker_dir() const { return (have_sight_ && sight_.point_known) ? sight_.point_dir : cfg_.home_heading; }
+  // The triangle's outline looks the same from each corner, so a wrongly picked centre line reads the point exactly a third of a turn off, with finds that
+  // agree (docs/2026-12-28-park-a-third-off.md). The map's heading says which third: a read over 60 degrees from home's is turned by thirds until it is not.
+  bool fold_point(double* dir) const {
+    const double third = 2.0 * kPi / 3.0, n = std::round(wrap(*dir - cfg_.home_heading) / third);
+    if (n == 0) return false;
+    *dir = wrap(*dir - n * third);
+    return true;
+  }
   bool sight_ok(std::int64_t now) const {
     return have_sight_ && since(now, sight_rx_) <= cfg_.home_sight_age_s && sight_.spread_m <= cfg_.home_max_spread_m;
   }
@@ -2921,6 +2930,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const double target = point_read ? sight_.point_dir : cfg_.home_heading;
     note("explore: home: park: heading %.0f deg, to turn to %.0f deg (1: the point as read, 0: the map's +x: %.0f)", pose_.heading * 180.0 / kPi, target * 180.0 / kPi,
          point_read ? 1.0 : 0.0);
+    if (point_read && sight_folded_) note("explore: home: park: the point was read a third of a turn off the map's heading: the nearest third is taken");
     // (a pivot cut short, by a lost view of the floor and its sweep, leaves the heading off: up to three tries)
     if (want && park_tries_ < 3 && std::fabs(wrap(target - pose_.heading)) * 180.0 / kPi > cfg_.home_heading_tol_deg) {
       ++park_tries_;
@@ -4991,7 +5001,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool already_home_ = false;               // the run began with the rover on the marker by the pose (home_already_m): nothing driven (home_approach)
   bool glimpse_leg_ = false;  // the leg in progress carries the rover nearer to a glimpse of the triangle, to stare at it from there (home_glimpse_near_m)
   bool goto_on_ = false, home_ = false, final_leg_ = false, near_looked_ = false, near_search_ = false, home_not_seen_ = false, park_pivoted_ = false, arrived_ = false;
-  bool have_sight_ = false;
+  bool have_sight_ = false, sight_folded_ = false;  // (folded: fold_point turned the newest one's point by a third)
   HomePhase hp_ = HomePhase::kApproach;
   HomeSighting sight_, glimpse_;
   bool have_glimpse_ = false;
