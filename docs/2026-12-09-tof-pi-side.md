@@ -209,12 +209,12 @@ IMU stays alone on bus 3. The Pi's half is on main and does nothing until an ada
   the node is closed and looked for again. Closing it matters: the kernel's USB worker waits for the last open descriptor before the adapter can come back
   (`i2c_del_adapter`; `pi/tof/tof_node.hpp`).
 
-**The Pico's firmware.** From the reading of its source, with our patch. It has not been built, and nothing in this table has been seen on a Pico.
+**The Pico's firmware.** From the reading of its source, with our patch. It is built (`firmware/pico_i2c/README.md`, "The build": where the UF2 is and its sha256), and nothing in this table has been seen on a Pico.
 
 | | |
 |---|---|
 | repository and commit | https://github.com/Nicolai-Electronics/rp2040-i2c-interface, `b46ae69a74c5b985fd07bb00ddfeebca6c0d586e` (MIT), **with `firmware/pico_i2c/rover-i2c.patch`**. Never the UF2 files that project publishes: without the patch the pins are wrong and a stuck bus hangs the Pico |
-| review | `~/code/claude-runs/reviews/rover-bot-143-rp2040-i2c-interface.review.md`. The patch and the build tools still need theirs (`firmware/pico_i2c/README.md` lists what is left) |
+| review | `~/code/claude-runs/reviews/rover-bot-143-rp2040-i2c-interface.review.md`. The patch and the build tools are reviewed too (`firmware/pico_i2c/README.md`) |
 | USB id | `1c40:0534`, which the kernel's driver binds; one vendor interface, serial number of 16 hex digits |
 | SDA | GP2, physical pin 4 (set by the patch) |
 | SCL | GP3, physical pin 5 (set by the patch) |
