@@ -21,7 +21,7 @@ namespace slam {
 struct StartCreepParams {
   bool enabled = false;       // slam_start_creep = on with slam_start_strip = seen, on a new map (main.cpp)
   double len_m = 0.20;        // one creep: past the 0.15 m after which the camera layer stops declaring its strip (floor_layer.hpp)
-  double mps = 0.05;          // the probe's speed: the lowest that moves a rover on this carpet
+  double mps = 0.05;          // ASKED, as the probe asks it; min_pwm (explorer.hpp) holds every leg at level 0.40 or more: about 0.11 m/s in the twin, 0.09 on the carpet
   double still_s = 2.0;       // the probe's contact rule: moved, then no 1 cm of advance for this long with the wheels driven
   int max_creeps = 3;         // in a run, every one begun (also one the camera refuses before the wheels turn)
   double near_start_m = 0.30; // begun only by a run that has not been farther than this from the new map's start, which is the map's (0, 0)
