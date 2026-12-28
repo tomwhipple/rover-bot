@@ -28,8 +28,8 @@ static struct {
   bool out, pulled_up;
 } pins[30];
 static uint64_t now_us;
-static bool scl_held, scl_held_by_gpio_was_low;
-static int sda_held_clocks;  // the device holds SDA low for this many more clocks (negative: for ever)
+static bool scl_held, sda_held;  // held low for good, by a fault
+static uint64_t stop_ends_us;    // SDA is still low until then: the STOP after a refused read, which the SDK does not wait for
 static bool device_present = true;
 static int refuse_data_byte = -1;  // the device refuses this byte of a write
 static uint8_t memory[65536];
@@ -38,31 +38,62 @@ static uint16_t cursor;
 i2c_inst_t fake_i2c1;
 static uint baud;             // what the controller was last given
 static bool controller_hung;  // after a timeout, until i2c_init
+static int sda_low_result = PICO_ERROR_TIMEOUT;  // what a transfer returns with SDA held low: a timeout, or GENERIC at once (arbitration lost)
 static int inits, messages, stops, restarts;
+
+// The device's side of a message that was cut off, bit by bit, as the lines are moved by hand (the SDK's own transfers are not
+// done in bits: begin()). It changes SDA when SCL falls, reads it when SCL rises, and a START or a STOP ends whatever it was doing.
+static struct {
+  enum { IDLE, SENDING, HOST_ACK, RECEIVING, OWN_ACK } state;
+  uint8_t byte;
+  int bit;    // SENDING: the bit on the line, 7 first; RECEIVING: how many bits have come
+  bool more;  // HOST_ACK: the host has acknowledged, another byte follows
+} dev;
+static bool was_scl = true, was_sda = true;
 
 static bool driven_low(uint pin) { return pins[pin].function == GPIO_FUNC_SIO && pins[pin].out; }
 static bool level(uint pin) {
   if (driven_low(pin)) return false;
   if (pin == SCL && scl_held) return false;
-  if (pin == SDA && sda_held_clocks != 0) return false;
+  if (pin == SDA && (sda_held || now_us < stop_ends_us || dev.state == OWN_ACK)) return false;
+  if (pin == SDA && dev.state == SENDING && !((dev.byte >> dev.bit) & 1)) return false;
   return pins[pin].pulled_up;
 }
 
-static void clock_edges(void) {  // a rising edge of SCL made by hand moves the device on by one bit
-  const bool low = !level(SCL);
-  if (scl_held_by_gpio_was_low && !low && sda_held_clocks > 0) sda_held_clocks--;
-  scl_held_by_gpio_was_low = low;
+static void lines_moved(void) {
+  const bool scl = level(SCL);
+  if (was_scl && !scl) {
+    if (dev.state == SENDING && dev.bit-- == 0) dev.state = HOST_ACK, dev.more = false;
+    else if (dev.state == HOST_ACK) dev.state = dev.more ? SENDING : IDLE, dev.bit = 7;
+    else if (dev.state == RECEIVING && dev.bit == 8) dev.state = OWN_ACK;
+    else if (dev.state == OWN_ACK) dev.state = RECEIVING, dev.bit = 0;
+  } else if (!was_scl && scl) {
+    if (dev.state == HOST_ACK) dev.more = !level(SDA);
+    else if (dev.state == RECEIVING) dev.bit++;
+  } else if (scl && was_sda != level(SDA)) {
+    dev.state = IDLE;  // SDA moved while SCL was high: a START or a STOP
+  }
+  was_scl = scl;
+  was_sda = level(SDA);
+}
+static void cut_off(int state, uint8_t byte, int bit) {  // the device is left in the middle of a message, both of the host's lines let go
+  dev.state = state;
+  dev.byte = byte;
+  dev.bit = bit;
+  was_scl = level(SCL);
+  was_sda = level(SDA);
 }
 
 void gpio_init(uint gpio) {
   pins[gpio].out = false;
   pins[gpio].function = GPIO_FUNC_SIO;
+  lines_moved();
 }
 void gpio_set_function(uint gpio, int fn) { pins[gpio].function = fn; }
 void gpio_pull_up(uint gpio) { pins[gpio].pulled_up = true; }
 void gpio_set_dir(uint gpio, bool out) {
   pins[gpio].out = out;
-  clock_edges();
+  lines_moved();
 }
 bool gpio_get(uint gpio) { return level(gpio); }
 void busy_wait_us_32(uint32_t us) { now_us += us; }
@@ -80,11 +111,17 @@ uint i2c_init(i2c_inst_t* i2c, uint baudrate) {
 
 // What the two transfers share: the result, or 1 to go on. Time passes at the bus rate, nine clocks a byte.
 static int begin(i2c_inst_t* i2c, uint8_t addr, size_t len, uint timeout_us) {
-  CHECK(i2c == i2c1 && len > 0);
+  CHECK(i2c == i2c1);
+  if (len == 0) return 0;  // the SDK's loop over the bytes does not run: nothing on the bus, "0 bytes done"
+  if (now_us < stop_ends_us) now_us = stop_ends_us;
   messages++;
   if (i2c->restart_on_next) restarts++;
   const bool wired = pins[SDA].function == GPIO_FUNC_I2C && pins[SCL].function == GPIO_FUNC_I2C;
   const uint64_t needs_us = (len + 1) * 9 * 1000000ULL / baud;
+  if (wired && !controller_hung && level(SCL) && !level(SDA) && sda_low_result == PICO_ERROR_GENERIC) {
+    now_us += 10;
+    return PICO_ERROR_GENERIC;  // and no STOP
+  }
   if (!wired || controller_hung || !level(SDA) || !level(SCL) || needs_us > timeout_us) {
     if (timeout_us == UINT32_MAX) {
       printf("FAIL: a transfer without a time limit on a stuck bus: it never returns\n");
@@ -94,6 +131,7 @@ static int begin(i2c_inst_t* i2c, uint8_t addr, size_t len, uint timeout_us) {
     controller_hung = true;
     return PICO_ERROR_TIMEOUT;
   }
+  dev.state = IDLE;  // it has seen the START
   if (!device_present || addr != DEVICE) {
     now_us += 9 * 1000000ULL / baud;
     stops++;
@@ -124,6 +162,8 @@ int i2c_read_timeout_us(i2c_inst_t* i2c, uint8_t addr, uint8_t* dst, size_t len,
     for (size_t i = 0; i < len; i++) dst[i] = memory[cursor++];
     res = (int)len;
     if (!nostop) stops++;
+  } else if (res == PICO_ERROR_GENERIC) {
+    stop_ends_us = now_us + 2 * 1000000ULL / baud;
   }
   i2c->restart_on_next = nostop;
   return res;
@@ -250,6 +290,8 @@ int main(void) {
   // i2cdetect's empty write; an empty address is not a reason to reset the controller
   inits = 0;
   CHECK(scan(DEVICE) == OK && scan(0x30) == NO_ANSWER);
+  CHECK(transfer(DEVICE, &(struct message){true, buf, 0}, 1) == OK);  // an empty read is an empty write's equal
+  CHECK(transfer(0x30, &(struct message){true, buf, 0}, 1) == NO_ANSWER);
   device_present = false;
   CHECK(read_at(0x1000, got, 128) == NO_ANSWER && write_at(0x1000, 128, 3) == NO_ANSWER);
   device_present = true;
@@ -289,19 +331,43 @@ int main(void) {
     check_works((uint8_t)(10 + kind));
   }
 
-  // SDA held by a device cut off in a read: clocked free, whatever is left of its byte
-  for (int clocks = 1; clocks <= 9; clocks++) {
-    sda_held_clocks = clocks;
-    CHECK(read_at(0x1000, got, 128) == NO_ANSWER);
-    CHECK(sda_held_clocks == 0);
-    check_works((uint8_t)(20 + clocks));
-  }
+  // SDA held low, whichever of its two answers the controller gives
+  const int answers[] = {PICO_ERROR_TIMEOUT, PICO_ERROR_GENERIC};
+  for (int a = 0; a < 2; a++) {
+    sda_low_result = answers[a];
 
-  // SDA held for good: each transfer fails in time, and it works again when the line is let go
-  sda_held_clocks = -1;
-  for (int i = 0; i < 3; i++) CHECK(read_at(0x1000, got, 128) == NO_ANSWER);
-  sda_held_clocks = 0;
-  check_works(40);
+    // by a device cut off while it sent any byte, at any 0 bit of it: one message fails, of any kind, and the bus is free
+    int states = 0;
+    for (int byte = 0; byte < 256; byte++) {
+      for (int bit = 0; bit < 8; bit++) {
+        if ((byte >> bit) & 1) continue;
+        states++;
+        cut_off(SENDING, (uint8_t)byte, bit);
+        CHECK(!level(SDA));
+        inits = 0;
+        const int kind = (byte + bit) % 3;
+        const int res = kind == 0 ? write_at(0x1000, 128, 6) : kind == 1 ? transfer(DEVICE, &(struct message){true, buf, 128}, 1) : scan(DEVICE);
+        CHECK(res == NO_ANSWER && inits == 1);
+        CHECK(level(SDA) && level(SCL) && dev.state == IDLE);
+        check_works((uint8_t)byte);
+      }
+    }
+    CHECK(states == 1024);
+
+    // by a device cut off while it acknowledged a byte of a write
+    cut_off(OWN_ACK, 0, 0);
+    CHECK(scan(DEVICE) == NO_ANSWER && level(SDA) && dev.state == IDLE);
+    check_works(30);
+
+    // for good, alone or with SCL: every message fails in time, and all works again when the lines are let go
+    for (int both = 0; both < 2; both++) {
+      sda_held = true;
+      scl_held = both;
+      for (int i = 0; i < 3; i++) CHECK(read_at(0x1000, got, 128) == NO_ANSWER && scan(DEVICE) == NO_ANSWER);
+      sda_held = scl_held = false;
+      check_works(40);
+    }
+  }
 
   printf("test_firmware: the patched main.c's logic, on a stand-in SDK: ok\n");
   return 0;

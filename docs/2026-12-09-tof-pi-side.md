@@ -240,9 +240,19 @@ A. **What it says it is.** Pico plugged in, nothing on its pins. `lsusb -v -d 1c
 B. **The driver.** `sudo dmesg | tail`: "connected i2c-tiny-usb device". `i2cdetect -l | grep tiny` gives N, the bus number used below; `i2cdetect -F N` lists what it can do. Decides: whether
    the kernel accepts it.
 C. **The idle bus.** Meter, GP2 (pin 4) to GND (pin 38), then GP3 (pin 5) to GND: about 3.3 V on both. Then `time i2ctransfer -y N r1@0x50`: "No such device or address", at once. Decides: whether
-   the pins are the patched ones and an empty address is an answer. After about 0.25 s: a line is low. After 2 s: the firmware hangs, not the patched one.
-D. **A stuck bus.** A 1 kOhm resistor from GP3 (pin 5) to GND (pin 38), and the command of C: the same error after about 0.25 s. Take the resistor off and repeat: at once again, with no
-   replugging. The same with GP2 (pin 4). Decides: whether the patch does on a Pico what it does in its host test. If it needs a replug, it is not fit for the rover.
+   the pins are pulled up and an empty address is an answer. After about 0.25 s: a line is low. After 2 s: the firmware hangs, not the patched one. "At once" alone does not prove a free bus: SDA held low
+   may give the same answer as fast. The meter does.
+D. **A stuck bus.** Four runs, each with a 1 kOhm resistor to GND (pin 38), then the same command once more with the resistor off:
+
+   | Resistor from | Command, with `time` | With the resistor | Without it |
+   |---|---|---|---|
+   | GP3, SCL (pin 5) | `i2ctransfer -y N r1@0x50` | "No such device or address" after about 0.25 s | the same error, at once |
+   | GP3, SCL (pin 5) | `i2ctransfer -y N w1@0x50 0` | the same | the same error, at once |
+   | GP2, SDA (pin 4) | `i2ctransfer -y N r1@0x50` | the same error, at once or after about 0.25 s: write down which | the same error, at once |
+   | GP2, SDA (pin 4) | `i2ctransfer -y N w1@0x50 0` | the same error, at once or after about 0.25 s: write down which | the same error, at once |
+
+   After each, the meter on both lines again: about 3.3 V. Decides: whether a stuck line ends as an error and leaves no hang. About 2 s, or a replug needed: not fit for the rover. With nothing on
+   the bus an error is all there is to see, so that transfers work again afterwards is shown only in E.
 E. **Real transfers, on a spare part.** A 3.3 V I2C EEPROM with 128-byte pages (24LC512 or like it), its address pins and WP to GND, and 4.7 kOhm from each line to 3.3 V:
 
    | From (EEPROM) | To (Pico) |
@@ -253,7 +263,7 @@ E. **Real transfers, on a spare part.** A 3.3 V I2C EEPROM with 128-byte pages (
    | SCL | pin 5, GP3 |
 
    Write 130: `i2ctransfer -y N w130@0x50 0 0 0x10+`. Read back 128: `i2ctransfer -y N w2@0x50 0 0 r128`, counting up from 0x10. The longest: `i2ctransfer -y N w2@0x50 0 0 r1024` works, and
-   `r1025` fails with "Input/output error" and the next `r128` works. Then an hour of the write, `sleep 0.01` (the EEPROM answers nothing while it stores) and the read, compared each time.
+   `r1025` fails with "Input/output error" and the next `r128` works. Then the four runs of D with the EEPROM in place: an error with the resistor, and without it the read back of 128 right the first time, with no replug. Then an hour of the write, `sleep 0.01` (the EEPROM answers nothing while it stores) and the read, compared each time.
    Decides: whether our lengths pass without an error. No such part at hand: say so in rover-bot#143 and go on; step 4 is then the first real transfer.
 F. **The signals, if there is a logic analyser**, during E: the clock about 100 kHz, a repeated start between the write of 2 and the read, and how long SCL is held low between them (whether the sensor
    accepts that wait is not known). Decides: nothing by itself; it is what to compare with if step 4 fails.
