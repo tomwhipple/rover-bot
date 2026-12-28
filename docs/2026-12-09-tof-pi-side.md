@@ -209,21 +209,58 @@ IMU stays alone on bus 3. The Pi's half is on main and does nothing until an ada
   the node is closed and looked for again. Closing it matters: the kernel's USB worker waits for the last open descriptor before the adapter can come back
   (`i2c_del_adapter`; `pi/tof/tof_node.hpp`).
 
-> **TO FILL IN BEFORE THE SESSION: the Pico's firmware** (from the reading of its source, rover-bot#143; nothing below may be guessed)
->
-> | | |
-> |---|---|
-> | repository and pinned commit | _not filled in_ |
-> | review (`~/code/claude-runs/reviews/`) | _not filled in_ |
-> | USB vendor:product id it shows (must be `0403:c631` or `1c40:0534`, or the driver does not bind) | _not filled in_ |
-> | SDA: GPIO and physical pin | _not filled in_ |
-> | SCL: GPIO and physical pin | _not filled in_ |
-> | bus clock, and whether it obeys the driver's `delay` (10 us, "100 kHz max", by default) | _not filled in_ |
-> | the longest transfer it takes (needed: a write of 130 bytes; a write of 2, repeated start, read of 128) | _not filled in_ |
+**The Pico's firmware.** From the reading of its source, with our patch. It has not been built, and nothing in this table has been seen on a Pico.
 
-The steps, one at a time. Do not go on past one that fails.
+| | |
+|---|---|
+| repository and commit | https://github.com/Nicolai-Electronics/rp2040-i2c-interface, `b46ae69a74c5b985fd07bb00ddfeebca6c0d586e` (MIT), **with `firmware/pico_i2c/rover-i2c.patch`**. Never the UF2 files that project publishes: without the patch the pins are wrong and a stuck bus hangs the Pico |
+| review | `~/code/claude-runs/reviews/rover-bot-143-rp2040-i2c-interface.review.md`. The patch and the build tools still need theirs (`firmware/pico_i2c/README.md` lists what is left) |
+| USB id | `1c40:0534`, which the kernel's driver binds; one vendor interface, serial number of 16 hex digits |
+| SDA | GP2, physical pin 4 (set by the patch) |
+| SCL | GP3, physical pin 5 (set by the patch) |
+| bus clock | obeys the driver's `delay`: 10 us, its default, is 100 kHz; 2 us is 400 kHz, the most it does. **We stay at 100 kHz** (below) |
+| longest message | 1024 bytes, the register's two included; a longer one is refused (errno 5). Ours are a write of 130, and a write of 2 with a read of 128 |
+| when something fails | the patch ends every message within about 0.25 s. No answer at the address, a refused data byte and a stuck bus all come back as errno 6; errno 5 is the USB transfer itself |
 
-1. **The Pico alone, no wires on it.** Firmware on it (above), its USB cable in a Pi USB port, the rover on, main deployed. Run
+**The clock stays at 100 kHz, so no module option is installed.** The review's 320 ms a frame is for every output the sensor has (3 364 bytes). `pi/tof/uld_config.h` turns most of
+them off: a frame at 8x8 is 452 bytes, and `vl53l8cx.hpp` refuses to start with any other size. With the addresses that is about 4 200 clocks in four reads, 42 ms at 100 kHz; with the
+polls for a new frame the host test counts 5 198, 52 ms, or 26 % of the 200 ms between frames at 5 Hz. The upload of the sensor's firmware takes about 8 s, of the 30 s allowed. The USB
+adds a time to each message that is not known until step 4. Bus 3 is not proof of 100 kHz: it ran at about 174 kbit/s (2026-12-14, 5.03 Hz). The slower clock is also the kinder one to a cable
+over Pololu's 8 cm and to pull-ups of unknown strength. 10 Hz would take 52 % of the bus, still inside the 60 % rule above; 15 Hz would not fit. Then, or if step 4 shows a rate under 5 Hz,
+try 400 kHz by hand, with `tof_dump` and roverslam stopped: `sudo modprobe -r i2c_tiny_usb && sudo modprobe i2c_tiny_usb delay=2`. It lasts until the next boot.
+
+**Pull-ups.** Pololu's page says that the carrier's level shifter pulls its I/O pins up to VIN, which here is the Pico's 3.3 V. It gives no value. The Pico's own are on as well, but weak (tens of
+kilohms). So start with **no added resistors**. That the carrier's are enough is not shown: on bus 3 the IMU board's were in parallel. Steps 3 and 4 decide. With the carrier not connected
+(checks B to E below) there are only the Pico's weak ones, so the EEPROM needs its own.
+
+**Checks before the sensor is connected, with the Pico on mira's USB, not on the rover.** One at a time; do not go on past one that fails. Needs `i2c-tools`; add `sudo` if `/dev/i2c-N` refuses.
+
+A. **What it says it is.** Pico plugged in, nothing on its pins. `lsusb -v -d 1c40:0534`. Decides: whether it is our firmware and only that. Pass: one interface, class 255, a serial number of 16 hex
+   digits; no keyboard, serial port or disk.
+B. **The driver.** `sudo dmesg | tail`: "connected i2c-tiny-usb device". `i2cdetect -l | grep tiny` gives N, the bus number used below; `i2cdetect -F N` lists what it can do. Decides: whether
+   the kernel accepts it.
+C. **The idle bus.** Meter, GP2 (pin 4) to GND (pin 38), then GP3 (pin 5) to GND: about 3.3 V on both. Then `time i2ctransfer -y N r1@0x50`: "No such device or address", at once. Decides: whether
+   the pins are the patched ones and an empty address is an answer. After about 0.25 s: a line is low. After 2 s: the firmware hangs, not the patched one.
+D. **A stuck bus.** A 1 kOhm resistor from GP3 (pin 5) to GND (pin 38), and the command of C: the same error after about 0.25 s. Take the resistor off and repeat: at once again, with no
+   replugging. The same with GP2 (pin 4). Decides: whether the patch does on a Pico what it does in its host test. If it needs a replug, it is not fit for the rover.
+E. **Real transfers, on a spare part.** A 3.3 V I2C EEPROM with 128-byte pages (24LC512 or like it), its address pins and WP to GND, and 4.7 kOhm from each line to 3.3 V:
+
+   | From (EEPROM) | To (Pico) |
+   |---|---|
+   | VCC | pin 36, 3V3(OUT) |
+   | GND | pin 38, GND |
+   | SDA | pin 4, GP2 |
+   | SCL | pin 5, GP3 |
+
+   Write 130: `i2ctransfer -y N w130@0x50 0 0 0x10+`. Read back 128: `i2ctransfer -y N w2@0x50 0 0 r128`, counting up from 0x10. The longest: `i2ctransfer -y N w2@0x50 0 0 r1024` works, and
+   `r1025` fails with "Input/output error" and the next `r128` works. Then an hour of the write, `sleep 0.01` (the EEPROM answers nothing while it stores) and the read, compared each time.
+   Decides: whether our lengths pass without an error. No such part at hand: say so in rover-bot#143 and go on; step 4 is then the first real transfer.
+F. **The signals, if there is a logic analyser**, during E: the clock about 100 kHz, a repeated start between the write of 2 and the read, and how long SCL is held low between them (whether the sensor
+   accepts that wait is not known). Decides: nothing by itself; it is what to compare with if step 4 fails.
+
+**The steps on the rover**, one at a time. Do not go on past one that fails.
+
+1. **The Pico alone, no wires on it.** The Pico that passed A to D (and E), its USB cable in a Pi USB port, the rover on, main deployed. Run
    `ssh rover.local 'ls -l /dev/i2c-tof; lsusb; /usr/sbin/modinfo -n i2c_tiny_usb'`.
    Decides: whether the Pi's half works. `/dev/i2c-tof -> i2c-N` is the pass. No name: the id is not in `lsusb` = the firmware or the cable; the id is
    there and `modinfo` finds nothing = this kernel lacks the driver, stop; both there = `ssh rover.local journalctl -k -n 30`.
@@ -233,17 +270,20 @@ The steps, one at a time. Do not go on past one that fails.
    |---|---|---|---|---|
    | 1 | VIN | pin 1 | pin 36, 3V3(OUT). **Never pin 40 (VBUS) or 39 (VSYS): 5 V** | red |
    | 2 | GND | pin 6 | pin 38, GND | black |
-   | 3 | SCL/MCLK | pin 11 | the firmware's SCL pin (table above) | yellow |
-   | 4 | SDA/MOSI | pin 7 | the firmware's SDA pin (table above) | blue |
+   | 3 | SCL/MCLK | pin 11 | pin 5, GP3 | yellow |
+   | 4 | SDA/MOSI | pin 7 | pin 4, GP2 | blue |
 
-   The carrier's SPI/I2C strap to GND stays on. Meter, unpowered: VIN to GND, SDA to GND and SCL to GND at the carrier, none a short (kilohms or more).
+   Pins 1 and 2 (GP0, GP1) stay empty. The carrier's SPI/I2C strap to GND stays on. Meter, unpowered: VIN to GND, SDA to GND and SCL to GND at the carrier, none a short (kilohms or more).
    Decides: whether it is safe to power. A short: find the misplaced wire first.
 3. **Power.** Rover on, the Pico's USB plug in. Meter, VIN to GND at the carrier: 3.2 to 3.4 V. Decides: whether the sensor may stay on. About 5 V: pull the plug at once, wire 1
    is on the wrong pin. Read it again during step 4: under 3.2 V means that the Pico's regulator does not carry the sensor.
+   Then SDA to GND and SCL to GND, nothing reading: both within 0.2 V of VIN. Decides: whether the lines are pulled up. Lower: rover off, 4.7 kOhm from pin 4 to pin 36 and from pin 5 to
+   pin 36, and read again.
 4. **The sensor alone on its bus, wheels still.** `ssh rover.local sudo systemctl stop roverslam`, then
    `make tof-dump ARGS="--dev /dev/i2c-tof --seconds 60 --stats --quiet --hz 5"`.
-   Decides: whether the adapter carries the sensor. Pass: `PASS TABLE` within, and no `WENT AWAY` line. "Never started" with errno 6 (nothing at the address): SDA and SCL swapped, or
-   the strap. Errno 5: the transfer failed on USB, the firmware. A start over 30 s runs out of time: the bus clock is too slow. Write the start time down.
+   Decides: whether the adapter carries the sensor. Pass: `PASS TABLE` within, and no `WENT AWAY` line. "Never started" with errno 6 from the first message: SDA and SCL swapped, or
+   the strap. Errno 6 after it had begun: bytes refused or a stuck line, the signals; add the two 4.7 kOhm resistors of step 3 and repeat once, then shorten the cable. Errno 5: the
+   transfer failed on USB. A start over 30 s, or under 5 Hz with no errors: too slow; try the 400 kHz above. Write down the start time and the rate.
 5. **Both, wheels still, 15 minutes.** "Both readers together" above, with `--dev /dev/i2c-tof` added to the `tof-dump` command and `--yield-ms 1` left out (there is no IMU on
    that bus). Decides: whether separate buses cure the fault. Pass: the table at rest. The IMU outside it: the bus was not the only cause; go back to the supply (step A's readings).
 6. **Both, wheels turning.** The second half of "Both readers together", with the same change. Decides: whether motor noise reaches the new cable or the USB. `WENT AWAY` is the
@@ -258,8 +298,8 @@ To go back: delete that line, rover off, the four wires to header pins 1, 6, 11 
 What changes when the sensor is alone on its bus, looked for in the code: roverslam drops the 1 ms pause after each transaction and the 2 s wait before the first start (both are for the
 IMU's polls), and a hung bus 3 no longer keeps the sensor from being read. The 128-byte transactions stay: it is the length the bench ran, and longer ones have not been tried on any
 adapter. The locks are per device and need no change. The kernel's driver gives up on a USB transfer after 2 s, so a wedged Pico ends as errors and retries; a stop of roverslam waits for its
-thread at most `slam_bus_join_ms` (4 s) and then goes on without it. An unanswered address is reported, but a byte refused later in a write is not (the driver reads only "address refused"), so a
-corrupted firmware upload shows as a failed start, not as a bus error.
+thread at most `slam_bus_join_ms` (4 s) and then goes on without it. The driver knows one failure, "address refused" (errno 6). The unpatched
+firmware reports only that; the patch reports a byte refused later in a write and a stuck bus the same way, so an upload cut short is a bus error and not only a failed start.
 
 ## The stream count
 

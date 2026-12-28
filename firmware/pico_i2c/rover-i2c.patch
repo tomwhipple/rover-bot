@@ -1,0 +1,138 @@
+--- a/main.c
++++ b/main.c
+@@ -23,8 +23,15 @@
+ #include "usb_descriptors.h"
+ 
+ #define I2C_INST i2c1
+-#define I2C_SDA  PICO_DEFAULT_I2C_SDA_PIN
+-#define I2C_SCL  PICO_DEFAULT_I2C_SCL_PIN
++#define I2C_SDA  2  // GP2, the Pico's physical pin 4 (an I2C1 SDA pin; the board's default pins 4 and 5 are on I2C0)
++#define I2C_SCL  3  // GP3, the Pico's physical pin 5 (an I2C1 SCL pin)
++
++// The longest one message may take. The longest one accepted (1024 bytes) needs 92 ms at 100 kHz; the kernel's driver
++// gives up on a USB transfer after 2 s, so the answer must come well before that.
++#define I2C_TIMEOUT_US 250000
++
++// The bus rate in use: a reset of the controller needs it again.
++static uint i2c_baudrate = 100000;
+ 
+ int main(void) {
+     board_init();
+@@ -38,7 +45,7 @@
+     gpio_set_function(I2C_SCL, GPIO_FUNC_I2C);
+     gpio_pull_up(I2C_SCL);
+ 
+-    i2c_init(I2C_INST, 100000);
++    i2c_init(I2C_INST, i2c_baudrate);
+ 
+     while (1) {
+         tud_task();
+@@ -78,6 +85,52 @@
+ 
+ uint8_t i2c_data[1024] = {0};
+ 
++#define I2C_HALF_CLOCK_US 10
++
++// After a timeout: free the bus and reset the controller, which may still be in the middle of the message.
++// The pins are driven as open drain: the output latch is low, so "output" pulls the line down and "input" lets it go.
++static void i2c_recover(void) {
++    gpio_init(I2C_SDA);  // input, latch low; the pull-ups set in main() stay on
++    gpio_init(I2C_SCL);
++    busy_wait_us_32(I2C_HALF_CLOCK_US);
++
++    // A device cut off in the middle of a read holds SDA low until it has been clocked to the end of its byte.
++    // With SCL itself held low there is nothing to clock.
++    for (int i = 0; i < 9 && gpio_get(I2C_SCL) && !gpio_get(I2C_SDA); i++) {
++        gpio_set_dir(I2C_SCL, GPIO_OUT);
++        busy_wait_us_32(I2C_HALF_CLOCK_US);
++        gpio_set_dir(I2C_SCL, GPIO_IN);
++        busy_wait_us_32(I2C_HALF_CLOCK_US);
++    }
++    if (gpio_get(I2C_SCL)) {  // a STOP: SDA rises while SCL is high
++        gpio_set_dir(I2C_SCL, GPIO_OUT);
++        busy_wait_us_32(I2C_HALF_CLOCK_US);
++        gpio_set_dir(I2C_SDA, GPIO_OUT);
++        busy_wait_us_32(I2C_HALF_CLOCK_US);
++        gpio_set_dir(I2C_SCL, GPIO_IN);
++        busy_wait_us_32(I2C_HALF_CLOCK_US);
++        gpio_set_dir(I2C_SDA, GPIO_IN);
++        busy_wait_us_32(I2C_HALF_CLOCK_US);
++    }
++
++    i2c_init(I2C_INST, i2c_baudrate);  // resets the controller before it gets the pins back
++    gpio_set_function(I2C_SDA, GPIO_FUNC_I2C);
++    gpio_set_function(I2C_SCL, GPIO_FUNC_I2C);
++}
++
++// The status of a message from the SDK's result. Only the whole length is a success: a device that refuses a data byte
++// makes a write return the shorter count, and a timeout is a negative number of its own. The protocol has one failure,
++// "address refused", which the kernel's driver reports as ENXIO.
++static uint8_t i2c_result(int res, int wanted) {
++    if (res == wanted) return STATUS_ADDRESS_ACK;
++    if (res == PICO_ERROR_TIMEOUT) {
++        i2c_recover();
++    } else {
++        I2C_INST->restart_on_next = false;  // the controller has sent a STOP: the next message begins with a START
++    }
++    return STATUS_ADDRESS_NAK;
++}
++
+ /*uint8_t buffer[256] = {0};
+ void debug_print(const char* buffer) {
+     tud_cdc_n_write(0, buffer, strlen(buffer));
+@@ -97,12 +150,12 @@
+             case CMD_SET_DELAY:
+                 if (stage != CONTROL_STAGE_SETUP) return true;
+                 if (request->wValue == 0) {
+-                    i2c_set_baudrate(I2C_INST, 100000);  // Use default: 100kHz
++                    i2c_baudrate = 100000;  // Use default: 100kHz
+                 } else {
+-                    int baudrate = 1000000 / request->wValue;
+-                    if (baudrate > 400000) baudrate = 400000;  // Limit to 400kHz
+-                    i2c_set_baudrate(I2C_INST, baudrate);
++                    i2c_baudrate = 1000000 / request->wValue;
++                    if (i2c_baudrate > 400000) i2c_baudrate = 400000;  // Limit to 400kHz
+                 }
++                i2c_set_baudrate(I2C_INST, i2c_baudrate);
+                 return tud_control_status(rhport, request);
+             case CMD_GET_STATUS:
+                 if (stage != CONTROL_STAGE_SETUP) return true;
+@@ -125,32 +178,20 @@
+                     if (stage == CONTROL_STAGE_SETUP) {  // Before transfering data
+                         if (request->wValue & I2C_M_RD) {
+                             // Reading from I2C device
+-                            int res = i2c_read_blocking(I2C_INST, request->wIndex, i2c_data, request->wLength, nostop);
+-                            if (res == PICO_ERROR_GENERIC) {
+-                                i2c_state = STATUS_ADDRESS_NAK;
+-                            } else {
+-                                i2c_state = STATUS_ADDRESS_ACK;
+-                            }
++                            int res   = i2c_read_timeout_us(I2C_INST, request->wIndex, i2c_data, request->wLength, nostop, I2C_TIMEOUT_US);
++                            i2c_state = i2c_result(res, request->wLength);
+                         } else if (request->wLength == 0) {  // Writing with length of 0, this is used for bus scanning, do dummy read
+                             uint8_t dummy = 0x00;
+-                            int     res   = i2c_read_blocking(I2C_INST, request->wIndex, (void*) &dummy, 1, nostop);
+-                            if (res == PICO_ERROR_GENERIC) {
+-                                i2c_state = STATUS_ADDRESS_NAK;
+-                            } else {
+-                                i2c_state = STATUS_ADDRESS_ACK;
+-                            }
++                            int     res   = i2c_read_timeout_us(I2C_INST, request->wIndex, (void*) &dummy, 1, nostop, I2C_TIMEOUT_US);
++                            i2c_state     = i2c_result(res, 1);
+                         }
+                         tud_control_xfer(rhport, request, (void*) i2c_data, request->wLength);
+                     }
+ 
+                     if (stage == CONTROL_STAGE_DATA) {        // After transfering data
+                         if (!(request->wValue & I2C_M_RD)) {  // I2C write operation
+-                            int res = i2c_write_blocking(I2C_INST, request->wIndex, i2c_data, request->wLength, nostop);
+-                            if (res == PICO_ERROR_GENERIC) {
+-                                i2c_state = STATUS_ADDRESS_NAK;
+-                            } else {
+-                                i2c_state = STATUS_ADDRESS_ACK;
+-                            }
++                            int res   = i2c_write_timeout_us(I2C_INST, request->wIndex, i2c_data, request->wLength, nostop, I2C_TIMEOUT_US);
++                            i2c_state = i2c_result(res, request->wLength);
+                         }
+                     }
+ 
