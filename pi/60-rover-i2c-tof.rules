@@ -1,0 +1,13 @@
+# The time-of-flight sensor's own I2C bus behind a USB adapter, under a name that does not change: /dev/i2c-tof
+# (rover-bot#143, option C; docs/2026-12-09-tof-pi-side.md). Installed as /etc/udev/rules.d/60-rover-i2c-tof.rules by
+# `make deploy` (pi/deploy.sh). With no such adapter plugged in it matches nothing; the IMU's /dev/i2c-3 never matches.
+#
+# The kernel numbers a USB adapter's bus as it comes (/dev/i2c-22 on one boot, another number on the next). The i2c-dev node's
+# parents are the I2C adapter, then the USB interface, then the USB device, because the driver sets the adapter's parent to the
+# interface (drivers/i2c/busses/i2c-tiny-usb.c: dev->adapter.dev.parent = &dev->interface->dev). So the match is on a parent:
+# the USB interface that the kernel's i2c-tiny-usb driver is bound to. The two USB ids that driver binds (its
+# i2c_tiny_usb_table) are 0403:c631 (FTDI's gift) and 1c40:0534 (EZPrototypes); a Pico must show one of them.
+#
+# Nothing here loads a module: udev loads i2c_tiny_usb by the device's id, and i2c-dev is loaded at boot (pi/board-imu.sh).
+# Group and mode are those Raspberry Pi OS gives every i2c-dev node: roverslam runs as robot, in the group i2c.
+ACTION!="remove", SUBSYSTEM=="i2c-dev", KERNEL=="i2c-[0-9]*", SUBSYSTEMS=="usb", DRIVERS=="i2c-tiny-usb", SYMLINK+="i2c-tof", GROUP="i2c", MODE="0660"
