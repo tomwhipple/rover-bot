@@ -152,7 +152,7 @@ struct Options {  // NOLINT(clang-analyzer-optin.performance.Padding): one per r
   bool floor_v2 = false;  // slam_floor_model = v2 (floor_follower.hpp FloorParams::model)
   bool strip_seen = false;  // slam_start_strip = seen (floor_layer.hpp FloorConfig::strip_seen)
   bool start_creep = false;  // slam_start_creep = on (start_creep.hpp)
-  bool start_floor_only = false;  // slam_start_learn = floor (floor_layer.hpp FloorConfig::start_floor_only)
+  bool start_floor_only = true;  // slam_start_learn = floor (floor_layer.hpp FloorConfig::start_floor_only)
   std::string floor_seam = "observe";  // slam_floor_seam: off | observe | cross (docs/2026-12-10-floor-seam.md)
   std::string tilt_mode = "stop";      // slam_tilt_stop: off | watch | stop (tilt_watch.hpp, docs/2026-12-11-tilt-stop.md)
   int rest_gap_mm = 80, body_half_mm = 83, body_margin_mm = 17, body_front_mm = 100;
