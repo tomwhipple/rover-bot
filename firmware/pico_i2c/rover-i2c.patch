@@ -27,22 +27,24 @@
  
      while (1) {
          tud_task();
-@@ -78,6 +85,52 @@
+@@ -78,6 +85,61 @@
  
  uint8_t i2c_data[1024] = {0};
  
 +#define I2C_HALF_CLOCK_US 10
 +
-+// After a timeout: free the bus and reset the controller, which may still be in the middle of the message.
++// After a timeout or with a line held low: free the bus and reset the controller, which may still be in the middle of a message.
 +// The pins are driven as open drain: the output latch is low, so "output" pulls the line down and "input" lets it go.
 +static void i2c_recover(void) {
 +    gpio_init(I2C_SDA);  // input, latch low; the pull-ups set in main() stay on
 +    gpio_init(I2C_SCL);
 +    busy_wait_us_32(I2C_HALF_CLOCK_US);
 +
-+    // A device cut off in the middle of a read holds SDA low until it has been clocked to the end of its byte.
++    // A device cut off in the middle of a read holds SDA low. Nine clocks take it past the end of its byte, where it finds SDA
++    // high (no acknowledge) and lets go. All nine, even if SDA goes high on the way: that may be a 1 in the middle of the byte.
 +    // With SCL itself held low there is nothing to clock.
-+    for (int i = 0; i < 9 && gpio_get(I2C_SCL) && !gpio_get(I2C_SDA); i++) {
++    bool sda_was_low = !gpio_get(I2C_SDA);
++    for (int i = 0; sda_was_low && i < 9 && gpio_get(I2C_SCL); i++) {
 +        gpio_set_dir(I2C_SCL, GPIO_OUT);
 +        busy_wait_us_32(I2C_HALF_CLOCK_US);
 +        gpio_set_dir(I2C_SCL, GPIO_IN);
@@ -67,12 +69,19 @@
 +// The status of a message from the SDK's result. Only the whole length is a success: a device that refuses a data byte
 +// makes a write return the shorter count, and a timeout is a negative number of its own. The protocol has one failure,
 +// "address refused", which the kernel's driver reports as ENXIO.
++//
++// The result does not say whether the bus is free: with SDA held low the controller may give up at once (arbitration lost),
++// which the SDK reports like an address nobody answered. So the lines are looked at after every failure, once the STOP that
++// follows a refused byte has had time to end (the SDK's read does not wait for it).
++#define I2C_SETTLE_US 100
++
 +static uint8_t i2c_result(int res, int wanted) {
 +    if (res == wanted) return STATUS_ADDRESS_ACK;
-+    if (res == PICO_ERROR_TIMEOUT) {
++    busy_wait_us_32(I2C_SETTLE_US);
++    if (res == PICO_ERROR_TIMEOUT || !gpio_get(I2C_SDA) || !gpio_get(I2C_SCL)) {
 +        i2c_recover();
 +    } else {
-+        I2C_INST->restart_on_next = false;  // the controller has sent a STOP: the next message begins with a START
++        I2C_INST->restart_on_next = false;  // the bus is idle: the next message begins with a START
 +    }
 +    return STATUS_ADDRESS_NAK;
 +}
@@ -80,7 +89,7 @@
  /*uint8_t buffer[256] = {0};
  void debug_print(const char* buffer) {
      tud_cdc_n_write(0, buffer, strlen(buffer));
-@@ -97,12 +150,12 @@
+@@ -97,12 +159,12 @@
              case CMD_SET_DELAY:
                  if (stage != CONTROL_STAGE_SETUP) return true;
                  if (request->wValue == 0) {
@@ -97,9 +106,12 @@
                  return tud_control_status(rhport, request);
              case CMD_GET_STATUS:
                  if (stage != CONTROL_STAGE_SETUP) return true;
-@@ -125,32 +178,20 @@
+@@ -123,34 +185,22 @@
+                     }
+ 
                      if (stage == CONTROL_STAGE_SETUP) {  // Before transfering data
-                         if (request->wValue & I2C_M_RD) {
+-                        if (request->wValue & I2C_M_RD) {
++                        if ((request->wValue & I2C_M_RD) && request->wLength > 0) {
                              // Reading from I2C device
 -                            int res = i2c_read_blocking(I2C_INST, request->wIndex, i2c_data, request->wLength, nostop);
 -                            if (res == PICO_ERROR_GENERIC) {
@@ -107,9 +119,10 @@
 -                            } else {
 -                                i2c_state = STATUS_ADDRESS_ACK;
 -                            }
+-                        } else if (request->wLength == 0) {  // Writing with length of 0, this is used for bus scanning, do dummy read
 +                            int res   = i2c_read_timeout_us(I2C_INST, request->wIndex, i2c_data, request->wLength, nostop, I2C_TIMEOUT_US);
 +                            i2c_state = i2c_result(res, request->wLength);
-                         } else if (request->wLength == 0) {  // Writing with length of 0, this is used for bus scanning, do dummy read
++                        } else if (request->wLength == 0) {  // Length of 0, used for bus scanning: do dummy read (the SDK does nothing for 0 bytes)
                              uint8_t dummy = 0x00;
 -                            int     res   = i2c_read_blocking(I2C_INST, request->wIndex, (void*) &dummy, 1, nostop);
 -                            if (res == PICO_ERROR_GENERIC) {
