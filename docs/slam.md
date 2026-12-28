@@ -563,7 +563,7 @@ the run "no known way home" (it never explores to find one). Go home is that mod
 - **approach, by the planner**: to a staging pose 0.85 m (the old mast's; 0.62 m on the new head; `slam_home_stage_mm`, 0 = from the mount) from the origin, chosen from the map: one of 24 places round the triangle (every bearing
   equal) with a free line of sight to it, reachable over known free floor, the nearest to the rover by the straight line (the one chosen is kept while it
   stays good; one whose legs are stopped twice is given up for the next); the rover faces the triangle there, and the final leg and the last pivot (to the
-  point's direction when it was read, else to map +x) work from whichever side that is; within 2 m
+  point's direction when it was read (the third of a turn nearest the map's heading, since the outline has three: [2026-12-28-park-a-third-off.md](2026-12-28-park-a-third-off.md)), else to map +x) work from whichever side that is; within 2 m
   (`slam_home_near_mm`) of the origin the rover first stands and looks all round (8 looks of 2.5 s, 45 degrees apart) before any leg, then goes on to the
   staging pose if that saw nothing. A single find while driving (a glimpse: the four sharp finds the fix needs cannot come at speed) stops the rover and
   turns it to face the triangle.

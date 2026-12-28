@@ -572,6 +572,26 @@ void home_found_test() {
   check(!r.plant.touched, "home: no contact");
 }
 
+// The outline of the triangle is the same from each corner: a wrongly picked centre line reads the point a third of a turn off, with finds that agree
+// (docs/2026-12-28-park-a-third-off.md). The rover parks along the third nearest the map's heading; a read that is merely some degrees off is used as it is.
+void home_point_third_test() {
+  for (const double off : {0.0, 120.0, -120.0}) {
+    for (const double read : {0.0, 12.0, -12.0}) {
+      Run r;
+      home_cfg(&r);
+      r.mk_dir = (read + off) * kPi / 180.0;
+      r.start();
+      r.run(600);
+      char what[96];
+      std::snprintf(what, sizeof what, "home, point read %.0f deg off by %.0f: ", read, off);
+      const std::string w = what;
+      check(r.ex->ended() && r.ex->home_parked() && r.ex->home_seen(), (w + "parked, seen").c_str());
+      check(r.heading_err_deg(read * kPi / 180.0) <= 8, (w + "heading along the nearest third").c_str(), r.heading_err_deg(read * kPi / 180.0), 8);
+      check(r.sink.logged("a third of a turn off") == (off != 0), (w + "the log says so when it was turned, and only then").c_str());
+    }
+  }
+}
+
 // The camera loses the floor from the moment the final leg begins and does not find it again: the leg is not ended by it (rover-bot#226), it goes on at the
 // creep on the wheels and parks on the marker.
 void home_final_vision_lost_test() {
@@ -1990,6 +2010,7 @@ int main() {
   goto_test();
   goto_no_way_test();
   home_found_test();
+  home_point_third_test();
   home_final_vision_lost_test();
   home_off_test();
   home_glimpse_test();
