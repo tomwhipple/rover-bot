@@ -129,12 +129,20 @@ It is a real parking fault, worked on under rover-bot#149; the test is untouched
 same module also fails its other two tests ("no known way home"). `test_labeller_bus` was also flaky under load (23 of 24 keyframes
 labelled) and is started last for that reason (the test is untouched).
 
-When a go-home module fails (either head), its run directories are copied out of pytest's temporary directory to
+When a live module whose run is a module fixture fails (go home and home trail on either head, console explore, off limits, the record on the
+bus, service runs, the IMU's hung bus), its run directories are copied out of pytest's temporary directory to
 `~/rover-data/failed-gate-runs/<UTC time>-<commit>-<module>/` (`ROVER_FAILED_RUNS` names another place), and the test output names it.
-Each holds `facts.txt` (end, phases, truth position, load) and, for every run of the module (both tries), the twin's `truth.csv`, the
-explorer's `trace.csv`, the logs of the twin, roverd and roverslam, the conf and `starved.txt`. These tests run with `--no-record`, so
-there is no recording, `odom.csv` or `home.csv`. The newest 10 are kept; only directories with the marker file `.rover-failed-run` are
-deleted; files over 200 MB are left out (`sim/keep_failed.py`).
+Pytest itself keeps the directories of the last three sessions of the user, so three more runs of any test delete them.
+Each entry holds `facts.txt` (what the run came to, the load, the lines of `starved.txt`) and, for every run of the module (both tries, and a
+starved run that was made again), the twin's `truth.csv`, the explorer's `trace.csv`, the logs of the twin, roverd and roverslam, the conf and
+`starved.txt`. The go-home and home-trail tests run with `--no-record`, so there is no recording, `odom.csv` or `home.csv`. The newest 10 are
+kept; only directories with the marker file `.rover-failed-run` are deleted; files over 200 MB are left out (`sim/keep_failed.py`). The modules
+whose runs are made in the test itself (a directory a test: map, pose, stations, layers and labeller on the bus, explore, continue map, hand
+drive) keep nothing.
+
+The home-trail test's length check is against the twin's truth, and a rover that pushes against a chair leg fails it with the machine idle: the
+wheels turn, the twin's floor gives no forward fit, and the pose runs on at half to two thirds of the wheels' speed (rover-bot#324). Its message
+and `facts.txt` say how long the body was held and how far the pose ran in that time, beside the waits for a CPU and the longest gap between poses.
 
 ## Not done
 

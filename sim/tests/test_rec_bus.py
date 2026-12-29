@@ -34,6 +34,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SIM = HERE.parent
 REPO = SIM.parent
 sys.path.insert(0, str(SIM))
+import keep_failed  # noqa: E402
 import slam_drive  # noqa: E402
 
 if sys.platform != "linux":
@@ -143,7 +144,13 @@ class RecTap:
 
 
 @pytest.fixture(scope="module")
-def run(tmp_path_factory):
+def run(request, tmp_path_factory):
+    # (A failed module keeps its run: sim/keep_failed.py.)
+    with keep_failed.on_failure(request, "test_rec_bus") as runs:
+        yield _run(tmp_path_factory, runs)
+
+
+def _run(tmp_path_factory, runs):
     for p in (ROVERD, ROVERSLAM, CORE_LIB):
         if not p.exists():
             pytest.fail("%s is not built (make sim-test builds roverd, roverslam and the firmware library)" % p)
@@ -154,6 +161,7 @@ def run(tmp_path_factory):
         pytest.fail("roverslam is built without the bus: %s" % version)
     pytest.importorskip("robo.bus", reason="robo-control's Python on PYTHONPATH (make sim-test sets it)")
     tmp = tmp_path_factory.mktemp("recbus")
+    runs.add(tmp)
     tap = RecTap()
     try:
         drive = slam_drive.run_scenario("line_bare_sweep", str(tmp), roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB),
