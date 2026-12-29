@@ -141,7 +141,7 @@ inline Conf defaults() {
           {"slam_floor_seam", "observe"},
           //   slam_start_strip     what the camera-only rover takes for floor in the blind strip ahead of the lens before it has moved (pi/slam/floor_layer.hpp
           //                         declare_strip, docs/2026-12-27-thin-posts.md). "declare": the strip straight up to each piece of floor the picture shows
-          //                         beyond it, whatever stands in it. "seen": only what the picture looked over at floor, and the first 0.25 m round the axle.
+          //                         beyond it, whatever stands in it. "seen": only what the picture looked over at floor, and the first 0.25 m round the start.
           {"slam_start_strip", "declare"},
           //   slam_start_creep     "on": with slam_start_strip = seen, a run on a new map that has given up every frontier without leaving the start creeps
           //                         0.2 m (5 cm/s asked) over ground the camera has not seen, at most three times, every stop acting (pi/slam/start_creep.hpp,
