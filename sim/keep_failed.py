@@ -2,7 +2,7 @@
 
 A live test's run is in a pytest temporary directory, which is soon gone, and worktrees are deleted. When a test that reads the run fails, or the run
 itself raises, the module's run directories are copied to $ROVER_FAILED_RUNS (default ~/rover-data/failed-gate-runs), into
-<UTC time>-<git short sha>-<test module>/, with facts.txt (what the runs came to, and the load). The newest KEEP entries stay; only a directory
+<UTC time>-<git short sha>-<test module>/, with facts.txt (what the runs came to, the load and the runs' starved.txt). The newest KEEP entries stay; only a directory
 with this code's marker file in it is ever deleted. A passing module costs nothing: nothing is read or written. Nothing here raises: a failure to
 keep is one printed line.
 
@@ -111,6 +111,8 @@ def keep(runs: Runs, module: str, why: str) -> "pathlib.Path | None":
         for root, facts in runs.runs.items():
             lines.append("\nrun %s (from %s)" % (root.name, root))
             lines += ["  %s: %r" % kv for kv in facts.items()]
+            for f in sorted(root.rglob("starved.txt")):   # (sim/starved.py: how long each program waited for a CPU)
+                lines += ["  %s: %s" % (f.relative_to(root), line) for line in f.read_text(errors="replace").splitlines()]
         (entry / "facts.txt").write_text("\n".join(lines) + "\n")   # before the copies, which may fill the disk
         left = [line for root in runs.runs for line in _copy(root, entry / root.name)]
         if left:
