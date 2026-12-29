@@ -32,6 +32,8 @@ sys.path.insert(0, str(SIM))
 if sys.platform != "linux":
     pytest.skip("roverslam is a Linux program: its tests run on Linux", allow_module_level=True)
 
+import keep_failed  # noqa: E402
+
 pytestmark = pytest.mark.xdist_group("slam_live")
 
 ROVERD = pathlib.Path(os.environ.get("ROVERD_BIN", REPO / "build/roverd/roverd"))
@@ -92,7 +94,13 @@ def wait_closed(base, name, timeout=TAIL_S + 20):
 
 
 @pytest.fixture(scope="module")
-def result(tmp_path_factory):
+def result(request, tmp_path_factory):
+    # (A failed module keeps its run: sim/keep_failed.py.)
+    with keep_failed.on_failure(request, "test_service_runs") as runs:
+        yield _run(tmp_path_factory, runs)
+
+
+def _run(tmp_path_factory, runs):
     for p in (ROVERD, ROVERSLAM, CORE_LIB, SLAM_REPLAY, SLAM_INFO):
         if not p.exists():
             pytest.fail("%s is not built (make sim-test builds roverd, roverslam, slam-replay and slam-info)" % p)
@@ -112,6 +120,7 @@ def result(tmp_path_factory):
     import explore_run
 
     root = tmp_path_factory.mktemp("service_runs")
+    runs.add(root)
     base = root / "recordings"
     base.mkdir()
     maps = root / "maps"

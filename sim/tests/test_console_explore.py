@@ -29,6 +29,8 @@ sys.path.insert(0, str(SIM))
 if sys.platform != "linux":
     pytest.skip("roverslam is a Linux program: its tests run on Linux", allow_module_level=True)
 
+import keep_failed  # noqa: E402
+
 pytestmark = pytest.mark.xdist_group("slam_live")
 
 ROVERD = pathlib.Path(os.environ.get("ROVERD_BIN", REPO / "build/roverd/roverd"))
@@ -42,7 +44,13 @@ LAST_INTENT_S = 0.6     # wall seconds: no Intent of the explorer later than thi
 
 
 @pytest.fixture(scope="module")
-def result(tmp_path_factory):
+def result(request, tmp_path_factory):
+    # (A failed module keeps its run: sim/keep_failed.py.)
+    with keep_failed.on_failure(request, "test_console_explore") as runs:
+        yield _run(tmp_path_factory, runs)
+
+
+def _run(tmp_path_factory, runs):
     for p in (ROVERD, ROVERSLAM, CORE_LIB):
         if not p.exists():
             pytest.fail("%s is not built (make sim-test builds roverd, roverslam and the firmware library)" % p)
@@ -59,7 +67,9 @@ def result(tmp_path_factory):
         pytest.skip("robo-control without MapCommand/MapStatus (robo-control#98): ROBO_CONTROL_DIR must have its pull request")
     pytest.importorskip("robo.mapcontrol", reason="robo-control without the console's MapControl (robo-control#98): ROBO_CONTROL_DIR must have its pull request")
     import console_run
-    return console_run.run_short(tmp_path_factory.mktemp("console"), str(ROVERD), str(ROVERSLAM), str(CORE_LIB))
+    root = tmp_path_factory.mktemp("console")
+    runs.add(root)
+    return console_run.run_short(root, str(ROVERD), str(ROVERSLAM), str(CORE_LIB))
 
 
 def test_the_mapper_is_there_idle(result):
