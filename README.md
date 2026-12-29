@@ -4,6 +4,7 @@ A floor rover with a pan camera, so Claude can watch the biped. Separate from th
 `robot` repo on purpose.
 
 Design: [docs/design.md](docs/design.md); mapping and exploring: [docs/slam.md](docs/slam.md)
+The next bench and floor session, step by step: [docs/session-plan.md](docs/session-plan.md)
 Assembly, power wiring: [docs/assembly.md](docs/assembly.md); the IMU holder: [docs/imu-holder.md](docs/imu-holder.md); the pan head: [docs/pan-head.md](docs/pan-head.md)
 Wiring: [docs/wiring.svg](docs/wiring.svg) (PDF: [docs/wiring.pdf](docs/wiring.pdf)), exported from the KiCad 10
 project in `hardware/` (`hardware/gen_schematic.py` regenerates it).
