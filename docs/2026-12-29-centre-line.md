@@ -57,6 +57,6 @@ All of them did this already (a point beyond 1.1 m was never read). The park's o
 
 - **Another yellow thing.** Five real recordings of 12-10 hold finds of something about 10 m from home that is not the triangle. It is fitted at the size limit (x1.20 or more in 110 of its 115 point readings, against 105 of 4103 of the
   triangle's), has tape along all three lines, and made one agreeing cluster in one recording. In a start window that cluster would place the rover at home, ungated. Refusing a start fix whose fitted size is at the limit
-  would stop it. That was seen after the fact on one object, so it is not built.
+  would stop it. That was seen after the fact on one object. Judged by itself it does not hold and is not built: [2026-12-29-start-fix-size.md](2026-12-29-start-fix-size.md).
 - **The new head** has synthetic scenes only.
 - The fit still slides to the smaller triangle ([2026-12-27-find-scale.md](2026-12-27-find-scale.md)). Only its word about the point is withheld.
