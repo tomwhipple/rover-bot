@@ -701,7 +701,8 @@ frame does not move them.
 
    *The home marker at the start.* On a map begun on the marker with its fix on, for the first 20 s (`kHomeStartWindowS`) a cluster of
    agreeing finds that reads the point places the rover on the map whatever the saved pose was (`HomeFixer::open_start`: neither the gate
-   nor the guard holds it; a cluster without the point is judged as always), and a view that differs waits for that window before it ends
+   nor the guard holds it; a cluster without the point is judged as always, and the log says so once; the detector says "point not known" unless
+   the centre line it picks has tape along all of it that is in view, [2026-12-29-centre-line.md](2026-12-29-centre-line.md)), and a view that differs waits for that window before it ends
    the map. The camera is blind nearer than about 0.55 m (0.30 m on the new head), so a rover parked ON the triangle does not see it: that case is the view check's,
    against the record the end of its run left.
 2. The map is continued **provisionally**, as `--continue-map` does (the pose as saved, poses flagged `MAP_UNVERIFIED`; under `verified`

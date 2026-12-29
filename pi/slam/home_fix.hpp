@@ -124,6 +124,7 @@ struct HomeFixStats {
   std::uint64_t finds = 0, blurred = 0, clusters_disagree = 0;
   std::uint64_t fixes_accepted = 0, fixes_applied = 0, fixes_replaced = 0, fixes_shadow = 0, fixes_dropped = 0;
   std::uint64_t refused_gate = 0, refused_disagree = 0, heading_refused = 0, heading_applied = 0, too_small = 0;
+  std::uint64_t start_no_point = 0;  // clusters of the start window that agree on the place and do not say which way the point lies: no start placement
   double last_err_m = 0, max_err_m = 0, applied_err_sum_m = 0;
 };
 
@@ -297,7 +298,9 @@ class HomeFixer {
   // power cut, a rover set down by hand): for `window_s` from the first pose after this call, a cluster of finds that agree AND read the point
   // places the rover whatever the saved pose said: neither the gate nor the guard holds it (they bound a fix against the filter's dead reckoning,
   // and at a start there is none), the heading is applied however large, and a fix that moves nothing still counts (it is the measurement). A
-  // cluster without the point is judged as always. The window closes at its end, or when its fix is applied.
+  // cluster without the point is judged as always (counted in start_no_point, and the log says so once). Several finds that agree are no check of the
+  // point: a rover that stands sees the same picture each time, and one misread it the same way in 163 frames (docs/2026-12-29-centre-line.md). What
+  // keeps a misread out is the detector's own word that it cannot tell (HomeMarkerParams::point_min_cover). The window closes at its end, or when its fix is applied.
   void open_start(double window_s) {
     start_window_ns_ = static_cast<std::int64_t>(window_s * 1e9);
     start_open_ = window_s > 0;
@@ -431,6 +434,7 @@ class HomeFixer {
     const double fwd = rc * ox + rs * oy, left = -rs * ox + rc * oy;  // the triangle in the rover's frame (from the pose's own frame)
     // The start window (open_start): with the point read, the cluster places the rover outright.
     const bool start = start_open_ && heading && (start_deadline_ns_ == 0 || newest.row.t_ns <= start_deadline_ns_);
+    if (start_open_ && !heading) ++stats_.start_no_point;
     double turn = 0;
     if (start || (heading && std::fabs(dturn) >= cfg_.min_turn_rad && std::fabs(dturn) <= heading_gate_rad(newest.sd_head))) turn = dturn;
     else if (heading && std::fabs(dturn) > heading_gate_rad(newest.sd_head)) {

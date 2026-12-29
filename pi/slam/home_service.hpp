@@ -351,6 +351,10 @@ class HomeService : public MapObserver, public HomePicture, public RunExtras {
     if (res.found) {
       found_.fetch_add(1, std::memory_order_relaxed);
       fixer_.on_find(hp, res);
+      if (!start_no_point_said_ && fixer_.stats().start_no_point > 0) {
+        start_no_point_said_ = true;
+        std::fprintf(stderr, "roverslam: home fix: the marker is seen at the start, but not which way its point lies (the centre line is not read): it does not place the rover on the map by itself, the usual gate holds\n");
+      }
     }
     snapshot();
   }
@@ -403,6 +407,7 @@ class HomeService : public MapObserver, public HomePicture, public RunExtras {
   HomeShift asked_;
   HomeFixRow asked_row_;
   std::function<void()> applied_sink_;
+  bool start_no_point_said_ = false;  // (once a process: the start window is the process's)
   std::FILE* finds_f_ = nullptr;
   std::FILE* fixes_f_ = nullptr;
   Totals run_start_;

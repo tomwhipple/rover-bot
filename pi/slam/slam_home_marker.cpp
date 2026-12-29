@@ -218,7 +218,8 @@ int main(int argc, char** argv) {
     }
     std::fputs(
         "t_s,index,pan_deg,pred_fwd_m,pred_left_m,pred_range_m,pred_in_view,found,reason,det_fwd_m,det_left_m,det_range_m,det_map_x_m,det_map_y_m,d_fwd_m,d_left_m,d_m,"
-        "sigma_m,point_known,point_dir_deg,pred_point_dir_deg,point_err_deg,scale,side_m,area_px,mask_px,coverage,inlier,rms_mm,confidence,us\n",
+        "sigma_m,point_known,point_dir_deg,pred_point_dir_deg,point_err_deg,scale,side_m,area_px,mask_px,coverage,inlier,rms_mm,confidence,us,"
+        "corner_dir_deg,line0,line1,line2,vis0,vis1,vis2,match0,match1,match2\n",
         tf);
   }
 
@@ -288,11 +289,12 @@ int main(int argc, char** argv) {
         // the detected centre in the map frame (the pose's): where the pose says the triangle is
         const double mxm = f.pose.x + r.fwd_m * std::cos(f.pose.heading) - r.left_m * std::sin(f.pose.heading);
         const double mym = f.pose.y + r.fwd_m * std::sin(f.pose.heading) + r.left_m * std::cos(f.pose.heading);
-        std::fprintf(tf, "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%.1f,%.1f,%.1f,%.3f,%.3f,%d,%d,%.3f,%.3f,%.1f,%.3f,%.0f\n", r.fwd_m, r.left_m,
+        std::fprintf(tf, "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%.1f,%.1f,%.1f,%.3f,%.3f,%d,%d,%.3f,%.3f,%.1f,%.3f,%.0f,%.2f,%d,%d,%d,%d,%d,%d,%d,%d,%d\n", r.fwd_m, r.left_m,
                      r.range_m, mxm, mym, d_fwd, d_left, d, r.sigma_m, r.point_known ? 1 : 0, rad_to_deg(r.point_dir_rad), rad_to_deg(f.pred_point_dir),
-                     point_err, r.scale, r.side_m, r.area_px, r.mask_px, r.coverage, r.inlier, r.rms_m * 1000.0, r.confidence, f.us);
+                     point_err, r.scale, r.side_m, r.area_px, r.mask_px, r.coverage, r.inlier, r.rms_m * 1000.0, r.confidence, f.us, rad_to_deg(r.corner_dir_rad), r.line_pts[0], r.line_pts[1], r.line_pts[2],
+                     r.line_vis[0], r.line_vis[1], r.line_vis[2], r.line_match[0], r.line_match[1], r.line_match[2]);
       } else {
-        std::fprintf(tf, ",,,,,,,,,,,,,,,,%d,,,,,%.0f\n", r.mask_px, f.us);
+        std::fprintf(tf, ",,,,,,,,,,,,,,,,%d,,,,,%.0f,,,,,,,,,,\n", r.mask_px, f.us);
       }
     }
     const bool asked = overlay_frames.count(f.index) != 0;

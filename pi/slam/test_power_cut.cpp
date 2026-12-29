@@ -836,6 +836,7 @@ void the_home_window() {
     check(std::fabs(x + 0.9) < 0.01 && std::fabs(y) < 0.01 && std::fabs(h) < 0.01, "where the triangle says: 0.9 m before it, facing its point", x, -0.9);
     fx.on_applied();
     check(fx.start_fix_applied() && !fx.start_open(), "the window's fix is applied, and the window closes");
+    check(fx.stats().start_no_point == 0, "every cluster of it read the point");
   }
   {
     HomeFixer fx(cfg);
@@ -868,6 +869,7 @@ void the_home_window() {
     }
     got = fx.poll(standing(t, 2.0, 1.0, 1.0), &sh, &row);
     check(!got, "a cluster that does not read the point is not a start placement (the gate holds)");
+    check(fx.stats().start_no_point > 0 && fx.start_open(), "it is counted (the log says it), and the window stays open for one that does", static_cast<double>(fx.stats().start_no_point), 1);
   }
 }
 

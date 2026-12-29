@@ -342,6 +342,54 @@ void near_edge(bool report) {
   check(HomeMarkerParams().scale_prior_m == 0, "the size prior is off by default");
 }
 
+// The triangle cut by the picture's bottom edge, at every turn (docs/2026-12-29-centre-line.md): the fit may settle on a smaller one, and the real
+// centre strip then runs across a wrong line of it. The point read must be the drawn one or not read at all; the rule that sees to it (point_min_cover) is run
+// off as well, to say that these scenes do hold misreads.
+struct CutReads {
+  int found = 0, right = 0, wrong = 0;
+};
+void cut_reads(bool report, CutReads* on, CutReads* off) {
+  const CoreConfig core = home_core_config();
+  const CameraModel cam(core.camera, kW, kH);
+  HomeMarkerParams hp;
+  const auto det_on = std::make_unique<HomeMarkerDetector>(hp);
+  hp.point_min_cover = 0;
+  const auto det_off = std::make_unique<HomeMarkerDetector>(hp);
+  std::vector<unsigned char> img;
+  for (int ri = 0; ri < 5; ++ri)
+    for (int bi = -1; bi <= 1; ++bi)
+      for (int ti = 0; ti < 36; ++ti) {
+        Scene sc;
+        sc.seed = static_cast<std::uint32_t>(5000 + ri * 200 + ti * 4 + bi);
+        place_at(0.0, cam.config().mount.gain, 0.54 + 0.03 * ri, deg_to_rad(12.0 * bi), &sc.cx, &sc.cy);
+        sc.th = deg_to_rad(10.0 * ti);
+        render(cam, 0.0, sc, &img);
+        for (int k = 0; k < 2; ++k) {
+          CutReads* c = k == 0 ? on : off;
+          HomeMarkerResult r;
+          if (!(k == 0 ? det_on : det_off)->detect(img.data(), kW, kH, cam, 0.0, &r)) continue;
+          ++c->found;
+          if (!r.point_known) continue;
+          if (std::fabs(rad_to_deg(wrap_pi(r.point_dir_rad - sc.th))) <= 30.0) {
+            ++c->right;
+          } else {
+            ++c->wrong;
+            if (report) std::printf("cut, misread (%s): range %.2f bearing %d turn %d\n", k == 0 ? "shipped" : "cover not asked", 0.54 + 0.03 * ri, 12 * bi, 10 * ti);
+          }
+        }
+      }
+}
+
+void cut_centre_line(bool report) {
+  CutReads on, off;
+  cut_reads(report, &on, &off);
+  if (report) std::printf("cut by the bottom edge: found %d, point read right %d wrong %d; line's cover not asked: right %d wrong %d\n", on.found, on.right, on.wrong, off.right, off.wrong);
+  check(off.wrong > 0, "the cut scenes hold misreads when the centre line's cover is not asked", off.wrong, 1);
+  check(on.wrong == 0, "a cut triangle's point is read right or not at all", on.wrong, 0);
+  check(on.found == off.found, "the cover rule leaves the finds as they are", on.found, off.found);
+  check(on.right * 100 >= off.right * 95, "and at most 5 % of the right reads are lost to it", on.right, off.right);
+}
+
 void negatives() {
   const CoreConfig core = home_core_config();
   const CameraModel cam(core.camera, kW, kH);
@@ -535,6 +583,7 @@ int main(int argc, char** argv) {
   synthetic(report);
   negatives();
   near_edge(report);
+  cut_centre_line(report);
   allocation();
 #if defined(ROVERSLAM_HAVE_TURBOJPEG)
   TjDecoder tj;
