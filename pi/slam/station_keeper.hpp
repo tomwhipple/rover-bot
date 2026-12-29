@@ -301,7 +301,7 @@ class Keeper : public StationHandler {
     if (!rest_.have_ref) {  // nothing to compare: only the home marker can place the rover
       if (!window || now - rest_t0_ >= rest_.home_window_ns) {
         char b[64];
-        std::snprintf(b, sizeof b, "; the home marker was not found within %.0f s", static_cast<double>(rest_.home_window_ns) / 1e9);
+        std::snprintf(b, sizeof b, "; the home marker did not place the rover within %.0f s", static_cast<double>(rest_.home_window_ns) / 1e9);
         return finish_rest(RestOutcome::kNoView, "no saved view to compare (" + rest_.no_ref_why + ")" + (window ? b : ""));
       }
       return;

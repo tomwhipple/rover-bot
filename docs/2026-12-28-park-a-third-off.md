@@ -14,5 +14,5 @@ A go-home run of the twin on main's settings ended "parked on the marker, error 
 ## Not covered
 
 - **A map whose own heading is more than 60 degrees wrong.** There a right reading would now be turned to a wrong third. The heading fix's gate refuses such a reading already, so nothing else in the program would believe it either.
-- **The start window** (`home_fix.hpp`, `open_start`) takes the reading without the gate: a misread there would turn the map. None is known.
-- **Why the detector picks the wrong centre line.** Not looked at.
+- **The start window** (`home_fix.hpp`, `open_start`) takes the reading without the gate: a misread there would turn the map. None is known; see [2026-12-29-centre-line.md](2026-12-29-centre-line.md).
+- **Why the detector picks the wrong centre line.** Looked at the night after: [2026-12-29-centre-line.md](2026-12-29-centre-line.md).

@@ -26,8 +26,9 @@
 // within the tolerance of a data point) at least min_matched_m, at least min_coverage of the outline that should be in view, two sides at least
 // seen, and most of the points near the model. Else "not found".
 // THE POINT: the centre line is the one thing that tells the corners apart. Data points inside the triangle, away from the outline, are counted
-// along each of the three possible centre lines; one of them clearly ahead of the others is the point's. Else point_known is false, and the
-// result says only that a corner is at corner_dir (modulo 120 degrees).
+// along each of the three possible centre lines; one of them clearly ahead of the others is the point's, if there is tape along the whole of it that
+// the picture shows (docs/2026-12-29-centre-line.md). Else point_known is false, and the result says only that a corner is at corner_dir (modulo 120
+// degrees).
 //
 // FRAMES. The result is in the rover's frame: x forward, y left of the odometry's reference point (the pose the explorer reports), by the pan
 // (State's, after the pan sign: Core's convention) and the mount (pan_mount.hpp): the camera model's head frame, turned by gain x pan, with
@@ -87,6 +88,10 @@ struct HomeMarkerParams {
   // The point: interior points along a centre line.
   int point_min_pts = 5;
   double point_ratio = 2.0;          // the best centre line holds this many times the next one's points
+  // The centre line is one unbroken strip, so the best one must have tape at this share of its samples in the picture, and one sample at least there. When
+  // the picture's edge cuts the triangle the fit can settle on a smaller one beside it, and the real strip then runs across a wrong line: it covers about
+  // half of it, where the right line is covered whole (docs/2026-12-29-centre-line.md). 0: not asked.
+  double point_min_cover = 0.85;
 };
 
 struct HomeMarkerResult {
@@ -101,6 +106,8 @@ struct HomeMarkerResult {
   bool point_known = false;
   double point_dir_rad = 0, point_sigma_rad = 0;
   int line_pts[3] = {0, 0, 0};       // interior points along the three centre lines (corner 0, 1, 2 as the fit numbers them)
+  int line_vis[3] = {0, 0, 0};       // each centre line's samples (1 cm) inside, clear of the outline, that are in the picture ...
+  int line_match[3] = {0, 0, 0};     // ... and of them, those with a tape point within the tolerance
   // How well.
   double side_m = 0;                 // the fitted tape triangle's outer side (nominal x scale), metres
   double scale = 1;
@@ -687,13 +694,31 @@ class HomeMarkerDetector {
       if (bk >= 0 && best <= pts_[i].tol) ++cnt[bk];
     }
     for (int k = 0; k < 3; ++k) r->line_pts[k] = cnt[k];
+    for (int k = 0; k < 3; ++k) {  // how much of each line the picture shows (clear of the outline), and how much of that has tape
+      const double len = std::hypot(t.mx[k] - t.vx[k], t.my[k] - t.vy[k]);
+      const int ns = std::max(2, static_cast<int>(len / 0.01));
+      for (int i = 0; i <= ns; ++i) {
+        const double f = static_cast<double>(i) / ns;
+        const double qx = t.vx[k] + f * (t.mx[k] - t.vx[k]), qy = t.vy[k] + f * (t.my[k] - t.vy[k]);
+        double tol = 0;
+        if (!visible(qx, qy, w, h, v0, &tol) || edge_dist(t, qx, qy) <= 1.5 * tol) continue;
+        ++r->line_vis[k];
+        for (int j = 0; j < n; ++j) {
+          if (std::hypot(pts_[j].x - qx, pts_[j].y - qy) <= tol) {
+            ++r->line_match[k];
+            break;
+          }
+        }
+      }
+    }
     int kb = 0;
     for (int k = 1; k < 3; ++k)
       if (cnt[k] > cnt[kb]) kb = k;
     int second = 0;
     for (int k = 0; k < 3; ++k)
       if (k != kb) second = std::max(second, cnt[k]);
-    if (cnt[kb] >= p_.point_min_pts && cnt[kb] >= p_.point_ratio * std::max(1, second)) {
+    const bool covered = p_.point_min_cover <= 0 || (r->line_vis[kb] > 0 && r->line_match[kb] >= p_.point_min_cover * r->line_vis[kb]);
+    if (cnt[kb] >= p_.point_min_pts && cnt[kb] >= p_.point_ratio * std::max(1, second) && covered) {
       r->point_known = true;
       r->point_dir_rad = std::atan2(t.vy[kb] - by, t.vx[kb] - bx);
       r->point_sigma_rad = 0.2;
