@@ -52,6 +52,15 @@ def test_a_failure_keeps_the_run_and_its_facts(tmp_path, dest, capsys):
     assert str(entry) in capsys.readouterr().out
 
 
+def test_the_waits_for_a_cpu_are_in_the_facts(tmp_path, dest):
+    root = _run_dir(tmp_path)
+    (root / "chain" / "starved.txt").write_text("the test: waited 0.2 s\nSTARVED rover_twin: waited 0.9 s\n")
+    with pytest.warns(UserWarning):
+        _fixture(root, 1)
+    (entry,) = dest.iterdir()
+    assert "  chain/starved.txt: STARVED rover_twin: waited 0.9 s\n" in (entry / "facts.txt").read_text()
+
+
 def test_a_run_that_raises_is_kept_and_raises_as_before(tmp_path, dest):
     request = types.SimpleNamespace(session=types.SimpleNamespace(testsfailed=0))
     with pytest.warns(UserWarning), pytest.raises(AssertionError, match="no known way home"):
