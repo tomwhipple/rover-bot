@@ -7,6 +7,7 @@ The twin batch declared in [2026-12-28-creep-first-leg.md](2026-12-28-creep-firs
 - **The post is still hit while exploring:** 4 of 29 attempts, against 8 of 30 with `declare`. The bar was at most 2, at p under 0.05 (it is 0.18).
 - **None of the four contacts came in an attempt that crept.** All four were on ordinary legs that passed 0.08 to 0.10 m beside the post.
 - **Nothing was lost:** home in 20 of 20 runs against 19 of 20, coverage 1.06 of `declare`.
+- **Since:** the clearance from unknown cells proposed under "What follows" was judged by replay and not built, and the planner does keep one: [2026-12-29-start-clearance.md](2026-12-29-start-clearance.md).
 
 ## The batch
 
