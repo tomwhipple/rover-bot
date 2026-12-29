@@ -20,7 +20,8 @@ to something stiff, a ruler, the console, and a rover that runs the current code
 6. `make console SIM=0` in another, and TAKE CONTROL. Leave the drive keys and the stick alone: the wheels must stay still.
 7. Press Q six times (the head goes left, 5 degrees a press), then E twelve times, then Q six times. Wait a full second after each press.
    Nobody touches the rover or the board.
-8. RELEASE, then Ctrl-C in the recording's terminal. The service starts again.
+8. RELEASE, then Ctrl-C in the recording's terminal. The service starts again. (From a shell with no terminal, as an agent's, Ctrl-C does not reach the rover:
+   give step 5 a length, `ARGS="--seconds 240 --no-save"`, and let it end.)
 9. `make slam-fetch REC=head-1`. The two `FALLBACK` lines that the next command prints are expected: the lab has no run for a recording made by hand.
 10. `make head-calibration REC=head-1 BOTTOM=15.5,15 HEIGHT=118.5` with your own numbers: `BOTTOM` is step 3's (left, right), `HEIGHT` step 4's.
 

@@ -175,8 +175,8 @@ Nothing here is an issue; it is the list.
    read.
 1. **Flash 2.3.0 (`make upload`), drive, and read `FIRMWARE_RESTART`.** `EXT` says reset-pin noise or
    contact; `BOR` the supply; `PWR` a connector breaking; `none` with `r2=00` that the bootloader is Optiboot
-   4.x and tells nothing (then 3 and 4 below are how to tell). After the first hello, `make deployed` shows
-   it in `firmware: ... reset=...`, roverd's Info has `last_reset`.
+   4.x and tells nothing (then 3 and 4 below are how to tell). After the first hello, roverd's log has
+   it (`journalctl -u roverd -b`: `firmware: ... reset=...`), and roverd's Info has `last_reset`; `make deployed` shows only the version.
 2. **With the Pi and the aLaMode off,** meter the aLaMode's RESET (the reset pin of the ATmega, or the
    pad that goes to it) to ground: it should read the 5 V rail through the board's pull-up, steady. Then
    power on and watch it while the motors run (the rover on blocks, wheels free): a scope or a meter on min/max

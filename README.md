@@ -198,8 +198,8 @@ sources of the units and scripts (`pi/`, `firmware/`, copied to `~/rover-cam` by
   ([docs/2026-12-06-floor-follower.md](docs/2026-12-06-floor-follower.md): the follower, the fusion with the sonar, by-eye counts on
   the real frames, the twin's scores and the dangerous error, the cost). It also finds stations (the body still,
   the head sweeping wide), keeps five keyframes at each with ORB descriptors, serves their JPEGs on port 8081, and
-  saves the map under `/var/lib/rover/maps` (`make pull-maps` copies it to the lab server); a start is a new map
-  unless `--continue-map` ([docs/2026-12-06-stations-keyframes-saving.md](docs/2026-12-06-stations-keyframes-saving.md);
+  saves the map under `/var/lib/rover/maps` (`make pull-maps` copies it to the lab server); a start goes on
+  with the newest saved map when the view at rest agrees with it, else begins a new one (`slam_map_start = verified`; [docs/slam.md](docs/slam.md), "The start rule"; [docs/2026-12-06-stations-keyframes-saving.md](docs/2026-12-06-stations-keyframes-saving.md);
   keyframe matching, the sonar veto and the pose graph's solver are built as a tested library and the `slam-match` replay tool, not yet
   wired in: [docs/2026-12-06-station-matching.md](docs/2026-12-06-station-matching.md); `roverslam --corrections` applies them live, off by default until the twin's matches are right: [docs/2026-12-06-live-corrections.md](docs/2026-12-06-live-corrections.md), #45; `make match-truth` scores the matcher against the twin's truth: [docs/2026-12-07-match-truth.md](docs/2026-12-07-match-truth.md)). `make deployed` shows its state, restarts and last
   journal lines; `journalctl -u roverslam` its status every minute. `robot` joins the `i2c` group (the deploy
