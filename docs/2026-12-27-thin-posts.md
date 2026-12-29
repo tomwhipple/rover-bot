@@ -80,7 +80,7 @@ The last leg before each contact was then asked of the replayed map with the pla
 `slam_start_strip = declare | seen` (`FloorConfig::strip_seen`). With `seen` a cell of the strip is free only when every band it spans, **seen from the lens**, has floor in the picture's nearest row: the camera looked over the cell at the floor behind it.
 - **What it certifies:** nothing taller than `h (1 - x / strip)` stands there: about 82 mm half way out on the old mast, 60 mm on the new head, less nearer the strip's edge.
 - **What was not looked over** stays unknown; it is not marked occupied, because one frame does not say where along the line the thing stands. (Marking it was tried: 32 of 642 cells the twin then drove over became obstacles, and 74 of 1910 real ones.)
-- **Within 0.25 m of the axle** the old rule holds where the picture does not reach: no head angle looks beside the lens. Without that, 35 of the 90 real recordings had no way out of the start.
+- **Within 0.25 m of the axle at the start** the old rule holds where the picture does not reach: no head angle looks beside the lens. Without that, 35 of the 90 real recordings had no way out of the start. (Until 2026-12-29 the circle travelled with the axle over the first 0.15 m driven and freed ground nothing had looked over: [2026-12-29-new-head-post.md](2026-12-29-new-head-post.md).)
 - The lens is taken where the mount has it. The layer draws 50 mm short of it (27 mm on the new head), which at 0.3 m is several degrees.
 
 With `declare` the replays are byte for byte what they were: the camera layer after every frame in all 28 twin and 90 real recordings. Host test: `test_start_strip` (posts at 0.30 to 0.60 m on both heads, open carpet, a start with no turn, the setting). It also holds the fault itself.

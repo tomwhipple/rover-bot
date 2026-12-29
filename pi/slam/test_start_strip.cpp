@@ -1,11 +1,14 @@
 // Host test of the start's blind strip (floor_layer.hpp FloorConfig::declare_strip and strip_seen; rover-bot#149, docs/2026-12-27-thin-posts.md).
 // Synthetic floor cells (no camera picture): a carpet, and upright square posts taller than the lens drawn into the bands their silhouette covers, from the lens's
-// true place. The rover stands at the start, sweeps its head 45 degrees each side and turns on the spot, as an exploring run does before its first leg.
+// true place. The rover stands at the start, sweeps its head 45 degrees each side and turns on the spot, as an exploring run does before its first leg;
+// in the first-leg case it then drives on, while the strip rule is still on.
 //
 //   a post in the strip   seen by the camera, its foot never in the picture. As it was, its cell is made free (the fault this setting is for, kept here so that
 //                         a change of the default is a decision); with strip_seen it is not free: on the old mast and on the new head, at several places
 //   open carpet           strip_seen leaves the rover its floor: every cell the old rule makes free round it but the ones no head angle looks at
 //   no turn               a rover that has only swept its head has a free way ahead
+//   the first leg         driving 0.14 m, a post 0.30 m from the start is never free (strip_near_m is round the start, not the rover), and on open
+//                         carpet the way along the leg stays free
 //   the default           off; slam_start_strip is "declare", and takes "seen"
 #include <unistd.h>
 
@@ -61,17 +64,17 @@ FloorConfig config(const Head& h, bool seen) {
   return c;
 }
 
-// The rover at the map's origin.
+// The rover, starting at the map's origin.
 class Start {
  public:
   Start(const Head& h, bool seen, std::vector<Post> posts) : head_(h), layer_(config(h, seen)), posts_(std::move(posts)) {
     check(layer_.set_image(324, 243), "the layer's geometry");
   }
 
-  void look(double heading_deg, double pan_deg) {
+  void look(double heading_deg, double pan_deg, double x = 0.0, double y = 0.0) {  // x, y: the axle's place
     const FloorGeometry& g = layer_.geometry();
     const double hd = deg_to_rad(heading_deg), a = hd + deg_to_rad(pan_deg);
-    const double lx = 0.08 * std::cos(hd) + head_.lens_ahead_m * std::cos(a), ly = 0.08 * std::sin(hd) + head_.lens_ahead_m * std::sin(a);
+    const double lx = x + 0.08 * std::cos(hd) + head_.lens_ahead_m * std::cos(a), ly = y + 0.08 * std::sin(hd) + head_.lens_ahead_m * std::sin(a);
     bool post[kFloorBands] = {};
     int first_row[kFloorBands] = {};  // the nearest row the post is in: above it all is post (it is taller than the lens)
     for (const Post& p : posts_) {
@@ -107,6 +110,8 @@ class Start {
       }
     FloorContext c;
     c.have_pose = true;
+    c.x = x;
+    c.y = y;
     c.heading = hd;
     c.pan_rad = deg_to_rad(pan_deg);
     layer_.process(f, c, &sonar_, &fused_, [](int, int) {});
@@ -167,6 +172,39 @@ void no_turn(const Head& h) {
   check(shut == 0, std::string(h.name) + ", swept and not turned: the way ahead, as wide as the body, is free", shut, 0);
 }
 
+// The first leg, 0.14 m in steps of 0.01 m with the head ahead: the strip rule is on under 0.15 m driven.
+constexpr int kLegSteps = 14;
+void leg_step(Start& s, double heading_deg, int i) {
+  const double d = 0.01 * i, a = deg_to_rad(heading_deg);
+  s.look(heading_deg, 0, d * std::cos(a), d * std::sin(a));
+}
+
+void a_post_on_the_first_leg(const Head& h, double heading_deg) {
+  const Post p = {0.30 * std::cos(deg_to_rad(25.0)), 0.30 * std::sin(deg_to_rad(25.0))};
+  char w[120];
+  std::snprintf(w, sizeof w, "%s, a post 0.30 m from the start at 25 deg, a leg to %.0f deg: ", h.name, heading_deg);
+  Start now(h, true, {p});
+  now.turn_round();
+  int worst = now.at(p.x, p.y);
+  check(worst > kFree, std::string(w) + "not free before the leg", worst, 0);
+  for (int i = 1; i <= kLegSteps; ++i) {
+    leg_step(now, heading_deg, i);
+    worst = std::min(worst, now.at(p.x, p.y));
+  }
+  check(worst > kFree, std::string(w) + "never free on the way", worst, 0);
+}
+
+void open_carpet_on_the_first_leg(const Head& h, double heading_deg) {
+  Start now(h, true, {});
+  now.turn_round();
+  for (int i = 1; i <= kLegSteps; ++i) leg_step(now, heading_deg, i);
+  const double c = std::cos(deg_to_rad(heading_deg)), s = std::sin(deg_to_rad(heading_deg));
+  int shut = 0;
+  for (double a = 0.15; a < 0.70; a += 0.025)
+    for (double l = -0.083; l <= 0.0831; l += 0.0415) shut += now.at(a * c - l * s, a * s + l * c) > kFree ? 1 : 0;
+  check(shut == 0, std::string(h.name) + ", open carpet, a leg to " + std::to_string(static_cast<int>(heading_deg)) + " deg: the way along it is free", shut, 0);
+}
+
 void the_setting() {
   check(!FloorConfig().strip_seen, "strip_seen is off by default");
   const std::string path = "/tmp/rover-start-strip-" + std::to_string(static_cast<long>(::getpid())) + ".conf";
@@ -195,6 +233,11 @@ int main() {
   open_carpet(kNewHead);
   no_turn(kOldMast);
   no_turn(kNewHead);
+  for (const Head& h : {kOldMast, kNewHead})
+    for (const double heading : {45.0, 6.0}) {
+      a_post_on_the_first_leg(h, heading);
+      open_carpet_on_the_first_leg(h, heading);
+    }
   the_setting();
   if (failures != 0) {
     std::fprintf(stderr, "test_start_strip: %d failures\n", failures);

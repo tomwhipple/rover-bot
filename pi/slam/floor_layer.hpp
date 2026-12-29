@@ -113,8 +113,9 @@ struct FloorConfig {
   // lens fills the bands along its own bearing (their nearest row is not floor), and its cells were made free from the bands beside it, and from every head
   // angle that had it out of the picture. On, a cell of the strip is free only when every band the cell spans, seen from the lens, has floor in its nearest row:
   // the camera then looked over the cell at the floor behind it, and nothing taller than h (1 - x / strip) stands there. A cell no frame looked over stays
-  // unknown (it is not marked occupied), except within strip_near_m of the axle, where the old rule holds: beside the lens no head angle looks, and
-  // without it a rover that has not turned is shut in by the unknown cells against its own body.
+  // unknown (it is not marked occupied), except within strip_near_m of where the axle was at the START (the first followed frame), where the old rule
+  // holds: beside the lens no head angle looks, and without it a rover that has not turned is shut in by the unknown cells against its own body. Round
+  // the start and not the rover: a circle that travels with the first leg frees ground no picture looked over, a post in it included.
   bool strip_seen = false;
   double strip_near_m = 0.25;
   // A seam (floor_seam.hpp): feet that are the boundary to floor of another kind. Off (seam.enabled false) the layer is exactly what it was.
@@ -551,7 +552,7 @@ class FloorLayer {
           const StripView seen = cfg_.strip_seen ? strip_view(xa, yl) : StripView::kNotSeen;
           if (seen == StripView::kBlocked) continue;
           if (seen == StripView::kNotSeen) {
-            if (cfg_.strip_seen && std::hypot(dx + cx0 - ctx.x, dy + cy0 - ctx.y) > cfg_.strip_near_m) continue;
+            if (cfg_.strip_seen && std::hypot(dx + cx0 - strip_x_, dy + cy0 - strip_y_) > cfg_.strip_near_m) continue;
             double us = 0, vs = 0;
             const double d0 = geom_.d_near[0] + 1e-3;
             if (!geom_.cam.floor_to_pixel(d0, yl, &us, &vs)) continue;
