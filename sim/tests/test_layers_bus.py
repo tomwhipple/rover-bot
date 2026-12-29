@@ -39,6 +39,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SIM = HERE.parent
 REPO = SIM.parent
 sys.path.insert(0, str(SIM))
+from keep_failed import kept_run  # noqa: E402,F401
 
 if sys.platform != "linux":
     pytest.skip("roverslam is a Linux program (boot clock, flock): its tests run on Linux", allow_module_level=True)
@@ -197,7 +198,8 @@ def sets_of(msgs):
     return [(k[0], k[1], k[2], parts) for k, parts in out]
 
 
-def test_layers_on_the_bus(tools, tmp_path):
+def test_layers_on_the_bus(tools, tmp_path, kept_run):
+    kept_run.add(tmp_path)
     from robo import slam
     # One run, no retries: the explorer's FIRST leg is scripted (--explore-first-leg: west, from 0.7 m of carpet into the deep patch), so the
     # rover drives carpet (surface cells) and then stalls on the patch at the cap (the leg ends blocked, through the explorer's own give-up

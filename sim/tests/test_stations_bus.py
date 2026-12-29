@@ -41,6 +41,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SIM = HERE.parent
 REPO = SIM.parent
 sys.path.insert(0, str(SIM))
+from keep_failed import kept_run  # noqa: E402,F401
 import ports  # noqa: E402
 import slam_drive  # noqa: E402
 
@@ -218,7 +219,8 @@ def stat(log, name):
 # filter that is far off, so it makes a station or not. 3 (a first three sweeps that failed, or a candidate that ended with
 # no sweep) is a broken rule, or a filter whose heading wanders again. tour_b's four sweeps must all make one.
 @pytest.mark.parametrize("scenario,allowed", [("tour_a", (4, 5)), ("tour_b", (4,))])
-def test_stations_and_keyframes(tools, tmp_path, scenario, allowed):
+def test_stations_and_keyframes(tools, tmp_path, scenario, allowed, kept_run):
+    kept_run.add(tmp_path)
     port = free_port()
     tap, drive, maps = run_tour(scenario, tmp_path, port)
     out = drive["out"]
@@ -308,7 +310,8 @@ def test_stations_and_keyframes(tools, tmp_path, scenario, allowed):
              stat(log, "map_saves"), stat(log, "map_save_ms_max"), stat(log, "map_save_bytes_last"), stat(log, "http_served")))
 
 
-def test_kill_restart_new_map(tools, tmp_path):
+def test_kill_restart_new_map(tools, tmp_path, kept_run):
+    kept_run.add(tmp_path)
     port = free_port()
     rng = random.Random(20261206)
     kills = sorted(rng.uniform(6.0, 50.0) for _ in range(3))

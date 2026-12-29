@@ -44,6 +44,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SIM = HERE.parent
 REPO = SIM.parent
 sys.path.insert(0, str(SIM))
+from keep_failed import kept_run  # noqa: E402,F401
 import slam_drive  # noqa: E402
 import starved  # noqa: E402
 
@@ -403,7 +404,8 @@ def report(run, sets, gaps, ff):
 
 
 @pytest.mark.parametrize("scenario", ["tour_a", "tour_b"])
-def test_map_on_the_bus(tools, tmp_path, scenario):
+def test_map_on_the_bus(tools, tmp_path, scenario, kept_run):
+    kept_run.add(tmp_path)
     capture = os.environ.get("MAP_BUS_CAPTURE_DIR")
     run = starved.measured(lambda n: Run(scenario, starved.directory(tmp_path, n), capture=capture), "map on the bus, " + scenario)
     assert run.drive["slam_exit"] == 0, run.log[-3000:]

@@ -28,6 +28,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SIM = HERE.parent
 REPO = SIM.parent
 sys.path.insert(0, str(SIM))
+from keep_failed import kept_run  # noqa: E402,F401
 
 if sys.platform != "linux":
     pytest.skip("roverslam is a Linux program: its tests run on Linux", allow_module_level=True)
@@ -83,7 +84,8 @@ def check_stopped(res, kind):
     assert res["explorer"]["state"] == "ended"
 
 
-def test_a_person_taking_control_stops_it(tools, tmp_path):
+def test_a_person_taking_control_stops_it(tools, tmp_path, kept_run):
+    kept_run.add(tmp_path)
     res = run(tools, tmp_path, "human")
     check_stopped(res, "take")
     assert "control lost" in res["explorer"]["reason"]
@@ -92,7 +94,8 @@ def test_a_person_taking_control_stops_it(tools, tmp_path):
     assert res["contacts"] == []
 
 
-def test_stop_stops_it(tools, tmp_path):
+def test_stop_stops_it(tools, tmp_path, kept_run):
+    kept_run.add(tmp_path)
     res = run(tools, tmp_path, "stop")
     check_stopped(res, "Stop")
     assert "Stop" in res["explorer"]["reason"] or "stopped" in res["explorer"]["reason"]
