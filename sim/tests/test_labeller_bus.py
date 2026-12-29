@@ -51,6 +51,7 @@ SIM = HERE.parent
 REPO = SIM.parent
 sys.path.insert(0, str(SIM))
 sys.path.insert(0, str(HERE))
+from keep_failed import kept_run  # noqa: E402,F401
 import ports  # noqa: E402
 import slam_drive  # noqa: E402
 import starved  # noqa: E402
@@ -327,7 +328,8 @@ def _labelled_drive(tmp_path):
     return stub, rig, drive, maps, n_kf, status
 
 
-def test_the_labeller_follows_roverslams_keyframes_on_the_twin(tools, tmp_path):
+def test_the_labeller_follows_roverslams_keyframes_on_the_twin(tools, tmp_path, kept_run):
+    kept_run.add(tmp_path)
     from robo.labeller import reply
 
     stub, rig, drive, maps, n_kf, status = starved.measured(lambda n: _labelled_drive(starved.directory(tmp_path, n)), "the labeller on the twin")

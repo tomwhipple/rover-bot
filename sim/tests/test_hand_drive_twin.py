@@ -24,6 +24,7 @@ import robo_v1_pb2 as pb
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
+from keep_failed import kept_run  # noqa: E402,F401
 import slam_drive  # noqa: E402
 from test_stations_bus import (CORE_LIB, ROBOT, ROVERD, ROVERSLAM, Tap, free_port, read_keyframe_object, read_manifest, read_recording_frames,  # noqa: E402,F401
                                revisions, tools)  # noqa: F401  (tools is the module's fixture)
@@ -62,7 +63,8 @@ class HandTap(Tap):
             time.sleep(0.05)
 
 
-def test_hand_drive_maps(tools, tmp_path):  # noqa: F811
+def test_hand_drive_maps(tools, tmp_path, kept_run):  # noqa: F811
+    kept_run.add(tmp_path)
     port = free_port()
     runs = tmp_path / "runs"
     maps = tmp_path / "maps"

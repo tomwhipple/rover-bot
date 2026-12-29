@@ -1,9 +1,9 @@
 """Keep the run directory of a failed live test, outside the worktree (rover-bot#149).
 
 A live test's run is in a pytest temporary directory, which is soon gone, and worktrees are deleted. When a test that reads the run fails, or the run
-itself raises, the module's run directories are copied to $ROVER_FAILED_RUNS (default ~/rover-data/failed-gate-runs), into
-<UTC time>-<git short sha>-<test module>/, with facts.txt (what the runs came to, the load and the runs' starved.txt). The newest KEEP entries stay; only a directory
-with this code's marker file in it is ever deleted. A passing module costs nothing: nothing is read or written. Nothing here raises: a failure to
+itself raises, the run directories are copied to $ROVER_FAILED_RUNS (default ~/rover-data/failed-gate-runs), into
+<UTC time>-<git short sha>-<test module>[-<test>]/, with facts.txt (what the runs came to, the load and the runs' starved.txt). The newest KEEP entries stay; only a directory
+with this code's marker file in it is ever deleted. A passing test costs nothing: nothing is read or written. Nothing here raises: a failure to
 keep is one printed line.
 
     with keep_failed.on_failure(request, "test_x") as runs:     # in the module-scoped fixture
@@ -11,19 +11,24 @@ keep is one printed line.
         runs.add(root)                                           # as soon as it is made
         runs.facts(root, end=..., phases=...)                    # when the run has them
         yield result
+
+A test that makes its run itself takes the fixture kept_run (imported from here) and says `kept_run.add(tmp_path)`.
 """
 import contextlib
 import datetime
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import typing
 import warnings
 
+import pytest
+
 ENV = "ROVER_FAILED_RUNS"
 MARKER = ".rover-failed-run"
-KEEP = 10
+KEEP = 30
 MAX_FILE_BYTES = 200 * 1000 * 1000
 
 
@@ -121,7 +126,7 @@ def keep(runs: Runs, module: str, why: str) -> "pathlib.Path | None":
         _prune(dest, entry)
         message = "%s failed: its run is kept in %s%s" % (module, entry, " (%d files left out, see facts.txt)" % len(left) if left else "")
         print(message)
-        warnings.warn(message, stacklevel=2)   # (in pytest's summary whichever of the module's tests failed)
+        warnings.warn(message, stacklevel=2)   # (in pytest's summary whichever test failed)
         return entry
     except Exception as exc:  # noqa: BLE001
         print("keep_failed: the run of %s could not be kept: %s" % (module, " ".join(str(exc).split())))
@@ -130,7 +135,9 @@ def keep(runs: Runs, module: str, why: str) -> "pathlib.Path | None":
 
 @contextlib.contextmanager
 def on_failure(request: typing.Any, module: str) -> "typing.Iterator[Runs]":
-    """Around a module-scoped fixture's run and its yield: keeps the runs when it raises, or when a test failed before its teardown."""
+    """Around a fixture's run and its yield: keeps the runs when it raises, or when a test failed before its teardown.
+
+    `module` names the entry: the test module, and the test too when the fixture is the test's own."""
     runs = Runs()
     failed = request.session.testsfailed
     try:
@@ -140,4 +147,12 @@ def on_failure(request: typing.Any, module: str) -> "typing.Iterator[Runs]":
         raise
     n = request.session.testsfailed - failed
     if n > 0:
-        keep(runs, module, "%d test(s) of the module failed" % n)
+        keep(runs, module, "%d test(s) using the run failed" % n)
+
+
+@pytest.fixture
+def kept_run(request: typing.Any) -> "typing.Iterator[Runs]":
+    """For a test that makes its run itself: `kept_run.add(tmp_path)` keeps that directory, under the module's and the test's name, if it fails."""
+    name = "%s-%s" % (request.module.__name__, re.sub(r"[^A-Za-z0-9_]+", "_", request.node.name).strip("_"))
+    with on_failure(request, name) as runs:
+        yield runs

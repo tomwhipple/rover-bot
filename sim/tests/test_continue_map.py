@@ -20,6 +20,7 @@ import pytest
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+from keep_failed import kept_run  # noqa: E402,F401
 from test_stations_bus import Tap, free_port, tools, ROBOT, ROVERD, ROVERSLAM, CORE_LIB  # noqa: E402,F401
 import slam_drive  # noqa: E402
 
@@ -119,7 +120,8 @@ def _run(tmp_path, tap, slam_args, during):
         tap.close()
 
 
-def test_a_clean_restart_continues_the_map_verified(tools, tmp_path):
+def test_a_clean_restart_continues_the_map_verified(tools, tmp_path, kept_run):
+    kept_run.add(tmp_path)
     port = free_port()
     maps = tmp_path / "maps"
     slam_args = ("--maps-dir", str(maps), "--http-port", str(port), "--keyframe-host", "127.0.0.1")
@@ -169,9 +171,10 @@ def test_a_clean_restart_continues_the_map_verified(tools, tmp_path):
     assert "MAP_UNVERIFIED" not in box["flags_after_check"], "the pose still says MAP_UNVERIFIED after the check agreed"
 
 
-def test_a_rover_turned_while_off_starts_a_new_map_and_says_why(tools, tmp_path):
+def test_a_rover_turned_while_off_starts_a_new_map_and_says_why(tools, tmp_path, kept_run):
     """The rover was moved while roverslam was down (here roverd turned it by 40 degrees): the saved pose is not where it is, so the start is
     a NEW map, never a guess, with the reason in the status line and the log; the old map stays as it was saved."""
+    kept_run.add(tmp_path)
     port = free_port()
     maps = tmp_path / "maps"
     slam_args = ("--maps-dir", str(maps), "--http-port", str(port), "--keyframe-host", "127.0.0.1")
@@ -214,12 +217,13 @@ def test_a_rover_turned_while_off_starts_a_new_map_and_says_why(tools, tmp_path)
     assert "continuing map %s" % map_id not in log3, log3[:1500]
 
 
-def test_a_power_cut_at_rest_continues_the_map_verified(tools, tmp_path):
+def test_a_power_cut_at_rest_continues_the_map_verified(tools, tmp_path, kept_run):
     """rover-bot#198: the rover is switched off, not stopped. The tour ends, the rover stands, and roverslam's settle save (3 s after the
     move) writes a revision and its rest record; then SIGKILL, so nothing runs at the end. The next start finds the newest revision not
     closed cleanly, checks the view against that record all the same, and continues the map, saying it was after a power cut.
     With the camera floor on (`--floor`), the floor model the first run learnt is saved with the revision (floor.rvfm) and the continued map
     starts from it (rover-bot#123), and says so."""
+    kept_run.add(tmp_path)
     port = free_port()
     maps = tmp_path / "maps"
     slam_args = ("--maps-dir", str(maps), "--http-port", str(port), "--keyframe-host", "127.0.0.1", "--floor")
@@ -254,9 +258,10 @@ def test_a_power_cut_at_rest_continues_the_map_verified(tools, tmp_path):
     assert "floor model: the map's" in box["status"], box["status"]
 
 
-def test_an_explore_is_accepted_straight_after_a_restart_on_the_same_spot(tools, tmp_path):
+def test_an_explore_is_accepted_straight_after_a_restart_on_the_same_spot(tools, tmp_path, kept_run):
     """Before rover-bot#46 a continued map refused every start ("the map was continued without a check of where the robot is"). With the check
     agreeing, the Explore of the console is accepted and the mapper explores."""
+    kept_run.add(tmp_path)
     port = free_port()
     maps = tmp_path / "maps"
     slam_args = ("--maps-dir", str(maps), "--http-port", str(port), "--keyframe-host", "127.0.0.1")

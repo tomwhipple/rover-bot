@@ -40,6 +40,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SIM = HERE.parent
 REPO = SIM.parent
 sys.path.insert(0, str(SIM))
+from keep_failed import kept_run  # noqa: E402,F401
 import slam_drive  # noqa: E402
 import starved  # noqa: E402
 
@@ -206,7 +207,8 @@ def odom_rows(run):
         return {int(r["t_ns"]): r for r in csv.DictReader(f)}
 
 
-def test_line_pose_on_the_bus(tools, tmp_path):
+def test_line_pose_on_the_bus(tools, tmp_path, kept_run):
+    kept_run.add(tmp_path)
     run = starved.measured(lambda n: Run("line_bare", starved.directory(tmp_path, n), service=False), "pose on the bus, line_bare")
     print("\nline_bare: " + run.report())
     check_message_basics(run)
@@ -236,7 +238,8 @@ def test_line_pose_on_the_bus(tools, tmp_path):
     assert run.drive["slam_exit"] == 0
 
 
-def test_stuck_reaches_the_bus_in_service_mode(tools, tmp_path):
+def test_stuck_reaches_the_bus_in_service_mode(tools, tmp_path, kept_run):
+    kept_run.add(tmp_path)
     run = starved.measured(lambda n: Run("kerb", starved.directory(tmp_path, n), service=True), "pose on the bus, kerb")
     print("\nkerb (as the service runs): " + run.report())
     check_message_basics(run)

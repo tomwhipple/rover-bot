@@ -134,3 +134,33 @@ def test_last(result):
     assert "1 failed, 3 passed" in done.stdout, done.stdout + done.stderr
     (entry,) = (tmp_path / "kept").iterdir()
     assert entry.name.endswith("-test_bad") and str(entry) in done.stdout, done.stdout
+
+
+def test_under_pytest_a_failing_test_with_its_own_run_is_kept_under_its_name(tmp_path):
+    """The real pytest and the fixture kept_run: the test's failure is counted by its function fixture's teardown."""
+    template = """
+import pytest
+from keep_failed import kept_run
+
+def test_passes(tmp_path, kept_run):
+    kept_run.add(tmp_path)
+
+@pytest.mark.parametrize("scenario", ["tour_a"])
+def test_fails(tmp_path, kept_run, scenario):
+    kept_run.add(tmp_path)
+    (tmp_path / "roverslam.log").write_text("log")
+    assert False
+
+def test_passes_after_it(tmp_path, kept_run):
+    kept_run.add(tmp_path)
+"""
+    (tmp_path / "test_own.py").write_text(template)
+    env = dict(os.environ, PYTHONPATH=str(SIM), PYTHONDONTWRITEBYTECODE="1", **{keep_failed.ENV: str(tmp_path / "kept")})
+    env.pop("PYTEST_ADDOPTS", None)
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--basetemp", str(tmp_path / "base"),
+                           "test_own.py"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert "1 failed, 2 passed" in done.stdout, done.stdout + done.stderr
+    (entry,) = (tmp_path / "kept").iterdir()
+    assert entry.name.endswith("-test_own-test_fails_tour_a") and str(entry) in done.stdout, done.stdout
+    (kept,) = [d for d in entry.iterdir() if d.is_dir()]
+    assert (kept / "roverslam.log").read_text() == "log"
