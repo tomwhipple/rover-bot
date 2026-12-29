@@ -34,6 +34,7 @@ sys.path.insert(0, str(SIM))
 if sys.platform != "linux":
     pytest.skip("roverslam is a Linux program: its tests run on Linux", allow_module_level=True)
 
+import keep_failed  # noqa: E402
 import starved  # noqa: E402
 
 pytestmark = pytest.mark.xdist_group("slam_live")
@@ -52,6 +53,9 @@ JUMP_M = 0.25                # the trail's own definition of a corrected estimat
 # 8 to 14 s at every station to sweep and turn, so 60 s hold four stations and two or three legs, and a camera stop or a look at a frontier from where
 # it stands takes a leg away (new head: 1.25 to 1.52 m in 60 s in six runs of 2026-12-21 and 22, 0.37 m in a seventh). So the late console waits for it.
 MIN_DRIVEN_M = 1.0
+# What a kept run's facts.txt says of it (rover-bot#324). (The waits for a CPU are there too: keep_failed copies starved.txt.)
+FACTS = ("late_after_s", "trail_len", "truth_len", "ratio", "pose_len", "pose_thinned_len", "n_poses", "trail_end", "pose_end", "truth_end_from_start", "held_s",
+         "held_pose_m", "longest_pose_gap_s", "twin_dropped_s", "go_home_tries")
 MIN_DRAWN_SHARE = 0.6        # ... of which the first console drew at least this share (the estimate falls short of the truth)
 
 
@@ -105,11 +109,33 @@ def _old_mast_config(slam_drive):
 
 
 @pytest.fixture(scope="module")
-def result(tmp_path_factory):
-    return starved.measured(lambda n: _run(tmp_path_factory, _old_mast_config), "home trail, old mast")
+def result(request, tmp_path_factory):
+    # (A failed module keeps every run it made, a starved first one too: sim/keep_failed.py.)
+    with keep_failed.on_failure(request, "test_home_trail_twin") as runs:
+        yield starved.measured(lambda n: _run(tmp_path_factory, runs, _old_mast_config), "home trail, old mast")
 
 
-def _run(tmp_path_factory, mount_config):
+def _length_facts(res, truth, early_poses, asked_boot):
+    """What tells the causes of a wrong length apart (rover-bot#324), up to the question: a held body (the pose runs on while the wheels push), frames late
+    under load, simulated time the twin dropped, a scale. (The CPU's own say, starved.txt, is beside it.)"""
+    import explore_run
+    upto = {k: v[truth["boot"] <= asked_boot] for k, v in truth.items()}
+    poses = [p for p in early_poses if p[0] <= asked_boot]
+    if len(poses) < 2 or len(upto["boot"]) < 2:
+        return
+    m = res["answers"][-1] if res["answers"] else None
+    if m is not None and len(m.x_mm):
+        res["trail_len"] = _trail_length(m, res["pb"].TRAIL_SEGMENT_START)
+        res["ratio"] = res["trail_len"] / res["truth_len"] if res["truth_len"] > 0 else None
+        res["trail_end"] = (m.x_mm[-1] / 1000.0, m.y_mm[-1] / 1000.0)
+    res["pose_end"] = tuple(poses[-1][1:])
+    res["truth_end_from_start"] = (float(upto["x"][-1] - truth["x"][0]), float(upto["y"][-1] - truth["y"][0]))   # (the start's yaw is 0: the map's axes)
+    res["held_s"], res["held_pose_m"] = explore_run.held_travel(upto, poses)
+    res["longest_pose_gap_s"] = max(b[0] - a[0] for a, b in zip(poses, poses[1:])) / 1e9
+    res["twin_dropped_s"] = float((upto["boot"][-1] - upto["boot"][0]) / 1e9 - (upto["sim"][-1] - upto["sim"][0]))
+
+
+def _run(tmp_path_factory, runs, mount_config):
     for p in (ROVERD, ROVERSLAM, CORE_LIB):
         if not p.exists():
             pytest.fail("%s is not built (make sim-test builds roverd, roverslam and the firmware library)" % p)
@@ -133,6 +159,7 @@ def _run(tmp_path_factory, mount_config):
     import slam_drive
 
     root = tmp_path_factory.mktemp("home_trail")
+    runs.add(root)
     start = (-1.1, 0.0, 0.0)    # the triangle's centroid in lab_2026_12_07_home_mid, the rover on it, facing the point
     twin_extra, mount_slam = mount_config(slam_drive)
     ch = console_run.Chain(root / "chain", world=WORLD, start=start, roverd=str(ROVERD), roverslam=str(ROVERSLAM), lib=str(CORE_LIB),
@@ -203,6 +230,7 @@ def _run(tmp_path_factory, mount_config):
             res["n_poses"] = len([1 for t, x, y in c.poses if t <= asked_boot])
             # the same poses thinned as the rover's trail keeps them: 5 cm or 5 degrees from the last kept (a reference made here, not the rover's code)
             res["pose_thinned_len"] = _thinned_length(early_poses, asked_boot)
+        _length_facts(res, truth, list(early_poses), asked_boot)
         deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline and not late_status:
             time.sleep(0.1)
@@ -252,6 +280,8 @@ def _run(tmp_path_factory, mount_config):
         if late is not None:
             late.close()
         ch.close()
+        res["waits"] = ch.log_tail("starved.txt").strip()   # (written by close)
+        runs.facts(root, **{k: res[k] for k in FACTS if k in res})
     return res
 
 
@@ -279,7 +309,12 @@ def test_a_console_that_joins_late_gets_a_trail_as_long_as_the_distance_driven(r
     assert result["truth_len"] > MIN_DRIVEN_M, "the run drove only %.2f m in %.0f s: it says nothing about a length" % (result["truth_len"], result["late_after_s"])
     assert ref > MIN_DRIVEN_M * MIN_DRAWN_SHARE, "the console that was there all along drew only %.2f m" % ref
     assert abs(got / ref - 1.0) <= LENGTH_TOLERANCE, "the trail is %.2f m, the poses the other console drew %.2f m (thinned to 5 cm)" % (got, ref)
-    assert 0.5 <= ratio <= 1.0 + LENGTH_TOLERANCE, (got, result["truth_len"], ratio)
+    # (a run outside the bound fails, whatever made it so; the message says what the run itself measured of the known causes)
+    assert 0.5 <= ratio <= 1.0 + LENGTH_TOLERANCE, (
+        "the trail is %.2f m, the truth %.2f m: ratio %.2f. The body was held against something for %.1f s with its wheels driven, and the pose ran on %.2f m in "
+        "them (the ratio without them: %.2f); the longest gap between two poses %.2f s; the twin dropped %.2f s of simulated time. Waits for a CPU:\n%s" % (
+            got, result["truth_len"], ratio, result["held_s"], result["held_pose_m"], (got - result["held_pose_m"]) / result["truth_len"],
+            result["longest_pose_gap_s"], result["twin_dropped_s"], result["waits"]))
     # the model's own copy of it is the same path
     model_len = result["model_len"]
     assert abs(model_len - got) < 0.05 * got + 0.05, (model_len, got)

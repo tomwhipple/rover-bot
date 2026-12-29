@@ -268,6 +268,26 @@ def read_truth_tail(path, n=LEG_ROWS, window=4096):
                 yaw=np.array([float(r[4]) for r in rows]), lpwm=np.array([int(r[6]) for r in rows]), rpwm=np.array([int(r[7]) for r in rows]))
 
 
+HELD_SPEED = 0.02   # m/s over the second around a truth row: a body slower than this with its wheels driven is held
+
+
+def held_travel(truth, poses):
+    """(seconds the body was held, metres the pose ran on in them) from a truth log (read_truth's dict) and the published poses [(boot_ns, x, y, ...)].
+    Held: both wheels driven the same way (a pivot drives them opposite ways) and the truth under HELD_SPEED over the second around the row: the rover pushes
+    against something. The twin's floor has no texture for a forward fit, so nothing tells the filter that it stands and the pose runs on (rover-bot#324)."""
+    if len(poses) < 2 or len(truth["boot"]) < 2:
+        return 0.0, 0.0
+    # (seconds from the log's start: boot nanoseconds are too long for a float's nanosecond)
+    t = (truth["boot"] - truth["boot"][0]) / 1e9
+    path = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(truth["x"]), np.diff(truth["y"])))])
+    slow = np.interp(t + 0.5, t, path) - np.interp(t - 0.5, t, path) < HELD_SPEED
+    held = slow & (truth["lpwm"] * truth["rpwm"] > 0) & (t > 0.5) & (t < t[-1] - 0.5)
+    pt = np.array([p[0] - int(truth["boot"][0]) for p in poses]) / 1e9
+    step = np.hypot(np.diff([p[1] for p in poses]), np.diff([p[2] for p in poses]))
+    during = held[np.clip(np.searchsorted(t, pt[1:]), 0, len(t) - 1)]
+    return float(np.diff(pt)[during].sum()), float(step[during].sum())
+
+
 def moving_before(truth, boot_ns):
     """Whether the body was driving a leg (driving_in_leg) in the last rows the twin logged before boot_ns: the precondition
     of a stop test, true because the request waited for it (run_explore's intervene), not by luck of the time."""
