@@ -8,6 +8,7 @@
 //   * the episode (hand_drive.hpp): begins on motion, says so in a note, begins and ends the recorder's recording through the observer, ends on idle and
 //     when a run begins;
 //   * the keeper keeps a view as it keeps a station's keyframe (the JPEG as it came, announced with the sentinel station id), commits on the pause;
+//   * a station begun right after a view takes its sharpest pan-0 frame even when the view has kept it (rover-bot#327);
 //   * the cost of the rule per pose and per State, measured here (`--bench` prints it).
 #include <ftw.h>
 #include <unistd.h>
@@ -404,6 +405,98 @@ void the_keeper() {
   nftw(root.c_str(), rm_cb, 16, FTW_DEPTH | FTW_PHYS);
 }
 
+// ---- a view, then a station right after it (rover-bot#327) ----
+struct FlatDecoder : NoDecoder {
+  bool decode_full_grey(const unsigned char*, std::size_t, unsigned char* out, std::size_t cap, int* w, int* h) override {
+    if (cap < 64) return false;
+    std::memset(out, 128, 64);
+    *w = *h = 8;
+    return true;
+  }
+};
+struct NoCorners : KeyframeDescriber {
+  bool describe(const unsigned char*, int width, int height, FeatureSet* out) override {
+    out->width = width;
+    out->height = height;
+    return true;
+  }
+};
+
+// A view keyframe at a stop, then a station begun there: its pan-0 keyframe is the sharpest frame at pan 0, also when a view has
+// kept that frame already. The two keyframes then have one boot_ns (and one picture), one of them a view's and one a station's.
+void a_station_after_a_view_takes_its_sharpest_frame() {
+  const char* tmp = std::getenv("TMPDIR");
+  const std::string t = std::string(tmp != nullptr ? tmp : "/tmp") + "/rover-view-station-XXXXXX";
+  std::vector<char> b(t.begin(), t.end());
+  b.push_back('\0');
+  if (mkdtemp(b.data()) == nullptr) {
+    check(false, "mkdtemp");
+    return;
+  }
+  const std::string root = b.data();
+  {
+    FlatDecoder dec;
+    NoCorners desc;
+    SpscRing<KeyFrameSlot> frames(8);
+    SpscRing<KeepMsg> out(16);
+    KeeperConfig kc;
+    kc.root = root;
+    kc.map_id = "map-view-station";
+    Keeper keeper(kc, &dec, &desc, &frames, &out);
+    std::string err;
+    check(keeper.start(nullptr, &err), "the keeper opens its directory");
+    const auto frame = [&](std::int64_t at, float sharpness) {
+      KeyFrameSlot* s = frames.claim();
+      s->sensor_boot_ns = s->arrival_ns = at;
+      s->index = static_cast<std::uint64_t>(at / 1000000);
+      s->sharpness = sharpness;
+      s->size = 64;
+      std::memset(s->data, static_cast<int>(sharpness), 64);
+      frames.publish();
+    };
+    frame(5 * kS, 20);  // the rover stands, the head ahead: the sharpest frame
+    Mapper mapper{MapConfig()};
+    PoseIn last;
+    ViewRequest v;
+    v.t_ns = 5 * kS;
+    v.why = "stopped";
+    keeper.on_view(v, mapper, last, false);
+    check(keeper.stats().views == 1, "the view keeps the frame", static_cast<double>(keeper.stats().views), 1);
+
+    // the station's sweep starts 0.1 s on: ahead, out to +70, across to -70, back ahead; then a blurrier frame at pan 0
+    Station st;
+    st.t_stop_ns = 5 * kS - kS / 2;
+    const auto sample = [&](int pan) {
+      st.sweep[st.n_sweep].t_ns = 5 * kS + kS / 10 + static_cast<std::int64_t>(st.n_sweep) * (kS / 10);
+      st.sweep[st.n_sweep].pan_deg = static_cast<float>(pan);
+      ++st.n_sweep;
+    };
+    for (int p = 0; p <= 70; p += 7) sample(p);
+    for (int p = 63; p >= -70; p -= 7) sample(p);
+    for (int p = -63; p <= 0; p += 7) sample(p);
+    st.pan_min_deg = -70;
+    st.pan_max_deg = 70;
+    st.t_end_ns = st.sweep[st.n_sweep - 1].t_ns;
+    frame(st.t_end_ns, 10);
+    keeper.on_station(st, mapper, last, false);
+    check(keeper.stats().keyframes == 1, "the station has its pan-0 keyframe", static_cast<double>(keeper.stats().keyframes), 1);
+
+    KeyframeRow view, station;
+    std::int64_t view_ns = 0, station_ns = 0;
+    FeatureSet fv, fs;
+    const std::string objects = root + "/map-view-station/objects/";
+    const bool read = read_keyframe_object(objects + "kf-000000.rvkf", &view, &view_ns, &fv) && read_keyframe_object(objects + "kf-000001.rvkf", &station, &station_ns, &fs);
+    check(read, "both keyframes are on disk");
+    if (read) {
+      check(view.station_id == kViewStation && station.station_id == st.id, "one is the view's, one the station's", station.station_id, st.id);
+      check(std::fabs(station.pan_deg) < 1e-6, "the station's is at pan 0", station.pan_deg, 0);
+      check(station_ns == view_ns && view_ns == 5 * kS, "the station takes the sharpest frame, which the view has too, not the blurrier one",
+            static_cast<double>(station_ns), static_cast<double>(view_ns));
+    }
+  }
+  nftw(root.c_str(), rm_cb, 16, FTW_DEPTH | FTW_PHYS);
+}
+
 // ---- the real poses of a recording ----
 // odom.csv's columns by name; the pan from events.bin is not needed for the rate and spacing bounds (the pan is held at 0 here).
 bool read_odom(const std::string& path, std::vector<PoseIn>* out) {
@@ -504,6 +597,7 @@ int main(int argc, char** argv) {
   gap_bound_on_a_zigzag();
   the_episode();
   the_keeper();
+  a_station_after_a_view_takes_its_sharpest_frame();
   const char* home = std::getenv("HOME");
   const char* rec = std::getenv("ROVER_REAL_RECORDING");
   const std::string dir = rec != nullptr ? rec : std::string(home != nullptr ? home : "") + "/rover-data/recordings/20261210-190244";

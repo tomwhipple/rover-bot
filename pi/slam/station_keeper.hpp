@@ -617,6 +617,8 @@ class Keeper : public StationHandler {
   // station's keyframe is (the same files, the same message), with the station id kViewStation: it is no station and is not in the pose graph (its
   // pose is a moving body's, with no sweep behind it to match against). No corner features are found for it (the file has none: n_features 0),
   // so it costs a file write and no decode. The map is committed at most every kViewCommitS, and at the pause (on_view_idle).
+  // A station begun right after may take the same frame for its pan-0 keyframe: on_station chooses from the whole history, so that a station
+  // never loses that keyframe or takes a blurrier frame because a view has this one (rover-bot#327).
   void on_view(const ViewRequest& v, Mapper& mapper, const PoseIn& last_pose, bool have_last) override {
     drain_frames();
     drain_imu();
