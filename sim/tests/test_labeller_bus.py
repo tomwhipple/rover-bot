@@ -286,6 +286,28 @@ SAME_VIEW_DEG = 0.045
 SAME_VIEW_M = 0.0005
 
 
+VIEW_STATION = 0xFFFFFFFF  # the station id of a view keyframe (pi/slam/view_keyframe.hpp kViewStation)
+
+
+def frames_kept_twice(metas):
+    """[(boot_ns, keyframe ids)] of the frames that two view keyframes, or two station keyframes, have. A view and a station may
+    share one: a station begun right after a view takes its sharpest frame at pan 0, which the view may have kept already
+    (rover-bot#327; pi/slam/test_view_keyframe.cpp)."""
+    by_frame: dict = {}
+    for k, m in sorted(metas.items()):
+        by_frame.setdefault((m["boot_ns"], m["station"] == VIEW_STATION), []).append(k)
+    return [(boot_ns, ids) for (boot_ns, _), ids in by_frame.items() if len(ids) > 1]
+
+
+def test_only_a_view_and_a_station_may_share_a_frame():
+    def kf(boot_ns, station):
+        return dict(boot_ns=boot_ns, station=station)
+
+    assert frames_kept_twice({0: kf(1, VIEW_STATION), 1: kf(1, 0), 2: kf(2, 0), 3: kf(3, VIEW_STATION)}) == []
+    assert frames_kept_twice({0: kf(1, VIEW_STATION), 1: kf(1, VIEW_STATION)}) == [(1, [0, 1])]
+    assert frames_kept_twice({0: kf(1, 0), 1: kf(1, VIEW_STATION), 2: kf(1, 1)}) == [(1, [0, 2])]
+
+
 def read_truth(path):
     rows = {}
     for line in pathlib.Path(path).read_text().splitlines()[1:]:
@@ -349,8 +371,10 @@ def test_the_labeller_follows_roverslams_keyframes_on_the_twin(tools, tmp_path, 
     map_dir = maps / next(iter({m.map_id for m in rig.keyframes}))
     truth = read_truth(out / "truth.csv")
     saved = {k: hashlib.sha256((map_dir / "objects" / ("kf-%06d.jpg" % k)).read_bytes()).hexdigest() for k in sorted(kfs)}
-    taken = {k: read_keyframe_object(map_dir / "objects" / ("kf-%06d.rvkf" % k))["boot_ns"] for k in saved}
-    assert len(set(taken.values())) == n_kf, "two keyframes are the same frame: %s" % taken
+    metas = {k: read_keyframe_object(map_dir / "objects" / ("kf-%06d.rvkf" % k)) for k in saved}
+    taken = {k: m["boot_ns"] for k, m in metas.items()}
+    twice = frames_kept_twice(metas)
+    assert not twice, "one frame kept twice by views, or twice by stations (boot_ns, keyframes): %s" % twice
     # Two keyframes have the same picture only when the twin rendered the same view twice: the simulated camera has no noise, so a rover that
     # stands still with its head where it was gives the same JPEG, byte for byte (rover-bot#183: 23 pictures of 24, on a quiet machine too).
     for k in saved:
