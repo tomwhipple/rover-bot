@@ -826,6 +826,7 @@ def main():
     if args.pitch_log:
         pitch_f = open(args.pitch_log, "w", buffering=1)
         pitch_f.write("boot_ns,pitch_down_deg\n")
+    pose_log = open(args.pose_log, "w", buffering=1) if args.pose_log else None  # before READY: whoever reads READY may open it
 
     sensors = SimSensors(args.sim_sensors, args.start, args.seed, noise=args.gyro_noise,
                          dropout_rate=args.gyro_dropouts, gaps=args.gyro_gaps, vibration=args.gyro_vibration, gyro_off=args.gyro_off) if args.sim_sensors else None
@@ -901,8 +902,6 @@ def main():
         else:     # the nearest hit wins
             nearest = min(h[0] for h in hits.values())
         return int(round(nearest * 100))
-
-    pose_log = open(args.pose_log, "w", buffering=1) if args.pose_log else None
 
     def dump(t_sim):
         q = data.qpos
