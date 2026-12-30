@@ -68,6 +68,9 @@ class Twin:
         if not m:
             self.proc.kill()
             raise RuntimeError("twin did not start: %r %s" % (line, self.proc.stderr.read()))
+        if not self.pose_log.exists():
+            self.proc.kill()
+            raise RuntimeError("the twin printed READY before it made its pose log %s" % self.pose_log)
         self.pty, self.http_port = m.group(1), int(m.group(2))
         self.fd = os.open(self.pty, os.O_RDWR | os.O_NOCTTY)
         self.lines = []  # (monotonic, payload, checksum_ok)
