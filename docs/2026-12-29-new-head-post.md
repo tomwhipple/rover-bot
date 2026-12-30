@@ -42,13 +42,14 @@ The same worlds and seeds, `slam_start_strip = seen`, `slam_start_creep = on` (`
 - **At 25 degrees `seen` is worse than `declare`** (one-sided p 0.002, and 0.005 with the fix; asked after the results). At 250 degrees it does what it is for.
 - **Why it still grazes:** the first leg, 0.18 m at 45 degrees, stops with the post about 0.15 m from the axle. The next leg turns to about -33 degrees and passes it 0.098 m from its middle. The planner has the cell as unknown and keeps 83 mm from the cell's middle.
   The real body would touch at under 0.103 m: here by 4 to 30 mm.
+  (Corrected on 2026-12-30: the 83 mm does forbid these legs; two exceptions of the planner's let them by: [2026-12-30-strip-blocked.md](2026-12-30-strip-blocked.md).)
 - **These are nearly one case, 24 times.** Same world, same first leg, seeds that hardly change it. It shows the fault is there, not how often a real start has it.
 
 ## The fix
 
 `floor_layer.hpp`: the 0.25 m circle (`strip_near_m`) is round the place of the first followed frame, not the moving axle. Nothing changes with `declare`. `test_start_strip` drives the first 0.14 m past the post on both heads at two headings: with the old line its cell goes to -24 (free) in all four,
 with the new one it is never free, and on open carpet the way along the leg stays free.
-Not replayed: whether the fixed circle leaves the real recordings less room at their start. `docs/2026-12-27-thin-posts.md` has the numbers for the old one.
+Not replayed here: whether the fixed circle leaves the real recordings less room at their start. `docs/2026-12-27-thin-posts.md` has the numbers for the old one, [2026-12-30-strip-blocked.md](2026-12-30-strip-blocked.md) both: a little less (0.77 of `declare`'s cells against 0.80), and the same 4 of 56 nearly shut in.
 
 ## What this does not say
 
