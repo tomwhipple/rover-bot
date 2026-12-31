@@ -449,6 +449,14 @@ covered 95 to 96 %, but its heading error had a tail (63 to 101 degrees, never f
 with "the gyro was away N % of the last 40 s of driving: not exploring on this pose" over 85 %; the median pose error is not better, the tail is
 ([2026-12-07-explorer-gyro-dropouts.md](2026-12-07-explorer-gyro-dropouts.md)).
 
+**The camera lost again at one place** (rover-bot#332, host tests only). `VISION_LOST` stops an exploring leg, in its turn or its drive, and the
+head sweeps. Standing still clears the flag whether or not there is floor to track, so the next leg can be lost the same way half a second after it sets off.
+The explorer counts these stops within 0.20 m of the first (`lost_leg_giveup`, 3). From the third on, the stopped leg's frontier is given up and no
+leg goes from there to within 30 degrees of its heading; it takes other frontiers. Those given up are offered again once the rover is 0.5 m
+away, or when nothing else is left and it stands over 0.20 m away. With nothing left to try from that place the run ends "no leg could be driven: the camera loses the floor each
+time one sets off from here" (`BLOCKED`). It never drives on the wheels alone (`max_blind_legs` 0). An outside director is offered what is left. A go-to and
+Go home keep their own rule (below). Why, with the counts: [2026-12-31-lost-leg-loop.md](2026-12-31-lost-leg-loop.md); `tools/lost_legs.py` counts such stops in traces and logs.
+
 **Off limits** (robo-control#98, built 2026-12-09, twin only). The rectangles a person marks (axis-aligned in the map frame, at most 64,
 `pi/slam/off_limits.hpp`) are one list, in force for the explorer whether or not a run is on: the planner keeps the body's radius and
 its margin from them, a frontier inside that clearance is not gone for, a leg whose body's width meets one is abandoned, and a rover that

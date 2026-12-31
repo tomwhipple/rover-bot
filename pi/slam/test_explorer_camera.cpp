@@ -296,7 +296,8 @@ struct Run {
   CamMode cam = CamMode::kGeometry;
   bool wide_foot = false;    // the foot spans the corridor (8 bands, textured above, no upright structure, all "unknown, floor-like")
   bool soft_flicker = false;  // ... the soft state on every second frame only (a flickering answer: never three in a row)
-  bool feed_camera = true;   // the owner calls on_camera_range (camera_range or not)
+  std::uint32_t force_flags = 0;  // flags the filter raises whatever the plant does (VISION_LOST)
+  bool feed_camera = true;  // the owner calls on_camera_range (camera_range or not)
   bool reveal = true;        // the stand-in draws the room into the map (off: the map stays empty, as with no camera evidence yet)
   bool sonar_on = false;    // the sonar reports the plant's range (sonar mode); off: no range at all
   std::uint64_t cam_seq = 0;
@@ -486,7 +487,7 @@ struct Run {
       p.gain_l = plant.gain;
       p.gain_r = plant.gain;
       p.deadband = plant.deadband;
-      p.flags = plant.flags;
+      p.flags = plant.flags | force_flags;
       p.gyro_valid = true;
       p.tilt_trips = tilt_trips;
       ex->on_pose(now, p);
@@ -2217,7 +2218,44 @@ void start_creep_bounds_test() {
   check(m.st().map_abandons == before + 1 && m.st().start_creeps_done == 0, "creep: an occupied cell learned under way ends it before the front is there");
 }
 
+// The camera as the range sensor, and every leg from one place on is lost 0.53 s after it sets off (rover-bot#332, test_explorer.cpp lost_leg_loop_test has
+// the rest): the retry pass brings the frontiers back but no heading is tried again from there, and the run ends with the lost legs as its reason.
+void lost_leg_camera_test() {
+  Run r;
+  r.cfg.leg_max_m = 0.5;
+  r.cfg.retry_passes = 1;
+  r.cfg.max_run_s = 500;
+  r.start();
+  double unseen = 0;
+  std::uint64_t seen = 0;
+  std::vector<double> to;  // the stopped legs' headings
+  double want = 0;
+  for (int i = 0; i < 110000 && !r.ex->ended(); ++i) {
+    const bool moving = r.ex->phase() == Explorer::Phase::kTurn || r.ex->phase() == Explorer::Phase::kDrive;
+    if (moving) want = r.ex->wanted_heading();
+    unseen = moving && r.ex->stats().legs_done >= 1 ? unseen + kTick / 1e9 : 0.0;
+    r.force_flags = unseen > 0.53 ? static_cast<std::uint32_t>(kFlagVisionLost) : 0u;
+    r.tick();
+    if (r.ex->stats().lost_stops > seen) {
+      seen = r.ex->stats().lost_stops;
+      to.push_back(want);
+    }
+  }
+  int most = 0;
+  for (std::size_t a = 0; a < to.size(); ++a) {
+    int k = 0;
+    for (std::size_t b = a; b < to.size(); ++b) k += std::fabs(std::remainder(to[a] - to[b], 2 * kPi)) <= 30 * kPi / 180;
+    most = std::max(most, k);
+  }
+  std::printf("  lost legs, camera range: %zu stops, at most %d to one heading, %llu retry passes, %s\n", to.size(), most,
+              static_cast<unsigned long long>(r.ex->stats().retry_passes), r.ex->ended() ? r.ex->reason() : "still running");
+  check(to.size() >= 3 && most <= 3, "lost legs, camera range: at most three stops to one heading", most, 3);
+  check(r.ex->ended() && std::strstr(r.ex->reason(), "no leg could be driven: the camera loses the floor") != nullptr, "lost legs, camera range: the reason says so");
+  check(!r.ex->explored() && !r.plant.touched_wall, "lost legs, camera range: not explored, no contact");
+}
+
 int main() {
+  lost_leg_camera_test();
   start_creep_trigger_test();
   start_creep_contact_test();
   start_creep_bounds_test();

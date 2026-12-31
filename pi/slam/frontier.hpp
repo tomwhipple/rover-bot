@@ -47,6 +47,7 @@ struct Wedge {
   float x = 0, y = 0, r = 0;
   float heading = 0;
   float half_angle = 3.2f;
+  bool by_lost = false;  // the explorer's own (the search does not look at it): given up because VISION_LOST stopped its legs, until the rover is elsewhere
 };
 
 // Whether the centre of a cell is in a wedge: its distance at most r, its bearing within half_angle of the heading.
