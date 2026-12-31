@@ -1,12 +1,13 @@
 # 2026-12-31: Explore chose a leg the camera had just lost, again and again; now it gives the frontier up at the third stop (rover-bot#332)
 
-Recordings, logs and host tests only: no simulator and no rover. The twin runs that decide it are at the end, not done yet.
+Recordings, logs, host tests and 24 simulator runs; no rover. The simulator runs are at the end.
 
 - **The camera has nothing to track where the leg sets off, and standing still hides that.** Any frame in which nothing moves clears `VISION_LOST`. The sweep
   ends, the leg sets off, no frame measures anything, and 8 frames later (0.53 s) it is lost again.
 - **The real rover did it once in 79 recorded Explores.** That run stood at two places for 105 s and 150 s.
 - **Now** the third stop at one place gives the frontier up until the rover is elsewhere. In the host rig the longest repeat falls from 11 stops to 3.
-- **Not shown:** that it gets away sooner on the twin. The issue's 40 s is in doubt (below).
+- **On the twin, 24 runs:** no leg to one heading was stopped more than twice at one place. The rule acted in 3 runs, and those took 47, 55 and 60 s to drive off:
+  the loop is bounded, but the issue's 40 s is not met.
 
 ## Why the camera is lost
 
@@ -73,7 +74,24 @@ Host tests (`lost_leg_loop_test`, `lost_leg_camera_test`; the rig loses the came
 
 (Seconds of the run; the camera is lost from about 12 s on in the first three.)
 
-## To do on the twin, by day
+## On the twin: 24 runs (2026-12-31)
+
+| | runs | drove 0.15 m after |
+|---|---|---|
+| no VISION_LOST stop | 20 | 11 to 23 s |
+| stopped twice, the rule not reached | 1 | 40 s |
+| stopped 3 or 4 times, frontiers given up | 3 | 47, 55, 60 s |
+
+All 24 passed. `tools/lost_legs.py`: 13 stops, groups of 2: 3, of 3: 0, of more: 0. Before the change 5 of 36 runs looped for 64 to 121 s.
+
+- **The bound holds.** Each of the three left on the first leg after the last giving up.
+- **The 40 s does not.** Each stop costs a sweep and a new plan. In two of the three the fourth stop was a leg to the heading of the first (-81 then -85 degrees; -72
+  twice): the rule remembers a heading only from the third stop on, so the headings of the first two stay open. Remembering them too would spare that stop, not the first three.
+- What would spare the earlier ones is the cause: a leg should not set off when only standing still has cleared `VISION_LOST`.
+
+Logs: `~/rover-data/analysis/2026-12-31-lost-leg-loop/after` on mira.
+
+## How they were run
 
 The issue's bar, 24 runs with the test's old condition: no leg to nearly one heading stopped more than three times at one place, and 0.15 m driven within 40 s.
 
@@ -99,7 +117,3 @@ grep -H "loses the floor" $OUT/*.log                              # a run that e
 A log has no poses, so the tool takes the place as the same until a leg ends unlost; it can count too many. Look at the log before calling a 4 a failure.
 In the runs before the change (the table in the issue) the loop came in 5 of 36, so 24 runs without one say little by themselves: look also for "giving up the frontier" and what came
 after it. If no run has it, the rule was not exercised.
-
-**The 40 s is in doubt.** A stop, sweep and new plan take about 10 s, so three of them and the leg that gets away take about that long. The run that took 121 s had two other stops
-before its loop began. If the first half of the bar holds and the second does not, the next thing to look at is the cause: a leg should not set off on a
-`VISION_LOST` that only standing still has cleared.
