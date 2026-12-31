@@ -449,7 +449,7 @@ covered 95 to 96 %, but its heading error had a tail (63 to 101 degrees, never f
 with "the gyro was away N % of the last 40 s of driving: not exploring on this pose" over 85 %; the median pose error is not better, the tail is
 ([2026-12-07-explorer-gyro-dropouts.md](2026-12-07-explorer-gyro-dropouts.md)).
 
-**The camera lost again at one place** (rover-bot#332, host tests only). `VISION_LOST` stops an exploring leg, in its turn or its drive, and the
+**The camera lost again at one place** (rover-bot#332, host tests and the twin). `VISION_LOST` stops an exploring leg, in its turn or its drive, and the
 head sweeps. Standing still clears the flag whether or not there is floor to track, so the next leg can be lost the same way half a second after it sets off.
 The explorer counts these stops within 0.20 m of the first (`lost_leg_giveup`, 3). From the third on, the stopped leg's frontier is given up and no
 leg goes from there to within 30 degrees of its heading; it takes other frontiers. Those given up are offered again once the rover is 0.5 m
