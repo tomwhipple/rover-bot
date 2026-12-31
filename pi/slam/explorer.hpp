@@ -760,7 +760,7 @@ struct ExploreStats {
   std::uint64_t camera_start_stops = 0;  // camera stops with under start_stop_m travelled: no back-off, a quick station (ExploreConfig::fast_start_stops)
   std::uint64_t quick_stations = 0;      // ... the stations they made (settle, post, plan: the head did not sweep)
   std::uint64_t lost_giveups = 0;        // frontiers given up because VISION_LOST kept stopping the legs from one place (ExploreConfig::lost_leg_giveup)
-  std::uint64_t object_giveups = 0;      //frontiers given up because the camera had stopped legs at the same object before (ExploreConfig::object_giveup)
+  std::uint64_t object_giveups = 0;      // frontiers given up because the camera had stopped legs at the same object before (ExploreConfig::object_giveup)
   std::uint64_t second_looks = 0;        // times "no leg could be driven" was put off for a second round (ExploreConfig::second_looks)
   std::uint64_t marks_lifted = 0;        // camera marks lifted by frames that followed the floor through them (ExploreConfig::mark_contra_frames)
   std::uint64_t faces_marked = 0;        // no-floor faces remembered for the next runs (ExploreConfig::carry_faces)
