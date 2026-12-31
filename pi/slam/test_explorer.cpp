@@ -1784,7 +1784,129 @@ void match_look_turn_fails_test() {
   check(!r.plant.touched_wall, "match look, turn fails: no wall touched", r.plant.min_wall_gap, 0);
 }
 
+// A place where the camera finds no floor to track once the rover moves (rover-bot#332). As in the recordings: at rest nothing moves, which clears
+// VISION_LOST though nothing is tracked, and a leg set off from there is lost again after 8 frames unseen (0.53 s). `blind_half` is how far from
+// `blind_dir` the body's heading is blind (over pi: every heading), within `radius` of the first stop's place.
+struct LostRig {
+  Run r;
+  double blind_dir = 0, blind_half = 0, radius = 0.6;
+  double after_s = 12;       // the camera is whole until here, and until a leg is about to be driven
+  bool wobble = false;       // the pose shifts a few centimetres from stop to stop, as the real one's did (0.15 m over nine stops)
+  bool on = false;
+  double px = 0, py = 0, unseen_s = 0;
+  double left_s = -1;        // when the rover was first over `radius` from the place
+  struct Stop { double t, x, y, heading; };
+  std::vector<Stop> stops;
+  int n = 0;
+
+  void go(double seconds) {
+    if (!r.ex) r.start();
+    const std::int64_t end = r.now + static_cast<std::int64_t>(seconds * 1e9);
+    std::uint64_t seen = r.ex->stats().lost_stops;
+    double want = 0;
+    while (!r.ex->ended() && r.now < end) {
+      const bool moving = r.ex->phase() == Explorer::Phase::kTurn || r.ex->phase() == Explorer::Phase::kDrive;
+      if (moving) want = r.ex->wanted_heading();
+      if (!on && r.sim_s > after_s && r.ex->phase() == Explorer::Phase::kDrive) {
+        on = true;
+        px = r.plant.x;
+        py = r.plant.y;
+        if (blind_half < kPi) blind_dir = want;
+      }
+      const double d = std::hypot(r.plant.x - px, r.plant.y - py);
+      if (on && left_s < 0 && d > radius) left_s = r.sim_s;
+      const bool blind = on && d <= radius && (blind_half >= kPi || std::fabs(std::remainder(r.plant.th - blind_dir, 2 * kPi)) <= blind_half);
+      unseen_s = blind && moving ? unseen_s + kTick / 1e9 : 0.0;
+      r.force_flags = unseen_s > 0.53 ? static_cast<std::uint32_t>(kFlagVisionLost) : 0u;
+      r.tick(n++);
+      if (r.ex->stats().lost_stops > seen) {
+        seen = r.ex->stats().lost_stops;
+        stops.push_back({r.sim_s, r.plant.x, r.plant.y, want});
+        if (wobble) r.plant.y += stops.size() % 2 == 0 ? 0.03 : -0.02;
+      }
+    }
+  }
+  // The most stops within 0.20 m and 30 degrees of one of them (tools/lost_legs.py counts recordings and the twin's logs by the same rule).
+  int most() const {
+    int m = 0;
+    for (const Stop& a : stops) {
+      int k = 0;
+      for (const Stop& b : stops)
+        k += b.t >= a.t && std::hypot(a.x - b.x, a.y - b.y) <= 0.20 && std::fabs(std::remainder(a.heading - b.heading, 2 * kPi)) <= 30 * kPi / 180;
+      m = std::max(m, k);
+    }
+    return m;
+  }
+  void report(const char* tag) const {
+    std::printf("  lost legs, %s: %zu stops, at most %d at one place to one heading, away at %.0f s, given up %llu, %s after %.0f s\n", tag, stops.size(), most(),
+                left_s, static_cast<unsigned long long>(r.ex->stats().giveups), r.ex->ended() ? r.ex->reason() : "still running", r.sim_s);
+  }
+};
+
+void lost_leg_loop_test() {
+  for (int wobble = 0; wobble < 2; ++wobble) {  // one way out is blind: another frontier is gone for, and the one given up is not lost for good
+    LostRig l;
+    l.wobble = wobble != 0;
+    l.blind_half = 40 * kPi / 180;
+    l.go(500);
+    l.report(wobble != 0 ? "one way blind, the pose shifting" : "one way blind");
+    check(l.stops.size() >= 3, "lost legs: the camera was lost on the leg", static_cast<double>(l.stops.size()), 3);
+    check(l.most() <= 3, "lost legs: no leg is stopped more than three times at one place", l.most(), 3);
+    check(l.left_s > 0, "lost legs: the rover gets away");
+    check(l.r.ex->ended() && l.r.ex->explored(), "lost legs: the frontier given up is gone for from elsewhere and the room is explored");
+    check(!l.r.sink.logged("on the wheels"), "lost legs: never on the wheels alone");
+    check(!l.r.plant.touched_wall, "lost legs: no contact");
+  }
+  {  // every way is blind: it ends, and says why
+    LostRig l;
+    l.blind_half = 4;
+    l.go(500);
+    l.report("every way blind");
+    check(l.most() <= 3, "every way blind: no leg is stopped more than three times", l.most(), 3);
+    check(l.r.ex->ended() && std::strstr(l.r.ex->reason(), "no leg could be driven: the camera") != nullptr, "every way blind: the run ends with its reason");
+    check(!l.r.ex->explored(), "every way blind: not called explored");
+    check(!l.r.sink.logged("on the wheels"), "every way blind: never on the wheels alone");
+  }
+  {  // one frontier only (a box that is a lane ahead of the rover), and it is the blind one
+    LostRig l;
+    l.after_s = 0;
+    l.blind_half = 4;
+    l.r.cfg.box_y0 = 1.2;
+    l.r.cfg.box_y1 = 1.8;
+    l.go(400);
+    l.report("few frontiers, blind");
+    check(l.stops.size() >= 3 && l.most() <= 3, "few frontiers: stopped three times and no more", l.most(), 3);
+    check(l.r.ex->ended() && l.r.sim_s < 200, "few frontiers: ended, long before the time limit", l.r.sim_s, 200);
+    check(!l.r.ex->explored(), "few frontiers: not called explored");
+  }
+  {  // an outside director that names nobody (each choice falls to the rule after its wait): bounded the same way
+    LostRig l;
+    l.blind_half = 40 * kPi / 180;
+    l.r.cfg.director = kDirectorExternal;
+    l.go(600);
+    l.report("one way blind, a director");
+    check(l.stops.size() >= 3 && l.most() <= 3, "lost legs, a director: stopped three times and no more", l.most(), 3);
+    check(l.r.ex->ended() && l.r.ex->explored(), "lost legs, a director: the room is explored");
+  }
+  {  // a go-to keeps its own rule: the third stop goes on at the creep on the wheels, and nothing is given up
+    LostRig l;
+    l.after_s = 0;
+    l.blind_half = 4;
+    l.radius = 2.0;
+    l.r.cfg.mode = ExploreMode::kGoto;
+    l.r.cfg.goto_x = l.r.plant.x + 0.9;
+    l.r.cfg.goto_y = l.r.plant.y;
+    l.r.world.reveal(l.r.plant, 3.0);
+    l.go(200);
+    l.report("a go-to");
+    check(l.r.sink.logged("goto: VISION_LOST again and again"), "go-to: its own rule, as it was");
+    check(l.r.ex->arrived(), "go-to: arrived");
+    check(l.r.ex->stats().giveups == 0, "go-to: no frontier given up");
+  }
+}
+
 int main() {
+  lost_leg_loop_test();
   match_look_test();
   match_look_turn_fails_test();
   unknown_start_patch_test();
