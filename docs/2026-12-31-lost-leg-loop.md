@@ -9,7 +9,7 @@ Recordings, logs, host tests and 24 simulator runs; no rover. The simulator runs
 - **On the twin, 24 runs:** no leg to one heading was stopped more than twice at one place. The rule acted in 3 runs, and those took 47, 55 and 60 s to drive off:
   the loop is bounded, but the issue's 40 s is not met.
 - **Since 2027-01-01** no leg sets off after such a stop where the sweep found nothing to track, and the first two stops' headings are remembered too
-  ([below](#still-is-not-tracking-2027-01-01)). Judged on the recordings and in host tests; the 24 runs with it are still to do.
+  ([below](#still-is-not-tracking-2027-01-01)). On the twin, 24 runs: no lost leg was tried again, and 23 drove off within 40 s. One took 43 s, so the issue's bar is narrowly not met.
 
 ## Why the camera is lost
 
@@ -158,7 +158,20 @@ on the count of stops. Inferred: without the rule they got through on the half s
 The turns first went to and fro over some 20 degrees in some runs (PR #334's review). Keeping them one way changed 2 of the 420 outcomes, both for the worse (234 explored before); it
 is kept because six turns then cover the 120 degrees they are bounded for.
 
-**Not shown.** Whether the 24 runs drive off within 40 s. The runs on record are not that test: its logs have no frames, and its place may have less or more in view.
+**On the twin: 24 runs with the two rules (2027-01-01).** All passed, and `tools/lost_legs.py` finds 14 stops and no group of 2 or more.
+
+| | runs | drove 0.15 m after |
+|---|---|---|
+| no VISION_LOST stop | 15 | 12 to 21 s |
+| stopped once | 4 | 31, 31, 31, 32 s |
+| stopped twice, to different headings | 5 | 37, 38, 39, 39, **43** s |
+
+- **Better than the count of three alone** (47, 55 and 60 s in its 3 runs that reached it), but not every run is under 40 s.
+- **The sweep was asked and refused legs in all 9 runs with a stop** (1 to 4 each), and each of them then drove off.
+- **The 43 s run** (`7b`) lost its first leg, turned to look at a frontier, lost a second leg, and left on the third. Its second leg set off because the sweep
+  did not refuse it. Each stop costs a sweep and a new plan.
+- **Nine runs had a stop, four the day before.** The rules act only after a stop, so they do not explain it; why is not known.
+- **Not exercised:** the 20 degree turn and the second try of the first headings came in no run. They rest on the host tests.
 
 The scripts and the replayed counts: `~/rover-data/analysis/2027-01-01-still-not-tracking` on mira. In a trace `tools/lost_legs.py` counts a lost 20 degree turn as a stop; in a log it does not.
 
