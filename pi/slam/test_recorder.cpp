@@ -1156,9 +1156,25 @@ void sim_imu_bus_test() {
   }
 }
 
+// The explorer's pose carries the head's angle positive to the left, whatever slam_pan_sign is (still_view.hpp asks for a side).
+void explorer_pan_sign_test() {
+  for (const double sign : {1.0, -1.0}) {
+    SpscRing<FrameResult> rows(4), pose(4);
+    SpscRing<ExplorePoseMsg> explore(4);
+    ResultRing ring(&rows, &pose, sign, nullptr, &explore);
+    FrameResult r;
+    r.pan_deg = 30;
+    ring.on_result(r);
+    const ExplorePoseMsg* m = explore.front();
+    check(m != nullptr && m->pose.pan_deg == sign * 30, "the explorer's pose: the head's angle has the pan sign");
+    check(rows.front() != nullptr && rows.front()->pan_deg == 30, "... and odom.csv keeps State's own");
+  }
+}
+
 }  // namespace
 
 int main() {
+  explorer_pan_sign_test();
   imu_probe_test();
   sim_imu_bus_test();
   hung_bus_stop_test();

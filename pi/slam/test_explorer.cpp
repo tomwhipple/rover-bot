@@ -1986,13 +1986,15 @@ void still_view_test() {
   r.cam.floor_quality = 0.3;
   r.pan_deg = -20;
   r.pan_change_rad = 0.03;
-  const ExplorePose p = explore_pose_from(r);
+  const ExplorePose p = explore_pose_from(r, 1);
   check(p.view_known && !p.far_turn && p.floor_fit && p.pan_deg == -20 && std::fabs(p.pan_change_deg - 1.72) < 0.01, "a frame's view: the floor only", p.pan_change_deg, 1.72);
   r.cam.floor_inliers = 11;
   r.cam.far_valid = true;
-  check(explore_pose_from(r).far_turn && !explore_pose_from(r).floor_fit, "a frame's view: a weak floor fit is none");
+  check(explore_pose_from(r, 1).far_turn && !explore_pose_from(r, 1).floor_fit, "a frame's view: a weak floor fit is none");
+  check(explore_pose_from(r, -1).pan_deg == 20 && explore_pose_from(r, -1).pan_change_deg == p.pan_change_deg,
+        "a frame's view: with slam_pan_sign -1 a falling angle is to the left (the change has its sign already)", explore_pose_from(r, -1).pan_deg, 20);
   r.pan_valid = false;
-  check(!explore_pose_from(r).view_known, "a frame's view: unknown without the head's angle");
+  check(!explore_pose_from(r, 1).view_known, "a frame's view: unknown without the head's angle");
 }
 
 // The legs that set off while the sweep before them had nothing to track: none may (rover-bot#332 Next 1).
@@ -2064,6 +2066,69 @@ void still_not_tracking_test() {
   }
 }
 
+// The short turns to sweep from another heading add up: all one way at one place, whichever side the refused leg lies on by then (PR #334's review: six
+// turns went to and fro over 20 degrees). Both runs end with their reason: the one frontier left lies in the blind sector.
+void still_steps_one_way_test() {
+  struct Case { double half_deg, radius, after_s, shift_deg; bool director; };
+  for (const Case& c : {Case{29.0, 0.47, 52.9, -18.0, false}, Case{65.9, 0.50, 19.6, -36.1, true}}) {
+    LostRig l;
+    l.seen = true;
+    l.blind_half = c.half_deg * kPi / 180;
+    l.radius = c.radius;
+    l.after_s = c.after_s;
+    if (c.director) l.r.cfg.director = kDirectorExternal;
+    bool shifted = false;
+    std::uint64_t looks = 0;
+    int reversals = 0, way = 0;
+    double x = 9, y = 9;
+    l.r.start();
+    while (!l.r.ex->ended() && l.r.sim_s < 500) {
+      l.go(0.02);
+      if (l.on && !shifted) {
+        shifted = true;
+        l.blind_dir += c.shift_deg * kPi / 180;
+      }
+      if (l.r.ex->stats().still_looks == looks) continue;
+      looks = l.r.ex->stats().still_looks;
+      const int to = std::remainder(l.r.ex->wanted_heading() - l.r.plant.th, 2 * kPi) >= 0 ? 1 : -1;
+      if (std::hypot(l.r.plant.x - x, l.r.plant.y - y) > 0.2) {  // the first at this place
+        x = l.r.plant.x;
+        y = l.r.plant.y;
+      } else if (to != way) {
+        ++reversals;
+      }
+      way = to;
+    }
+    l.report("short turns");
+    check(looks >= 2, "short turns: more than one was needed", static_cast<double>(looks), 2);
+    check(reversals == 0, "short turns: all one way at one place", reversals, 0);
+    check(l.r.ex->ended() && looks <= static_cast<std::uint64_t>(l.r.cfg.still_steps), "short turns: bounded", static_cast<double>(looks), l.r.cfg.still_steps);
+  }
+}
+
+// The map's frame moves during such a short turn: a station is made where the rover stands, and no step is taken on the sweep from before the turn.
+void still_turn_frame_change_test() {
+  LostRig l;
+  l.seen = true;
+  l.blind_half = 4;
+  l.r.start();
+  std::uint64_t looks = 0, stations = 0;
+  int unswept = 0;
+  while (!l.r.ex->ended() && l.r.sim_s < 500) {
+    l.go(0.02);
+    const ExploreStats& s = l.r.ex->stats();
+    if (s.still_looks == looks) continue;
+    unswept += looks > 0 && s.stations == stations ? 1 : 0;
+    looks = s.still_looks;
+    stations = s.stations;
+    l.go(0.1);
+    if (l.r.ex->phase() == Explorer::Phase::kTurn) l.r.ex->on_frame_change(l.r.now);
+  }
+  check(l.r.ex->stats().frame_replans >= 3, "a frame change in a short turn: the case", static_cast<double>(l.r.ex->stats().frame_replans), 3);
+  check(unswept == 0, "a frame change in a short turn: a sweep before the next one", unswept, 0);
+  check(l.r.ex->ended() && looks == static_cast<std::uint64_t>(l.r.cfg.still_steps), "a frame change in a short turn: still bounded", static_cast<double>(looks), l.r.cfg.still_steps);
+}
+
 // The first two stops' headings are remembered as the later ones are (rover-bot#332 Next 2), and do not shut the rover in.
 void first_headings_test() {
   for (int opens = 0; opens < 2; ++opens) {
@@ -2097,6 +2162,8 @@ void first_headings_test() {
 int main() {
   still_view_test();
   still_not_tracking_test();
+  still_steps_one_way_test();
+  still_turn_frame_change_test();
   first_headings_test();
   lost_leg_loop_test();
   match_look_test();

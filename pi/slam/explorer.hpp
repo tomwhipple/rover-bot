@@ -175,7 +175,8 @@ struct ExplorePose {
   double pan_deg = 0, pan_change_deg = 0;
 };
 
-inline ExplorePose explore_pose_from(const FrameResult& r) {
+// `pan_sign`: CoreConfig's (slam_pan_sign). FrameResult::pan_deg is State's own angle, its pan_change_rad has the sign in it.
+inline ExplorePose explore_pose_from(const FrameResult& r, double pan_sign) {
   ExplorePose p;
   p.t_ns = r.t_ns;
   p.valid = r.odom.valid;
@@ -198,7 +199,7 @@ inline ExplorePose explore_pose_from(const FrameResult& r) {
   p.far_turn = r.cam.far_valid;
   static const OdomConfig gate;  // (the floor fit's own gate in the filter; nothing sets it per rover)
   p.floor_fit = r.cam.floor_valid && r.cam.floor_inliers >= gate.floor_min_inliers && r.cam.floor_quality >= gate.floor_min_quality;
-  p.pan_deg = r.pan_deg;
+  p.pan_deg = pan_sign * r.pan_deg;
   p.pan_change_deg = r.pan_change_rad * 180.0 / kPi;
   return p;
 }
@@ -998,6 +999,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     park_check_ = false;  // (the final leg's start and the marker it aimed at are in the old frame)
     if (phase_ == Phase::kTurn || phase_ == Phase::kDrive) {
       ++stats_.frame_replans;
+      if (still_turn_) return begin_station(now, false);  // (still_step's: the sweep from before it says nothing of where it stands now)
       phase_ = Phase::kPlan;
       t_phase_ = now;
       have_target_ = false;
@@ -1729,7 +1731,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         ((pose_.flags & kFlagLost) || ((pose_.flags & kFlagVisionLost) && !blind_))) {
       ++stats_.lost_stops;
       sink_->log((pose_.flags & kFlagLost) ? "explore: LOST: stop and sweep" : "explore: VISION_LOST: stop and sweep");
-      if (still_turn_) still_only_ = true;  // (lost on the short turn of lost_end: no leg, so none is counted)
+      if (still_turn_) still_only_ = true;  // (lost on still_step's short turn: no leg, so none is counted)
       else if (!(pose_.flags & kFlagLost) && !goto_on_ && phase_ != Phase::kBackoff) note_lost_leg(wanted_heading());
       begin_station(now, true);
       return;
@@ -1852,6 +1854,21 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     return true;
   }
+  // A leg was refused on this station's sweep because there was nothing to track: turn a little and sweep again, still_steps times at one place. The first
+  // turn is towards that leg, and the rest go on round the same way whatever has come into view since, so that they add up and do not go to and fro.
+  bool still_step(std::int64_t now) {
+    if (!still_only_ || still_dir_ == 0 || still_steps_ >= cfg_.still_steps) return false;
+    if (still_steps_ == 0) step_dir_ = still_dir_;
+    ++still_steps_;
+    ++stats_.still_looks;
+    note("explore: nothing to track where the frontiers are: turning %.0f deg and sweeping again (%.0f of %.0f)", step_dir_ * cfg_.still_step_deg,
+         static_cast<double>(still_steps_), static_cast<double>(cfg_.still_steps));
+    have_target_ = false;
+    look_station_ = false;
+    begin_turn(now, pose_.heading + step_dir_ * cfg_.still_step_deg * kPi / 180.0, After::kStation);
+    still_only_ = still_turn_ = true;  // (a turn this short proves nothing: the next sweep is asked as this one was)
+    return true;
+  }
   // The plan has nothing to go for. True when that is because of the frontiers given up for VISION_LOST: offered again when the rover stands elsewhere now
   // (planned again on the next tick), or after a short turn to sweep from another heading, or for a second try of the first stops' headings; else the
   // run ends and says so. Each of these happens a bounded number of times at one place.
@@ -1864,20 +1881,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       return true;
     }
     if (planner_->plan(grid, rect, pose_.x, pose_.y, cfg_.plan, nogo_, n_nogo_, exhausted_, n_ex_) != GridPlanner::kOk) return false;
-    if (unseen && still_steps_ < cfg_.still_steps) {
-      // Towards the leg refused last, and on round the same way while that side stays refused, so that the turns add up and do not go to and fro.
-      const bool on_round = still_steps_ > 0 && untracked(pose_.heading + step_dir_ * 0.5 * kPi);
-      if (!on_round) step_dir_ = still_dir_;
-      ++still_steps_;
-      ++stats_.still_looks;
-      note("explore: nothing to track where the frontiers are: turning %.0f deg and sweeping again (%.0f of %.0f)", step_dir_ * cfg_.still_step_deg,
-           static_cast<double>(still_steps_), static_cast<double>(cfg_.still_steps));
-      have_target_ = false;
-      look_station_ = false;
-      begin_turn(now, pose_.heading + step_dir_ * cfg_.still_step_deg * kPi / 180.0, After::kStation);
-      still_only_ = still_turn_ = true;  // (a turn this short proves nothing: the next sweep is asked as this one was)
-      return true;
-    }
+    if (still_step(now)) return true;
     if (n_early_hdg_ > 0 && at_lost_place()) {
       std::memmove(lost_hdg_, lost_hdg_ + n_early_hdg_, (n_lost_hdg_ - n_early_hdg_) * sizeof lost_hdg_[0]);
       n_lost_hdg_ -= n_early_hdg_;
@@ -2298,7 +2302,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
   // The creeping first leg (start_creep.hpp): the plan just made has no leg to offer (looking from here is used up: every frontier given up, or none
-  // with a way to it). True when a creep was begun: it is an ordinary leg from here on, turned to and driven by the same code with every stop on, but for
+  // with a way to it). True when a creep was begun (or a short turn, still_step, where one was refused only for want of anything to track): it is an ordinary leg from here on, turned to and driven by the same code with every stop on, but for
   // drive()'s `creep_leg_` lines (the speed, the contact rule, the look before the wheels turn, and the end at uncertified floor, which is what it is for).
   // Bounded by max_creeps a run, whatever becomes of each, and by near_start_m from the new map's start, the map's (0, 0): once a plan of this run was made
   // farther off than that there is none, also when the rover comes back.
@@ -2309,10 +2313,20 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (n_ex_ == 0 && planner_->frontiers() == 0) return false;  // no frontier at all: explored, not shut in
     if (n_creeps_ >= kMaxCreeps || n_creeps_ >= static_cast<std::size_t>(std::max(p.max_creeps, 0))) return false;
     if (left_start_) return false;
-    const auto refused = [&](double h, double len) { return lost_refuses(h) || corridor_blocked(grid, pose_.x, pose_.y, h, len, true); };
+    int unseen_dir = 0;  // the side of the nearest way that nothing is against but that there is nothing to track on it
+    const auto refused = [&](double h, double len) {
+      if (corridor_blocked(grid, pose_.x, pose_.y, h, len, true)) return true;
+      if (!lost_refuses(h)) return false;
+      if (unseen_dir == 0 && untracked(h)) unseen_dir = wrap(h - pose_.heading) >= 0 ? 1 : -1;
+      return true;
+    };
     StartCreepWay w;
     if (!start_creep_way(grid, pose_.x, pose_.y, pose_.heading, p, cfg_.plan.body_radius_m + cfg_.plan.margin_m, cfg_.camera.body_front_m, cfg_.plan.occupied_min,
                          cfg_.plan.free_max, creeps_, n_creeps_, refused, &w)) {
+      if (unseen_dir != 0) {  // (no frontier was given up for it, so lost_end would not turn)
+        still_dir_ = unseen_dir;
+        if (still_step(now)) return true;
+      }
       note("explore: creep: no leg from the start and no way to creep either (something known on it, or too little known floor beyond it)");
       return false;
     }
@@ -3548,7 +3562,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (std::fabs(err) <= 1.3 * tol) return turned(now);
       if (++turn_tries_ > cfg_.pivot_tries) {
         ++stats_.pivot_stalls;
-        if (still_turn_) return begin_station(now, false);  // (lost_end's short turn: no leg to abandon; what it turned is what there is to sweep from)
+        if (still_turn_) return begin_station(now, false);  // (still_step's: no leg to abandon; what it turned is what there is to sweep from)
         if (look_turn_) {  // a match look's turn: no leg was asked for, so none is abandoned (aborted_in_row_), and the station that follows is no look
           look_turn_ = false;
           look_station_ = false;
@@ -4977,7 +4991,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::size_t n_lost_hdg_ = 0, n_early_hdg_ = 0;  // (the first n_early_hdg_ are the stops' before the giveup-th)
   bool still_only_ = false;   // exploring: VISION_LOST stopped the last leg, so only standing still has cleared it ...
   StillView swept_;           // ... and what this station's frames say of the next one
-  int still_steps_ = 0, step_dir_ = 1;            // lost_end's short turns at this place, and which way the last one went (1 left, -1 right)
+  int still_steps_ = 0, step_dir_ = 1;            // still_step's short turns at this place, and which way they go (1 left, -1 right)
   int still_dir_ = 0;                             // the side of the leg refused last on this station's sweep (0: none)
   bool still_turn_ = false;                       // one is under way
   bool first_leg_done_ = false;

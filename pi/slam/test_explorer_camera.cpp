@@ -2270,9 +2270,38 @@ void lost_leg_camera_test(bool seen_view) {
   check(!r.ex->explored() && !r.plant.touched_wall, "lost legs, camera range: not explored, no contact");
 }
 
+// Shut in at the start, the first creep lost as it turns, and nothing to track until the body has turned `dark` degrees from there: a creep refused for that
+// alone takes the short turns too, and creeps out (PR #334's review: it stayed for good). Dark all round, it ends after a bounded number of them.
+void start_creep_untracked_test() {
+  for (const double dark : {30.0, 400.0}) {
+    ShutIn s(true);
+    double unseen = 0, at = 99;
+    s.go([&] {
+      const bool moving = s.r.ex->phase() == Explorer::Phase::kTurn || s.r.ex->phase() == Explorer::Phase::kDrive;
+      const bool lost = s.st().lost_stops > 0;
+      unseen = moving && !lost && s.st().start_creeps == 1 ? unseen + kTick / 1e9 : 0.0;
+      s.r.force_flags = unseen > 0.53 ? static_cast<std::uint32_t>(kFlagVisionLost) : 0u;
+      if (lost && at > 9) at = s.r.plant.th;
+      s.r.no_track = lost && std::fabs(std::remainder(s.r.plant.th - at, 2 * kPi)) * 180 / kPi < dark;
+      return false;
+    });
+    std::printf("  creep lost, dark %.0f deg: %llu creeps, %llu driven, %llu short turns, %s\n", dark, static_cast<unsigned long long>(s.st().start_creeps),
+                static_cast<unsigned long long>(s.st().start_creeps_done), static_cast<unsigned long long>(s.st().still_looks), s.r.ex->reason());
+    check(s.st().lost_stops == 1 && s.r.ex->ended(), "creep untracked: lost once, and it ends", static_cast<double>(s.st().lost_stops), 1);
+    if (dark < 360) {
+      check(s.st().still_looks >= 1 && s.st().start_creeps_done >= 1, "creep untracked: it turns on and creeps out", static_cast<double>(s.st().start_creeps_done), 1);
+    } else {
+      check(s.st().still_looks == static_cast<std::uint64_t>(s.r.cfg.still_steps), "creep untracked, all round: the short turns are bounded",
+            static_cast<double>(s.st().still_looks), s.r.cfg.still_steps);
+      check(s.st().start_creeps == 1, "creep untracked, all round: no second creep", static_cast<double>(s.st().start_creeps), 1);
+    }
+  }
+}
+
 int main() {
   lost_leg_camera_test(false);
   lost_leg_camera_test(true);
+  start_creep_untracked_test();
   start_creep_trigger_test();
   start_creep_contact_test();
   start_creep_bounds_test();
