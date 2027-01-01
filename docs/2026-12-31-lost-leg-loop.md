@@ -108,8 +108,9 @@ in the loop run 17 of 20 stands had under 5, with 14 to 40 floor points still th
 - A shorter turn, and the drive after it, needs the far field or a floor fit (12 inliers, quality 0.3) in a quarter of all frames within 15 degrees of its heading.
 - Under that, the leg does not set off and its frontier is given up until the rover is elsewhere. Another frontier is taken; an outside director is not
   asked about those that would be refused.
-- With only such legs left, the rover turns 20 degrees and sweeps again, at most 6 times at one place. Then the run ends "no leg could be driven: the camera
+- With only such legs left, the rover turns 20 degrees and sweeps again, at most 6 times at one place and all the same way round. Then the run ends "no leg could be driven: the camera
   loses the floor here and found nothing to track towards any frontier". Too few frames refuse nothing: the count of three stands behind it.
+- A creep off a new map's start (`slam_start_creep`, off by default) that is refused only for this takes the same turns.
 
 The 20 degree turn is not a leg, and `VISION_LOST` stops it like any other. Ending at once would have cost runs: of 38 twin runs with a stop where neither side could be
 tracked, 17 drove on 0.9 to 2.8 m later. At the 34 such stops that were followed by more stands at the place, the next stand (15 to 44 degrees round) had a side to
@@ -150,6 +151,12 @@ else is left they are tried once more, before the run would end. The bound of th
 | every way blind | 9 legs stopped, ends at 83 s | 1 leg stopped, ends at 70 s |
 
 260 degrees blind is the case that gets slower: away at 86 s, not 76 s, as it looks round before it turns.
+
+**The same rig drawn at random** (420 draws: blind sector 40 to 340 degrees, its place and radius, a director, match looks, frame changes), with the sweep asked against not (`min_share` 0):
+232 runs explored the room, not 182. 62 explored only with it, 12 only without. In 9 of the 12 at least half of the last legs refused were to headings inside the blind sector; in the other 3 the run ended
+on the count of stops. Inferred: without the rule they got through on the half second that the rig lets a blind leg run. More turns do not help them: with 18, a full circle, it is still 11.
+The turns first went to and fro over some 20 degrees in some runs (PR #334's review). Keeping them one way changed 2 of the 420 outcomes, both for the worse (234 explored before); it
+is kept because six turns then cover the 120 degrees they are bounded for.
 
 **Not shown.** Whether the 24 runs drive off within 40 s. The runs on record are not that test: its logs have no frames, and its place may have less or more in view.
 

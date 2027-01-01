@@ -86,17 +86,17 @@ inline void name_thread(const char* name) { pthread_setname_np(pthread_self(), n
 // queue of its own: never blocks (a full queue drops the result and counts it).
 class ResultRing : public ResultSink {
  public:
-  // `map`, when given, is told each result too (one small copy into the mapper's event ring).
-  ResultRing(SpscRing<FrameResult>* rows, SpscRing<FrameResult>* pose, MapEventTap* map = nullptr,
+  // `map`, when given, is told each result too (one small copy into the mapper's event ring). `pan_sign`: CoreConfig's, for the explorer's pose.
+  ResultRing(SpscRing<FrameResult>* rows, SpscRing<FrameResult>* pose, double pan_sign, MapEventTap* map = nullptr,
              SpscRing<ExplorePoseMsg>* explore = nullptr)
-      : rows_(rows), pose_(pose), map_(map), explore_(explore) {}
+      : rows_(rows), pose_(pose), pan_sign_(pan_sign), map_(map), explore_(explore) {}
   void on_result(const FrameResult& r) override {
     push(rows_, r);
     push(pose_, r);
     if (map_ != nullptr) map_->on_result(r);
     if (explore_ != nullptr) {
       if (ExplorePoseMsg* m = explore_->claim()) {
-        m->pose = explore_pose_from(r);
+        m->pose = explore_pose_from(r, pan_sign_);
         m->rx_ns = boot_ns();
         explore_->publish();
       }
@@ -112,6 +112,7 @@ class ResultRing : public ResultSink {
   }
   SpscRing<FrameResult>* rows_;
   SpscRing<FrameResult>* pose_;
+  double pan_sign_;
   MapEventTap* map_;
   SpscRing<ExplorePoseMsg>* explore_;  // the explorer's pose (explore_service.hpp), or null
 };
@@ -1262,7 +1263,7 @@ class Slam {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void core_main() {
     name_thread("rs-core");
     MapEventTap map_tap(map_ ? &map_->events() : nullptr);
-    ResultRing results(&odom_rows_, &pose_rows_, map_ ? &map_tap : nullptr, explore_ ? &explore_->pose_in() : nullptr);
+    ResultRing results(&odom_rows_, &pose_rows_, parts_.core.pan_sign, map_ ? &map_tap : nullptr, explore_ ? &explore_->pose_in() : nullptr);
     Core core(parts_.core, parts_.tracker, &results);
     core.set_clock(&boot_ns);  // the filter's cost per frame
     if (map_) core.set_state_tap(&map_tap);

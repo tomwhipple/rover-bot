@@ -453,7 +453,7 @@ with "the gyro was away N % of the last 40 s of driving: not exploring on this p
 head sweeps. Standing still clears the flag whether or not there is floor to track, so the next leg can be lost the same way half a second after it sets off.
 So the sweep after such a stop is asked whether the camera could measure the next leg (`still_view.hpp`): a turn over 30 degrees needs the far field in a quarter of the
 frames with the head moving to that side, a shorter one the far field or a floor fit ahead. A leg that could not does not set off and its frontier is given up. With only such legs left
-the rover turns 20 degrees and sweeps again, 6 times at one place at most, then the run ends "... the camera loses the floor here and found nothing to track towards any frontier".
+the rover turns 20 degrees and sweeps again, 6 times at one place at most and always the same way round, then the run ends "... the camera loses the floor here and found nothing to track towards any frontier".
 The explorer also counts these stops within 0.20 m of the first (`lost_leg_giveup`, 3). From the third on, the stopped leg's frontier is given up and no
 leg goes from there to within 30 degrees of its heading or the earlier two's (those are tried once more before the run would end); it takes other frontiers. Those given up are offered again once the rover is 0.5 m
 away, or when nothing else is left and it stands over 0.20 m away. With nothing left to try from that place the run ends "no leg could be driven: the camera loses the floor each
