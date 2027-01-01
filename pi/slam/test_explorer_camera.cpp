@@ -297,6 +297,8 @@ struct Run {
   bool wide_foot = false;    // the foot spans the corridor (8 bands, textured above, no upright structure, all "unknown, floor-like")
   bool soft_flicker = false;  // ... the soft state on every second frame only (a flickering answer: never three in a row)
   std::uint32_t force_flags = 0;  // flags the filter raises whatever the plant does (VISION_LOST)
+  bool no_track = false;
+  double pan_before = 0;
   bool feed_camera = true;  // the owner calls on_camera_range (camera_range or not)
   bool reveal = true;        // the stand-in draws the room into the map (off: the map stays empty, as with no camera evidence yet)
   bool sonar_on = false;    // the sonar reports the plant's range (sonar mode); off: no range at all
@@ -490,6 +492,12 @@ struct Run {
       p.flags = plant.flags | force_flags;
       p.gyro_valid = true;
       p.tilt_trips = tilt_trips;
+      if (no_track) {  // the frames say that there is nothing to track, wherever the head looks
+        p.view_known = true;
+        p.pan_deg = plant.pan;
+        p.pan_change_deg = plant.pan - pan_before;
+        pan_before = plant.pan;
+      }
       ex->on_pose(now, p);
     }
     if (n % 20 == 0) {  // a State every 100 ms: the sonar says nothing, ever (the firmware's no range)
@@ -2220,8 +2228,10 @@ void start_creep_bounds_test() {
 
 // The camera as the range sensor, and every leg from one place on is lost 0.53 s after it sets off (rover-bot#332, test_explorer.cpp lost_leg_loop_test has
 // the rest): the retry pass brings the frontiers back but no heading is tried again from there, and the run ends with the lost legs as its reason.
-void lost_leg_camera_test() {
+// `seen_view`: the sweep's frames say that there is nothing to track, as the real ones do: then no second leg sets off at all.
+void lost_leg_camera_test(bool seen_view) {
   Run r;
+  r.no_track = seen_view;
   r.cfg.leg_max_m = 0.5;
   r.cfg.retry_passes = 1;
   r.cfg.max_run_s = 500;
@@ -2249,13 +2259,20 @@ void lost_leg_camera_test() {
   }
   std::printf("  lost legs, camera range: %zu stops, at most %d to one heading, %llu retry passes, %s\n", to.size(), most,
               static_cast<unsigned long long>(r.ex->stats().retry_passes), r.ex->ended() ? r.ex->reason() : "still running");
-  check(to.size() >= 3 && most <= 3, "lost legs, camera range: at most three stops to one heading", most, 3);
+  if (seen_view) {
+    check(std::strstr(r.ex->reason(), "(1 legs") != nullptr, "lost legs, camera range, seen: no second leg set off");
+    check(r.ex->stats().still_looks == static_cast<std::uint64_t>(r.cfg.still_steps), "lost legs, camera range, seen: the short turns are bounded",
+          static_cast<double>(r.ex->stats().still_looks), r.cfg.still_steps);
+  } else {
+    check(to.size() >= 3 && most <= 3, "lost legs, camera range: at most three stops to one heading", most, 3);
+  }
   check(r.ex->ended() && std::strstr(r.ex->reason(), "no leg could be driven: the camera loses the floor") != nullptr, "lost legs, camera range: the reason says so");
   check(!r.ex->explored() && !r.plant.touched_wall, "lost legs, camera range: not explored, no contact");
 }
 
 int main() {
-  lost_leg_camera_test();
+  lost_leg_camera_test(false);
+  lost_leg_camera_test(true);
   start_creep_trigger_test();
   start_creep_contact_test();
   start_creep_bounds_test();

@@ -377,6 +377,10 @@ build/test/test_explore_service: pi/slam/test_explore_service.cpp pi/slam/explor
 	@mkdir -p $(@D)
 	$(CXX) $(SLAM_TEST_FLAGS) -o $@.tmp$$$$ $< && mv -f $@.tmp$$$$ $@
 
+# explorer.hpp's look at what the camera could track from a stand (rover-bot#332): what includes the one is rebuilt for the other.
+build/test/test_explorer build/test/test_explorer_lopsided build/test/test_rehearsal_real build/test/test_explorer_sonar build/test/test_explorer_camera \
+build/test/test_explorer_home build/test/test_explorer_tof build/test/test_explore_service: pi/slam/still_view.hpp
+
 # Stations (the rule), keyframes (the choice), the saved map's directory (a kill test inside), the station and keyframe
 # messages (`--emit` is what sim/tests/test_station_wire.py checks against robo-control's classes: sim-test builds it first)
 # and the keyframes' HTTP endpoint over loopback. No protobuf, zenoh or OpenCV.
