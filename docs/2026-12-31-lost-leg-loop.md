@@ -8,6 +8,8 @@ Recordings, logs, host tests and 24 simulator runs; no rover. The simulator runs
 - **Now** the third stop at one place gives the frontier up until the rover is elsewhere. In the host rig the longest repeat falls from 11 stops to 3.
 - **On the twin, 24 runs:** no leg to one heading was stopped more than twice at one place. The rule acted in 3 runs, and those took 47, 55 and 60 s to drive off:
   the loop is bounded, but the issue's 40 s is not met.
+- **Since 2027-01-01** no leg sets off after such a stop where the sweep found nothing to track, and the first two stops' headings are remembered too
+  ([below](#still-is-not-tracking-2027-01-01)). Judged on the recordings and in host tests; the 24 runs with it are still to do.
 
 ## Why the camera is lost
 
@@ -91,6 +93,68 @@ All 24 passed. `tools/lost_legs.py`: 13 stops, groups of 2: 3, of 3: 0, of more:
 
 Logs: `~/rover-data/analysis/2026-12-31-lost-leg-loop/after` on mira.
 
+## Still is not tracking (2027-01-01)
+
+A stop clears `VISION_LOST` by `still_` in `odometry.hpp`: the front end's "no motion", or the rest lock, which asks for no tracked point at all. What tells a
+stand with enough to track from one without is not that flag but what the front end keeps while the head sweeps, which moves the picture as a pivot does.
+
+**The measure.** `slam-replay` over the 79 recordings gives each frame's counts (numbers only). It raises `VISION_LOST` on 178 of the 187 frames that had it live, and on 2
+others. What is short is the far field, not the floor: standing before a leg, the 35 legs after a stop that were not lost had over 10 far points in 32 cases;
+in the loop run 17 of 20 stands had under 5, with 14 to 40 floor points still there. A pivot smears the floor, so its turn is measured by the far field (8 points at least).
+
+**The rule** (`still_view.hpp`, asked by `lost_refuses` in `explorer.hpp`), for an exploring leg after a `VISION_LOST` stop and before any other turn or leg:
+
+- A turn over 30 degrees needs the far field in a quarter of the frames with the head moving, 0 to 45 degrees to that side.
+- A shorter turn, and the drive after it, needs the far field or a floor fit (12 inliers, quality 0.3) in a quarter of all frames within 15 degrees of its heading.
+- Under that, the leg does not set off and its frontier is given up until the rover is elsewhere. Another frontier is taken; an outside director is not
+  asked about those that would be refused.
+- With only such legs left, the rover turns 20 degrees and sweeps again, at most 6 times at one place. Then the run ends "no leg could be driven: the camera
+  loses the floor here and found nothing to track towards any frontier". Too few frames refuse nothing: the count of three stands behind it.
+
+The 20 degree turn is not a leg, and `VISION_LOST` stops it like any other. Ending at once would have cost runs: of 38 twin runs with a stop where neither side could be
+tracked, 17 drove on 0.9 to 2.8 m later. At the 34 such stops that were followed by more stands at the place, the next stand (15 to 44 degrees round) had a side to
+track in 27, and the others by 56 degrees.
+
+**What it would have refused**, by the same code over the replayed frames (626 twin runs have frames; the 118 with a stop were replayed):
+
+| legs after a VISION_LOST stop | lost again | of them refused | not lost | of them refused |
+|---|---|---|---|---|
+| real, turn over 30 degrees | 23 | 11 | 24 | 1 |
+| real, shorter | 0 | 0 | 11 | 0 |
+| twin, turn over 30 degrees | 142 | 94 | 118 | 8 |
+| twin, shorter | 41 | 29 | 27 | 4 |
+
+- **The cost on the real rover: no leg that went well**, of 1387 exploring legs that were not lost. The one refused had turned 20 of its 136 degrees with 2 of 15 frames measured
+  when something else ended it. On the twin 12 of 145 (8 %); 7 of those were tracked and drove 0.14 to 0.92 m, 5 had 3 measured frames or fewer.
+- All 11 real refusals are in the loop run, so the real evidence is one place. The other 12 had a far field in more of the sweep and were lost all the same:
+  the rule does not see those, and the count of three still bounds them.
+- It is not asked of other legs: of all real legs it would have refused 17 of 58 lost ones and 9 that were not.
+- A share of 0.15 refuses fewer (twin 94 lost, 6 not), 0.35 more (146 and 18, and real 4 that were not lost).
+
+**The first two headings.** Legs that set off at a place with three stops behind it, over the 79 real traces and 3461 of the twin's:
+
+| heading within 30 degrees of | real: lost, not lost | twin: lost, not lost |
+|---|---|---|
+| the first or second stop's only | 4, 0 | 15, 5 |
+| none of the stops' | 3, 8 | 14, 16 |
+
+So from the third stop on these headings wait behind the others. They are not closed for good: one in four on the twin got through, and a rover with few ways out may have no other. When nothing
+else is left they are tried once more, before the run would end. The bound of three stops to one heading holds.
+
+**Host tests** (`test_explorer`, `test_explorer_camera`), the rig of the table above, its sweep now saying what there is to track:
+
+| | the count of three alone | with the sweep asked |
+|---|---|---|
+| one way blind (80 degrees) | 3 stops, away at 43 s | 1 stop, away at 30 s |
+| 120 degrees blind | 9 stops, away at 62 s | 3 stops, away at 43 s |
+| every way blind | 9 legs stopped, ends at 83 s | 1 leg stopped, ends at 70 s |
+
+260 degrees blind is the case that gets slower: away at 86 s, not 76 s, as it looks round before it turns.
+
+**Not shown.** Whether the 24 runs drive off within 40 s. The runs on record are not that test: its logs have no frames, and its place may have less or more in view.
+
+The scripts and the replayed counts: `~/rover-data/analysis/2027-01-01-still-not-tracking` on mira. In a trace `tools/lost_legs.py` counts a lost 20 degree turn as a stop; in a log it does not.
+
 ## How they were run
 
 The issue's bar, 24 runs with the test's old condition: no leg to nearly one heading stopped more than three times at one place, and 0.15 m driven within 40 s.
@@ -116,4 +180,9 @@ grep -H "loses the floor" $OUT/*.log                              # a run that e
 
 A log has no poses, so the tool takes the place as the same until a leg ends unlost; it can count too many. Look at the log before calling a 4 a failure.
 In the runs before the change (the table in the issue) the loop came in 5 of 36, so 24 runs without one say little by themselves: look also for "giving up the frontier" and what came
-after it. If no run has it, the rule was not exercised.
+after it. If no run has it, the rule was not exercised. For the rules of 2027-01-01, with `OUT` a new directory:
+
+```sh
+grep -c "VISION_LOST: stop and sweep" $OUT/*.log                  # the runs to look at: 1 or more
+grep -H "nothing to track\|sweeping again\|tried once more" $OUT/*.log
+```
