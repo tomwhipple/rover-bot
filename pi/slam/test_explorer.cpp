@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -280,10 +281,12 @@ struct Run {
   std::uint32_t force_flags = 0;
   bool gyro_ok = true;        // the pose frames say the gyro is there
   std::uint64_t tilt_trips = 0;  // what the tilt watch says (tilt_watch.hpp): the trips so far; force_flags carries kFlagTilted while it holds
+  std::function<bool(double)> track;  // whether the camera has something to track looking to this heading (unset: the frames do not say)
+  double pan_before = 0;
   std::string holder = "";
   bool granted = false;
   double sim_s = 0;
-  double max_cross = 0;       // true cross-track error from the leg's line, in the leg's drive phase
+  double max_cross = 0;      // true cross-track error from the leg's line, in the leg's drive phase
 
   Run() {
     cfg.box_x0 = -0.2;
@@ -321,6 +324,13 @@ struct Run {
       p.tilt_trips = tilt_trips;
       p.tilt_deg = tilt_trips != 0 ? 14.0 : 0.0;
       p.tilt_roll_right_deg = p.tilt_deg;
+      if (track) {  // what the picture has in it where the head looks, whether or not the body moves
+        p.view_known = true;
+        p.far_turn = p.floor_fit = track(plant.th + plant.pan * kPi / 180.0);
+        p.pan_deg = plant.pan;
+        p.pan_change_deg = plant.pan - pan_before;
+        pan_before = plant.pan;
+      }
       ex->on_pose(now, p);
     }
     if (state_on && tick_no % 20 == 0) {  // every 100 ms
@@ -1794,15 +1804,26 @@ struct LostRig {
   bool wobble = false;       // the pose shifts a few centimetres from stop to stop, as the real one's did (0.15 m over nine stops)
   bool on = false;
   double px = 0, py = 0, unseen_s = 0;
+  bool seen = false;         // the sweep's frames say where there is something to track (ExplorePose::view_known), as the real front end's do
+  double whole_dir = 9;      // a leg within 30 degrees of this heading is tracked all the way (9: none is)
   double left_s = -1;        // when the rover was first over `radius` from the place
   struct Stop { double t, x, y, heading; };
   std::vector<Stop> stops;
   int n = 0;
+  std::vector<double> script;  // a director answers at once: after stop k, the frontier nearest the first stop's heading plus script[k - 1]
+  std::size_t answered = 0;
+
+  static double off(double a, double b) { return std::fabs(std::remainder(a - b, 2 * kPi)); }
+  bool blind_to(double heading) const {
+    if (!on || std::hypot(r.plant.x - px, r.plant.y - py) > radius) return false;
+    return blind_half >= kPi || off(heading, blind_dir) <= blind_half;
+  }
 
   void go(double seconds) {
     if (!r.ex) r.start();
+    if (seen) r.track = [this](double heading) { return !blind_to(heading); };
     const std::int64_t end = r.now + static_cast<std::int64_t>(seconds * 1e9);
-    std::uint64_t seen = r.ex->stats().lost_stops;
+    std::uint64_t lost = r.ex->stats().lost_stops;
     double want = 0;
     while (!r.ex->ended() && r.now < end) {
       const bool moving = r.ex->phase() == Explorer::Phase::kTurn || r.ex->phase() == Explorer::Phase::kDrive;
@@ -1815,12 +1836,25 @@ struct LostRig {
       }
       const double d = std::hypot(r.plant.x - px, r.plant.y - py);
       if (on && left_s < 0 && d > radius) left_s = r.sim_s;
-      const bool blind = on && d <= radius && (blind_half >= kPi || std::fabs(std::remainder(r.plant.th - blind_dir, 2 * kPi)) <= blind_half);
-      unseen_s = blind && moving ? unseen_s + kTick / 1e9 : 0.0;
+      unseen_s = blind_to(r.plant.th) && moving && (whole_dir >= 9 || off(want, whole_dir) > kPi / 6) ? unseen_s + kTick / 1e9 : 0.0;
       r.force_flags = unseen_s > 0.53 ? static_cast<std::uint32_t>(kFlagVisionLost) : 0u;
       r.tick(n++);
-      if (r.ex->stats().lost_stops > seen) {
-        seen = r.ex->stats().lost_stops;
+      for (; !script.empty() && answered < r.sink.offers.size(); ++answered) {  // a director: the frontier nearest the way the script names
+        const ExploreOffer& o = r.sink.offers[answered];
+        ChoiceIn c;
+        c.decision_id = o.decision_id;
+        const double way = stops.empty() ? 0.0 : stops[0].heading + script[std::min(stops.size(), script.size()) - 1];
+        double best = 9;
+        for (std::size_t i = 0; i < o.n; ++i) {
+          const double e = stops.empty() ? (o.c[i].own_choice ? 0.0 : 8.0) : off(std::atan2(o.c[i].y_m - r.plant.y, o.c[i].x_m - r.plant.x), way);
+          if (!o.c[i].reachable || e >= best) continue;
+          best = e;
+          c.candidate_id = o.c[i].id;
+        }
+        r.ex->on_choice(r.now, c);
+      }
+      if (r.ex->stats().lost_stops > lost) {
+        lost = r.ex->stats().lost_stops;
         stops.push_back({r.sim_s, r.plant.x, r.plant.y, want});
         if (wobble) r.plant.y += stops.size() % 2 == 0 ? 0.03 : -0.02;
       }
@@ -1905,7 +1939,165 @@ void lost_leg_loop_test() {
   }
 }
 
+// What the frames of a stand say of a leg (still_view.hpp): each bound from both sides.
+void still_view_test() {
+  const StillViewConfig c;
+  // A sweep at 1.7 degrees a frame, centre, right, left, centre; `far` and `floor` say what the picture has at a pan.
+  const auto sweep = [&c](const std::function<bool(double)>& far, const std::function<bool(double)>& floor) {
+    StillView v;
+    double p = 0;
+    for (const double to : {-45.0, 45.0, 0.0})
+      while (std::fabs(p - to) > 1e-9) {
+        const double d = std::max(-1.7, std::min(to - p, 1.7));
+        p += d;
+        v.add(c, p, d, far(p), floor(p));
+      }
+    return v;
+  };
+  const auto all = [](double) { return true; };
+  const auto none = [](double) { return false; };
+  const StillView empty;
+  check(!empty.refuses(c, 90) && !empty.refuses(c, 0), "still view: no frames say nothing");
+  const StillView blank = sweep(none, none);
+  check(blank.refuses(c, 90) && blank.refuses(c, -90) && blank.refuses(c, 0) && blank.refuses(c, 25), "still view: nothing to track, no leg");
+  const StillView whole = sweep(all, all);
+  check(!whole.refuses(c, 90) && !whole.refuses(c, -90) && !whole.refuses(c, 0), "still view: all to track, every leg");
+  const StillView floor_only = sweep(none, all);
+  check(floor_only.refuses(c, 90) && floor_only.refuses(c, -31), "still view: floor but no far field: no turn over 30 degrees");
+  check(!floor_only.refuses(c, 30) && !floor_only.refuses(c, 0), "still view: floor but no far field: straight on is measured");
+  const StillView left = sweep([](double p) { return p > 20; }, none);
+  check(!left.refuses(c, 90) && left.refuses(c, -90) && left.refuses(c, 0), "still view: a far field on the left only: turn left");
+  StillView few;
+  for (int i = 0; i < 3; ++i) few.add(c, 2, 2, false, false);
+  check(!few.refuses(c, 90) && !few.refuses(c, 0), "still view: three frames say nothing");
+  StillView still;
+  for (int i = 0; i < 100; ++i) still.add(c, 0, 0, true, true);  // standing: the far field is there with the head still, and was not as it swept
+  for (int i = 0; i < 20; ++i) still.add(c, i, 2, false, false);
+  check(still.refuses(c, 90), "still view: a turn is judged by the frames with the head moving");
+  still.clear();
+  check(!still.refuses(c, 90), "still view: cleared");
+  StillViewConfig off_cfg;
+  off_cfg.min_share = 0;
+  check(!blank.refuses(off_cfg, 90), "still view: share 0 never refuses");
+  // What the explorer is told of a frame, from the front end's own result: the far field, a floor fit the filter would take, and where the head was.
+  FrameResult r;
+  r.cam.have_prev = r.pan_valid = r.cam.floor_valid = true;
+  r.cam.floor_inliers = 12;
+  r.cam.floor_quality = 0.3;
+  r.pan_deg = -20;
+  r.pan_change_rad = 0.03;
+  const ExplorePose p = explore_pose_from(r);
+  check(p.view_known && !p.far_turn && p.floor_fit && p.pan_deg == -20 && std::fabs(p.pan_change_deg - 1.72) < 0.01, "a frame's view: the floor only", p.pan_change_deg, 1.72);
+  r.cam.floor_inliers = 11;
+  r.cam.far_valid = true;
+  check(explore_pose_from(r).far_turn && !explore_pose_from(r).floor_fit, "a frame's view: a weak floor fit is none");
+  r.pan_valid = false;
+  check(!explore_pose_from(r).view_known, "a frame's view: unknown without the head's angle");
+}
+
+// The legs that set off while the sweep before them had nothing to track: none may (rover-bot#332 Next 1).
+void still_not_tracking_test() {
+  const auto refusals = [](const LostRig& l) { return static_cast<double>(l.r.ex->stats().still_refusals); };
+  const auto looks = [](const LostRig& l) { return static_cast<double>(l.r.ex->stats().still_looks); };
+  {  // one way blind: one stop, then another way at once
+    LostRig l;
+    l.seen = true;
+    l.blind_half = 40 * kPi / 180;
+    l.go(500);
+    l.report("one way blind, seen");
+    check(l.stops.size() == 1 && refusals(l) > 0, "seen, one way blind: one stop, no second", static_cast<double>(l.stops.size()), 1);
+    check(l.left_s > 0 && l.left_s < 35, "seen, one way blind: away sooner than with three stops (43 s)", l.left_s, 35);
+    check(l.r.ex->ended() && l.r.ex->explored(), "seen, one way blind: the frontier given up is gone for from elsewhere");
+    check(!l.r.sink.logged("on the wheels") && !l.r.plant.touched_wall, "seen, one way blind: never on the wheels, no contact");
+  }
+  {  // blind farther round than the sweep sees: it turns a little and sweeps again until it sees a way
+    LostRig l;
+    l.seen = true;
+    l.blind_half = 60 * kPi / 180;
+    l.go(500);
+    l.report("120 degrees blind, seen");
+    check(looks(l) >= 1, "seen, wide: short turns to look from", looks(l), 1);
+    check(l.left_s > 0 && l.r.ex->ended() && l.r.ex->explored(), "seen, wide: away, and explored");
+  }
+  for (int director = 0; director < 2; ++director) {  // nothing to track anywhere: no second leg, and the run ends with its reason
+    LostRig l;
+    l.seen = true;
+    l.blind_half = 4;
+    if (director != 0) l.r.cfg.director = kDirectorExternal;
+    l.go(500);
+    l.report(director != 0 ? "every way blind, seen, a director" : "every way blind, seen");
+    check(l.r.ex->ended() && l.r.sim_s < 100, "seen, every way blind: it ends", l.r.sim_s, 100);
+    check(std::strstr(l.r.ex->reason(), "no leg could be driven: the camera loses the floor here and found nothing") != nullptr, "seen, every way blind: with its reason");
+    check(std::strstr(l.r.ex->reason(), "(1 legs") != nullptr, "seen, every way blind: one leg was stopped and none set off after it");
+    check(looks(l) == l.r.cfg.still_steps, "seen, every way blind: the short turns are bounded", looks(l), l.r.cfg.still_steps);
+    check(!l.r.ex->explored() && !l.r.sink.logged("on the wheels"), "seen, every way blind: not explored, never on the wheels");
+    if (director != 0) {
+      std::size_t after = 0;
+      for (const std::int64_t t : l.r.sink.offer_at) after += static_cast<double>(t - 1000000000) / 1e9 > l.stops[0].t ? 1u : 0u;
+      check(after == 0, "seen, every way blind: a director is not asked about legs that will not set off", static_cast<double>(after), 0);
+    }
+  }
+  {  // a stop with enough to track from there (a blur, a hand over the lens): the next leg sets off as it always did
+    LostRig l;
+    l.seen = true;
+    l.blind_half = 4;
+    l.go(19.5);
+    check(l.stops.size() == 1, "seen, a passing loss: lost once", static_cast<double>(l.stops.size()), 1);
+    l.radius = 0;  // (nothing is blind from here on)
+    l.go(480);
+    l.report("a passing loss, seen");
+    check(refusals(l) == 0 && looks(l) == 0, "seen, a passing loss: nothing refused", refusals(l), 0);
+    check(l.stops.size() == 1 && l.r.ex->explored(), "seen, a passing loss: explored");
+  }
+  {  // a go-to keeps its own rule
+    LostRig l;
+    l.seen = true;
+    l.after_s = 0;
+    l.blind_half = 4;
+    l.radius = 2.0;
+    l.r.cfg.mode = ExploreMode::kGoto;
+    l.r.cfg.goto_x = l.r.plant.x + 0.9;
+    l.r.cfg.goto_y = l.r.plant.y;
+    l.r.world.reveal(l.r.plant, 3.0);
+    l.go(200);
+    check(l.r.ex->arrived() && refusals(l) == 0 && looks(l) == 0, "seen, a go-to: as it was");
+  }
+}
+
+// The first two stops' headings are remembered as the later ones are (rover-bot#332 Next 2), and do not shut the rover in.
+void first_headings_test() {
+  for (int opens = 0; opens < 2; ++opens) {
+    LostRig l;
+    l.blind_half = 4;
+    l.r.cfg.director = kDirectorExternal;
+    l.after_s = 30;                    // (several frontiers by then)
+    l.script = {kPi, 0.5 * kPi, kPi};  // the third stop is to neither of the first two's headings, and then the director wants the second's again
+    l.r.start();
+    while (l.stops.size() < 3 && l.r.sim_s < 100) l.go(0.1);
+    check(l.stops.size() == 3 && LostRig::off(l.stops[0].heading, l.stops[1].heading) > kPi / 6 && LostRig::off(l.stops[2].heading, l.stops[1].heading) > kPi / 6,
+          "first headings: the second stop's heading is its own", static_cast<double>(l.stops.size()), 3);
+    if (opens != 0) l.whole_dir = l.stops[1].heading;  // that is the one way out from now on
+    l.go(500);
+    l.report(opens != 0 ? "the second stop's heading is the one way out" : "the headings vary");
+    std::printf("    the stops' headings:");
+    for (const LostRig::Stop& s : l.stops) std::printf(" %.0f", s.heading * 180 / kPi);
+    std::printf("\n");
+    check(l.r.sink.logged("tried once more"), "first headings: tried once more when nothing else is left");
+    check(l.most() <= 3, "first headings: no leg stopped more than three times", l.most(), 3);
+    if (opens != 0) {
+      check(l.left_s > 0, "first headings: the rover is not shut in");
+    } else {
+      check(l.stops.size() > 3 && LostRig::off(l.stops[3].heading, l.stops[1].heading) > kPi / 6 && LostRig::off(l.stops[3].heading, l.stops[0].heading) > kPi / 6,
+            "first headings: the fourth stop is not a leg to the first one's heading or the second's", static_cast<double>(l.stops.size()), 4);
+      check(l.r.ex->ended() && std::strstr(l.r.ex->reason(), "no leg could be driven: the camera loses the floor each time") != nullptr, "first headings: it ends with its reason");
+    }
+  }
+}
+
 int main() {
+  still_view_test();
+  still_not_tracking_test();
+  first_headings_test();
   lost_leg_loop_test();
   match_look_test();
   match_look_turn_fails_test();

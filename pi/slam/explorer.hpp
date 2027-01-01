@@ -41,7 +41,11 @@
 //                     still clears it, whether or not there is floor to track): from the lost_leg_giveup-th (3) such stop within
 //                     lost_leg_place_m (0.20) of the first, the stopped leg's frontier is given up, and no leg from there goes within
 //                     lost_leg_heading_deg (30) of its heading. Forgotten once the rover is lost_leg_forget_m (0.5) away; with
-//                     nothing else to go for from there the run ends "no leg could be driven: the camera loses the floor ..."
+//                     nothing else to go for from there the run ends "no leg could be driven: the camera loses the floor ...".
+//                     The first two stops' headings are refused too from then on, and tried once more before that end.
+//                     From the first stop on, the sweep after it is asked whether the camera could measure the next leg
+//                     (still_view.hpp): none sets off where under a quarter of the frames could. With only such legs left it
+//                     turns still_step_deg (20) and sweeps again, still_steps (6) times at one place, then ends the same way
 //   pose or State     no pose for 0.4 s or no State for 0.5 s zeroes motion; 5 s of it ends the run
 //   limits            max_run_s (600) of run time and max_path_m (40) of path ends the run; the area is a box (box_*, in
 //                     the map frame, origin where the rover started): nothing outside it is planned
@@ -94,6 +98,7 @@
 #include "home_sighting.hpp"
 #include "odometry.hpp"
 #include "retrace.hpp"
+#include "still_view.hpp"
 #include "tof_probe.hpp"
 #include "tof_stop.hpp"
 #include "trail_feed.hpp"
@@ -163,6 +168,11 @@ struct ExplorePose {
   // is a new event, whatever the flag does after), and the trip's numbers are those of the last one.
   std::uint64_t tilt_trips = 0;
   double tilt_deg = 0, tilt_pitch_down_deg = 0, tilt_roll_right_deg = 0;
+  // What the camera could measure on this frame, standing or not (the filter asks it nothing at rest): a turn from the far field (the front end's
+  // min_far_points, 8, kept), a motion from a floor fit the filter would take; with the head at pan_deg (left positive) after turning pan_change_deg since the
+  // frame before. view_known false: not said.
+  bool view_known = false, far_turn = false, floor_fit = false;
+  double pan_deg = 0, pan_change_deg = 0;
 };
 
 inline ExplorePose explore_pose_from(const FrameResult& r) {
@@ -184,6 +194,12 @@ inline ExplorePose explore_pose_from(const FrameResult& r) {
   p.tilt_deg = r.tilt.trip_deg;
   p.tilt_pitch_down_deg = r.tilt.trip_pitch_down_deg;
   p.tilt_roll_right_deg = r.tilt.trip_roll_right_deg;
+  p.view_known = r.cam.have_prev && r.pan_valid;
+  p.far_turn = r.cam.far_valid;
+  static const OdomConfig gate;  // (the floor fit's own gate in the filter; nothing sets it per rover)
+  p.floor_fit = r.cam.floor_valid && r.cam.floor_inliers >= gate.floor_min_inliers && r.cam.floor_quality >= gate.floor_min_quality;
+  p.pan_deg = r.pan_deg;
+  p.pan_change_deg = r.pan_change_rad * 180.0 / kPi;
   return p;
 }
 
@@ -463,6 +479,12 @@ struct ExploreConfig {  // NOLINT(clang-analyzer-optin.performance.Padding): gro
   // place alone: the pose shifts a few centimetres at each and the headings vary (nine stops of the real rover's crept 0.15 m, to legs all round).
   int lost_leg_giveup = 3;               // 0: never
   double lost_leg_place_m = 0.20, lost_leg_heading_deg = 30, lost_leg_forget_m = 0.5;
+  // STILL IS NOT TRACKING (still_view.hpp; docs/2026-12-31-lost-leg-loop.md), exploring only. After a VISION_LOST stop no leg sets off that the sweep's frames
+  // say the camera could not measure. With nothing else to go for the rover turns still_step_deg and sweeps again, still_steps times at one place, then the
+  // run ends with the reason above.
+  StillViewConfig still_view;            // min_share 0: never
+  double still_step_deg = 20;
+  int still_steps = 6;                   // (120 degrees round; from the 34 such stops on record 56 was the most it took)
   double corridor_check_s = 0.2, corridor_len_m = 1.2;
   double pose_stale_s = 0.4, pose_dead_s = 5, state_stale_s = 0.5, unfit_end_s = 5;
   int max_aborted_legs = 6;
@@ -760,7 +782,9 @@ struct ExploreStats {
   std::uint64_t camera_start_stops = 0;  // camera stops with under start_stop_m travelled: no back-off, a quick station (ExploreConfig::fast_start_stops)
   std::uint64_t quick_stations = 0;      // ... the stations they made (settle, post, plan: the head did not sweep)
   std::uint64_t lost_giveups = 0;        // frontiers given up because VISION_LOST kept stopping the legs from one place (ExploreConfig::lost_leg_giveup)
-  std::uint64_t object_giveups = 0;      // frontiers given up because the camera had stopped legs at the same object before (ExploreConfig::object_giveup)
+  std::uint64_t still_refusals = 0;      // ... and because the sweep after such a stop had nothing to track on the way: no leg set off (ExploreConfig::still_view)
+  std::uint64_t still_looks = 0;         // short turns to sweep from another heading, with nothing else to go for (ExploreConfig::still_steps)
+  std::uint64_t object_giveups = 0;     // frontiers given up because the camera had stopped legs at the same object before (ExploreConfig::object_giveup)
   std::uint64_t second_looks = 0;        // times "no leg could be driven" was put off for a second round (ExploreConfig::second_looks)
   std::uint64_t marks_lifted = 0;        // camera marks lifted by frames that followed the floor through them (ExploreConfig::mark_contra_frames)
   std::uint64_t faces_marked = 0;        // no-floor faces remembered for the next runs (ExploreConfig::carry_faces)
@@ -894,6 +918,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       tilt_seen_ = p.tilt_trips;
     }
     if (home_ && p.valid) note_pose_scale(p);
+    if (still_only_ && !moving_phase() && p.view_known) swept_.add(cfg_.still_view, p.pan_deg, p.pan_change_deg, p.far_turn, p.floor_fit);
     pose_ = p;
     pose_rx_ = now;
     have_pose_ = true;
@@ -1704,7 +1729,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
         ((pose_.flags & kFlagLost) || ((pose_.flags & kFlagVisionLost) && !blind_))) {
       ++stats_.lost_stops;
       sink_->log((pose_.flags & kFlagLost) ? "explore: LOST: stop and sweep" : "explore: VISION_LOST: stop and sweep");
-      if (!(pose_.flags & kFlagLost) && !goto_on_ && phase_ != Phase::kBackoff) note_lost_leg(wanted_heading());
+      if (still_turn_) still_only_ = true;  // (lost on the short turn of lost_end: no leg, so none is counted)
+      else if (!(pose_.flags & kFlagLost) && !goto_on_ && phase_ != Phase::kBackoff) note_lost_leg(wanted_heading());
       begin_station(now, true);
       return;
     }
@@ -1727,8 +1753,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool at_lost_place() const {
     return cfg_.lost_leg_giveup > 0 && lost_leg_n_ >= cfg_.lost_leg_giveup && std::hypot(pose_.x - lost_leg_x_, pose_.y - lost_leg_y_) <= cfg_.lost_leg_place_m;
   }
-  // A leg from here to `heading` would be one that the camera lost here already.
+  // Only standing still has cleared VISION_LOST, and the sweep says the camera could not measure a leg from here to `heading` (still_view.hpp).
+  bool untracked(double heading) const { return still_only_ && swept_.refuses(cfg_.still_view, wrap(heading - pose_.heading) * 180.0 / kPi); }
+  // A leg from here to `heading` would be one that the camera lost here already, or would lose.
   bool lost_refuses(double heading) const {
+    if (untracked(heading)) return true;
     if (!at_lost_place()) return false;
     for (std::size_t k = 0; k < n_lost_hdg_; ++k)
       if (std::fabs(wrap(heading - lost_hdg_[k])) * 180.0 / kPi <= cfg_.lost_leg_heading_deg) return true;
@@ -1739,12 +1768,19 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (cfg_.lost_leg_giveup <= 0) return;
     if (lost_leg_n_ == 0 || std::hypot(pose_.x - lost_leg_x_, pose_.y - lost_leg_y_) > cfg_.lost_leg_place_m) {
       lost_leg_n_ = 0;
-      n_lost_hdg_ = 0;
+      n_lost_hdg_ = n_early_hdg_ = 0;
+      still_steps_ = 0;
       lost_leg_x_ = pose_.x;
       lost_leg_y_ = pose_.y;
     }
-    if (++lost_leg_n_ < cfg_.lost_leg_giveup) return;
-    if (!lost_refuses(heading) && n_lost_hdg_ < kMaxLostHdg) lost_hdg_[n_lost_hdg_++] = heading;
+    still_only_ = true;
+    // The headings of the stops before the giveup-th are kept too, first in the list: nothing is refused for them until then, and they get one more try
+    // when nothing else is left (lost_end).
+    if (n_lost_hdg_ < kMaxLostHdg) lost_hdg_[n_lost_hdg_++] = heading;
+    if (++lost_leg_n_ < cfg_.lost_leg_giveup) {
+      n_early_hdg_ = n_lost_hdg_;
+      return;
+    }
     note("explore: VISION_LOST has stopped %.0f legs at this place: no more from here to about heading %.0f deg", static_cast<double>(lost_leg_n_),
          heading * 180.0 / kPi);
     if (have_target_) give_up_lost();
@@ -1774,23 +1810,85 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
   void forget_lost() {
     lost_leg_n_ = 0;
-    n_lost_hdg_ = 0;
+    n_lost_hdg_ = n_early_hdg_ = 0;
+    still_only_ = false;
+    still_steps_ = 0;
     if (offer_lost_again()) note("explore: away from where the camera kept losing the floor: the frontiers given up there are offered again");
   }
+  // An outside director is not asked about frontiers whose leg would be refused after its choice (each answer takes seconds): they are given up first.
+  // True when there were any (planned again on the next tick).
+  bool drop_refused(const TileGrid& grid) {
+    if (!still_only_ && !at_lost_place()) return false;
+    const int own = planner_->goal_index();
+    bool any = false;
+    for (int k = 0; k < planner_->frontiers(); ++k) {
+      Leg leg;
+      if (!planner_->select(k) || !refused_goal(grid, &leg)) continue;
+      const Frontier& f = planner_->goal_frontier();
+      target_x_ = (f.near_cx + 0.5) * grid.cell_m();
+      target_y_ = (f.near_cy + 0.5) * grid.cell_m();
+      give_up_lost();
+      any = true;
+    }
+    planner_->select(own);
+    return any;
+  }
+  // The leg (or the turn to face it) to the planner's goal is one that lost_refuses.
+  bool refused_goal(const TileGrid& grid, Leg* leg) {
+    const bool have_leg = planner_->leg(pose_.x, pose_.y, cfg_.leg_max_m, leg) && leg->length >= 0.08;
+    const Frontier& f = planner_->goal_frontier();
+    return refused_way(have_leg, leg->heading, std::atan2((f.near_cy + 0.5) * grid.cell_m() - pose_.y, (f.near_cx + 0.5) * grid.cell_m() - pose_.x));
+  }
+  bool refused_way(bool have_leg, double leg_heading, double bearing) {
+    const double to = have_leg ? leg_heading : bearing;
+    const bool turns = std::fabs(wrap(to - pose_.heading)) * 180.0 / kPi > cfg_.face_min_deg;
+    if ((!have_leg && !turns) || !lost_refuses(to)) return false;
+    if (untracked(to)) {
+      still_dir_ = wrap(to - pose_.heading) >= 0 ? 1 : -1;
+      ++stats_.still_refusals;
+      const StillView::Share s = swept_.share(cfg_.still_view, wrap(to - pose_.heading) * 180.0 / kPi);
+      note("explore: the camera has nothing to track on the way to heading %.0f deg (%.0f of %.0f frames of the sweep could measure it): not setting off there",
+           to * 180.0 / kPi, s.ok, s.n);
+    }
+    return true;
+  }
   // The plan has nothing to go for. True when that is because of the frontiers given up for VISION_LOST: offered again when the rover stands elsewhere now
-  // (planned again on the next tick), else the run ends and says so.
+  // (planned again on the next tick), or after a short turn to sweep from another heading, or for a second try of the first stops' headings; else the
+  // run ends and says so. Each of these happens a bounded number of times at one place.
   bool lost_end(std::int64_t now, const TileGrid& grid, const CellRect& rect) {
-    const bool here = at_lost_place();
+    const bool unseen = still_only_ && still_dir_ != 0;  // (a leg was refused on this station's sweep)
+    const bool here = at_lost_place() || unseen;
     if (!offer_lost_again()) return false;
     if (!here) {  // (the count stays: stops at the place it stands at now may have begun)
       note("explore: nothing else is left: the frontiers given up where the camera kept losing the floor are offered again from here");
       return true;
     }
     if (planner_->plan(grid, rect, pose_.x, pose_.y, cfg_.plan, nogo_, n_nogo_, exhausted_, n_ex_) != GridPlanner::kOk) return false;
+    if (unseen && still_steps_ < cfg_.still_steps) {
+      // Towards the leg refused last, and on round the same way while that side stays refused, so that the turns add up and do not go to and fro.
+      const bool on_round = still_steps_ > 0 && untracked(pose_.heading + step_dir_ * 0.5 * kPi);
+      if (!on_round) step_dir_ = still_dir_;
+      ++still_steps_;
+      ++stats_.still_looks;
+      note("explore: nothing to track where the frontiers are: turning %.0f deg and sweeping again (%.0f of %.0f)", step_dir_ * cfg_.still_step_deg,
+           static_cast<double>(still_steps_), static_cast<double>(cfg_.still_steps));
+      have_target_ = false;
+      look_station_ = false;
+      begin_turn(now, pose_.heading + step_dir_ * cfg_.still_step_deg * kPi / 180.0, After::kStation);
+      still_only_ = still_turn_ = true;  // (a turn this short proves nothing: the next sweep is asked as this one was)
+      return true;
+    }
+    if (n_early_hdg_ > 0 && at_lost_place()) {
+      std::memmove(lost_hdg_, lost_hdg_ + n_early_hdg_, (n_lost_hdg_ - n_early_hdg_) * sizeof lost_hdg_[0]);
+      n_lost_hdg_ -= n_early_hdg_;
+      n_early_hdg_ = 0;
+      note("explore: nothing else is left here: the headings of the first stops are tried once more");
+      return true;
+    }
     stats_.frontiers_left = planner_->frontiers();
     char b[160];
-    std::snprintf(b, sizeof b, "no leg could be driven: the camera loses the floor each time one sets off from here (%d legs, %d frontiers left)", lost_leg_n_,
-                  planner_->frontiers());
+    std::snprintf(b, sizeof b, "no leg could be driven: the camera loses the floor %s (%d legs, %d frontiers left)",
+                  unseen ? "here and found nothing to track towards any frontier" : "each time one sets off from here", lost_leg_n_, planner_->frontiers());
     end_or_home(now, b);
     return true;
   }
@@ -1814,6 +1912,9 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     fwd_station_ = false;
     quick_stop_ = false;
     creep_leg_ = false;
+    still_turn_ = false;
+    swept_.clear();  // (this station's sweep is what counts)
+    still_dir_ = 0;
     if (!lost) {
       have_station_ = true;
       station_t_ = now;
@@ -2039,7 +2140,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (!look_due_) return false;
     look_due_ = false;
     const MatchLookConfig& c = cfg_.match_look;
-    if (!c.enabled || blind_ || lost_mode_ || goto_on_ || home_ || n_seen_ < 2) return false;
+    if (!c.enabled || blind_ || lost_mode_ || still_only_ || goto_on_ || home_ || n_seen_ < 2) return false;
     if (stations_since_look_ < c.gap) return false;
     if (pose_.flags & (kFlagLost | kFlagVisionLost)) return false;
     const int k = choose_match_look(seen_, n_seen_, c);
@@ -2191,6 +2292,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       note("explore: the rover stands inside an off-limits rectangle: leaving by the shortest way out, and keeping out from then on");
     }
     if (try_revisit(now, grid)) return;
+    if (cfg_.director == kDirectorExternal && drop_refused(grid)) return;
     if (!decide(now, grid)) return;  // standing for a director's choice (kChoose): choose() goes on from there
     go(now, grid);
   }
@@ -2207,7 +2309,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (n_ex_ == 0 && planner_->frontiers() == 0) return false;  // no frontier at all: explored, not shut in
     if (n_creeps_ >= kMaxCreeps || n_creeps_ >= static_cast<std::size_t>(std::max(p.max_creeps, 0))) return false;
     if (left_start_) return false;
-    const auto refused = [&](double h, double len) { return corridor_blocked(grid, pose_.x, pose_.y, h, len, true); };
+    const auto refused = [&](double h, double len) { return lost_refuses(h) || corridor_blocked(grid, pose_.x, pose_.y, h, len, true); };
     StartCreepWay w;
     if (!start_creep_way(grid, pose_.x, pose_.y, pose_.heading, p, cfg_.plan.body_radius_m + cfg_.plan.margin_m, cfg_.camera.body_front_m, cfg_.plan.occupied_min,
                          cfg_.plan.free_max, creeps_, n_creeps_, refused, &w)) {
@@ -2261,10 +2363,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     } else {
       have_leg = planner_->leg(pose_.x, pose_.y, cfg_.leg_max_m, &leg) && leg.length >= 0.08;
     }
-    {  // to a heading the camera lost here before (another frontier the same way): not tried, planned again without this one
-      const double to = have_leg ? leg.heading : std::atan2(target_y_ - pose_.y, target_x_ - pose_.x);
-      const bool turns = std::fabs(wrap(to - pose_.heading)) * 180.0 / kPi > cfg_.face_min_deg;
-      if ((have_leg || turns) && lost_refuses(to)) return give_up_lost();
+    {  // to a heading the camera lost here before (another frontier the same way), or would lose: not tried, planned again without this one
+      if (refused_way(have_leg, leg.heading, std::atan2(target_y_ - pose_.y, target_x_ - pose_.x))) return give_up_lost();
     }
     if (have_leg) {
       look_station_ = false;
@@ -3426,6 +3526,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     phase_ = Phase::kTurn;
     t_phase_ = now;
     turn_target_ = wrap(heading);
+    still_only_ = still_turn_ = false;  // (a turn or a leg that is not lost has been tracked; one that is sets it again)
+    still_dir_ = 0;
     after_ = after;
     turn_step_ = 0;
     turn_tries_ = 0;
@@ -3446,6 +3548,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (std::fabs(err) <= 1.3 * tol) return turned(now);
       if (++turn_tries_ > cfg_.pivot_tries) {
         ++stats_.pivot_stalls;
+        if (still_turn_) return begin_station(now, false);  // (lost_end's short turn: no leg to abandon; what it turned is what there is to sweep from)
         if (look_turn_) {  // a match look's turn: no leg was asked for, so none is abandoned (aborted_in_row_), and the station that follows is no look
           look_turn_ = false;
           look_station_ = false;
@@ -4871,7 +4974,12 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   int lost_leg_n_ = 0;                            // exploring: legs VISION_LOST has stopped within lost_leg_place_m of the first one's place ...
   double lost_leg_x_ = 0, lost_leg_y_ = 0;        // ... which was here ...
   double lost_hdg_[kMaxLostHdg] = {};             // ... and the headings no leg goes to from there any more
-  std::size_t n_lost_hdg_ = 0;
+  std::size_t n_lost_hdg_ = 0, n_early_hdg_ = 0;  // (the first n_early_hdg_ are the stops' before the giveup-th)
+  bool still_only_ = false;   // exploring: VISION_LOST stopped the last leg, so only standing still has cleared it ...
+  StillView swept_;           // ... and what this station's frames say of the next one
+  int still_steps_ = 0, step_dir_ = 1;            // lost_end's short turns at this place, and which way the last one went (1 left, -1 right)
+  int still_dir_ = 0;                             // the side of the leg refused last on this station's sweep (0: none)
+  bool still_turn_ = false;                       // one is under way
   bool first_leg_done_ = false;
   int lost_backoffs_ = 0;
   int lost_resweeps_ = 0;
