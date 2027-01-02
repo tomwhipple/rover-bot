@@ -32,8 +32,9 @@ fitted on the rehearsal itself.
 | `mast` | `map_accuracy.py`, `lab_home`, `--profile twin --range none --mount old-plain`, seeds 6 to 10, the camera still as in seeds 1 to 5 | the heading error per drive |
 
 **The rules, stated before the runs:**
-1. A rehearsal counts if the camera shook and it drove 1.5 m or more. The spare seeds (16, 17; 25, 26) replace runs that do not count. They are never run because
-   of a reading.
+1. A rehearsal counts if the camera shook, it came to its own end (not a crash, and not a simulator that stood still) and it drove 1.5 m or more; in `fit`, 1.5 m
+   on frames that pass the gate. The spare seeds (16, 17; 25, 26) replace runs that do not count. They are never run because of a reading, and the verdict takes
+   only the first 5 (`fit`) or 4 (`check`) seeds that count.
 2. `fit`: at least 4 runs a mount count and their readings' sd is 0.05 or less. The scale is 1000 / the reading of all the mount's frames together, to the nearest 10.
 3. `check`: all 4 runs count, their mean is 0.95 to 1.05, and each is 0.88 to 1.12.
 4. Both mounts pass both stages: the scales and the default change together. Otherwise nothing changes, and the record says what was read. The check's runs are
@@ -41,11 +42,18 @@ fitted on the rehearsal itself.
 5. `mast`: the mean heading error per drive over all drives of the 10 runs (seeds 1 to 5 of 2026-12-17 and these) above +0.04 degrees overturns "chance"
    ([2026-12-26-old-mast-heading-bias.md](2026-12-26-old-mast-heading-bias.md)). At or below it, the verdict stands. Seeds 1 to 5 read +0.049 over 110 drives.
 
+`mast` prints no verdict: rule 5 is worked out by hand with the scripts of that record.
+
 **Expected:** about 950 (new) and 960 (old), from the legs since #268. Another value is adopted all the same if it passes.
 
 **Why these numbers.** The fit's run-to-run sd in the 2026-12-17 replays was about 0.04 (3 seeds a mount), so 5 runs give a mount's scale to about 2 %. The
 live reading of that day's ten map-accuracy runs has an sd of 0.014 (new) and 0.029 (old-plain), at a different odometry profile, so a right scale passes the check's 5 % with room,
 and today's 870 and 760 should fail it.
+
+**A warning.** On 12 recorded `lab_norange` rehearsals (old mast, patterned floor, still camera, scale 1000) the live reading ran from 1.09 to 1.62. The level does not
+carry over to these runs, but the spread might, and then the check's per-run limits fail. That is an answer about the rehearsal, not a broken tool.
+
+**Killed batches.** The same command goes on where it stopped; what the killed run left is moved to `OUT/STAGE/dead`. Each `check` of another scale needs a new OUT.
 
 **Time:** a run takes its simulated time and some seconds (420 s took 421). Two at a time: `fit` about 27 minutes and ten replays, `check` 21, `mast` 22.
 

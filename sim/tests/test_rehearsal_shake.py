@@ -1,5 +1,6 @@
 """The rehearsal with the camera shaken by its gyro's vibration (rover-bot#226, docs/2027-01-02-rehearsal-camera-shake.md): the switch, what a run's record
 says of it, and the rules that settle the floor scales. Made-up logs; no twin, no simulator."""
+import json
 import os
 import pathlib
 import subprocess
@@ -94,16 +95,59 @@ def test_the_live_reading_is_the_poses_travel_over_the_truths():
 
 
 def test_the_rules():
-    assert rehearsal_scale.refusal(dict(camera_shake=True), 3.0) is None
-    assert "shake" in (rehearsal_scale.refusal({}, 3.0) or "") and "drove" in (rehearsal_scale.refusal(dict(camera_shake=True), 1.0) or "")
+    run = dict(camera_shake=True, ended="sim limit")
+    assert rehearsal_scale.refusal(run, 3.0) is None and rehearsal_scale.refusal(dict(run, ended="roverslam exited (0)"), 3.0) is None
+    assert "shake" in (rehearsal_scale.refusal(dict(run, camera_shake=False), 3.0) or "") and "drove" in (rehearsal_scale.refusal(run, 1.0) or "")
+    for ended in ("roverslam exited (-11)", "wall limit", None):
+        assert "own end" in (rehearsal_scale.refusal(dict(run, ended=ended), 3.0) or "")
     ok, text = rehearsal_scale.fit_verdict([1.04, 1.06, 1.05, 1.03, 1.07], 1.05)
     assert ok and "scale 950" in text
     assert not rehearsal_scale.fit_verdict([0.95, 1.15, 1.05, 1.00, 1.10], 1.05)[0]      # the spread
     assert not rehearsal_scale.fit_verdict([1.05, 1.05, 1.05], 1.05)[0]                  # too few
-    assert rehearsal_scale.check_verdict([1.02, 0.97, 1.05, 0.99], {950})[0]
-    assert not rehearsal_scale.check_verdict([1.06, 1.05, 1.07, 1.04], {950})[0]         # the mean
-    assert not rehearsal_scale.check_verdict([1.00, 0.86, 1.05, 1.05], {950})[0]         # one run
-    assert not rehearsal_scale.check_verdict([1.0, 1.0, 1.0, 1.0], {950, 960})[0]        # two scales
+    assert rehearsal_scale.check_verdict([1.02, 0.97, 1.05, 0.99], {950}, 950)[0]
+    assert not rehearsal_scale.check_verdict([1.06, 1.05, 1.07, 1.04], {950}, 950)[0]         # the mean
+    assert not rehearsal_scale.check_verdict([1.00, 0.86, 1.05, 1.05], {950}, 950)[0]         # one run
+    assert not rehearsal_scale.check_verdict([1.0, 1.0, 1.0, 1.0], {950, 960}, 950)[0]   # two scales
+    assert not rehearsal_scale.check_verdict([1.0, 1.0, 1.0, 1.0], {950}, 930)[0]        # not the scale that was asked about
+
+
+def check_of(tmp_path, monkeypatch, readings, asked=("950", "960"), ended=None):
+    """The exit status of `check` on made-up runs: both mounts with readings {seed: reading}."""
+    for mount, scale in (("new", 950), ("old-plain", 960)):
+        for seed in readings:
+            run = tmp_path / ("%s-s%d" % (mount, seed)) / "lab_norange"
+            run.mkdir(parents=True)
+            (run / "result.json").write_text(json.dumps(dict(camera_shake=True, ended=(ended or {}).get(seed, "sim limit"), rehearse_floor_scale_permille=scale)))
+    monkeypatch.setattr(rehearsal_scale, "read_live", lambda run: (readings[rehearsal_scale.seed_of(run)], 3.0, []))
+    monkeypatch.setattr(sys, "argv", ["rehearsal_scale.py", "check", str(tmp_path), *asked])
+    return rehearsal_scale.main()
+
+
+@pytest.mark.parametrize("readings, more, status", [
+    ({21: 1.0, 22: 1.0, 23: 1.0, 24: 1.0}, {}, 0),
+    ({21: 1.0, 22: 1.0, 23: 1.0, 24: 1.0}, dict(asked=("930", "960")), 1),                  # old runs do not answer for another scale
+    ({21: 1.06, 22: 1.06, 23: 1.06, 24: 1.05, 25: 0.97, 26: 0.97}, {}, 1),                   # spares do not rescue a full set that failed
+    ({21: 1.0, 22: 1.3, 23: 1.0, 24: 1.0}, dict(ended={22: "roverslam exited (-11)"}), 1),    # a crash does not count: three left
+    ({21: 1.0, 22: 1.3, 23: 1.0, 24: 1.0, 25: 1.0}, dict(ended={22: "wall limit"}), 0)])      # and a spare stands in for it
+def test_which_runs_are_judged(tmp_path, monkeypatch, readings, more, status):
+    assert check_of(tmp_path, monkeypatch, readings, **more) == status
+
+
+def test_a_killed_run_is_set_aside_and_runs_again(tmp_path):
+    out = tmp_path / "o"
+    (out / "check/new-s21/lab_norange").mkdir(parents=True)                 # killed: no result
+    done = out / "check/old-plain-s21/lab_norange"
+    done.mkdir(parents=True)
+    (done / "result.json").write_text("{}")
+    slot = tmp_path / "slot"                                                 # in sim-slot's place: says what it was asked, runs nothing
+    slot.write_text("#!/bin/sh\necho \"$*\"\n")
+    slot.chmod(0o755)
+    env = dict(os.environ, SIM_SLOT=str(slot), PY="true", SEEDS="21")
+    env.pop("DRY", None)
+    subprocess.run(["bash", str(HERE.parent.parent / "tools/rehearsal_scales.sh"), "check", str(out), "950", "960"], env=env, check=True, timeout=60)
+    assert [d.name.rsplit("-", 1)[0] for d in (out / "check/dead").iterdir()] == ["new-s21"]
+    assert "--mount new --seed 21" in (out / "check/new-s21.log").read_text() and not (out / "check/old-plain-s21.log").exists()
+    assert (done / "result.json").exists()
 
 
 @pytest.mark.parametrize("stage, runs, words", [(["fit"], 10, "--camera-shake --conf-set slam_floor_scale_permille=950"),

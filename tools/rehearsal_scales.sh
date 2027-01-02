@@ -1,6 +1,7 @@
 #!/bin/bash
 # The daytime batch of docs/2027-01-02-rehearsal-camera-shake.md (rover-bot#226): the rehearsal's floor scales with the camera shaken, and five more old-mast seeds.
-# Each simulator runs under sim-slot (SIM_SLOT names it), two at a time; a run that is there already is not run again. Call it through make rehearsal-scales.
+# Each simulator runs under sim-slot (SIM_SLOT names it), two at a time. A finished run is not run again; what a killed one left goes to OUT/STAGE/dead and
+# the seed runs again. One batch at a time in an OUT. Call it through make rehearsal-scales.
 #   usage: tools/rehearsal_scales.sh fit OUT                    5 shaken rehearsals a mount, replayed at 1000: the scale of each mount
 #          tools/rehearsal_scales.sh check OUT NEW OLD          4 fresh seeds a mount at the scales the fit gave: confirmed or not
 #          tools/rehearsal_scales.sh mast OUT                   map accuracy, old mast, seeds 6 to 10 (the camera still, as seeds 1 to 5)
@@ -15,7 +16,12 @@ SLOT=${SIM_SLOT:-$HOME/code/claude-runs/bin/sim-slot}
 LIMIT=300        # simulated seconds of a rehearsal, as the 2026-12-15 tables
 FIT_SCALE=950    # the live scale of the fit's runs (the replay reads the fit at 1000 whatever it was)
 DRY=${DRY:-}
-[ -n "$DRY" ] || mkdir -p "$out/$stage" || exit 3
+if [ -z "$DRY" ]; then
+  mkdir -p "$out/$stage/dead" || exit 3
+  # (the simulators inherit the lock: one that outlived a killed batch keeps the next from moving its files)
+  exec 9> "$out/.lock"
+  flock -n 9 || { echo "a batch, or a simulator it left behind, still runs in $out" >&2; exit 75; }
+fi
 uid=$(id -u) gid=$(id -g)
 
 # one simulator under its slot, in a network namespace of its own (loopback only, as rover-gate): one LOG COMMAND...
@@ -32,6 +38,12 @@ one() {
   return $rc
 }
 
+# out of the way of a new run: what a killed one left at DIR
+set_aside() {
+  [ -z "$DRY" ] && [ -e "$1" ] || return 0
+  mv "$1" "$out/$stage/dead/$(basename "$1")-$(date +%s)" && echo "unfinished, set aside: $1"
+}
+
 # the rehearsals of one mount, one after the other: lane MOUNT SCALE SEED...
 lane() {
   local mount=$1 scale=$2 bad=0 seed d
@@ -39,6 +51,7 @@ lane() {
   for seed in "$@"; do
     d=$out/$stage/$mount-s$seed
     [ ! -e "$d/lab_norange/result.json" ] || continue
+    set_aside "$d"
     one "$out/$stage/$mount-s$seed.log" "$PY" sim/explore_run.py lab_norange "$d" --mount "$mount" --seed "$seed" --sim-limit $LIMIT --camera-shake \
       --conf-set "slam_floor_scale_permille=$scale" || bad=1
   done
@@ -49,6 +62,7 @@ mast_lane() {
   local bad=0 seed
   for seed in "$@"; do
     [ ! -e "$out/mast/fix-old-s6-10/seed$seed/run/map_accuracy.json" ] || continue
+    set_aside "$out/mast/fix-old-s6-10/seed$seed"
     one "$out/mast/seed$seed.log" "$PY" sim/map_accuracy.py run --world lab_home --seeds "$seed" --out "$out/mast/fix-old-s6-10" \
       --profile twin --range none --mount old-plain || bad=1
   done
@@ -72,7 +86,7 @@ case $stage in
       case $d in */old-plain-s*) conf=sim/twin_mounted_old.conf ;; esac
       # (the corner threshold is mount_floor's for this floor; the scale is the settings' 1000)
       if ROVER_MOUNT=conf nice -n 10 build/roverslam/slam-replay "$d/rec" --conf $conf --set slam_floor_corner_min_eig_milli=0 \
-        --csv "$d/fe.part" --summary "$d/fe.txt" > "$d/replay.log" 2>&1; then mv "$d/fe.part" "$d/fe.csv"; else echo "replay failed: $d/replay.log" >&2; exit 4; fi
+        --csv "$d/fe.part" --summary "$d/fe.txt" > "$d/replay.log" 2>&1; then mv "$d/fe.part" "$d/fe.csv"; else echo "replay failed, the run is left out: $d/replay.log" >&2; fi
     done
     exec "$PY" sim/rehearsal_scale.py fit "$out/fit" ;;
   check)
@@ -83,7 +97,7 @@ case $stage in
     { lane new "$new" ${SEEDS:-21 22 23 24} & a=$!; lane old-plain "$old" ${SEEDS:-21 22 23 24} & b=$!; }
     both $a $b
     [ -z "$DRY" ] || exit 0
-    exec "$PY" sim/rehearsal_scale.py check "$out/check" ;;
+    exec "$PY" sim/rehearsal_scale.py check "$out/check" "$new" "$old" ;;
   mast)
     mast_lane 6 8 10 & a=$!
     mast_lane 7 9 & b=$!
