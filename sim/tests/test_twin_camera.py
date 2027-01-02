@@ -110,7 +110,8 @@ def test_the_floor_look_and_its_scale_go_together_per_mount():
     op_twin, op_slam = slam_drive.mount_profile("old-plain")
     t4, s4 = slam_drive.mount_floor("old-plain", twin + op_twin, op_slam)
     assert slam_drive.NEW_HEAD_FLOOR_PRESET in t4 and slam_drive.OLD_FLOOR_PRESET not in t4 and s4["slam_floor_corner_min_eig_milli"] == "0"
-    assert s4["slam_floor_scale_permille"] == slam_drive.OLD_MAST_PLAIN_FLOOR_SCALE_PERMILLE != s["slam_floor_scale_permille"]
+    assert s4["slam_floor_scale_permille"] == slam_drive.OLD_MAST_PLAIN_FLOOR_SCALE_PERMILLE   # (the two may come out equal: each is its own fit)
+    assert s["slam_floor_scale_permille"] == slam_drive.NEW_HEAD_PLAIN_FLOOR_SCALE_PERMILLE
     assert s4["slam_twin_floor_scale_permille"] == s["slam_twin_floor_scale_permille"] == slam_drive.TWIN_PROFILE_PLAIN_FLOOR_SCALE_PERMILLE
 
 

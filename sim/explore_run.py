@@ -71,6 +71,25 @@ REHEARSAL_TWIN = ("--wheels", "carpet-2026-12-07-pivot","--sonar-faults", "floor
                   "--gyro-gaps", "new-bus", "--gyro-vibration")
 
 
+def with_camera_shake(twin_extra, asked, mount=None):
+    """The twin's arguments with the camera's shake as asked: True on, False off, None the mount's default (slam_drive.REHEARSAL_SHAKE_MOUNTS). The camera
+    shakes with the vibration its gyro reports, so there is none to ask for without --gyro-vibration (ValueError)."""
+    twin_extra = tuple(twin_extra)
+    vibrates = "--gyro-vibration" in twin_extra
+    if asked is None:
+        if mount not in slam_drive.REHEARSAL_SHAKE_MOUNTS or not vibrates:
+            return twin_extra
+    elif asked and not vibrates:
+        raise ValueError("--camera-shake needs the twin's --gyro-vibration (a rehearsal's run has it): the camera shakes as its gyro says")
+    still = tuple(a for a in twin_extra if a != "--camera-shake")
+    return still if asked is False else still + ("--camera-shake",)
+
+
+def twin_record(twin_cmd, twin_extra):
+    """What result.json says of the twin: its extra arguments, and whether the camera really shook (the switch does nothing without a vibrating gyro)."""
+    return dict(camera_shake=all(a in twin_cmd for a in ("--camera-shake", "--gyro-vibration", "--sim-sensors")), twin_extra=list(twin_extra))
+
+
 def to_start_frame(start, x, y):
     """World (x, y) in the frame whose origin is the start pose and whose x axis is its heading."""
     sx, sy, yaw = start[0], start[1], math.radians(start[2])
@@ -475,7 +494,7 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
     twin_cmd += list(twin_extra)
     procs = []
     mon = None
-    result = dict(name=name, world=world, start=list(start), mismatch=mismatch, intervene=intervene, rehearse=rehearse, seed=seed)
+    result = dict(name=name, world=world, start=list(start), mismatch=mismatch, intervene=intervene, rehearse=rehearse, seed=seed, **twin_record(twin_cmd, twin_extra))
     try:
         twin, _ = slam_drive.start(twin_cmd, env, out / "twin.log", stdout=subprocess.PIPE)
         procs.append(twin)
@@ -518,6 +537,8 @@ def run_explore(name, outdir, *, world, start, roverd, roverslam, lib, sim_limit
                 rehearse_scale = v  # a rehearsal's floor scale is the switch's own (--rehearse-floor-scale-permille), not the carpet's setting
                 continue
             conf[k] = v
+        if rehearse:  # (not in slam.conf: the switch's; roverslam's own default is 1000)
+            result["rehearse_floor_scale_permille"] = int(rehearse_scale or 1000)
         conf_path.write_text("".join("%s = %s\n" % kv for kv in conf.items()))
         slam_env["ROVER_CONF"] = str(conf_path)
         bx = box if box is not None else box_in_start_frame(start)
@@ -807,7 +828,10 @@ def main():
     ap.add_argument("--blind", type=int, default=None, metavar="N",
                     help="roverslam --explore-blind N: legs on the wheels alone after VISION_LOST (default: none)")
     ap.add_argument("--twin-arg", action="append", default=[], metavar="ARG",
-                    help="one more argument for rover_twin.py (repeat; e.g. --twin-arg=--world --twin-arg=...)")
+                    help="an argument for rover_twin.py (repeat; e.g. --twin-arg=--world --twin-arg=...); they REPLACE the named run's own")
+    ap.add_argument("--camera-shake", action=argparse.BooleanOptionalAction, default=None,
+                    help="a rehearsal's camera turns with the vibration its gyro reports (rover_twin.py --camera-shake), or stays still. Default: as the mount's "
+                         "floor scale was fitted (slam_drive.REHEARSAL_SHAKE_MOUNTS). result.json says which (camera_shake)")
     ap.add_argument("--mount", choices=sorted(slam_drive.MOUNT_PROFILES), default=None,
                     help="the real rover's mount on the twin: old (the mast to 2026-12-12) or new (the pan head), rover-bot#226")
     ap.add_argument("--roverd", default=str(REPO / "build/roverd/roverd"))
@@ -857,6 +881,10 @@ def main():
         # the floor look and its scale go together per mount (slam_drive.mount_floor): the new head's plain carpet has no fixed pattern
         spec["twin_extra"], mount_slam = slam_drive.mount_floor(args.mount, tuple(spec.get("twin_extra", ())) + tuple(mount_twin), mount_slam)
         spec["conf_set"] = tuple("%s=%s" % kv for kv in mount_slam.items() if not (kv[0] == "slam_range_sensor" and spec.get("tof"))) + tuple(spec.get("conf_set", ()))
+    try:
+        spec["twin_extra"] = with_camera_shake(spec.get("twin_extra", ()), args.camera_shake, args.mount)
+    except ValueError as e:
+        ap.error(str(e))
     if args.maps_dir:
         spec["maps_dir"] = pathlib.Path(args.maps_dir)
     if args.director_arg is not None:

@@ -202,6 +202,8 @@ shaken with the gyro's vibration (`--camera-shake`). The default `plain` is the 
 `sim/join_truth.py` (docs/2026-12-14-join-twin.md): `slam-join` on pairs of these runs' saved maps, scored against the twin's truth (stations, B's origin, walls, every match).
 `make floor-gate-sweep` (docs/2026-12-14-floor-fit-gate.md): the taped legs and benchmark runs replayed with the filter's gate on the floor fit changed and scored against the
 tape and the truth; sim/floor_gate_study.py tabulates what the gate refuses against each frame's true motion.
+A rehearsal (`explore_run.py lab_norange`, `lab_tof`, ...) takes `--camera-shake` or `--no-camera-shake` (`make slam-rehearse REHEARSE_SHAKE=1|0`), and its result.json says
+which it had (`camera_shake`). `make rehearsal-scales` (docs/2027-01-02-rehearsal-camera-shake.md) settles the rehearsal's floor scale per mount with the shake on.
 
 ## Wall thickness
 

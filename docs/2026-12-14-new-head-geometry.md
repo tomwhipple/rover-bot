@@ -140,7 +140,7 @@ The twin's body pitches by under 0.01 degree at rest. The profile names: `slam_d
 
 Method of docs/2026-12-11-twin-drive-scale.md and docs/2026-12-12-drive-scale.md (the pose's travel against the twin's truth).
 
-* **Resolvable carpet** (`make twin-leg`, scale 1000, camera shake on): old mount 1.31 of truth (147 frames; the doc's 1.32), so 1000/1.31 = 760 (the constant); new head 1.10 in two runs (270 and 271 frames, q1 1.03 and q3 1.16), so **910**. Sure to about 3 %: two runs, per-frame spread 1.02 to 1.16.
+* **Resolvable carpet** (`make twin-leg`, scale 1000, camera shake on): old mount 1.31 of truth (147 frames; the doc's 1.32), so 1000/1.31 = 760 (the constant); new head 1.10 in two runs (270 and 271 frames, q1 1.03 and q3 1.16), so **910**. Sure to about 3 %: two runs, per-frame spread 1.02 to 1.16. (2027-01-02: a twin leg has no gyro, so `--camera-shake` did nothing in these legs: the camera stood still, and the readings carry the travel's parallax that #268 took out.)
 * **Go home profile, 1650**: three wall-world Go home runs at the new head with the constant at 1650: truth path over pose path 1.02 (seed 1), 0.89 (seed 2), 1.01 (seed 3; mean 0.97) over the pose's smooth steps (jumps from fixes dropped). The old mast read 1.4 to 1.6 (docs/2026-12-10-go-home.md) at the same constant, so the same constant that was tuned for the old mast now holds within 3 % on average, and 11 % in the worst of three. **Kept at 1650**, sure to about 5 % (three runs, one world, run-to-run spread 0.89 to 1.02).
 
 ## What needs retuning (PR 2 measures it)

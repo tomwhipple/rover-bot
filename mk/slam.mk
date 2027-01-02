@@ -427,6 +427,8 @@ REHEARSE_RUN ?= lab_rehearsal
 REHEARSE_OUT ?= build/rehearse-out
 # REHEARSE_ARGS: more arguments for roverslam, e.g. "--range-sensor none" (the camera as the only range sensor, rover-bot#123)
 REHEARSE_ARGS ?=
+# REHEARSE_SHAKE: 1 shakes the camera with its gyro, 0 keeps it still, empty is explore_run.py's default (--camera-shake; rover-bot#226)
+REHEARSE_SHAKE ?=
 # map-accuracy: the map-accuracy benchmark (sim/map_accuracy.py, docs/2026-12-12-map-accuracy.md): exploring runs of roverslam in the twin scored
 # against the twin's truth. make map-accuracy MA_WORLD=lab_home|lab_home_mid|doorway_home MA_SEEDS="1 2 3 4 5" MA_OUT=build/map-accuracy/baseline
 # [MA_SECONDS=420] [MA_ARGS="--set slam_corrections=on --twin-arg ..."]. Real time, 7 to 12 minutes a run, one run at a time: count the twins first.
@@ -462,6 +464,15 @@ twin-leg: $(ROVERSLAM_BIN) $(ROVERD_BIN) rover-core-lib $(_roverd_py)/robo_v1_pb
 	MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 \
 	  PY='$(PY)' REPLAY_SETS='$(LEG_SETS)' LEG_MOUNT='$(LEG_MOUNT)' nice -n 10 sh tools/twin_leg_stats.sh '$(LEG_LABEL)' $(LEG_ARGS)
 
+# rehearsal-scales: the daytime batch that settles the rehearsal's floor scales with the camera shaken (tools/rehearsal_scales.sh; the procedure and its rules:
+# docs/2027-01-02-rehearsal-camera-shake.md): make rehearsal-scales SCALES_ARGS="fit OUT", then "check OUT NEW OLD"; "mast OUT" is five more old-mast seeds.
+# Two twins at a time, each under sim-slot. One such make at a time: a second one rebuilds under the first one's runs.
+SCALES_ARGS ?=
+.PHONY: rehearsal-scales
+rehearsal-scales: $(ROVERSLAM_BIN) $(ROVERD_BIN) rover-core-lib $(_roverd_py)/robo_v1_pb2.py $(ROVERSLAM_BUILD)/.replay.stamp ## the rehearsal's floor scales with the camera shaken: SCALES_ARGS="fit OUT" | "check OUT NEW OLD" | "mast OUT" (docs/2027-01-02-rehearsal-camera-shake.md)
+	@MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONPATH=$(abspath $(_roverd_py)):$(abspath $(ROBO_CONTROL_DIR)) PYTHONDONTWRITEBYTECODE=1 \
+	  PY='$(PY)' bash tools/rehearsal_scales.sh $(SCALES_ARGS)
+
 # drive-scale-sweep: the taped legs of 2026-12-07 replayed with settings changed (tools/drive_scale_sweep.sh): make drive-scale-sweep SWEEP_ARGS="/tmp/out tag slam_mount_pitch_decideg=-17"
 SWEEP_ARGS ?=
 .PHONY: drive-scale-sweep
@@ -496,7 +507,7 @@ map-accuracy-test: $(_roverd_py)/robo_v1_pb2.py ## the benchmark's scorer on a r
 slam-rehearse: $(ROVERSLAM_BIN) $(ROVERD_BIN) rover-core-lib $(_roverd_py)/robo_v1_pb2.py ## the real odometry profile in closed loop on the twin in the lab world: REHEARSE_SEED=1 REHEARSE_SECONDS=420 REHEARSE_RUN=lab_rehearsal|lab_panel REHEARSE_OUT=dir (docs/2026-12-07-lab-rehearsal.md)
 	@mkdir -p $(REHEARSE_OUT)/seed$(REHEARSE_SEED)
 	MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONPATH=$(abspath $(_roverd_py)) PYTHONDONTWRITEBYTECODE=1 \
-	  nice -n 10 $(PY) sim/explore_run.py $(REHEARSE_RUN) $(REHEARSE_OUT)/seed$(REHEARSE_SEED) --seed $(REHEARSE_SEED) --sim-limit $(REHEARSE_SECONDS) $(if $(REHEARSE_ARGS),-- $(REHEARSE_ARGS))
+	  nice -n 10 $(PY) sim/explore_run.py $(REHEARSE_RUN) $(REHEARSE_OUT)/seed$(REHEARSE_SEED) --seed $(REHEARSE_SEED) --sim-limit $(REHEARSE_SECONDS) $(if $(filter 1,$(REHEARSE_SHAKE)),--camera-shake) $(if $(filter 0,$(REHEARSE_SHAKE)),--no-camera-shake) $(if $(REHEARSE_ARGS),-- $(REHEARSE_ARGS))
 
 # slam-replay: runs the library over a recording the way roverslam would (docs/slam.md "Building it
 # without the rover"): make slam-replay REC=name ARGS="--csv out.csv". A twin's recording is replayed at its own floor scale, a real one at the settings'

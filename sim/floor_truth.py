@@ -19,19 +19,8 @@ import math
 import sys
 
 
-def load(path, key):
-    return list(csv.DictReader(open(path)))
-
-
-def main():
-    a = sys.argv[1:]
-    scale = 1.0
-    if a and a[0] == "--scale":
-        scale = float(a[1])
-        a = a[2:]
-    fe = list(csv.DictReader(open(a[0])))
-    tr = list(csv.DictReader(open(a[1])))
-    label = a[2] if len(a) > 2 else a[0]
+def straight_frames(fe, tr, scale=1.0):
+    """The driven-straight frames of a front end's rows against the truth's rows: dicts of d (the truth, mm), fit (mm, 0 with no fit), valid, inl, q, shift."""
     tt = [int(r["boot_ns"]) for r in tr]
     pose = [(float(r["x"]), float(r["y"]), float(r["yaw"])) for r in tr]
     rows = []
@@ -51,17 +40,35 @@ def main():
         valid = f["floor_valid"] == "1"
         rows.append(dict(d=d * 1000.0, fit=float(f["floor_fwd_mm"]) / scale if valid else 0.0, valid=valid, inl=int(f["floor_inliers"]) if valid else 0,
                          q=float(f["floor_quality"]) if valid else 0.0, shift=float(f["median_shift_px"])))
+    return rows
+
+
+def ratio(rs):
+    """The fit's sum over the truth's sum."""
+    s = sum(r["d"] for r in rs)
+    return (sum(r["fit"] for r in rs) / s) if s > 0 else float("nan")
+
+
+def usable(rows):
+    return [r for r in rows if r["valid"] and r["inl"] >= 12 and r["q"] >= 0.3]
+
+
+def main():
+    a = sys.argv[1:]
+    scale = 1.0
+    if a and a[0] == "--scale":
+        scale = float(a[1])
+        a = a[2:]
+    fe = list(csv.DictReader(open(a[0])))
+    tr = list(csv.DictReader(open(a[1])))
+    label = a[2] if len(a) > 2 else a[0]
+    rows = straight_frames(fe, tr, scale)
     if not rows:
         print("%s: no driven-straight frames" % label)
         return 1
     td = sum(r["d"] for r in rows)
-
-    def ratio(rs):
-        s = sum(r["d"] for r in rs)
-        return (sum(r["fit"] for r in rs) / s) if s > 0 else float("nan")
-
     v = [r for r in rows if r["valid"]]
-    u = [r for r in v if r["inl"] >= 12 and r["q"] >= 0.3]
+    u = usable(rows)
     rr = sorted(r["fit"] / r["d"] for r in v)
     slope = sum(r["fit"] * r["d"] for r in v) / max(sum(r["d"] * r["d"] for r in v), 1e-9)
     print("%s: %d driven-straight frames, true %.0f mm (mean %.1f mm a frame)" % (label, len(rows), td, td / len(rows)))
