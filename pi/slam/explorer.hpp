@@ -1733,6 +1733,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
       sink_->log((pose_.flags & kFlagLost) ? "explore: LOST: stop and sweep" : "explore: VISION_LOST: stop and sweep");
       if (still_turn_) still_only_ = true;  // (lost on still_step's short turn: no leg, so none is counted)
       else if (!(pose_.flags & kFlagLost) && !goto_on_ && phase_ != Phase::kBackoff) note_lost_leg(wanted_heading());
+      else still_asked();  // (a stop that is not noted, away from the last one that was: its sweep is not asked)
       begin_station(now, true);
       return;
     }

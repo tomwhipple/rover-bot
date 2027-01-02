@@ -2313,7 +2313,8 @@ void lost_then_look_test() {
       const bool moving = r.ex->phase() == Explorer::Phase::kTurn || r.ex->phase() == Explorer::Phase::kDrive;
       if (moving && !was) {
         moves += st.legs > legs ? 'l' : 'k';
-        to.push_back(r.ex->wanted_heading() / deg);        legs = st.legs;
+        to.push_back(r.ex->wanted_heading() / deg);
+        legs = st.legs;
       }
       was = moving;
       unseen = moving && !away() && dark(r.plant.th) ? unseen + kTick / 1e9 : 0.0;
@@ -2334,6 +2335,54 @@ void lost_then_look_test() {
     check(r.ex->stats().still_refusals == refused_there && r.ex->stats().legs_done >= 2, "lost, then a look: away from the stop no sweep is asked",
           static_cast<double>(r.ex->stats().still_refusals), static_cast<double>(refused_there));
   }
+}
+
+// A VISION_LOST stop, then a tracked leg that ends by LOST 0.3 m on, with nothing to track there: that stop is not one of the rule's, and it is away from the
+// last that was. Its sweep refuses nothing (the review of 2027-01-02: every leg was refused and the run ended after six short turns).
+void lost_away_from_stop_test() {
+  const double deg = kPi / 180;
+  Run r;
+  r.cfg.leg_max_m = 0.7;
+  r.cfg.look_giveup = 2;
+  r.cfg.look_sweep_half_deg = 30;
+  r.cfg.sweep_half_deg = 45;
+  r.cfg.sweep_rate_dps = 25;
+  r.cfg.look_r_m = 0.4;
+  r.cfg.first_leg_m = 0.5;
+  r.cfg.first_leg_heading_rad = -90 * deg;
+  r.cfg.max_run_s = 300;
+  r.plant.x = 1.5;
+  r.reveal = false;
+  r.world.reveal(r.plant, 3.0);
+  for (int cy = 1; cy < 59; ++cy)
+    for (int cx = 1; cx < 59; ++cx) {
+      const double x = (cx + 0.5) * 0.05;
+      if (x < 0.55 || x > 2.7) r.world.grid.add(cx, cy, -r.world.grid.get(cx, cy));
+    }
+  bool lost = false;
+  std::int64_t lost_until = 0;
+  std::uint64_t refused = 0, legs = 0;
+  double unseen = 0;
+  r.track = [&lost](double) { return !lost; };
+  r.start();
+  for (int i = 0; i < 60000 && !r.ex->ended(); ++i) {
+    const ExploreStats& st = r.ex->stats();
+    const bool moving = r.ex->phase() == Explorer::Phase::kTurn || r.ex->phase() == Explorer::Phase::kDrive;
+    unseen = moving && st.lost_stops == 0 ? unseen + kTick / 1e9 : 0.0;
+    r.force_flags = unseen > 0.53 ? static_cast<std::uint32_t>(kFlagVisionLost) : 0u;
+    if (!lost && st.lost_stops == 1 && r.ex->phase() == Explorer::Phase::kDrive && std::hypot(r.plant.x - 1.5, r.plant.y - 1.5) > 0.3) {
+      lost = true;
+      lost_until = r.now + 1000000000;
+      refused = st.still_refusals;
+      legs = st.legs;
+    }
+    if (r.now < lost_until) r.force_flags = static_cast<std::uint32_t>(kFlagLost);
+    r.tick();
+  }
+  check(lost, "LOST away from the stop: the case came up");
+  check(r.ex->stats().still_refusals == refused, "LOST away from the stop: its sweep refuses nothing", static_cast<double>(r.ex->stats().still_refusals),
+        static_cast<double>(refused));
+  check(r.ex->stats().legs > legs + 2, "LOST away from the stop: exploring goes on", static_cast<double>(r.ex->stats().legs), static_cast<double>(legs));
 }
 
 // Shut in at the start, the first creep lost as it turns, and nothing to track until the body has turned `dark` degrees from there: a creep refused for that
@@ -2368,6 +2417,7 @@ int main() {
   lost_leg_camera_test(false);
   lost_leg_camera_test(true);
   lost_then_look_test();
+  lost_away_from_stop_test();
   start_creep_untracked_test();
   start_creep_trigger_test();
   start_creep_contact_test();
