@@ -43,8 +43,8 @@
 //                     lost_leg_heading_deg (30) of its heading. Forgotten once the rover is lost_leg_forget_m (0.5) away; with
 //                     nothing else to go for from there the run ends "no leg could be driven: the camera loses the floor ...".
 //                     The first two stops' headings are refused too from then on, and tried once more before that end.
-//                     From the first stop on, the sweep after it is asked whether the camera could measure the next leg
-//                     (still_view.hpp): none sets off where under a quarter of the frames could. With only such legs left it
+//                     From the first stop on, until the rover is lost_leg_place_m away, each sweep is asked whether the camera could measure the next
+//                     leg (still_view.hpp): none sets off where under a quarter of the frames could. With only such legs left it
 //                     turns still_step_deg (20) and sweeps again, still_steps (6) times at one place, then ends the same way
 //   pose or State     no pose for 0.4 s or no State for 0.5 s zeroes motion; 5 s of it ends the run
 //   limits            max_run_s (600) of run time and max_path_m (40) of path ends the run; the area is a box (box_*, in
@@ -1835,6 +1835,11 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     planner_->select(own);
     return any;
   }
+  // A move that VISION_LOST did not stop has ended. That it was tracked says nothing of the next one the other way (a look at a frontier, then a leg into
+  // what the camera had just lost), so the sweeps are asked until the rover is away from the stop's place.
+  void still_asked() {
+    if (std::hypot(pose_.x - lost_leg_x_, pose_.y - lost_leg_y_) > cfg_.lost_leg_place_m) still_only_ = false;
+  }
   // The leg (or the turn to face it) to the planner's goal is one that lost_refuses.
   bool refused_goal(const TileGrid& grid, Leg* leg) {
     const bool have_leg = planner_->leg(pose_.x, pose_.y, cfg_.leg_max_m, leg) && leg->length >= 0.08;
@@ -1900,6 +1905,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // ---- stations: stop, settle, sweep the head, give the mapper a moment ----
   // A station with no sweep after a stop that had not moved (ExploreConfig::fast_start_stops): settle, post, plan.
   void begin_quick_station(std::int64_t now) {
+    still_asked();
     creep_leg_ = false;
     fwd_station_ = true;
     quick_stop_ = true;
@@ -1916,6 +1922,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     fwd_station_ = false;
     quick_stop_ = false;
     creep_leg_ = false;
+    if (!lost && !still_turn_) still_asked();
     still_turn_ = false;
     swept_.clear();  // (this station's sweep is what counts)
     still_dir_ = 0;
@@ -3540,7 +3547,8 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
     phase_ = Phase::kTurn;
     t_phase_ = now;
     turn_target_ = wrap(heading);
-    still_only_ = still_turn_ = false;  // (a turn or a leg that is not lost has been tracked; one that is sets it again)
+    still_turn_ = false;
+    swept_.clear();  // (it was seen from the heading the rover now leaves: a plan with no station before it, after a frame change, asks nothing)
     still_dir_ = 0;
     after_ = after;
     turn_step_ = 0;
@@ -4989,7 +4997,7 @@ class Explorer {  // NOLINT(clang-analyzer-optin.performance.Padding)
   double lost_leg_x_ = 0, lost_leg_y_ = 0;        // ... which was here ...
   double lost_hdg_[kMaxLostHdg] = {};             // ... and the headings no leg goes to from there any more
   std::size_t n_lost_hdg_ = 0, n_early_hdg_ = 0;  // (the first n_early_hdg_ are the stops' before the giveup-th)
-  bool still_only_ = false;   // exploring: VISION_LOST stopped the last leg, so only standing still has cleared it ...
+  bool still_only_ = false;   // exploring: VISION_LOST stopped a leg at this place, and only standing still has cleared it ...
   StillView swept_;           // ... and what this station's frames say of the next one
   int still_steps_ = 0, step_dir_ = 1;            // still_step's short turns at this place, and which way they go (1 left, -1 right)
   int still_dir_ = 0;                             // the side of the leg refused last on this station's sweep (0: none)

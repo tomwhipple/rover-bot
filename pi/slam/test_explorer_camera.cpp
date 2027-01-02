@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <random>
 #include <string>
@@ -298,6 +299,7 @@ struct Run {
   bool soft_flicker = false;  // ... the soft state on every second frame only (a flickering answer: never three in a row)
   std::uint32_t force_flags = 0;  // flags the filter raises whatever the plant does (VISION_LOST)
   bool no_track = false;
+  std::function<bool(double)> track;  // whether the camera has something to track looking to this heading (unset: the frames do not say, or no_track)
   double pan_before = 0;
   bool feed_camera = true;  // the owner calls on_camera_range (camera_range or not)
   bool reveal = true;        // the stand-in draws the room into the map (off: the map stays empty, as with no camera evidence yet)
@@ -492,8 +494,9 @@ struct Run {
       p.flags = plant.flags | force_flags;
       p.gyro_valid = true;
       p.tilt_trips = tilt_trips;
-      if (no_track) {  // the frames say that there is nothing to track, wherever the head looks
+      if (no_track || track) {  // the frames say what there is to track where the head looks (no_track: nothing)
         p.view_known = true;
+        p.far_turn = p.floor_fit = track && track(plant.th + plant.pan * kPi / 180.0);
         p.pan_deg = plant.pan;
         p.pan_change_deg = plant.pan - pan_before;
         pan_before = plant.pan;
@@ -2270,6 +2273,69 @@ void lost_leg_camera_test(bool seen_view) {
   check(!r.ex->explored() && !r.plant.touched_wall, "lost legs, camera range: not explored, no contact");
 }
 
+// The 43 s run of 2027-01-01: a leg is lost, the rover turns to look at a frontier beside it, which is tracked, and then the nearest frontier is one the
+// camera cannot turn to. The sweep made where it looked is asked too, until the rover is away from the stop; where it has something to track, nothing is refused.
+void lost_then_look_test() {
+  const double deg = kPi / 180;
+  for (const bool dark_left : {true, false}) {
+    Run r;
+    r.cfg.leg_max_m = 0.5;
+    r.cfg.look_giveup = 2;  // (these five as main.cpp sets them for the camera)
+    r.cfg.look_sweep_half_deg = 30;
+    r.cfg.sweep_half_deg = 45;
+    r.cfg.sweep_rate_dps = 25;
+    r.cfg.look_r_m = 0.4;
+    r.cfg.first_leg_m = 0.5;
+    r.cfg.first_leg_heading_rad = -90 * deg;
+    r.plant.x = 1.5;
+    r.reveal = false;  // the map: the room, but for a patch 0.2 m off at 80 degrees and a band at each end, the left one the nearer
+    r.world.reveal(r.plant, 3.0);
+    const double px = 1.5 + 0.2 * std::cos(80 * deg), py = 1.5 + 0.2 * std::sin(80 * deg);
+    for (int cy = 1; cy < 59; ++cy)
+      for (int cx = 1; cx < 59; ++cx) {
+        const double x = (cx + 0.5) * 0.05, y = (cy + 0.5) * 0.05;
+        if (x < 0.55 || x > 2.7 || std::hypot(x - px, y - py) < 0.11) r.world.grid.add(cx, cy, -r.world.grid.get(cx, cy));
+      }
+    const auto away = [&r] { return std::hypot(r.plant.x - 1.5, r.plant.y - 1.5) > 0.25; };
+    const auto dark = [&](double h) {
+      h = std::remainder(h, 2 * kPi) / deg;
+      return (h > -70 && h < -25 && r.ex->stats().lost_stops == 0) || (dark_left && (h > 106 || h < -160));
+    };
+    r.track = [&](double h) { return !away() && !dark(h); };  // (away from the stop there is nothing to track in any sweep, and no leg is lost)
+    r.start();
+    std::string moves;  // l: a leg, k: a turn to look; L, K: lost
+    std::vector<double> to;
+    bool was = false;
+    std::uint64_t legs = 0, lost = 0, refused_there = 0;
+    double unseen = 0;
+    for (int i = 0; i < 30000 && !r.ex->ended() && r.ex->stats().legs_done < 3; ++i) {
+      const ExploreStats& st = r.ex->stats();
+      const bool moving = r.ex->phase() == Explorer::Phase::kTurn || r.ex->phase() == Explorer::Phase::kDrive;
+      if (moving && !was) {
+        moves += st.legs > legs ? 'l' : 'k';
+        to.push_back(r.ex->wanted_heading() / deg);        legs = st.legs;
+      }
+      was = moving;
+      unseen = moving && !away() && dark(r.plant.th) ? unseen + kTick / 1e9 : 0.0;
+      r.force_flags = unseen > 0.53 ? static_cast<std::uint32_t>(kFlagVisionLost) : 0u;
+      if (!away()) refused_there = st.still_refusals;
+      r.tick();
+      if (st.lost_stops > lost) {
+        lost = st.lost_stops;
+        moves.back() = static_cast<char>(moves.back() - 'a' + 'A');
+      }
+    }
+    std::printf("  lost, then a look, the left %s: moves %s, the third to %.0f deg, %llu refused there, %llu in all, %llu legs driven\n", dark_left ? "dark" : "tracked", moves.c_str(),
+                to.size() > 2 ? to[2] : 999.0, static_cast<unsigned long long>(refused_there), static_cast<unsigned long long>(r.ex->stats().still_refusals),
+                static_cast<unsigned long long>(r.ex->stats().legs_done));
+    check(moves.compare(0, 3, "Lkl") == 0, "lost, then a look: the leg after the look is not lost");
+    check(to.size() > 2 && (std::fabs(to[2]) < 60) == dark_left, "lost, then a look: the nearest frontier, unless it cannot be turned to", to.size() > 2 ? to[2] : 999);
+    check(refused_there == (dark_left ? 1u : 0u), "lost, then a look: only what the sweep cannot see is refused", static_cast<double>(refused_there), dark_left);
+    check(r.ex->stats().still_refusals == refused_there && r.ex->stats().legs_done >= 2, "lost, then a look: away from the stop no sweep is asked",
+          static_cast<double>(r.ex->stats().still_refusals), static_cast<double>(refused_there));
+  }
+}
+
 // Shut in at the start, the first creep lost as it turns, and nothing to track until the body has turned `dark` degrees from there: a creep refused for that
 // alone takes the short turns too, and creeps out (PR #334's review: it stayed for good). Dark all round, it ends after a bounded number of them.
 void start_creep_untracked_test() {
@@ -2301,6 +2367,7 @@ void start_creep_untracked_test() {
 int main() {
   lost_leg_camera_test(false);
   lost_leg_camera_test(true);
+  lost_then_look_test();
   start_creep_untracked_test();
   start_creep_trigger_test();
   start_creep_contact_test();

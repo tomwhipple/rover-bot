@@ -2129,6 +2129,45 @@ void still_turn_frame_change_test() {
   check(l.r.ex->ended() && looks == static_cast<std::uint64_t>(l.r.cfg.still_steps), "a frame change in a short turn: still bounded", static_cast<double>(looks), l.r.cfg.still_steps);
 }
 
+// The map's frame moves while the rover turns to a leg from where a stop was: the leg is planned again with no sweep of its own, and the sweep from before
+// the turn, seen from another heading, refuses nothing.
+void lost_leg_frame_change_test() {
+  int changes = 0, refused = 0;
+  for (const double shift_deg : {-60.0, -40.0, 40.0, 60.0}) {
+    LostRig l;
+    l.seen = true;
+    l.blind_half = 80 * kPi / 180;
+    l.radius = 0.77;
+    l.after_s = 20.7;
+    l.r.start();
+    bool shifted = false, changed = false;
+    double from = 0;  // the heading the turn began at
+    while (!l.r.ex->ended() && l.r.sim_s < 500) {
+      if (l.r.ex->phase() != Explorer::Phase::kTurn) {
+        from = l.r.plant.th;
+        changed = false;
+      }
+      l.go(0.02);
+      if (l.on && !shifted) {
+        shifted = true;
+        l.blind_dir += shift_deg * kPi / 180;
+      }
+      if (changed || l.stops.empty() || l.r.ex->phase() != Explorer::Phase::kTurn || LostRig::off(l.r.ex->wanted_heading(), l.r.plant.th) > 12 * kPi / 180 ||
+          LostRig::off(l.r.plant.th, from) < 25 * kPi / 180)
+        continue;
+      changed = true;  // (near the end of a long turn)
+      ++changes;
+      const std::uint64_t before = l.r.ex->stats().still_refusals, stations = l.r.ex->stats().stations;
+      l.r.ex->on_frame_change(l.r.now);
+      l.go(0.1);
+      refused += l.r.ex->stats().stations == stations && l.r.ex->stats().still_refusals > before ? 1 : 0;
+    }
+  }
+  std::printf("  lost legs, the frame moved late in %d turns: %d refused on the sweep before the turn\n", changes, refused);
+  check(changes >= 4, "a frame change in a turn after a stop: the case", changes, 4);
+  check(refused == 0, "a frame change in a turn after a stop: the sweep before the turn refuses nothing", refused, 0);
+}
+
 // The first two stops' headings are remembered as the later ones are (rover-bot#332 Next 2), and do not shut the rover in.
 void first_headings_test() {
   for (int opens = 0; opens < 2; ++opens) {
@@ -2164,6 +2203,7 @@ int main() {
   still_not_tracking_test();
   still_steps_one_way_test();
   still_turn_frame_change_test();
+  lost_leg_frame_change_test();
   first_headings_test();
   lost_leg_loop_test();
   match_look_test();
