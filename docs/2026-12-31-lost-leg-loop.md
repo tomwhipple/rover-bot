@@ -10,6 +10,7 @@ Recordings, logs, host tests and 24 simulator runs; no rover. The simulator runs
   the loop is bounded, but the issue's 40 s is not met.
 - **Since 2027-01-01** no leg sets off after such a stop where the sweep found nothing to track, and the first two stops' headings are remembered too
   ([below](#still-is-not-tracking-2027-01-01)). On the twin, 24 runs: no lost leg was tried again, and 23 drove off within 40 s. One took 43 s, so the issue's bar is narrowly not met.
+- **Since 2027-01-02** the sweep is asked after a turn to look too, which the 43 s run was missing ([below](#where-the-43-s-went-2027-01-02)). The 24 runs with it are still to do.
 
 ## Why the camera is lost
 
@@ -168,12 +169,53 @@ is kept because six turns then cover the 120 degrees they are bounded for.
 
 - **Better than the count of three alone** (47, 55 and 60 s in its 3 runs that reached it), but not every run is under 40 s.
 - **The sweep was asked and refused legs in all 9 runs with a stop** (1 to 4 each), and each of them then drove off.
-- **The 43 s run** (`7b`) lost its first leg, turned to look at a frontier, lost a second leg, and left on the third. Its second leg set off because the sweep
-  did not refuse it. Each stop costs a sweep and a new plan.
+- **The 43 s run** (`7b`) lost its first leg, turned to look at a frontier, lost a second leg, and left on the third. The sweep was never asked about its second
+  leg ([below](#where-the-43-s-went-2027-01-02)). Each stop costs a sweep and a new plan.
 - **Nine runs had a stop, four the day before.** The rules act only after a stop, so they do not explain it; why is not known.
 - **Not exercised:** the 20 degree turn and the second try of the first headings came in no run. They rest on the host tests.
 
 The scripts and the replayed counts: `~/rover-data/analysis/2027-01-01-still-not-tracking` on mira. In a trace `tools/lost_legs.py` counts a lost 20 degree turn as a stop; in a log it does not.
+
+## Where the 43 s went (2027-01-02)
+
+The logs have no times. The times below are put together from the order of events in each log and from what the same phases take in 3461 recorded twin runs:
+8.6 s for a station with a full sweep, 6.2 s for one made to look at a frontier (a narrow sweep), 1 to 3.5 s for a turn. **Inferred, not read off a clock:**
+
+| run | stations, in order (s) | standing | turns and the first 0.15 m (the rest) | drove after |
+|---|---|---|---|---|
+| no stop (13 runs) | 8.6 | 8.6 | 3 to 4 s | 12, 13 s |
+| one stop (`5a`) | 8.6, look 6.2, stop 8.6 | 23.4 | 9 s | 32 s |
+| two stops, the second on a turn to look (`9a`, `4a`, `5b`, `7a`) | 8.6, look 6.2, stop 8.6, stop 6.2 | 29.6 | 7 to 9 s | 37, 38, 39, 39 s |
+| `7b`: two stops, the second on a leg | 8.6, stop 8.6, look 6.2, stop 8.6 | 32.0 | 11 s | 43 s |
+
+Three quarters of it is standing and sweeping. No sweep was repeated and nothing waited. What `7b` has and the others have not is a second lost **leg**.
+
+**Why that leg set off: the sweep was not asked.** Any turn that was not lost ended the rule, and the turn to look was not lost. The leg after it (to -127, from about
+103 degrees: a left turn of 130) went unasked. That a turn was tracked says nothing of the next one the other way.
+
+**Now** the sweeps are asked until the rover stands over 0.20 m from the stop, not only until the next turn. A sweep counts only for the heading it was made at: a plan
+made in the middle of a turn (the map's frame moved) asks nothing.
+
+**What it changes in the recordings**, by the same code over the replayed frames: legs from within 0.20 m of a stop, with one or more tracked moves since.
+
+| | lost | of them refused | not lost | of them refused |
+|---|---|---|---|---|
+| real, 79 runs | 8 | 1 | 82 | 0 |
+| twin, 118 runs with a stop | 10 | 8 | 27 | 0 |
+
+- **Nine decisions change, all of them legs that were lost.** The real one is in the loop run. Six of the twin's eight are `7b`'s kind of leg: a turn of 126 to 155 degrees, lost after 21 to 31.
+- **Two rigs drawn at random**, 1200 draws each. The one above: no draw changes. One with the camera as the range and unknown patches near the rover: 13 change, one gets away
+  16 s sooner, one gets away that did not, none later. The case is rare there too.
+- Host tests: `lost_then_look_test` (`7b`'s order of events) and `lost_leg_frame_change_test`; each fails without its part of the change.
+
+**Not done: prefer a leg that can be tracked over a turn to look.** In the 24 runs 4 of the 5 turns to look after a stop were lost. The recordings do not bear it
+out: of 9 such turns 4 were lost, of 952 legs with a turn over 30 degrees 422, the same share. What other leg there was is not recorded, so its cost cannot be checked.
+
+**What to expect.** One run in 24 had this case. Whether its sweep would have refused the leg is not known (the log has no counts of it); in the four runs of the row above, a sweep from nearly
+there saw nothing on the left in any of 13 to 24 frames. Four other runs took 37 to 39 s with two stops, and this does not touch them. So 24 of 24 within 40 s may still fail by a second or two
+without anything being wrong: two stops stand for about 30 s, three for about 38 s, before any turn.
+
+Scripts: `~/rover-data/analysis/2027-01-02-look-after-lost` on mira (`run.sh`, `fuzz.sh`).
 
 ## How they were run
 

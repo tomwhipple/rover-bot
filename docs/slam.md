@@ -451,7 +451,7 @@ with "the gyro was away N % of the last 40 s of driving: not exploring on this p
 
 **The camera lost again at one place** (rover-bot#332, host tests and the twin). `VISION_LOST` stops an exploring leg, in its turn or its drive, and the
 head sweeps. Standing still clears the flag whether or not there is floor to track, so the next leg can be lost the same way half a second after it sets off.
-So the sweep after such a stop is asked whether the camera could measure the next leg (`still_view.hpp`): a turn over 30 degrees needs the far field in a quarter of the
+So each sweep after such a stop, until the rover is 0.20 m away from it, is asked whether the camera could measure the next leg (`still_view.hpp`): a turn over 30 degrees needs the far field in a quarter of the
 frames with the head moving to that side, a shorter one the far field or a floor fit ahead. A leg that could not does not set off and its frontier is given up. With only such legs left
 the rover turns 20 degrees and sweeps again, 6 times at one place at most and always the same way round, then the run ends "... the camera loses the floor here and found nothing to track towards any frontier".
 The explorer also counts these stops within 0.20 m of the first (`lost_leg_giveup`, 3). From the third on, the stopped leg's frontier is given up and no
