@@ -803,6 +803,8 @@ def main():
     cams = {"/mast.mjpg": "mast", "/overview.mjpg": "overview"}
     shake_cam = None  # (the mast camera's id, its quaternion before the shake) with --camera-shake
     if args.camera_shake:
+        if not args.gyro_vibration:  # (make twin-leg has no gyro: its "camera shake on" legs did not shake)
+            print("rover_twin: --camera-shake does nothing without --sim-sensors and --gyro-vibration: the camera stays still", file=sys.stderr)
         _cid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, "mast")
         shake_cam = (_cid, model.cam_quat[_cid].copy())
     port = 0

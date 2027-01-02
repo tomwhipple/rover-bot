@@ -201,6 +201,10 @@ NEW_MOUNT_SLAM = {"slam_cam_ahead_mm": "107", "slam_floor_scale_permille": NEW_R
 REAL_MOUNT_TWIN = NEW_MOUNT_TWIN
 REAL_MOUNT_SLAM = NEW_MOUNT_SLAM
 OLD_MAST_PLAIN_FLOOR_SCALE_PERMILLE = "760"  # three straight twin legs, old mast, pattern-free preset, read 1.31, 1.32, 1.30 at 1000: 1000 / 1.31 (docs/2026-12-14-new-head-benchmarks.md, 2026-12-15)
+# The mounts whose rehearsal shakes the camera with its gyro by default (explore_run.py; --camera-shake and --no-camera-shake override). It belongs to the scales above:
+# 870 and 760 were fitted with the picture still, so a mount goes in here in the change that puts in its scale fitted with the shake, not before
+# (docs/2027-01-02-rehearsal-camera-shake.md has the procedure).
+REHEARSAL_SHAKE_MOUNTS: "tuple[str, ...]" = ()
 # "old-plain": the old mast on the pattern-free floor (mount_floor swaps the preset and sets the scale); "old" stays as it was measured, with the pattern
 MOUNT_PROFILES = {"old": (OLD_MOUNT_TWIN, OLD_MOUNT_SLAM), "old-plain": (OLD_MOUNT_TWIN, OLD_MOUNT_SLAM), "new": (NEW_MOUNT_TWIN, NEW_MOUNT_SLAM)}
 
