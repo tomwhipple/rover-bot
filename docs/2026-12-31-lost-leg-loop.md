@@ -179,11 +179,11 @@ The scripts and the replayed counts: `~/rover-data/analysis/2027-01-01-still-not
 ## Where the 43 s went (2027-01-02)
 
 The logs have no times. The times below are put together from the order of events in each log and from what the same phases take in 3461 recorded twin runs:
-8.6 s for a station with a full sweep, 6.2 s for one made to look at a frontier (a narrow sweep), 1 to 3.5 s for a turn. **Inferred, not read off a clock:**
+8.6 s for a station with a full sweep (in the runs set up as the camera rover; over all of them the median is about 6.5 s), 6.2 s for one made to look at a frontier (a narrow sweep), 1 to 3.5 s for a turn. **Inferred, not read off a clock:**
 
 | run | stations, in order (s) | standing | turns and the first 0.15 m (the rest) | drove after |
 |---|---|---|---|---|
-| no stop (13 runs) | 8.6 | 8.6 | 3 to 4 s | 12, 13 s |
+| no stop (13 of the 15; the other two took up to 21 s and are not explained here) | 8.6 | 8.6 | 3 to 4 s | 12, 13 s |
 | one stop (`5a`) | 8.6, look 6.2, stop 8.6 | 23.4 | 9 s | 32 s |
 | two stops, the second on a turn to look (`9a`, `4a`, `5b`, `7a`) | 8.6, look 6.2, stop 8.6, stop 6.2 | 29.6 | 7 to 9 s | 37, 38, 39, 39 s |
 | `7b`: two stops, the second on a leg | 8.6, stop 8.6, look 6.2, stop 8.6 | 32.0 | 11 s | 43 s |
@@ -204,8 +204,10 @@ made in the middle of a turn (the map's frame moved) asks nothing.
 | twin, 118 runs with a stop | 10 | 8 | 27 | 0 |
 
 - **Nine decisions change, all of them legs that were lost.** The real one is in the loop run. Six of the twin's eight are `7b`'s kind of leg: a turn of 126 to 155 degrees, lost after 21 to 31.
+- Of the real rover's 7 lost legs that were let go, 4 had no frame the sweep could judge by. The twin's 10 all come from one day's batches (2026-12-23), so they are not ten separate cases.
+- **Away from the stop nothing is asked**, also after a stop of another kind (`LOST`, or a back-off's): found in review, where the run ended after six short turns (`lost_away_from_stop_test`).
 - **Two rigs drawn at random**, 1200 draws each. The one above: no draw changes. One with the camera as the range and unknown patches near the rover: 13 change, one gets away
-  16 s sooner, one gets away that did not, none later. The case is rare there too.
+  16 s sooner, one gets away that did not, none later. The case is rare there too, so the first rig shows no harm and no gain.
 - Host tests: `lost_then_look_test` (`7b`'s order of events) and `lost_leg_frame_change_test`; each fails without its part of the change.
 
 **Not done: prefer a leg that can be tracked over a turn to look.** In the 24 runs 4 of the 5 turns to look after a stop were lost. The recordings do not bear it
